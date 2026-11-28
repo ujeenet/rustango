@@ -508,16 +508,16 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let registry = pools.registry_pool();
-    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let lock = run::LockWait::new(fo.stop.as_deref());
     let stopped =
         || TenancyError::Validation(format!("{}: {}", run::STOPPED, run::STOPPED_WAITING));
     let locked = run::fleet_locked(&registry, || async {
-        got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
-        if fo.stopping() {
+        if lock.took_lock() {
             return Ok(Err(stopped()));
         }
         // Fresh heartbeats from the lock on, a dead run's record's too.
-        let body = fleet_body(pools, &registry, dir, registry_url, fo);
+        // Boxed: the fleet future is large in debug builds.
+        let body = Box::pin(fleet_body(pools, &registry, dir, registry_url, fo));
         Ok(beating(&registry, fo.heartbeat_every, body).await)
     });
     let wait = async {
@@ -528,11 +528,11 @@ where
                 r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, locked) => {
                     r.map_err(TenancyError::from)
                 }
-                e = stale_fleet_holder(&registry, stale, &got_lock) => Err(e),
+                e = stale_fleet_holder(&registry, stale, lock.held()) => Err(e),
             },
         }
     };
-    match run::unless_stopped(fo.stop.as_deref(), &got_lock, wait).await {
+    match lock.unless_stopped(wait).await {
         Some(r) => r?,
         None => Err(stopped()),
     }

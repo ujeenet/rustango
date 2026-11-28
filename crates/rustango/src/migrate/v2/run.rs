@@ -700,7 +700,7 @@ async fn migrate_project(
     let leaked_before = super::step::leaked_bytes();
     let sweep = sweep_targets(project)?;
     let run_id = new_run_id();
-    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let lock = LockWait::new(opts.stop.as_deref());
     // A dry run writes nothing: no system chain, no ledger table.
     // A configured database's run holds none of the framework's tables.
     let own = opts.database.is_none();
@@ -710,9 +710,8 @@ async fn migrate_project(
         &opts.lock_scope,
         opts.run_as,
         || async {
-            got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
             // A shutdown that came while it waited: run nothing (6.11).
-            if stopping(opts) {
+            if lock.took_lock() {
                 return Ok((
                     Vec::new(),
                     Vec::new(),
@@ -721,7 +720,8 @@ async fn migrate_project(
                     Vec::new(),
                 ));
             }
-            let work = async {
+            // Boxed: the run future is large in debug builds.
+            let work = Box::pin(async {
                 // The framework's system apps first, on their own ledger (design
                 // item 23): the project's ledger never holds them.
                 let system = if with_system && own {
@@ -776,7 +776,7 @@ async fn migrate_project(
                     }
                 }
                 Ok((applied, planned, None, warnings, system))
-            };
+            });
             if opts.dry_run {
                 return work.await;
             }
@@ -794,21 +794,20 @@ async fn migrate_project(
             None => run.await,
             Some(stale) => tokio::select! {
                 r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r,
-                e = stale_holder(pool, &ledger, stale, &got_lock) => Err(e),
+                e = stale_holder(pool, &ledger, stale, lock.held()) => Err(e),
             },
         }
     };
-    let (applied, planned, stopped, long_moves, system) =
-        match unless_stopped(opts.stop.as_deref(), &got_lock, wait).await {
-            Some(r) => r?,
-            None => (
-                Vec::new(),
-                Vec::new(),
-                Some(STOPPED_WAITING.to_owned()),
-                Vec::new(),
-                Vec::new(),
-            ),
-        };
+    let (applied, planned, stopped, long_moves, system) = match lock.unless_stopped(wait).await {
+        Some(r) => r?,
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Some(STOPPED_WAITING.to_owned()),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
     let mut warnings = warnings;
     warnings.extend(long_moves);
     let mut applied = applied;
@@ -1103,10 +1102,9 @@ async fn rollback(
     let run_id = new_run_id();
     let own = opts.database.is_none();
     let write = own && !opts.dry_run;
-    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let lock = LockWait::new(opts.stop.as_deref());
     let run = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
-        got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
-        if stopping(opts) {
+        if lock.took_lock() {
             return Err(RunError::Stopped(STOPPED_WAITING.to_owned()));
         }
         if !opts.dry_run {
@@ -1130,7 +1128,8 @@ async fn rollback(
         let done = runner.downgrade(back, &project).await?;
         Ok((done, runner.planned))
     });
-    let (rolled_back, planned) = unless_stopped(opts.stop.as_deref(), &got_lock, run)
+    let (rolled_back, planned) = lock
+        .unless_stopped(run)
         .await
         .unwrap_or_else(|| Err(RunError::Stopped(STOPPED_WAITING.to_owned())))?;
     Ok(Report {
@@ -1520,33 +1519,66 @@ fn stopping(opts: &Options) -> bool {
         .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
 }
 
-/// `wait`, a lock wait and the run behind it; `None` once `stop` is set
-/// while the lock is not held yet (6.11). Dropping the wait closes its
-/// connection, so nothing is held. The single database and the fleet both
-/// wait with it.
-pub(crate) async fn unless_stopped<F: std::future::Future>(
-    stop: Option<&std::sync::atomic::AtomicBool>,
-    got_lock: &std::sync::atomic::AtomicBool,
-    wait: F,
-) -> Option<F::Output> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let Some(stop) = stop else {
-        return Some(wait.await);
-    };
-    let watch = async {
-        loop {
-            if got_lock.load(SeqCst) {
-                return std::future::pending::<()>().await;
-            }
-            if stop.load(SeqCst) {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+/// A run's wait for its lock (6.11): a shutdown signal that comes while it
+/// waits ends the wait, and the run runs nothing. A stop already set when
+/// the run starts keeps its meaning: the run stops after its unit in
+/// flight. The single database, the rollback and the fleet wait with it.
+pub(crate) struct LockWait<'a> {
+    got_lock: std::sync::atomic::AtomicBool,
+    /// The stop flag, when it was clear at the start.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl<'a> LockWait<'a> {
+    pub(crate) fn new(stop: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        Self {
+            got_lock: std::sync::atomic::AtomicBool::new(false),
+            stop: stop.filter(|s| !s.load(SeqCst)),
         }
-    };
-    tokio::select! {
-        out = wait => Some(out),
-        () = watch => None,
+    }
+
+    /// Called first under the lock: whether a shutdown came while it
+    /// waited, so the run must stop before it does anything.
+    pub(crate) fn took_lock(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.got_lock.store(true, SeqCst);
+        self.stop.is_some_and(|s| s.load(SeqCst))
+    }
+
+    /// Whether the lock is held, for the stale-holder watch.
+    pub(crate) fn held(&self) -> &std::sync::atomic::AtomicBool {
+        &self.got_lock
+    }
+
+    /// `wait`, a lock wait and the run behind it; `None` once a shutdown
+    /// comes while the lock is not held yet. Dropping the wait closes its
+    /// connection, so nothing is held.
+    pub(crate) async fn unless_stopped<F: std::future::Future>(
+        &self,
+        wait: F,
+    ) -> Option<F::Output> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Boxed: a run or fleet future is large in debug builds.
+        let wait = Box::pin(wait);
+        let Some(stop) = self.stop else {
+            return Some(wait.await);
+        };
+        let watch = async {
+            loop {
+                if self.got_lock.load(SeqCst) {
+                    return std::future::pending::<()>().await;
+                }
+                if stop.load(SeqCst) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            out = wait => Some(out),
+            () = watch => None,
+        }
     }
 }
 

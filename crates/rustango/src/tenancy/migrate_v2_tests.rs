@@ -3073,8 +3073,23 @@ async fn a_shutdown_stops_the_fleet_after_the_unit_in_flight() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = {
         let (reg, stop) = (reg.clone(), stop.clone());
+        // t1's own ledger row: its unit is in flight (the cache says
+        // `running` before t1 takes its lock, and a stop then runs nothing).
+        let row = format!(
+            "SELECT COUNT(*) FROM s_t1.{} WHERE id = '0002_slow' AND state = 'running'",
+            Ledger::default_names().table
+        );
         tokio::spawn(async move {
             assert!(wait_running(&reg, "t1").await, "t1 never ran");
+            for _ in 0..500 {
+                let n: Vec<(i64,)> = raw_query_pool(&row, Vec::new(), &reg)
+                    .await
+                    .unwrap_or_default();
+                if n.first().is_some_and(|r| r.0 > 0) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         })
     };
