@@ -245,15 +245,13 @@ pub(crate) fn squash(
         body["irreversible_below"] = json!(to);
     }
     // The range's links into other apps order the checkpoint after them.
-    let deps: BTreeSet<String> = range
-        .iter()
-        .flat_map(|&i| &project.files[i].file.depends_on)
-        .filter(|(a, _)| a != app)
-        .map(|(a, d)| format!("{a}:{d}"))
-        .collect();
-    if !deps.is_empty() {
-        body["depends_on"] = json!(deps);
-    }
+    link_other_apps(
+        &mut body,
+        app,
+        range
+            .iter()
+            .flat_map(|&i| project.files[i].file.depends_on.iter().cloned()),
+    );
     if let Some(db) = &project.files[to_i].file.database {
         body["database"] = json!(db);
     }
@@ -379,6 +377,24 @@ fn changed_later(
         }
     }
     Ok(None)
+}
+
+/// A checkpoint's `depends_on`: its `(app, id)` links into other apps, so
+/// the graph orders it after them and a fresh install finds its FK targets.
+/// Squash and adopt checkpoints both write it.
+pub(crate) fn link_other_apps(
+    body: &mut Value,
+    app: &str,
+    deps: impl IntoIterator<Item = (String, String)>,
+) {
+    let deps: BTreeSet<String> = deps
+        .into_iter()
+        .filter(|(a, _)| a != app)
+        .map(|(a, d)| format!("{a}:{d}"))
+        .collect();
+    if !deps.is_empty() {
+        body["depends_on"] = json!(deps);
+    }
 }
 
 /// What says the replaced files are no longer needed (9.6).

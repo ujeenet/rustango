@@ -696,7 +696,7 @@ async fn migrate_project(
     let warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
-    refuse_behind(pool, project, &done, opts).await?;
+    refuse_behind(pool, project, &done, &rows, opts).await?;
     let leaked_before = super::step::leaked_bytes();
     let sweep = sweep_targets(project)?;
     let run_id = new_run_id();
@@ -985,6 +985,7 @@ async fn refuse_behind(
     pool: &Pool,
     project: &Project,
     done: &std::collections::HashSet<(String, String)>,
+    rows: &[Row],
     opts: &Options,
 ) -> Result<(), RunError> {
     let pending: Vec<&Loaded> = opts
@@ -1004,8 +1005,66 @@ async fn refuse_behind(
         if !legacy.is_empty() && !legacy.contains(&base.legacy) {
             return Err(behind(&f.at, &base.legacy));
         }
+        // A checkpoint with no row yet: its drift and ownership checks too.
+        if !rows
+            .iter()
+            .any(|r| r.app == f.file.app && r.id == f.file.id)
+        {
+            adopt_case(pool, f, &legacy, opts).await?;
+        }
     }
     Ok(())
+}
+
+/// How an adopt checkpoint applies here (9.2).
+enum AdoptCase {
+    /// The database is at the checkpoint's v1 head: verified, its
+    /// differences accepted with `--accept-drift` (empty otherwise).
+    Switch(Vec<super::probe::Mismatch>),
+    /// No v1 ledger and none of its tables: installed from its state.
+    Fresh,
+}
+
+/// Decide `f`'s case on `pool` with the v1 ledger's `legacy` ids, or refuse:
+/// drift without `--accept-drift`, a database behind the v1 head, tables no
+/// ledger owns. Reads only, so the refusal comes before any write.
+async fn adopt_case(
+    pool: &Pool,
+    f: &Loaded,
+    legacy: &std::collections::HashSet<String>,
+    opts: &Options,
+) -> Result<AdoptCase, RunError> {
+    let base = f.file.base.as_ref().expect("an adopt checkpoint");
+    let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+    if legacy.contains(&base.legacy) {
+        let diff = drift(pool, &checkpoint).await?;
+        if !diff.is_empty() && opts.accept_drift.is_none() {
+            let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+            return Err(refused(
+                Code::Drift,
+                &f.at,
+                format!(
+                    "the database differs from the checkpoint: {}; fix it, or pass \
+                     --accept-drift <reason>",
+                    list.join("; ")
+                ),
+            ));
+        }
+        return Ok(AdoptCase::Switch(diff));
+    }
+    if !legacy.is_empty() {
+        return Err(behind(&f.at, &base.legacy));
+    }
+    for t in checkpoint.tables.keys() {
+        if crate::migrate::try_table_exists_here(pool, t).await? {
+            return Err(refused(
+                Code::Unowned,
+                &f.at,
+                format!("table `{t}` exists but no ledger says how it got there"),
+            ));
+        }
+    }
+    Ok(AdoptCase::Fresh)
 }
 
 /// Roll back the last `steps` applied migrations, newest first, from their
@@ -3407,9 +3466,9 @@ impl Runner<'_> {
         state: State,
         memo: &mut HashMemo,
     ) -> Result<State, RunError> {
-        let Some(base) = f.file.base.as_ref() else {
+        if f.file.base.is_none() {
             return self.squash_checkpoint(f, state, memo).await;
-        };
+        }
         let mut after = state.clone();
         apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
         let doc = f.file.state.clone().unwrap_or_default();
@@ -3417,20 +3476,9 @@ impl Runner<'_> {
         let legacy = legacy_applied(self.pool, self.opts).await?;
         let k = key(&f.file);
         let hashes = (state.hash(memo), after.hash(memo));
-        if legacy.contains(&base.legacy) {
-            let diff = drift(self.pool, &checkpoint).await?;
-            if !diff.is_empty() && self.opts.accept_drift.is_none() {
-                let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
-                return Err(refused(
-                    Code::Drift,
-                    &f.at,
-                    format!(
-                        "the database differs from the checkpoint: {}; fix it, or pass \
-                         --accept-drift <reason>",
-                        list.join("; ")
-                    ),
-                ));
-            }
+        // Checked before any write too (`refuse_behind`); again under the lock.
+        let case = adopt_case(self.pool, f, &legacy, self.opts).await?;
+        if let AdoptCase::Switch(diff) = case {
             // Names v1 left to the backend become the checkpoint's: the only
             // DDL the switch runs, one unit per object.
             let renames = super::probe::renames(self.pool, &checkpoint).await?;
@@ -3493,18 +3541,6 @@ impl Runner<'_> {
                 .await?;
             self.finish(f, &units, 0).await?;
             return Ok(after);
-        }
-        if !legacy.is_empty() {
-            return Err(behind(&f.at, &base.legacy));
-        }
-        for t in checkpoint.tables.keys() {
-            if crate::migrate::try_table_exists_here(self.pool, t).await? {
-                return Err(refused(
-                    Code::Unowned,
-                    &f.at,
-                    format!("table `{t}` exists but no ledger says how it got there"),
-                ));
-            }
         }
         // Fresh: create the checkpoint's tables as it holds them, FK targets first.
         let mut externs = state.clone();

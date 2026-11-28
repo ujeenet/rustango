@@ -508,14 +508,7 @@ async fn adopt_switch_cases(b: B) {
         Code::Behind
     );
     // Refused before any write, so engine v1 can still take it to the head.
-    for t in [Ledger::system().table, Ledger::default_names().table] {
-        assert!(
-            !crate::migrate::try_table_exists_here(&behind.pool, &t)
-                .await
-                .unwrap(),
-            "{b:?}: the refused switch left `{t}`"
-        );
-    }
+    untouched(&behind.pool, b).await;
     crate::migrate::migrate_pool(&behind.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
@@ -526,6 +519,10 @@ async fn adopt_switch_cases(b: B) {
         code(migrate(&drifted.pool, &dir, &opts()).await),
         Code::Drift
     );
+    untouched(&drifted.pool, b).await;
+    crate::migrate::migrate_pool(&drifted.pool, &v1_copy.path().join("migrations"))
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: v1 after a drift refusal: {e}"));
     let accepted = Options {
         accept_drift: Some("hand-added".into()),
         ..Options::default()
@@ -566,6 +563,56 @@ async fn adopt_switch_cases(b: B) {
         code(migrate(&unowned.pool, &dir, &opts()).await),
         Code::Unowned
     );
+    untouched(&unowned.pool, b).await;
+}
+
+/// A refused switch wrote nothing: no v2 ledger, no system ledger.
+async fn untouched(pool: &Pool, b: B) {
+    for t in [Ledger::system().table, Ledger::default_names().table] {
+        assert!(
+            !crate::migrate::try_table_exists_here(pool, &t)
+                .await
+                .unwrap(),
+            "{b:?}: the refused switch left `{t}`"
+        );
+    }
+}
+
+/// Adopt of per-app v1 folders where `blog` has an FK into `people`: the
+/// blog checkpoint depends on the people one, so a fresh database installs
+/// both (`blog` sorts first by name).
+async fn an_adopt_with_a_cross_app_fk_installs_fresh(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let id = || {
+        v1_field(
+            "id",
+            "i64",
+            json!({"primary_key": true, "auto": true, "nullable": false}),
+        )
+    };
+    let profile = json!({"name": "pe_profile", "model": "PeProfile", "fields": [id()]});
+    let post = json!({"name": "bl_post", "model": "BlPost", "fields": [id(),
+        v1_field("profile_id", "i64", json!({"nullable": false,
+            "fk": {"kind": "fk", "to": "pe_profile", "on": "id", "on_delete": "CASCADE"}}))]});
+    for (app, table) in [("people", profile), ("blog", post)] {
+        let name = table["name"].as_str().unwrap().to_owned();
+        put(
+            &root.path().join(app).join("migrations"),
+            "0001_initial",
+            &json!({"name": "0001_initial", "created_at": "",
+                "snapshot": {"tables": [table]},
+                "forward": [{"schema": {"CreateTable": name}}]}),
+        );
+    }
+    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(pool, "bl_post").await, ["id", "profile_id"]);
+    assert_eq!(columns(pool, "pe_profile").await, ["id"]);
 }
 
 /// A single-database run refuses registry files: they run under tenancy.
@@ -4717,6 +4764,7 @@ per_backend!(
     a_batched_delete_step_advances,
     a_partial_unranged_batched_down_is_refused,
     a_column_archived_twice_gets_two_archives,
+    an_adopt_with_a_cross_app_fk_installs_fresh,
 );
 
 // ---- bug hunt round 2 (item 31) ----

@@ -106,6 +106,8 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A column dropped with an archive twice gets its own archive each time.
 - Every `dbmigrate` verb refuses an unknown flag.
 - A fleet run no longer re-creates the schema and login role of a tenant purged during the run.
+- An adopt checkpoint with an FK into another app depends on that app's checkpoint, so a fresh database installs it.
+- An adopt refused for drift or for tables no ledger owns writes nothing, so engine v1 can still migrate the database.
 
 ## [0.70.0] — 2026-11-22
 
