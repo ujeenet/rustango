@@ -980,7 +980,8 @@ fn behind(at: &str, legacy: &str) -> RunError {
 }
 
 /// Each pending adopt checkpoint whose v1 base this database has not
-/// reached, refused before anything is written.
+/// reached, and each fresh checkpoint over existing tables, refused before
+/// anything is written.
 async fn refuse_behind(
     pool: &Pool,
     project: &Project,
@@ -993,23 +994,35 @@ async fn refuse_behind(
         .iter()
         .flat_map(|&c| super::load::chain(project, c, opts.database.as_deref()))
         .map(|i| &project.files[i])
-        .filter(|f| f.file.base.is_some())
+        .filter(|f| f.file.kind == Kind::Checkpoint)
         .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
         .collect();
-    if pending.is_empty() {
+    let (adopts, squashes): (Vec<&Loaded>, Vec<&Loaded>) =
+        pending.into_iter().partition(|f| f.file.base.is_some());
+    let unrecorded = |f: &Loaded| {
+        !rows
+            .iter()
+            .any(|r| r.app == f.file.app && r.id == f.file.id)
+    };
+    for f in squashes.into_iter().filter(|f| unrecorded(f)) {
+        // A database that ran none of what it replaces installs it fresh.
+        let ran = ran_ids(rows.iter(), &f.file.app)?;
+        if !f.file.replaces.iter().any(|id| ran.contains(id)) {
+            let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+            refuse_unowned(pool, f, &checkpoint).await?;
+        }
+    }
+    if adopts.is_empty() {
         return Ok(());
     }
     let legacy = legacy_applied(pool, opts).await?;
-    for f in pending {
+    for f in adopts {
         let base = f.file.base.as_ref().expect("filtered");
         if !legacy.is_empty() && !legacy.contains(&base.legacy) {
             return Err(behind(&f.at, &base.legacy));
         }
         // A checkpoint with no row yet: its drift and ownership checks too.
-        if !rows
-            .iter()
-            .any(|r| r.app == f.file.app && r.id == f.file.id)
-        {
+        if unrecorded(f) {
             adopt_case(pool, f, &legacy, opts).await?;
         }
     }
@@ -1055,16 +1068,28 @@ async fn adopt_case(
     if !legacy.is_empty() {
         return Err(behind(&f.at, &base.legacy));
     }
+    refuse_unowned(pool, f, &checkpoint).await?;
+    Ok(AdoptCase::Fresh)
+}
+
+/// A checkpoint `f` installs `checkpoint` fresh: refused when one of its
+/// tables exists already. Reads only.
+async fn refuse_unowned(pool: &Pool, f: &Loaded, checkpoint: &State) -> Result<(), RunError> {
+    let hint = if f.file.base.is_some() {
+        ""
+    } else {
+        "; a database not yet on engine v2 switches with a release from before the squash"
+    };
     for t in checkpoint.tables.keys() {
         if crate::migrate::try_table_exists_here(pool, t).await? {
             return Err(refused(
                 Code::Unowned,
                 &f.at,
-                format!("table `{t}` exists but no ledger says how it got there"),
+                format!("table `{t}` exists but no ledger says how it got there{hint}"),
             ));
         }
     }
-    Ok(AdoptCase::Fresh)
+    Ok(())
 }
 
 /// Roll back the last `steps` applied migrations, newest first, from their
@@ -3609,18 +3634,8 @@ impl Runner<'_> {
             ));
         } else {
             let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
-            for t in checkpoint.tables.keys() {
-                if crate::migrate::try_table_exists_here(self.pool, t).await? {
-                    return Err(refused(
-                        Code::Unowned,
-                        &f.at,
-                        format!(
-                            "table `{t}` exists but no ledger says how it got there; a database \
-                             not yet on engine v2 switches with a release from before the squash"
-                        ),
-                    ));
-                }
-            }
+            // Checked before any write too (`refuse_behind`); again under the lock.
+            refuse_unowned(self.pool, f, &checkpoint).await?;
             let mut externs = state.clone();
             externs.externs.extend(checkpoint.externs.clone());
             let order = fk_order(&checkpoint, &externs, &f.at)?;

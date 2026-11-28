@@ -370,6 +370,19 @@ pub(crate) fn apply(
                     ),
                 ));
             }
+            let mut into = s.tables.values().flat_map(|o| &o.fks);
+            if let Some(f) = into.find(|f| {
+                f.to == *table && key_index(was, &f.on) && !unique_key(t, &f.on, Some(name))
+            }) {
+                return Err(coded(
+                    Code::FkIndex,
+                    at,
+                    format!(
+                        "drop_index `{name}`: FK `{}` references it as its unique key; drop_fk first",
+                        f.name
+                    ),
+                ));
+            }
             get_mut(s, at, table)?.indexes.retain(|i| &i.name != name);
         }
         Op::RenameIndex { table, from, to } => {
@@ -681,6 +694,13 @@ fn alter_column(
     }
     change!(ty);
     change!(nullable);
+    if col.primary_key && ch.nullable.as_ref().is_some_and(|c| c.to) {
+        return Err(coded(
+            Code::Unsupported,
+            at,
+            format!("alter_column `{table}.{column}`: a primary key column cannot be nullable"),
+        ));
+    }
     change!(default);
     change!(portable_default);
     if col.default.is_some() && col.portable_default.is_some() {
@@ -694,6 +714,17 @@ fn alter_column(
     change!(case_insensitive);
     change!(sealed);
     if ch.ty.is_some() || ch.max_length.is_some() {
+        if let Some(g) = generated_user(t, column) {
+            return Err(coded(
+                Code::CheckColumn,
+                at,
+                format!(
+                    "alter_column `{table}.{column}` changes its type under generated column \
+                     `{}` (PG refuses); drop and re-add that column around it",
+                    g.column
+                ),
+            ));
+        }
         if let Some(f) = fks_using(s, table, column) {
             return Err(coded(
                 Code::FkType,
@@ -719,17 +750,20 @@ fn mentions(expr: &str, col: &str) -> bool {
     super::state::CheckBody::Sql(expr.to_owned()).mentions(col)
 }
 
+/// A generated column of `t` whose expression names `col`.
+fn generated_user<'t>(t: &'t TableState, col: &str) -> Option<&'t ColumnDef> {
+    t.columns
+        .iter()
+        .find(|c| c.generated_as.as_deref().is_some_and(|g| mentions(g, col)))
+}
+
 /// The first thing in or pointing at `t` that uses `col`: checks, generated
 /// columns and predicates (MySQL 3959), and with `!expr_only` indexes and FKs.
 fn first_user(s: &State, t: &TableState, col: &str, expr_only: bool) -> Option<(Code, String)> {
     if let Some(k) = t.checks.iter().find(|k| k.body.mentions(col)) {
         return Some((Code::CheckColumn, format!("check `{}`", k.name)));
     }
-    if let Some(c) = t
-        .columns
-        .iter()
-        .find(|c| c.generated_as.as_deref().is_some_and(|g| mentions(g, col)))
-    {
+    if let Some(c) = generated_user(t, col) {
         return Some((
             Code::CheckColumn,
             format!("generated column `{}`", c.column),
@@ -788,6 +822,20 @@ fn covered(t: &TableState, cols: &[String], except: Option<&str>) -> bool {
             .any(|i| Some(i.name.as_str()) != except && covers(i, cols))
 }
 
+/// `ix` is a unique key on exactly `on`, in order (MySQL 1822), with no
+/// predicate, on every backend.
+fn key_index(ix: &IndexDef, on: &[String]) -> bool {
+    ix.unique && ix.predicate.is_none() && ix.skipped_on.is_empty() && ix.columns == on
+}
+
+/// `on` is the primary key of `t` or a [`key_index`], `except` the named one.
+fn unique_key(t: &TableState, on: &[String], except: Option<&str>) -> bool {
+    t.primary_key().eq(on.iter().map(String::as_str))
+        || t.indexes
+            .iter()
+            .any(|i| Some(i.name.as_str()) != except && key_index(i, on))
+}
+
 /// The FK target is in this target's state and a unique key, each column
 /// pair has one type, and an index covers the FK columns.
 fn add_fk(
@@ -832,13 +880,7 @@ fn add_fk(
         return Err(fail(at, format!("FK `{}`: column counts differ", fk.name)));
     }
     let unique = match (owned, ext) {
-        (Some(t), _) => {
-            let pk: Vec<&str> = t.primary_key().collect();
-            same_column_set(&pk, &fk.on)
-                || t.indexes.iter().any(|i| {
-                    i.unique && i.predicate.is_none() && same_column_set(&i.columns, &fk.on)
-                })
-        }
+        (Some(t), _) => unique_key(t, &fk.on, None),
         (None, Some(e)) => {
             (fk.on.len() == 1 && e.columns.iter().any(|c| c.name == fk.on[0] && c.unique))
                 || e.unique_sets.iter().any(|u| same_column_set(u, &fk.on))
@@ -1035,6 +1077,60 @@ mod tests {
             "column": {"column": "other_id", "ty": "i64", "nullable": true,
                        "fk": {"to": "customer", "on": "id", "name": "x_fk"}}}]);
         assert_eq!(err(&mut s, add), Code::FkIndex);
+    }
+
+    /// `parent(a, b)` with unique `p_ab`, `child(x, y)` indexed, and an FK
+    /// child(x, y) -> parent(`on`).
+    fn keyed(on: Value, skipped: Value) -> Value {
+        let int = |c: &str| json!({"column": c, "ty": "i32", "nullable": false});
+        json!([
+            {"op": "create_table", "v": 1, "table": {"name": "parent", "scope": "tenant",
+                "fields": [id(), int("a"), int("b")]},
+             "indexes": [{"name": "p_ab", "columns": ["a", "b"], "unique": true,
+                          "skipped_on": skipped}]},
+            {"op": "create_table", "v": 1, "table": {"name": "child", "scope": "tenant",
+                "fields": [id(), int("x"), int("y")]},
+             "indexes": [{"name": "c_xy", "columns": ["x", "y"]}]},
+            {"op": "add_composite_fk", "v": 1, "table": "child", "fk": {"name": "c_p_fk",
+                "columns": ["x", "y"], "to": "parent", "on": on}}
+        ])
+    }
+
+    /// An FK needs its unique key on every backend, in its column order
+    /// (MySQL 1822), and the key cannot be dropped under it (PG 2BP01, MySQL 1553).
+    #[test]
+    fn fk_target_key_rules() {
+        let mut s = State::default();
+        run(&mut s, keyed(json!(["a", "b"]), json!([]))).unwrap();
+        let drop = json!([{"op": "drop_index", "v": 1, "table": "parent", "name": "p_ab",
+            "was": {"name": "p_ab", "columns": ["a", "b"], "unique": true}}]);
+        assert_eq!(err(&mut s, drop), Code::FkIndex, "referenced key dropped");
+        let mut s = State::default();
+        let e = run(&mut s, keyed(json!(["b", "a"]), json!([]))).unwrap_err();
+        assert_eq!(e.code, Code::State, "reordered: {e}");
+        let mut s = State::default();
+        let e = run(&mut s, keyed(json!(["a", "b"]), json!(["mysql"]))).unwrap_err();
+        assert_eq!(e.code, Code::State, "key skipped on MySQL: {e}");
+    }
+
+    #[test]
+    fn alter_column_refuses_what_pg_refuses() {
+        let mut s = base();
+        let alter = json!([{"op": "alter_column", "v": 1, "table": "customer", "column": "id",
+            "changes": {"nullable": {"from": false, "to": true}}}]);
+        assert_eq!(err(&mut s, alter), Code::Unsupported, "nullable pk");
+        let mut s = State::default();
+        let t = json!([{"op": "create_table", "v": 1, "table": {"name": "g", "scope": "tenant",
+            "fields": [id(), {"column": "a", "ty": "i32", "nullable": true},
+                {"column": "b", "ty": "i32", "nullable": true, "generated_as": "a + 1"}]}}]);
+        run(&mut s, t).unwrap();
+        let alter = json!([{"op": "alter_column", "v": 1, "table": "g", "column": "a",
+            "changes": {"ty": {"from": "i32", "to": "i64"}}}]);
+        assert_eq!(
+            err(&mut s, alter),
+            Code::CheckColumn,
+            "type under generated"
+        );
     }
 
     /// A registry table is never in tenant state: E030, with the reason.

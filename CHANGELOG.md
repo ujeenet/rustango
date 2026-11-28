@@ -108,6 +108,11 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A fleet run no longer re-creates the schema and login role of a tenant purged during the run.
 - An adopt checkpoint with an FK into another app depends on that app's checkpoint, so a fresh database installs it.
 - An adopt refused for drift or for tables no ledger owns writes nothing, so engine v1 can still migrate the database.
+- Merging branches where one adds an FK and the other renames the column it references is refused.
+- Engine v2 refuses at `make`/load what the database would refuse at apply: dropping a unique index an FK references, an FK to a unique key skipped on a backend or in another column order, a nullable primary key, a type change under a generated column.
+- A squash checkpoint refused over a table no ledger owns writes nothing.
+- A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
+- A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
 
 ## [0.70.0] — 2026-11-22
 

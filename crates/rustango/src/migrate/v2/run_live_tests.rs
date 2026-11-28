@@ -4765,6 +4765,7 @@ per_backend!(
     a_partial_unranged_batched_down_is_refused,
     a_column_archived_twice_gets_two_archives,
     an_adopt_with_a_cross_app_fk_installs_fresh,
+    a_squash_over_an_existing_table_is_refused_before_any_write,
 );
 
 // ---- bug hunt round 2 (item 31) ----
@@ -7261,4 +7262,36 @@ async fn a_cut_off_fast_fresh_install_finishes(b: B) {
     assert_eq!(rep.applied, ["0001_a", "0002_b", "0003_c"], "{b:?}");
     assert!(rows(pool).await.iter().all(|r| r.1 == RowState::Applied));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A squash checkpoint installing fresh over a table no ledger owns is
+/// refused before the system chain and the ledger exist.
+async fn a_squash_over_an_existing_table_is_refused_before_any_write(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("su_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("su_b", None)])),
+    );
+    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    raw_execute_pool(
+        &db.pool,
+        "CREATE TABLE su_b (id BIGINT PRIMARY KEY)",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        code(migrate(&db.pool, &dir, &opts()).await),
+        Code::Unowned,
+        "{b:?}"
+    );
+    untouched(&db.pool, b).await;
 }

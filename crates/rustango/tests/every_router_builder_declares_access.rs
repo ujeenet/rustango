@@ -11,6 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[path = "support/test_mods.rs"]
+mod test_mods;
+use test_mods::{block_end, without_test_mods};
+
 /// The call that makes a builder decided.
 const DECIDED: &str = "require_decided(";
 
@@ -345,24 +349,6 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|p| p + from)
 }
 
-/// The index just past the `}` matching the `{` at `open`.
-fn block_end(code: &str, open: usize) -> usize {
-    let mut depth = 0usize;
-    for (i, c) in code[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return open + i + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    code.len()
-}
-
 fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -502,29 +488,6 @@ fn calls(body: &str, callee: &str, via: Via) -> bool {
             }
         }
     })
-}
-
-/// `code` with every `#[cfg(test)] mod ... { }` block blanked; what follows stays.
-fn without_test_mods(mut code: String) -> String {
-    let mut from = 0;
-    while let Some(p) = code[from..].find("#[cfg(test)]").map(|p| p + from) {
-        from = p + 1;
-        let rest = code[p + "#[cfg(test)]".len()..].trim_start();
-        let is_mod = rest.starts_with("mod ") || rest.starts_with("pub mod ");
-        let Some(open) = code[p..].find('{').map(|o| o + p) else {
-            continue;
-        };
-        if !is_mod || code[p..open].contains(';') {
-            continue;
-        }
-        let end = block_end(&code, open);
-        let blank: String = code[p..end]
-            .chars()
-            .map(|c| if c == '\n' { '\n' } else { ' ' })
-            .collect();
-        code.replace_range(p..end, &blank);
-    }
-    code
 }
 
 /// Builders of one file per `(impl, fn)`, decided or not. Twins under

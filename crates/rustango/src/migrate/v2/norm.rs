@@ -134,17 +134,19 @@ fn read_string(
             return Err(TokenizeError(format!("unclosed string at {at}")));
         };
         if backslash && d == b'\\' {
-            let e = *b
-                .get(i + 1)
+            let e = sql[i + 1..]
+                .chars()
+                .next()
                 .ok_or_else(|| TokenizeError("dangling backslash".into()))?;
             s.push(match e {
-                b'n' => '\n',
-                b't' => '\t',
-                b'r' => '\r',
-                b'0' => '\0',
-                other => other as char,
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '0' => '\0',
+                other => other,
             });
-            i += 2;
+            // The escaped char may be multi-byte: step over all of it.
+            i += 1 + e.len_utf8();
             continue;
         }
         if d == q {
@@ -543,6 +545,13 @@ mod tests {
 
     /// Catalog text below is copied from the live probes (PG 16, MySQL
     /// 8.0.46, SQLite 3.4x); MySQL rows pass through the catalog reader first.
+    /// A MySQL backslash escape before a multi-byte char keeps the char whole.
+    #[test]
+    fn a_backslash_before_a_multi_byte_char() {
+        let toks = tokenize(Mysql, "'a\\é'").unwrap();
+        assert!(matches!(&toks[0].tok, Tok::Str(s) if s == "aé"), "{toks:?}");
+    }
+
     #[test]
     fn golden_defaults_postgres() {
         for (declared, catalog, ctx) in [
