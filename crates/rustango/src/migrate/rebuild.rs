@@ -204,7 +204,7 @@ impl TableRebuild {
             )));
         }
         // Step 3: what DROP TABLE takes with it, minus what CREATE re-adds.
-        let saved: Vec<(String, String)> = sqlx::query_as(
+        let mut saved: Vec<(String, String)> = sqlx::query_as(
             "SELECT name, sql FROM sqlite_master \
              WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL \
              ORDER BY type = 'trigger', rowid",
@@ -227,34 +227,14 @@ impl TableRebuild {
             inline.extend(names.into_iter().filter(|n| !keep.contains(n)));
         }
         let before = self.orphans(tx).await?;
-        let views = working_views(tx).await?;
-        // Else RENAME TO fails on a view or trigger naming the dropped table.
-        sqlx::query("PRAGMA legacy_alter_table = ON")
-            .execute(&mut *tx.tx)
-            .await?;
-        let mut ran = Ok(());
-        for stmt in self.statements(&crate::sql::Sqlite) {
-            ran = sqlx::query(&stmt).execute(&mut *tx.tx).await.map(drop);
-            if ran.is_err() {
-                break;
-            }
-        }
-        // A connection setting that sqlx never resets, so restore it on every path.
-        sqlx::query("PRAGMA legacy_alter_table = OFF")
-            .execute(&mut *tx.tx)
-            .await?;
-        ran?;
-        for (_, sql) in saved.iter().filter(|(n, _)| !inline.contains(n)) {
-            sqlx::query(sql).execute(&mut *tx.tx).await?;
-        }
-        for view in &views {
-            if let Err(e) = probe_view(tx, view).await {
-                return Err(super::MigrateError::Validation(format!(
-                    "rebuilding `{}` breaks the view `{view}` ({e}); drop or change the view first",
-                    self.table()
-                )));
-            }
-        }
+        saved.retain(|(n, _)| !inline.contains(n));
+        swap(
+            tx,
+            &format!("`{}`", self.table()),
+            &self.statements(&crate::sql::Sqlite),
+            &saved,
+        )
+        .await?;
         // Step 10, for this table and its referrers: only a row the rebuild
         // orphaned refuses it, not an old one elsewhere.
         let new: Vec<_> = self
@@ -303,6 +283,66 @@ impl TableRebuild {
         }
         Ok(out)
     }
+}
+
+/// Run a rebuild's `statements` (`DROP TABLE` + `RENAME TO`) in `tx` as
+/// SQLite allows: `legacy_alter_table` on, so a view or trigger naming the
+/// table survives the rename; each `saved` `(name, sql)` the drop took
+/// along is re-created; a view that compiled before still compiles. Engine
+/// v1 and v2 rebuild through it.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn swap(
+    tx: &mut RebuildTx<'_>,
+    what: &str,
+    statements: &[String],
+    saved: &[(String, String)],
+) -> Result<(), super::MigrateError> {
+    let views = working_views(tx).await?;
+    // Else RENAME TO fails on a view or trigger naming the dropped table.
+    sqlx::query("PRAGMA legacy_alter_table = ON")
+        .execute(&mut *tx.tx)
+        .await?;
+    let mut ran = Ok(());
+    for stmt in statements {
+        ran = sqlx::query(stmt).execute(&mut *tx.tx).await.map(drop);
+        if ran.is_err() {
+            break;
+        }
+    }
+    // A connection setting that sqlx never resets, so restore it on every path.
+    sqlx::query("PRAGMA legacy_alter_table = OFF")
+        .execute(&mut *tx.tx)
+        .await?;
+    ran?;
+    for (name, sql) in saved {
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
+            .bind(name)
+            .fetch_one(&mut *tx.tx)
+            .await?;
+        if left == 0 {
+            sqlx::query(sql).execute(&mut *tx.tx).await?;
+        }
+    }
+    for view in &views {
+        if let Err(e) = probe_view(tx, view).await {
+            return Err(super::MigrateError::Validation(format!(
+                "rebuilding {what} breaks the view `{view}` ({e}); drop or change the view first"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Every trigger's `(name, sql)`: what a rebuild must put back, as the drop
+/// takes the rebuilt table's along.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn triggers(tx: &mut RebuildTx<'_>) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL \
+         ORDER BY rowid",
+    )
+    .fetch_all(&mut *tx.tx)
+    .await
 }
 
 /// The views that compile now, so a rebuild can tell the ones it broke.

@@ -676,9 +676,15 @@ pub struct TenantPools<DB: Database = DefaultTenantDb> {
     /// Tenants whose migrations failed: they answer 503 until a run fixes
     /// them (8.3 `require_head`), with the registry cache run id they were
     /// parked at. Per pools, never process-global.
-    maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Option<String>>>,
-    /// When the registry cache was last read for a parked tenant.
-    maintenance_checked: std::sync::Mutex<Option<std::time::Instant>>,
+    maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
+}
+
+/// A tenant in maintenance: the cache run id it was parked at, and when its
+/// cache row was last read (each tenant on its own timer).
+#[derive(Debug, Default)]
+struct Parked {
+    run: Option<String>,
+    checked: Option<std::time::Instant>,
 }
 
 /// How often a parked tenant's registry cache row is read again.
@@ -783,7 +789,6 @@ impl<DB: Database> TenantPools<DB> {
             role_secret: Arc::default(),
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
-            maintenance_checked: std::sync::Mutex::default(),
         }
     }
 
@@ -798,7 +803,10 @@ impl<DB: Database> TenantPools<DB> {
             .maintenance
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *set = slugs.into_iter().collect();
+        *set = slugs
+            .into_iter()
+            .map(|(slug, run)| (slug, Parked { run, checked: None }))
+            .collect();
     }
 
     /// Tenants in maintenance after a failed migration, for the console banner.
@@ -1049,26 +1057,29 @@ where
     /// Refuse a request pool for a tenant in maintenance. At most every few
     /// seconds the registry cache is read for it: a newer applied run frees it.
     pub(crate) async fn refuse_maintenance(&self, slug: &str) -> Result<(), TenancyError> {
-        let parked = {
-            let set = self
+        // Hot path: a tenant not parked takes only the read lock.
+        if !self
+            .maintenance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(slug)
+        {
+            return Ok(());
+        }
+        // Its own timer: a busy parked tenant never takes another's recheck.
+        let (parked, due) = {
+            let mut set = self
                 .maintenance
-                .read()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match set.get(slug) {
-                None => return Ok(()),
-                Some(run) => run.clone(),
-            }
-        };
-        let due = {
-            let mut at = self
-                .maintenance_checked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let due = at.is_none_or(|t| t.elapsed() >= MAINTENANCE_RECHECK);
+            let Some(p) = set.get_mut(slug) else {
+                return Ok(());
+            };
+            let due = p.checked.is_none_or(|t| t.elapsed() >= MAINTENANCE_RECHECK);
             if due {
-                *at = Some(std::time::Instant::now());
+                p.checked = Some(std::time::Instant::now());
             }
-            due
+            (p.run.clone(), due)
         };
         if due {
             let row = crate::migrate::v2::ledger::cache_one(&self.registry_pool(), slug)

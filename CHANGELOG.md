@@ -90,6 +90,22 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A fast fresh tenant install cut off once finishes on the next run instead of re-creating its tables.
 - Engine v1 `migrate` on MariaDB runs the `repair_on_delete` system step instead of failing on `Unknown column 'EXPRESSION'`.
 - Engine v2 on SQLite: a pooled connection that cached the schema before another one added a column can drop or rename it.
+- A booting replica keeps waiting while the lock holder takes over a killed run's migration, instead of failing as if the holder hung.
+- A SIGTERM while waiting for the migrate or fleet lock stops the wait at once and exits non-zero.
+- A canary or tenant that fails before its run (unreachable, set-up) stops the fleet or holds back contract files, as one that fails in its run.
+- Each tenant in maintenance has its own recheck timer, so a busy one never keeps a fixed one on 503.
+- `dbmigrate down --tenant` no longer lifts a tenant's maintenance while it is behind the files.
+- `dbmigrate apply --plan` under tenancy honours `--phase expand`, `--active-only` and `--canary`.
+- Engine v2 SQLite rebuilds keep the table's triggers and views naming it, as engine v1.
+- A case-insensitive string column on MySQL no longer shows false drift.
+- `squash --prune` stays in the checkpoint's own folder and gate.
+- `dbmigrate apply <applied id>` rolls back only its descendants, and `--plan --allow-rollback` prints the plan.
+- Tenancy `runserver` runs `seed` and `before_serve` after the boot fleet, not before.
+- A batched data step that deletes the rows it read no longer fails "a batch must advance".
+- Rolling back a partly run batched `data_sql` whose down has no `{{batch_range}}` is refused instead of touching rows the forward never reached.
+- A column dropped with an archive twice gets its own archive each time.
+- Every `dbmigrate` verb refuses an unknown flag.
+- A fleet run no longer re-creates the schema and login role of a tenant purged during the run.
 
 ## [0.70.0] — 2026-11-22
 

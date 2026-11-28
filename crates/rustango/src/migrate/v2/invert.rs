@@ -2,7 +2,7 @@
 //! inverts the stored `applied_body`, never the file on disk.
 
 use super::format::{Change, ColumnChanges, Field, InlineFk, Op, TableDef};
-use super::format::{DataDown, RustDown};
+use super::format::{DataDown, Owner, RustDown};
 use super::state::{State, TableState, Target};
 use super::{Code, LoadError};
 
@@ -89,6 +89,7 @@ pub(crate) fn undo_nested(
     nested: &[Op],
     at: &str,
     target: Target,
+    owner: Owner<'_>,
 ) -> Result<Vec<Op>, LoadError> {
     let ctx = super::replay::Ctx {
         target,
@@ -100,7 +101,7 @@ pub(crate) fn undo_nested(
             continue;
         }
         let at = format!("{at}/state/{i}");
-        for inv in invert(n, s, Allow { data_loss: true }, &at)? {
+        for inv in invert(n, s, Allow { data_loss: true }, &at, owner)? {
             super::replay::apply(s, &inv, &at, &ctx, &[])?;
             out.push(inv);
         }
@@ -113,7 +114,13 @@ pub(crate) fn undo_nested(
 /// # Errors
 /// [`Code::Blocked`] for what cannot be undone: dropped data (unless
 /// allowed), a raw_sql with no `down` for a backend it ran on, an extension.
-pub(crate) fn invert(op: &Op, after: &State, allow: Allow, at: &str) -> Result<Vec<Op>, LoadError> {
+pub(crate) fn invert(
+    op: &Op,
+    after: &State,
+    allow: Allow,
+    at: &str,
+    owner: Owner<'_>,
+) -> Result<Vec<Op>, LoadError> {
     let table_after =
         |t: &str| {
             after.tables.get(t).map(|a| (**a).clone()).ok_or_else(|| {
@@ -173,7 +180,7 @@ pub(crate) fn invert(op: &Op, after: &State, allow: Allow, at: &str) -> Result<V
                 .find(|k| k.primary_key)
                 .map(|k| k.column.clone())
                 .ok_or_else(|| LoadError::new(Code::State, at, "no primary key to restore by"))?;
-            let archive = super::format::archive_name(table, &c.column);
+            let archive = super::format::archive_name(owner, table, &c.column);
             let mut open = c.clone();
             open.nullable = true;
             let mut ops = vec![
@@ -353,7 +360,7 @@ pub(crate) fn invert(op: &Op, after: &State, allow: Allow, at: &str) -> Result<V
                 // A down that names `{{batch_range}}` walks back by batch.
                 batch: batch
                     .clone()
-                    .filter(|_| sql.texts().any(|t| t.contains("{{batch_range}}"))),
+                    .filter(|_| sql.texts().all(|t| t.contains("{{batch_range}}"))),
             }],
         },
         // Captured undo rows restore it, whatever `down` says (7.4).
@@ -426,7 +433,7 @@ pub(crate) fn invert(op: &Op, after: &State, allow: Allow, at: &str) -> Result<V
             // Its declared state reverses too, so a `state` probe has what
             // the reverse leaves to check.
             let mut s = after.clone();
-            let back = undo_nested(&mut s, &op.nested(at)?, at, Target::Tenant)?;
+            let back = undo_nested(&mut s, &op.nested(at)?, at, Target::Tenant, owner)?;
             vec![Op::RawSql {
                 id: id.clone(),
                 up: down.clone(),

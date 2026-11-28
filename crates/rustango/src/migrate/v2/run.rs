@@ -711,80 +711,104 @@ async fn migrate_project(
         opts.run_as,
         || async {
             got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
-            // The framework's system apps first, on their own ledger (design
-            // item 23): the project's ledger never holds them.
-            let system = if with_system && own {
-                run_system(pool, &run_id, opts).await?
-            } else {
-                Vec::new()
-            };
-            if !opts.dry_run {
-                ledger.ensure(pool).await?;
-                if let Some(role) = &opts.revoke_from {
-                    ledger.revoke(pool, role).await?;
-                }
+            // A shutdown that came while it waited: run nothing (6.11).
+            if stopping(opts) {
+                return Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    Some(STOPPED_WAITING.to_owned()),
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
-            let (mut applied, mut planned, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-            let mut sweep = Some(sweep);
-            for &chain in opts.chains() {
-                let mut runner = Runner {
-                    pool,
-                    ledger: &ledger,
-                    run_id: &run_id,
-                    b: backend_of(pool),
-                    opts,
-                    chain,
-                    units_run: 0,
-                    batches_run: 0,
-                    warnings: Vec::new(),
-                    started: std::time::Instant::now(),
-                    planned: Vec::new(),
-                    sweep: sweep.take(),
-                    adopted_later: Vec::new(),
+            let work = async {
+                // The framework's system apps first, on their own ledger (design
+                // item 23): the project's ledger never holds them.
+                let system = if with_system && own {
+                    run_system(pool, &run_id, opts).await?
+                } else {
+                    Vec::new()
                 };
-                // A long unit keeps its heartbeat fresh, so boot waiters wait on it.
-                let applying = runner.apply_project(project);
-                let result = tokio::select! {
-                    r = applying => r,
-                    never = heartbeats(
-                        pool,
-                        &ledger,
-                        &run_id,
-                        opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY),
-                    ) => match never {},
-                };
-                planned.append(&mut runner.planned);
-                warnings.append(&mut runner.warnings);
-                sweep = runner.sweep.take();
-                match result {
-                    Ok(ids) => applied.extend(ids),
-                    Err(RunError::Stopped(why)) => {
-                        return Ok((applied, planned, Some(why), warnings, system))
+                if !opts.dry_run {
+                    ledger.ensure(pool).await?;
+                    if let Some(role) = &opts.revoke_from {
+                        ledger.revoke(pool, role).await?;
                     }
-                    Err(e) => return Err(e),
                 }
-                // `apply <id>` stops at its file, in whichever chain it is.
-                let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
-                    super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
-                        let f = &project.files[i].file;
-                        names(t, &f.app, &f.id)
-                    })
-                });
-                if up_to_here {
-                    break;
+                let (mut applied, mut planned, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+                let mut sweep = Some(sweep);
+                for &chain in opts.chains() {
+                    let mut runner = Runner {
+                        pool,
+                        ledger: &ledger,
+                        run_id: &run_id,
+                        b: backend_of(pool),
+                        opts,
+                        chain,
+                        units_run: 0,
+                        batches_run: 0,
+                        warnings: Vec::new(),
+                        started: std::time::Instant::now(),
+                        planned: Vec::new(),
+                        sweep: sweep.take(),
+                        adopted_later: Vec::new(),
+                    };
+                    let result = runner.apply_project(project).await;
+                    planned.append(&mut runner.planned);
+                    warnings.append(&mut runner.warnings);
+                    sweep = runner.sweep.take();
+                    match result {
+                        Ok(ids) => applied.extend(ids),
+                        Err(RunError::Stopped(why)) => {
+                            return Ok((applied, planned, Some(why), warnings, system))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    // `apply <id>` stops at its file, in whichever chain it is.
+                    let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
+                        super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
+                            let f = &project.files[i].file;
+                            names(t, &f.app, &f.id)
+                        })
+                    });
+                    if up_to_here {
+                        break;
+                    }
                 }
+                Ok((applied, planned, None, warnings, system))
+            };
+            if opts.dry_run {
+                return work.await;
             }
-            Ok((applied, planned, None, warnings, system))
+            // From the lock on, every running row's heartbeat stays fresh
+            // (a dead run's too), so boot waiters wait on a live holder.
+            tokio::select! {
+                r = work => r,
+                never = heartbeats(pool, &ledger, opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY)) => match never {},
+            }
         },
     );
     // A boot waiter waits on the holder's heartbeat, never a flat lock timeout (6.11).
-    let (applied, planned, stopped, long_moves, system) = match opts.stale_after {
-        None => run.await?,
-        Some(stale) => tokio::select! {
-            r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r?,
-            e = stale_holder(pool, &ledger, stale, &got_lock) => return Err(e),
-        },
+    let wait = async {
+        match opts.stale_after {
+            None => run.await,
+            Some(stale) => tokio::select! {
+                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r,
+                e = stale_holder(pool, &ledger, stale, &got_lock) => Err(e),
+            },
+        }
     };
+    let (applied, planned, stopped, long_moves, system) =
+        match unless_stopped(opts.stop.as_deref(), &got_lock, wait).await {
+            Some(r) => r?,
+            None => (
+                Vec::new(),
+                Vec::new(),
+                Some(STOPPED_WAITING.to_owned()),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
     let mut warnings = warnings;
     warnings.extend(long_moves);
     let mut applied = applied;
@@ -1022,8 +1046,8 @@ pub(crate) fn names(target: &str, app: &str, id: &str) -> bool {
     }
 }
 
-/// For an applied `target`, the rows applied after it (newest last);
-/// `None` when it is not applied.
+/// For an applied `target`, the rows `down --to <target>` rolls back (its
+/// descendants, newest last); `None` when it is not applied.
 ///
 /// # Errors
 /// Driver failures.
@@ -1079,7 +1103,12 @@ async fn rollback(
     let run_id = new_run_id();
     let own = opts.database.is_none();
     let write = own && !opts.dry_run;
-    let (rolled_back, planned) = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
+    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let run = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
+        got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
+        if stopping(opts) {
+            return Err(RunError::Stopped(STOPPED_WAITING.to_owned()));
+        }
         if !opts.dry_run {
             ledger.ensure(pool).await?;
         }
@@ -1100,8 +1129,10 @@ async fn rollback(
         };
         let done = runner.downgrade(back, &project).await?;
         Ok((done, runner.planned))
-    })
-    .await?;
+    });
+    let (rolled_back, planned) = unless_stopped(opts.stop.as_deref(), &got_lock, run)
+        .await
+        .unwrap_or_else(|| Err(RunError::Stopped(STOPPED_WAITING.to_owned())))?;
     Ok(Report {
         planned,
         system: Vec::new(),
@@ -1403,8 +1434,10 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
     crate::migrate::manage::fixtures::json_to_sql_value_of(&v, ty)
 }
 
-/// `next` is above `prev` in the key column's own order (its collation, its
-/// type), as the keyset query walks it: a row lies in `(prev, next]`.
+/// `next` is above `prev`: a row in `(prev, next]` puts it there in the key
+/// column's own order (its collation, its type), as the keyset query walks
+/// it; with none left (a batch that deletes what it read), the keys
+/// themselves are compared.
 async fn advances(
     tx: &mut crate::sql::PoolTx<'_>,
     bp: &super::render::BatchPlan,
@@ -1413,16 +1446,21 @@ async fn advances(
 ) -> Result<bool, RunError> {
     let d = tx.dialect();
     let k = d.quote_ident(&bp.key);
-    let mut sql = format!(
-        "SELECT COUNT(*) FROM (SELECT 1 AS one FROM {} WHERE {k} > ",
-        d.quote_ident(&bp.table)
-    );
+    // COUNT keeps the result a BIGINT on every backend.
+    let mut sql = "SELECT COUNT(*) FROM (SELECT 1 AS one) one WHERE ".to_owned();
     d.push_placeholder(&mut sql, 1);
-    sql.push_str(&format!(" AND {k} <= "));
+    sql.push_str(" > ");
     d.push_placeholder(&mut sql, 2);
-    sql.push_str(" LIMIT 1) moved");
-    let rows: Vec<(i64,)> =
-        crate::sql::raw_query_tx(tx, &sql, vec![prev.clone(), next.clone()]).await?;
+    sql.push_str(&format!(
+        " OR EXISTS (SELECT 1 FROM {} WHERE {k} > ",
+        d.quote_ident(&bp.table)
+    ));
+    d.push_placeholder(&mut sql, 3);
+    sql.push_str(&format!(" AND {k} <= "));
+    d.push_placeholder(&mut sql, 4);
+    sql.push(')');
+    let binds = vec![next.clone(), prev.clone(), prev.clone(), next.clone()];
+    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
     Ok(rows.first().is_some_and(|r| r.0 > 0))
 }
 
@@ -1459,15 +1497,57 @@ pub(crate) const LONG_MOVE_ROWS: u64 = 1_000_000;
 /// How often a run holding the lock refreshes its heartbeat.
 pub(crate) const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Refresh this run's heartbeat every `every`; never returns.
+/// Refresh the running rows' heartbeat now, then every `every`; never
+/// returns. Called by the lock holder only.
 async fn heartbeats(
     pool: &Pool,
     ledger: &Ledger,
-    run_id: &str,
     every: std::time::Duration,
 ) -> std::convert::Infallible {
     // Display and boot waiters only (6.2).
-    beat_every(every, || ledger.touch(pool, run_id)).await
+    if let Err(e) = ledger.touch(pool).await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    beat_every(every, || ledger.touch(pool)).await
+}
+
+/// Why a run that a shutdown signal caught waiting for the lock ran nothing.
+pub(crate) const STOPPED_WAITING: &str = "a shutdown signal came while it waited for the lock";
+
+fn stopping(opts: &Options) -> bool {
+    opts.stop
+        .as_ref()
+        .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// `wait`, a lock wait and the run behind it; `None` once `stop` is set
+/// while the lock is not held yet (6.11). Dropping the wait closes its
+/// connection, so nothing is held. The single database and the fleet both
+/// wait with it.
+pub(crate) async fn unless_stopped<F: std::future::Future>(
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    got_lock: &std::sync::atomic::AtomicBool,
+    wait: F,
+) -> Option<F::Output> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(stop) = stop else {
+        return Some(wait.await);
+    };
+    let watch = async {
+        loop {
+            if got_lock.load(SeqCst) {
+                return std::future::pending::<()>().await;
+            }
+            if stop.load(SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        out = wait => Some(out),
+        () = watch => None,
+    }
 }
 
 /// Run `beat` every `every`, best effort; never returns. The single
@@ -1632,10 +1712,7 @@ fn key(f: &File) -> (&str, &str) {
 
 impl Runner<'_> {
     fn stopping(&self) -> bool {
-        self.opts
-            .stop
-            .as_ref()
-            .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+        stopping(self.opts)
     }
 
     /// Rows this binary has no file for: a newer one migrated the database
@@ -2280,7 +2357,7 @@ impl Runner<'_> {
             }
             out.push(format!(
                 "-- archive of `{table}.{column}` into `{}`: ~{rows} rows, ~{} KiB",
-                super::format::archive_name(table, column),
+                super::format::archive_name((&file.app, &file.id), table, column),
                 bytes >> 10
             ));
         }
@@ -3261,9 +3338,10 @@ impl Runner<'_> {
         let mut conn = crate::migrate::rebuild::RebuildConn::acquire(sq, true).await?;
         let result: Result<(), RunError> = async {
             let mut tx = conn.begin().await?;
-            for s in &u.sql {
-                crate::sql::sqlx::query(s).execute(&mut *tx).await?;
-            }
+            // As engine v1: triggers come back, views keep compiling.
+            let saved = crate::migrate::rebuild::triggers(&mut tx).await?;
+            let what = format!("a table in `{}:{}`", k.0, k.1);
+            crate::migrate::rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
             let mut q = crate::sql::sqlx::query(&sql);
             for b in binds {
@@ -3858,7 +3936,13 @@ impl Runner<'_> {
             let allow = Allow {
                 data_loss: allow.data_loss || restored(&file.operations[..i], &env.op),
             };
-            for op in invert(&env.op, &states[i + 1], allow, &op_at)? {
+            for op in invert(
+                &env.op,
+                &states[i + 1],
+                allow,
+                &op_at,
+                (&file.app, &file.id),
+            )? {
                 // A raw op keeps its unit kind on the way down.
                 let tx = if matches!(op, Op::RawSql { .. }) {
                     env.tx
@@ -3916,6 +4000,28 @@ impl Runner<'_> {
                 got.is_some_and(|(_, _, batches)| batches > 0)
             };
             if begun {
+                // An unranged down would undo rows the forward never reached.
+                if let Some(Op::DataSql {
+                    id,
+                    down: super::format::DataDown::Sql(d),
+                    ..
+                }) = file.operations.get(next.op).map(|e| &e.op)
+                {
+                    if d.get(self.b)
+                        .is_some_and(|t| !t.0.contains("{{batch_range}}"))
+                    {
+                        return Err(refused(
+                            Code::Blocked,
+                            at,
+                            format!(
+                                "data_sql `{id}` stopped part way and its `down` has no \
+                                 `{{{{batch_range}}}}`: it would undo rows the forward never \
+                                 reached. Run `manage dbmigrate apply` to finish it, then roll \
+                                 back"
+                            ),
+                        ));
+                    }
+                }
                 ops = next.op + 1;
             } else if done > 0 && units[done - 1].op == next.op {
                 return Err(refused(

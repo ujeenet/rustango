@@ -262,7 +262,7 @@ fn tenant_cache_table() -> TableState {
         TENANT_CACHE,
         vec![
             slug,
-            // running | applied | failed
+            // running | applied | failed | rolled_back
             col("state", "string", false, Some(16)),
             col("head", "string", true, Some(200)),
             col("error_class", "string", true, Some(64)),
@@ -598,22 +598,27 @@ fn heartbeat_age_sql(pool: &Pool) -> &'static str {
     }
 }
 
-/// Refresh a fleet run's heartbeat.
+/// Refresh every running fleet record's heartbeat. Only the fleet lock's
+/// holder calls it, so a dead run's record is one it resumes or abandons:
+/// boot waiters must not take it for a hung holder (6.11).
 ///
 /// # Errors
 /// Driver failures.
 #[cfg(feature = "tenancy")]
-pub(crate) async fn fleet_beat(registry: &Pool, run_id: &str) -> Result<(), MigrateError> {
+pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
+    if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
+        return Ok(());
+    }
     let d = registry.dialect();
     raw_execute_pool(
         registry,
         &format!(
-            "UPDATE {} SET heartbeat_at = {} WHERE run_id = {}",
+            "UPDATE {} SET heartbeat_at = {} WHERE state = {}",
             d.quote_ident(FLEET_RUNS),
             d.utc_now_sql(),
             p(registry, 1)
         ),
-        vec![s(run_id)],
+        vec![s("running")],
     )
     .await?;
     Ok(())
@@ -1194,24 +1199,28 @@ impl Ledger {
         )
     }
 
-    /// Refresh the heartbeat of every row this run holds.
+    /// Refresh the heartbeat of every running row. Only the lock holder
+    /// calls it, so a row another run left is a dead run's that this one
+    /// takes over: boot waiters must not take it for a hung holder (6.11).
     ///
     /// # Errors
     /// Driver failures.
-    pub(crate) async fn touch(&self, pool: &Pool, run_id: &str) -> Result<(), MigrateError> {
+    pub(crate) async fn touch(&self, pool: &Pool) -> Result<(), MigrateError> {
+        // No ledger yet: no row to keep fresh.
+        if !crate::migrate::try_table_exists_here(pool, &self.table).await? {
+            return Ok(());
+        }
         let sql = format!(
-            "UPDATE {} SET heartbeat_at = {} WHERE run_id = {} AND state IN ({}, {})",
+            "UPDATE {} SET heartbeat_at = {} WHERE state IN ({}, {})",
             self.qt(pool),
             pool.dialect().utc_now_sql(),
             p(pool, 1),
             p(pool, 2),
-            p(pool, 3),
         );
         raw_execute_pool(
             pool,
             &sql,
             vec![
-                s(run_id),
                 s(RowState::Running.as_str()),
                 s(RowState::RollingBack.as_str()),
             ],

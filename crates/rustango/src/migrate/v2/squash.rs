@@ -196,7 +196,8 @@ pub(crate) fn squash(
             for (n, env) in l.file.operations.iter().enumerate() {
                 let mut after = state.clone();
                 super::replay::apply(&mut after, &env.op, &l.at, &ctx, &[])?;
-                if invert(&env.op, &after, Allow { data_loss: true }, &l.at).is_err() {
+                let owner = (l.file.app.as_str(), l.file.id.as_str());
+                if invert(&env.op, &after, Allow { data_loss: true }, &l.at, owner).is_err() {
                     irreversible = true;
                 }
                 match &env.op {
@@ -404,14 +405,7 @@ pub(crate) fn prune(
     gate: &PruneGate,
 ) -> Result<Vec<PathBuf>, LoadError> {
     let project = load_project(dir)?;
-    let at = folder.display().to_string();
-    let Some(c) = squash_checkpoint(&project, checkpoint) else {
-        return Err(err(
-            Code::Graph,
-            &at,
-            format!("no squash checkpoint `{checkpoint}`"),
-        ));
-    };
+    let c = squash_checkpoint(&project, folder, checkpoint)?;
     let refusal = match gate {
         PruneGate::Here { applied: false } => Some(format!(
             "`{checkpoint}` is not applied here: prune after every database ran it, or pass \
@@ -446,15 +440,36 @@ pub(crate) fn prune(
     Ok(removed)
 }
 
-/// The squash checkpoint `id` of `project`.
+/// The squash checkpoint `id` in `folder`, never another app's with the
+/// same id: prune deletes from `folder` by its `replaces`.
+///
+/// # Errors
+/// No such checkpoint in `folder`.
 pub(crate) fn squash_checkpoint<'p>(
     project: &'p Project,
+    folder: &Path,
     id: &str,
-) -> Option<&'p super::load::Loaded> {
+) -> Result<&'p super::load::Loaded, LoadError> {
+    let here = |p: &Path| {
+        p.parent().is_some_and(|d| {
+            d == folder
+                || matches!((d.canonicalize(), folder.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        })
+    };
     project
         .files
         .iter()
-        .find(|l| l.file.id == id && !l.file.replaces.is_empty())
+        .find(|l| l.file.id == id && !l.file.replaces.is_empty() && here(&l.path))
+        .ok_or_else(|| {
+            err(
+                Code::Graph,
+                folder.display().to_string(),
+                format!(
+                    "no squash checkpoint `{id}` in this folder; pass `--app <app>` for an \
+                     app's checkpoint"
+                ),
+            )
+        })
 }
 
 /// Whether a ledger holding `applied` ids of the checkpoint's app still

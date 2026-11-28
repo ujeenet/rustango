@@ -4253,7 +4253,7 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
             .await
             .unwrap();
     }
-    let archive = super::super::format::archive_name("ar_t", "code");
+    let archive = super::super::format::archive_name(("project", "0002_drop"), "ar_t", "code");
     migrate(pool, &dir, &opts()).await.unwrap();
     assert_eq!(columns(pool, "ar_t").await, ["id"]);
     assert_eq!(columns(pool, &archive).await, ["k", "v"]);
@@ -4710,7 +4710,370 @@ per_backend!(
     a_case_insensitive_rollback_probes_folded_duplicates,
     a_squash_with_a_cross_app_fk_installs_fresh,
     a_cut_off_fast_fresh_install_finishes,
+    a_boot_waiter_waits_while_a_dead_row_is_taken_over,
+    a_lock_waiter_stops_on_a_shutdown,
+    a_rebuild_keeps_triggers_and_views,
+    a_case_insensitive_column_has_no_drift,
+    a_batched_delete_step_advances,
+    a_partial_unranged_batched_down_is_refused,
+    a_column_archived_twice_gets_two_archives,
 );
+
+// ---- bug hunt round 2 (item 31) ----
+
+/// Holds the lock a while before the holder reaches a dead run's row.
+#[crate::data_step(app = "aslow", id = "sleep_v1")]
+impl SleepV1 {
+    async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        Ok(batch.done())
+    }
+}
+
+/// A killed run left `0002_bio` running with an old heartbeat; the next
+/// holder works on another app first. A booting waiter keeps waiting: the
+/// holder keeps the dead row's heartbeat fresh from the lock on (6.11).
+async fn a_boot_waiter_waits_while_a_dead_row_is_taken_over(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (root, dir) = author_only();
+    crashed_bio(pool, &dir).await;
+    raw_execute_pool(
+        pool,
+        &format!(
+            "UPDATE {} SET state = 'running', heartbeat_at = '2000-01-01 00:00:00' \
+             WHERE id = '0002_bio'",
+            Ledger::default_names().table
+        ),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let slow = json!({"engine": 2, "format": 1, "id": "0001_slow", "app": "aslow",
+        "parents": [], "target": "tenant",
+        "operations": [{"op": "data_rust", "v": 1, "id": "sleep_v1",
+            "tables": {"read": []}, "down": {"noop": "test"},
+            "allow": [{"code": "MV2-E028", "reason": "test"}]}]});
+    put(
+        &root.path().join("aslow").join("migrations"),
+        "0001_slow",
+        &slow,
+    );
+    let hpool = Pool::connect(&db.url).await.unwrap();
+    // Beats well inside the waiter's staleness, as 30 s does inside 120 s.
+    let plain = Options {
+        heartbeat_every: Some(Duration::from_millis(200)),
+        ..opts()
+    };
+    let holder = migrate(&hpool, &dir, &plain);
+    let booting = Options {
+        stale_after: Some(Duration::from_secs(2)),
+        ..opts()
+    };
+    let waiter = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        migrate(pool, &dir, &booting).await
+    };
+    let (held, waited) = tokio::join!(holder, waiter);
+    let held = held.unwrap_or_else(|e| panic!("{b:?} holder: {e}"));
+    assert!(
+        held.applied.iter().any(|a| a.ends_with("0002_bio")),
+        "{held:?}"
+    );
+    let waited = waited.unwrap_or_else(|e| panic!("{b:?} waiter: {e}"));
+    assert!(waited.applied.is_empty(), "{waited:?}");
+    hpool.close().await;
+}
+
+/// A shutdown signal while waiting for the lock ends the wait at once and
+/// runs nothing, boot waiter or CLI (6.11).
+async fn a_lock_waiter_stops_on_a_shutdown(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = project();
+    for stale_after in [Some(Duration::from_secs(60)), None] {
+        let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+        let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+        let hpool = Pool::connect(&db.url).await.unwrap();
+        let holder = tokio::spawn(async move {
+            crate::migrate::with_migrate_lock_held_v2(
+                &hpool,
+                &crate::migrate::LockScope::Session,
+                || async move {
+                    held_tx.send(()).unwrap();
+                    let _ = go.await;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            hpool.close().await;
+        });
+        held.await.unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let o = Options {
+            stale_after,
+            stop: Some(stop.clone()),
+            ..opts()
+        };
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let waited = async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::migrate::with_lock_timeout(
+                    Duration::from_secs(30),
+                    migrate(&db.pool, &dir, &o),
+                ),
+            )
+            .await
+        };
+        let ((), waited) = tokio::join!(signal, waited);
+        let rep = waited
+            .unwrap_or_else(|_| panic!("{b:?} {stale_after:?}: still waiting after the signal"))
+            .unwrap();
+        assert!(
+            rep.stopped
+                .as_deref()
+                .is_some_and(|w| w.contains("waited for the lock")),
+            "{rep:?}"
+        );
+        assert!(rep.applied.is_empty(), "{rep:?}");
+        go_tx.send(()).unwrap();
+        holder.await.unwrap();
+    }
+    assert!(columns(&db.pool, "rv_author").await.is_empty());
+}
+
+/// A SQLite rebuild keeps the table's triggers and a view naming it, as
+/// engine v1 does.
+async fn a_rebuild_keeps_triggers_and_views(b: B) {
+    if b != B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    for sql in [
+        "CREATE TABLE rv_log (name TEXT)",
+        "CREATE TRIGGER rv_author_log AFTER INSERT ON rv_author \
+         BEGIN INSERT INTO rv_log (name) VALUES (new.name); END",
+    ] {
+        raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+    }
+    let check = |id: &str, parent: &str, name: &str, expr: &str| {
+        v2(
+            id,
+            &[parent],
+            json!([{"op": "add_check", "v": 1, "table": "rv_author", "name": name, "expr": expr}]),
+        )
+    };
+    put(
+        &dir,
+        "0002_chk",
+        &check("0002_chk", "0001_author", "rv_author_id_ck", "id > 0"),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let triggers = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'";
+    assert_eq!(
+        count(pool, triggers).await,
+        1,
+        "the rebuild dropped the trigger"
+    );
+    raw_execute_pool(
+        pool,
+        "CREATE VIEW rv_names AS SELECT name FROM rv_author",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    put(
+        &dir,
+        "0003_chk",
+        &check(
+            "0003_chk",
+            "0002_chk",
+            "rv_author_id_max_ck",
+            "id < 1000000",
+        ),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("a view naming the table: {e}"));
+    raw_execute_pool(
+        pool,
+        "INSERT INTO rv_author (id, name) VALUES (1, 'a')",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM rv_log").await, 1);
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM rv_names").await, 1);
+}
+
+/// A case-insensitive string column reads back as the type it was made
+/// with: no drift (MySQL's charset and collation comments are no type).
+async fn a_case_insensitive_column_has_no_drift(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_ci",
+        &v2(
+            "0001_ci",
+            &[],
+            json!([{"op": "create_extension", "v": 1, "name": "citext",
+                    "skipped_on": ["mysql", "sqlite"]},
+                {"op": "create_table", "v": 1, "table": {"name": "ci_d", "scope": "tenant",
+                    "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                               {"column": "email", "ty": "string", "max_length": 100,
+                                "nullable": true, "case_insensitive": true},
+                               {"column": "bio", "ty": "string", "nullable": true,
+                                "case_insensitive": true}]}}]),
+        ),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// Deletes the rows of its batch: the next cursor has no row below it.
+#[crate::data_step(app = "steps", id = "purge_v1")]
+impl PurgeV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("ed_user")?;
+        let mut q = t.query().order_by("id", false);
+        if let Some(lo) = batch.lo() {
+            q = q.filter_gt("id", lo.clone());
+        }
+        let rows = q
+            .limit(i64::try_from(batch.size()).unwrap_or(i64::MAX))
+            .fetch(ctx)
+            .await?;
+        let last = rows.last().and_then(|r| r.key("id"));
+        if let Some(hi) = &last {
+            let mut d = t.query().filter_lte("id", hi.clone());
+            if let Some(lo) = batch.lo() {
+                d = d.filter_gt("id", lo.clone());
+            }
+            d.delete(ctx).await?;
+        }
+        Ok(batch.advance_to(last))
+    }
+}
+
+/// A batched step that deletes what it read advances by key, not by the
+/// rows left in its range.
+async fn a_batched_delete_step_advances(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = ed_project(pool, &[1, 2, 3, 4, 5]).await;
+    let purge = json!({"op": "data_rust", "v": 1, "id": "purge_v1",
+        "tables": {"read": ["ed_user"], "write": ["ed_user"]},
+        "batch": {"table": "ed_user", "key": "id", "size": 2},
+        "down": {"noop": "test"}, "allow": [{"code": "MV2-E028", "reason": "test"}]});
+    put(
+        &dir,
+        "0002_purge",
+        &vs("0002_purge", &["0001_user"], json!([purge])),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM ed_user").await, 0);
+}
+
+/// A batched data_sql stopped part way whose down has no `{{batch_range}}`
+/// does not roll back: it would undo rows the forward never reached.
+async fn a_partial_unranged_batched_down_is_refused(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let ids: Vec<i64> = (1..=5).collect();
+    let (_root, dir) = ed_project(pool, &ids).await;
+    let mut mark = batched_sql(1);
+    mark["batch"]["max_batches_per_run"] = json!(2);
+    mark["down"] = json!({"any": "UPDATE {{t:ed_user}} SET {{c:street}} = NULL"});
+    mark.as_object_mut().unwrap().remove("allow");
+    put(
+        &dir,
+        "0002_mark",
+        &vs("0002_mark", &["0001_user"], json!([mark])),
+    );
+    let cli = Options {
+        per_run_limits: true,
+        ..Options::default()
+    };
+    let rep = migrate(pool, &dir, &cli).await.unwrap();
+    assert!(rep.stopped.is_some(), "{rep:?}");
+    let e = downgrade(pool, &dir, 1, &opts())
+        .await
+        .expect_err("an unranged down after a partial forward");
+    assert!(e.to_string().contains("batch_range"), "{e}");
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM ed_user WHERE street IS NULL").await,
+        0,
+        "{b:?}: untouched rows were changed"
+    );
+}
+
+/// A column dropped with an archive, re-added and dropped again gets a
+/// second archive; rolling back the second drop refills its own values.
+async fn a_column_archived_twice_gets_two_archives(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let code = json!({"column": "code", "ty": "string", "max_length": 10, "nullable": true});
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "a2_t", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}, code]}});
+    let drop = json!({"op": "drop_column", "v": 1, "table": "a2_t", "column": "code",
+        "restore": "archive", "was": code});
+    let add = json!({"op": "add_column", "v": 1, "table": "a2_t", "column": code});
+    put(&dir, "0001_t", &v2("0001_t", &[], json!([create])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        pool,
+        "INSERT INTO a2_t (id, code) VALUES (1, 'old')",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    put(
+        &dir,
+        "0002_drop",
+        &v2("0002_drop", &["0001_t"], json!([drop])),
+    );
+    put(
+        &dir,
+        "0003_add",
+        &v2("0003_add", &["0002_drop"], json!([add])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        pool,
+        "UPDATE a2_t SET code = 'new' WHERE id = 1",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    put(
+        &dir,
+        "0004_drop",
+        &v2("0004_drop", &["0003_add"], json!([drop])),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    let r: Vec<(String,)> =
+        crate::sql::raw_query_pool("SELECT code FROM a2_t WHERE id = 1", Vec::new(), pool)
+            .await
+            .unwrap();
+    assert_eq!(r, [("new".to_owned(),)], "{b:?}");
+}
 
 /// Legacy SQLite datetime text is swept before the first data unit, so a
 /// range filter in the step sees it (5.5).

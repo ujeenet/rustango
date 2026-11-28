@@ -214,12 +214,13 @@ impl<'r> History<'r> {
         (after..self.len()).filter(|&p| !self.marker[p]).count()
     }
 
-    /// The steps applied after `target`, newest last: `None` when it is
-    /// not applied.
+    /// The steps `down --to <target>` rolls back, its descendants, newest
+    /// last: `None` when it is not applied.
     pub(crate) fn after(&self, target: &str) -> Option<Vec<String>> {
         let pos = self.position(target)?;
         Some(
-            (pos + 1..self.len())
+            self.descendants(pos)
+                .into_iter()
                 .filter(|&p| !self.marker[p])
                 .map(|p| format!("{}:{}", self.rows[p].app, self.rows[p].id))
                 .collect(),

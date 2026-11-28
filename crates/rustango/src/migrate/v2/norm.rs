@@ -418,9 +418,17 @@ fn is_mysql_numeric(data_type: &str) -> bool {
 #[must_use]
 pub fn norm_type(dialect: DialectKind, raw: &str) -> String {
     let mut t = raw.trim().to_ascii_lowercase();
-    // Collation is not part of the type (read and compared on its own).
-    if let Some(k) = t.find(" collate ") {
-        t.truncate(k);
+    // Comments go first: MySQL's versioned `/*!80000 COLLATE … */` holds
+    // the collation.
+    while let Some(a) = t.find("/*") {
+        let b = t[a..].find("*/").map_or(t.len(), |e| a + e + 2);
+        t.replace_range(a..b, " ");
+    }
+    // Charset and collation are not part of the type (read on their own).
+    for kw in [" character set ", " charset ", " collate "] {
+        if let Some(k) = t.find(kw) {
+            t.truncate(k);
+        }
     }
     for kw in [
         " not null",
@@ -726,6 +734,26 @@ mod tests {
         assert_eq!(sqlite_affinity("decimal(10,2)"), "NUMERIC");
         assert_eq!(sqlite_affinity("boolean"), "NUMERIC");
         assert_eq!(sqlite_affinity("double"), "REAL");
+    }
+
+    /// The case-insensitive and case-sensitive text MySQL renders (charset,
+    /// versioned collation comments) is the catalog's bare type.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_rendered_text_types_match_the_catalog() {
+        use crate::sql::Dialect as _;
+        let d = crate::sql::MySql;
+        for (rendered, catalog) in [
+            (d.ci_text_type(Some(50)), "varchar(50)"),
+            (d.ci_text_type(None), "longtext"),
+            (d.cs_text_type(40), "varchar(40)"),
+        ] {
+            assert_eq!(
+                norm_type(Mysql, &rendered),
+                norm_type(Mysql, catalog),
+                "{rendered}"
+            );
+        }
     }
 
     /// Existing inspectdb turns a MySQL expression default into SQL
