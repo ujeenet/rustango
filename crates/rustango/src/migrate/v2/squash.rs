@@ -243,6 +243,16 @@ pub(crate) fn squash(
     if irreversible {
         body["irreversible_below"] = json!(to);
     }
+    // The range's links into other apps order the checkpoint after them.
+    let deps: BTreeSet<String> = range
+        .iter()
+        .flat_map(|&i| &project.files[i].file.depends_on)
+        .filter(|(a, _)| a != app)
+        .map(|(a, d)| format!("{a}:{d}"))
+        .collect();
+    if !deps.is_empty() {
+        body["depends_on"] = json!(deps);
+    }
     if let Some(db) = &project.files[to_i].file.database {
         body["database"] = json!(db);
     }

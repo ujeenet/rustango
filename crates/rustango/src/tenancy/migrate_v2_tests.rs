@@ -3803,3 +3803,280 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
     other.await.unwrap().expect("the second revoke reads again");
     a.close().await;
 }
+
+/// Squash under the fleet (item 30): a tenant `requires` naming a squashed
+/// registry id follows the checkpoint; a tenant squash marker over another
+/// app's row rolls back with `down`, and the next apply runs the kept file.
+async fn squash_under_the_fleet<DB: sqlx::Database>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let table = |name: &str, scope: &str, fk_to: Option<&str>| {
+        let mut fields =
+            vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
+        let mut op = json!({"op": "create_table", "v": 1, "table": {"name": name, "scope": scope}});
+        if let Some(to) = fk_to {
+            fields.push(json!({"column": "p_id", "ty": "i64", "nullable": true,
+                "fk": {"name": format!("{name}_p_id_fkey"), "to": to, "on": "id"}}));
+            op["indexes"] = json!([{"name": format!("{name}_p_id_idx"), "columns": ["p_id"]}]);
+        }
+        op["table"]["fields"] = json!(fields);
+        json!([op])
+    };
+    let fleet = || async {
+        let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    };
+    put(
+        dir,
+        "0001_reg",
+        &file(
+            "0001_reg",
+            &[],
+            "registry",
+            table("sqf_one", "registry", None),
+        ),
+    );
+    put(
+        dir,
+        "0002_reg",
+        &file(
+            "0002_reg",
+            &["0001_reg"],
+            "registry",
+            table("sqf_two", "registry", None),
+        ),
+    );
+    crate::migrate::v2::squash::squash(dir, dir, "project", "0001_reg", "0002_reg").unwrap();
+    let mut a = file("0003_a", &[], "tenant", table("sqf_post", "tenant", None));
+    a["requires"] = json!(["registry:project:0002_reg"]);
+    put(dir, "0003_a", &a);
+    let mut x = file(
+        "0001_x",
+        &[],
+        "tenant",
+        table("sqf_comment", "tenant", Some("sqf_post")),
+    );
+    x["app"] = json!("comments");
+    x["depends_on"] = json!(["project:0003_a"]);
+    put(
+        &dir.parent().unwrap().join("comments/migrations"),
+        "0001_x",
+        &x,
+    );
+    put(
+        dir,
+        "0004_b",
+        &file(
+            "0004_b",
+            &["0003_a"],
+            "tenant",
+            table("sqf_tag", "tenant", None),
+        ),
+    );
+    fleet().await;
+    crate::migrate::v2::squash::squash(dir, dir, "project", "0003_a", "0004_b").unwrap();
+    fleet().await;
+    let down = ["dbmigrate", "down", "1", "--all-tenants"];
+    tenancy_cli(pools, registry_url, dir, &down)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    fleet().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("sqf").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    squash_under_the_fleet(&f.pools(), &f.db.url, &f.dir()).await;
+}
+
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
+async fn squash_under_the_fleet_db_mode<DB: sqlx::Database>(
+    registry_url: String,
+    urls: [String; 2],
+    kind: crate::tenancy::BackendKind,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    for (slug, url) in ["d0", "d1"].into_iter().zip(&urls) {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    squash_under_the_fleet(&pools, &registry_url, &dir).await;
+    registry.close().await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_db_mode_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "sqr").await,
+        Scratch::create(&admin, "sqa").await,
+        Scratch::create(&admin, "sqb").await,
+    );
+    squash_under_the_fleet_db_mode::<sqlx::MySql>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::tenancy::BackendKind::MySql,
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_db_mode_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    squash_under_the_fleet_db_mode::<sqlx::Sqlite>(
+        url("registry.db"),
+        [url("a.db"), url("b.db")],
+        crate::tenancy::BackendKind::Sqlite,
+    )
+    .await;
+}
+
+/// A tenant's fast fresh install cut off once finishes on the next fleet
+/// run, and through provisioning (item 30).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn a_cut_off_fast_fresh_tenant_finishes<DB: sqlx::Database>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    orgs: [Org; 2],
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let table = |name: &str| {
+        json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
+    };
+    put(
+        dir,
+        "0001_a",
+        &file("0001_a", &[], "tenant", table("ffc_a")),
+    );
+    put(
+        dir,
+        "0002_b",
+        &file("0002_b", &["0001_a"], "tenant", table("ffc_b")),
+    );
+    put(
+        dir,
+        "0003_c",
+        &file("0003_c", &["0002_b"], "tenant", table("ffc_c")),
+    );
+    for org in &orgs {
+        let t = target(pools, org, registry_url).await.unwrap();
+        let cut = run::Options {
+            fast_fresh: true,
+            crash: Some(run::Crash::BeforeUnit(1)),
+            ..super::tenant_opts(&t)
+        };
+        run::migrate(&t.pool().await, dir, &cut).await.unwrap_err();
+    }
+    crate::tenancy::migrate_one_tenant(pools, &orgs[1], dir, registry_url, None)
+        .await
+        .unwrap_or_else(|e| panic!("provisioning: {e}"));
+    let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    for org in &orgs {
+        let t = target(pools, org, registry_url).await.unwrap();
+        let p = t.pool().await;
+        for tb in ["ffc_a", "ffc_b", "ffc_c"] {
+            assert!(
+                crate::migrate::v2::catalog::read_table(&p, tb)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{}: {tb}",
+                org.slug
+            );
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_cut_off_fast_fresh_tenant_finishes_in_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("ffc").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    let orgs = [f.org("t1").await, f.org("t2").await];
+    a_cut_off_fast_fresh_tenant_finishes(&f.pools(), &f.db.url, &f.dir(), orgs).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut orgs = Vec::new();
+    for slug in ["d0", "d1"] {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.database_url = Some(url(&format!("{slug}.db")));
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+        orgs.push(org);
+    }
+    let orgs: [Org; 2] = orgs.try_into().unwrap();
+    a_cut_off_fast_fresh_tenant_finishes(&pools, &registry_url, &dir, orgs).await;
+    registry.close().await;
+}

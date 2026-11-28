@@ -11,7 +11,7 @@ use super::format::{Kind, Op};
 use super::render::dialect;
 use super::replay::Ctx;
 use super::state::{
-    pg_object_name, Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner,
+    fk_sorted, pg_object_name, Backend, CheckBody, CheckDef, ColumnDef, ExternColumn, ExternOwner,
     ExternTable, FkDef, IndexDef, OnDelete, State, StateDoc, TableState, Target,
 };
 use super::{Code, LoadError};
@@ -153,7 +153,16 @@ pub(crate) fn make(
     } else {
         opts.backends.clone()
     };
-    let new = keep_skips(&old, state_of(models, &backends, &at)?);
+    // Tables outside these models a junction may point at: every chain's
+    // and the framework's.
+    let mut known = State::default();
+    let system = super::load::replay(&super::load::system_project()?)?;
+    for st in replayed.states.values().chain(system.states.values()) {
+        for (k, t) in &st.tables {
+            known.tables.entry(k.clone()).or_insert_with(|| t.clone());
+        }
+    }
+    let new = keep_skips(&old, state_of(models, &known, &backends, &at)?);
     refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
     let others = other_apps(&project, &app);
     let plan = diff(&old, &owned, new, &others, opts, &at)?;
@@ -598,6 +607,7 @@ fn keep_skips(old: &State, mut new: StateDoc) -> StateDoc {
 /// Exclusion constraints, and a default with no one spelling on `backends`.
 pub(crate) fn state_of(
     snap: &SchemaSnapshot,
+    known: &State,
     backends: &[Backend],
     at: &str,
 ) -> Result<StateDoc, LoadError> {
@@ -628,7 +638,7 @@ pub(crate) fn state_of(
         doc.tables.insert(state.name.clone(), state);
     }
     for m in &snap.m2m_tables {
-        let state = junction_of(m, snap, &mut externs, at)?;
+        let state = junction_of(m, snap, known, &mut externs, at)?;
         doc.tables.insert(state.name.clone(), state);
     }
     doc.externs = externs;
@@ -657,21 +667,44 @@ fn extern_end(externs: &mut BTreeMap<String, ExternTable>, to: &str, on: &str, t
 
 /// A many-to-many junction as engine v1 creates it: one NOT NULL column
 /// per end, typed as that end's primary key, both the primary key, and a
-/// CASCADE FK each.
+/// CASCADE FK each. An end outside `snap` (another app's model, a
+/// framework table) is read from `known`.
 fn junction_of(
     m: &crate::migrate::snapshot::M2MTableSnapshot,
     snap: &SchemaSnapshot,
+    known: &State,
     externs: &mut BTreeMap<String, ExternTable>,
     at: &str,
 ) -> Result<TableState, LoadError> {
+    struct Pk {
+        column: String,
+        ty: String,
+        max_length: Option<u32>,
+    }
     let mut columns = Vec::new();
     let mut fks = Vec::new();
     for (table, col) in [(&m.src_table, &m.src_col), (&m.dst_table, &m.dst_col)] {
-        let pk = snap
+        let in_models = snap
             .tables
             .iter()
             .find(|t| &t.name == table)
             .and_then(|t| t.fields.iter().find(|f| f.primary_key))
+            .map(|f| Pk {
+                column: f.column.clone(),
+                ty: f.ty.clone(),
+                max_length: f.max_length,
+            });
+        let pk = in_models
+            .or_else(|| {
+                let t = known.tables.get(table.as_str())?;
+                let mut pk = t.columns.iter().filter(|c| c.primary_key);
+                let c = pk.next().filter(|_| pk.next().is_none())?;
+                Some(Pk {
+                    column: c.column.clone(),
+                    ty: c.ty.clone(),
+                    max_length: c.max_length,
+                })
+            })
             .ok_or_else(|| {
                 err(
                     Code::State,
@@ -1096,19 +1129,36 @@ fn diff(
                 .any(|c| retyped.contains(&(fk.to.clone(), c.clone())))
     };
 
-    // Tables only in old.
-    for name in owned {
-        if new.tables.contains_key(name) {
-            continue;
+    // Tables only in old, children first: the reverse of the create order.
+    // An FK a cycle holds between two of them is dropped before both.
+    let gone: Vec<&TableState> = owned
+        .iter()
+        .filter(|n| !new.tables.contains_key(*n))
+        .filter_map(|n| old.tables.get(n.as_str()).map(|t| &**t))
+        .collect();
+    let gone_names: BTreeSet<&str> = gone.iter().map(|t| t.name.as_str()).collect();
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    for (b, cycle) in fk_sorted(gone, |t| !gone_names.contains(t)) {
+        let mut was = b.clone();
+        if cycle {
+            let (cut, keep): (Vec<FkDef>, Vec<FkDef>) = b.fks.iter().cloned().partition(|f| {
+                f.to != b.name
+                    && gone_names.contains(f.to.as_str())
+                    && !placed.contains(f.to.as_str())
+            });
+            for f in &cut {
+                let (o, line) = fk_op(false, &b.name, f);
+                drop_fks.push(o);
+                lines.push((1, line));
+            }
+            was.fks = keep;
         }
-        let Some(b) = old.tables.get(name.as_str()) else {
-            continue;
-        };
+        placed.insert(&b.name);
         drop_tables.push(op(
             "drop_table",
-            json!({"table": name, "was": serde_json::to_value(&**b).expect("table")}),
+            json!({"table": b.name, "was": serde_json::to_value(&was).expect("table")}),
         ));
-        lines.push((4, format!("- drop_table {name}")));
+        lines.push((4, format!("- drop_table {}", b.name)));
     }
     // FKs from surviving tables into dropped ones go first.
     for (name, t) in &new.tables {
@@ -1126,22 +1176,16 @@ fn diff(
 
     // Tables to create, in FK order; an FK into a table created later, or
     // into itself, becomes an add_fk after.
-    let mut pending: Vec<&TableState> = new
+    let pending: Vec<&TableState> = new
         .tables
         .values()
         .filter(|t| old_of(&t.name).is_none())
         .collect();
     let mut exists: BTreeSet<String> = old.tables.keys().map(ToString::to_string).collect();
-    while !pending.is_empty() {
-        let pos = pending
-            .iter()
-            .position(|t| {
-                t.fks.iter().all(|f| {
-                    f.to == t.name || exists.contains(&f.to) || new.externs.contains_key(&f.to)
-                })
-            })
-            .unwrap_or(0);
-        let t = pending.remove(pos);
+    let in_order = fk_sorted(pending, |t| {
+        old.tables.contains_key(t) || new.externs.contains_key(t)
+    });
+    for (t, _) in in_order {
         let mut fields = Vec::new();
         for c in &t.columns {
             let fk = t.fks.iter().find(|f| {

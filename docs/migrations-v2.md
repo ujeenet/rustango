@@ -178,8 +178,9 @@ current leaf), then run `check`.
 - A database that ran every replaced file records the checkpoint with no SQL; rollback and `check --drift` treat it
   as sitting where the last replaced file ran, so `down` and `down --to <checkpoint>` work as on a fresh install.
   While the replaced files are on disk, rollback below the checkpoint uses them; after `--prune` it stops there.
-- A database that ran only part of the replaced files is refused: migrate it with the last release of your app from
-  before the squash (it runs them one by one), then deploy this one.
+- A database that ran only part of the replaced files runs the rest from the files kept on disk, then records the
+  checkpoint. After `--prune` it is refused: migrate it with the last release of your app from before the squash (it
+  runs them one by one), then deploy this one.
 - `irreversible_below` is set when a replaced op could not be rolled back (or an older checkpoint was replaced):
   rollback stops at the checkpoint.
 

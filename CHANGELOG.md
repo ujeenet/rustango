@@ -78,6 +78,16 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - `make --rebase` replays the moved project before it removes the original file; a bad rebase keeps it. The two-leaf error names the `make --merge` and `make --rebase` commands.
 - `make --fill` for a column that already exists is refused instead of ignored.
 - A database that ran part of a squashed range is told to migrate with the last release of the app from before the squash.
+- Engine v2 rollback and `check --drift` after a squash work when another app's migration ran between the squashed ones.
+- Engine v2 `apply` after rolling back into a squashed range (replaced files kept) runs the missing files, then records the checkpoint.
+- Engine v2 rollback probes follow later renames back to today's names, run after a reverse data step that writes the column, and report a column whose type no longer fits instead of a driver error.
+- Engine v2 rollback of `case_insensitive: true -> false` probes the unique indexes on the case-folded values first.
+- A `requires` naming a squashed migration (`registry:<app>:<id>` or the bare id) points at that app's checkpoint on that target only.
+- `make --merge` and `make --rebase` work after a squash.
+- A squash of an app with an FK into another app keeps the cross-app `depends_on` and installs on a fresh database.
+- `dbmigrate make` drops removed tables children first, and drops FKs between two removed tables first.
+- `dbmigrate make --app` writes a many-to-many junction to another app's model or a framework table.
+- A fast fresh tenant install cut off once finishes on the next run instead of re-creating its tables.
 - Engine v1 `migrate` on MariaDB runs the `repair_on_delete` system step instead of failing on `Unknown column 'EXPRESSION'`.
 - Engine v2 on SQLite: a pooled connection that cached the schema before another one added a column can drop or rename it.
 

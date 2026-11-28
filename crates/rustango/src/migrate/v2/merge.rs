@@ -15,6 +15,19 @@ fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
 }
 
+/// The folder's files as the loader's graph has them (replaced files out,
+/// names of replaced ids remapped), and the next free index on disk.
+fn graph_files(folder: &Path) -> Result<(Vec<Loaded>, u32), LoadError> {
+    let files = folder_files(folder)?;
+    let next = next_index(&files);
+    let mut p = super::load::Project {
+        files,
+        ..Default::default()
+    };
+    super::load::remap_replaced(&mut p);
+    Ok((p.files, next))
+}
+
 /// The folder's files, read one by one (the project does not load with
 /// two leaves).
 fn folder_files(folder: &Path) -> Result<Vec<Loaded>, LoadError> {
@@ -70,7 +83,7 @@ fn write(path: &Path, body: &Value) -> Result<(), LoadError> {
 /// # Errors
 /// Fewer than two leaves, a load error, or [`Code::Conflict`].
 pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
-    let files = folder_files(folder)?;
+    let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let Some((target, ls)) = all.iter().find(|(_, l)| l.len() > 1) else {
         return Err(err(
@@ -79,7 +92,7 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
             "nothing to merge: every target has one leaf",
         ));
     };
-    let id = format!("{:04}_merge", next_index(&files));
+    let id = format!("{next:04}_merge");
     let path = folder.join(format!("{id}.json"));
     let mut parents: Vec<&str> = ls.iter().map(|l| l.file.id.as_str()).collect();
     parents.sort_unstable();
@@ -109,7 +122,7 @@ pub(crate) fn rebase(
     shared: bool,
     force: bool,
 ) -> Result<PathBuf, LoadError> {
-    let files = folder_files(folder)?;
+    let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let mine = files.iter().find(|f| f.file.id == id).ok_or_else(|| {
         err(
@@ -140,7 +153,7 @@ pub(crate) fn rebase(
     }
     let onto = ls.iter().find(|l| l.file.id != id).expect("two leaves");
     let slug = id.split_once('_').map_or(id, |(_, s)| s);
-    let new_id = format!("{:04}_{slug}", next_index(&files));
+    let new_id = format!("{next:04}_{slug}");
     let original =
         std::fs::read_to_string(&mine.path).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
     let mut body: Value =
@@ -175,4 +188,50 @@ pub(crate) fn on_remote_branch(path: &Path) -> bool {
         .arg(path)
         .output()
         .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn put(dir: &Path, id: &str, parents: &[&str], table: &str) {
+        let body = json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            "target": "tenant", "parents": parents, "operations": [{"op": "create_table", "v": 1,
+            "table": {"name": table, "scope": "tenant", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+        write(&dir.join(format!("{id}.json")), &body).unwrap();
+    }
+
+    /// After a squash the leaves are the loader's: the checkpoint and the
+    /// replaced files kept on disk are not leaves, so rebase and merge work.
+    #[test]
+    fn rebase_and_merge_after_a_squash() {
+        for to in ["0004_d", "0006_f"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("migrations");
+            std::fs::create_dir_all(&dir).unwrap();
+            let ids = ["0001_a", "0002_b", "0003_c", "0004_d", "0005_e", "0006_f"];
+            let mut parent: Vec<&str> = Vec::new();
+            for id in ids {
+                put(&dir, id, &parent, &format!("t{id}"));
+                parent = vec![id];
+            }
+            super::super::squash::squash(&dir, &dir, "project", "0001_a", to).unwrap();
+            let tip = if to == "0006_f" {
+                "0006_squash"
+            } else {
+                "0006_f"
+            };
+            put(&dir, "0007_a", &[tip], "t7a");
+            put(&dir, "0007_b", &[tip], "t7b");
+            let merged = merge(&dir, &dir).unwrap_or_else(|e| panic!("{to}: {e}"));
+            let v: Value =
+                serde_json::from_str(&std::fs::read_to_string(&merged).unwrap()).unwrap();
+            assert_eq!(v["parents"], json!(["0007_a", "0007_b"]), "{to}");
+            std::fs::remove_file(&merged).unwrap();
+            rebase(&dir, &dir, "0007_b", false, false, false)
+                .unwrap_or_else(|e| panic!("{to}: {e}"));
+        }
+    }
 }

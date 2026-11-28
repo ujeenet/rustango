@@ -60,9 +60,9 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
         .next()
         .ok_or_else(|| format!("no `#[data_step(app = \"{app}\", id = \"{step_id}\")]`"))?;
     let b = super::run::backend_of(pool);
-    let tables = super::run::fk_order(&state, "testing").map_err(|e| e.to_string())?;
     let mut externs = State::default();
     externs.externs.clone_from(&state.externs);
+    let tables = super::run::fk_order(&state, &externs, "testing").map_err(|e| e.to_string())?;
     for u in
         super::render::render_install(&externs, &tables, "testing", b).map_err(|e| e.to_string())?
     {

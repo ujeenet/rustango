@@ -256,7 +256,7 @@ fn state_of(
     b: Backend,
     at: &str,
 ) -> Result<StateDoc, LoadError> {
-    let mut doc = super::make::state_of(snap, &[b], at)?;
+    let mut doc = super::make::state_of(snap, &super::state::State::default(), &[b], at)?;
     // The system chain owns framework tables (design item 20): one a v1
     // chain touched is named as extern, never owned.
     for t in touched {

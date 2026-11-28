@@ -577,16 +577,31 @@ pub(super) async fn has_no_values(
     Ok(rows.first().is_some_and(|(n,)| *n == 0))
 }
 
-/// Whether two rows of `table` share a non-NULL value of every `columns`.
+/// Whether two rows of `table` share a non-NULL value of every `columns`;
+/// `folded` names a column compared lower-cased.
 pub(super) async fn has_duplicate_keys(
     pool: &Pool,
     table: &str,
     columns: &[&str],
     predicate: Option<&str>,
+    folded: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let q = |n: &str| pool.dialect().quote_ident(n);
-    let cols: Vec<String> = columns.iter().map(|c| q(c)).collect();
-    let mut not_null: Vec<String> = cols.iter().map(|c| format!("{c} IS NOT NULL")).collect();
+    let mut not_null: Vec<String> = columns
+        .iter()
+        .map(|c| format!("{} IS NOT NULL", q(c)))
+        .collect();
+    // A column turning case-insensitive groups by its folded value.
+    let cols: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            if folded == Some(*c) {
+                format!("LOWER({})", q(c))
+            } else {
+                q(c)
+            }
+        })
+        .collect();
     // A partial unique index only covers the rows its predicate selects.
     not_null.extend(predicate.map(|p| format!("({p})")));
     let sql = format!(

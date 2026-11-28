@@ -4704,6 +4704,12 @@ per_backend!(
     a_default_only_change_checks_the_real_type,
     a_v1_many_to_many_project_adopts_and_makes,
     a_composite_fk_applies_and_rolls_back,
+    a_marker_over_another_apps_row_rolls_back,
+    down_into_a_kept_squash_applies_again,
+    rollback_preflight_follows_renames_and_data_steps,
+    a_case_insensitive_rollback_probes_folded_duplicates,
+    a_squash_with_a_cross_app_fk_installs_fresh,
+    a_cut_off_fast_fresh_install_finishes,
 );
 
 /// Legacy SQLite datetime text is swept before the first data unit, so a
@@ -4854,10 +4860,16 @@ async fn squash_a_thirty_file_chain(b: B) {
         }
     };
     assert_eq!(seeded(&installed.pool).await, 2);
-    // Part of the range applied: refused, the missing ids listed.
-    let e = migrate(&partial.pool, &dir, &opts()).await.unwrap_err();
-    assert_eq!(e.code(), Some(Code::Behind), "{e}");
-    assert!(e.to_string().contains("0011_s11"), "{e}");
+    // Part of the range applied, files kept: the rest runs from them, then
+    // the marker (item 30); after prune it is refused.
+    let rep = migrate(&partial.pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied.len(), 21, "{:?}", rep.applied);
+    assert_eq!(rep.applied.last().map(String::as_str), Some("0030_squash"));
+    assert_eq!(
+        catalog(&full.pool, &tables).await,
+        catalog(&partial.pool, &tables).await,
+        "{b:?}"
+    );
 }
 
 /// After squash and prune, a database that ran the replaced files and one
@@ -6098,6 +6110,8 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
         ..opts()
     };
     migrate(&mid.pool, &dir, &to_ten).await.unwrap();
+    let behind = fresh(b).await.unwrap();
+    migrate(&behind.pool, &dir, &to_ten).await.unwrap();
     super::super::squash::squash(&dir, &dir, "project", "0001_s1", "0020_s20").unwrap();
     // Between squash and apply, drift compares the history.
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
@@ -6125,10 +6139,11 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
         back.rolled_back
     );
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
-    // Mid-range: refused, naming the release to use (9.6).
-    let e = migrate(&mid.pool, &dir, &opts()).await.unwrap_err();
-    assert_eq!(e.code(), Some(Code::Behind), "{e}");
-    assert!(e.to_string().contains("last release of your app"), "{e}");
+    // Mid-range with the files kept: the rest runs from them (item 30).
+    let rep = migrate(&mid.pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied.len(), 21, "{:?}", rep.applied);
+    assert_eq!(rep.applied[9], "0020_s20");
+    assert_eq!(rep.applied[10], "0020_squash");
     // After prune it still compares what ran, from the stored bodies.
     super::super::squash::prune(
         &dir,
@@ -6137,6 +6152,10 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
         &super::super::squash::PruneGate::Assumed,
     )
     .unwrap();
+    // Mid-range without the files: refused, naming the release to use (9.6).
+    let e = migrate(&behind.pool, &dir, &opts()).await.unwrap_err();
+    assert_eq!(e.code(), Some(Code::Behind), "{e}");
+    assert!(e.to_string().contains("last release of your app"), "{e}");
     assert_eq!(drift_of(&mid.pool).await, Some(Vec::new()), "{b:?}");
     raw_execute_pool(&mid.pool, "ALTER TABLE sq_t3 DROP COLUMN c9", Vec::new())
         .await
@@ -6473,5 +6492,362 @@ async fn a_composite_fk_applies_and_rolls_back(b: B) {
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+// ---- bug hunt on develop (item 30) ----
+
+/// A table with an `id` key and, with `fk_to`, a covered FK column `p_id`.
+fn hb_table(name: &str, fk_to: Option<&str>) -> Value {
+    let mut fields =
+        vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
+    let mut v = json!({"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant"}});
+    if let Some(to) = fk_to {
+        fields.push(json!({"column": "p_id", "ty": "i64", "nullable": true,
+            "fk": {"name": format!("{name}_p_id_fkey"), "to": to, "on": "id"}}));
+        v["indexes"] = json!([{"name": format!("{name}_p_id_idx"), "columns": ["p_id"]}]);
+    }
+    v["table"]["fields"] = json!(fields);
+    v
+}
+
+fn in_app(app: &str, id: &str, parents: &[&str], ops: Value) -> Value {
+    let mut v = v2(id, parents, ops);
+    v["app"] = json!(app);
+    v
+}
+
+/// A squash marker over rows with another app's row between them (it
+/// points at a squashed table): drift and rollback replay it, and the
+/// rolled-back file applies again.
+async fn a_marker_over_another_apps_row_rolls_back(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("hb_post", None)])),
+    );
+    let mut x = in_app(
+        "comments",
+        "0001_x",
+        &[],
+        json!([hb_table("hb_comment", Some("hb_post"))]),
+    );
+    x["depends_on"] = json!(["project:0001_a"]);
+    put(&root.path().join("comments/migrations"), "0001_x", &x);
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("hb_tag", None)])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let ids: Vec<String> = rows(pool).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(ids, ["0001_a", "0001_x", "0002_b"], "{b:?}");
+    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied, ["0002_squash"]);
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+    let back = downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(back.rolled_back.contains(&"0002_b".to_owned()), "{back:?}");
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_b", "0002_squash"], "{b:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// Rolling back into a squashed range whose files are kept leaves a
+/// database this release applies again: it runs the missing files, then
+/// records the marker.
+async fn down_into_a_kept_squash_applies_again(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("dk_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("dk_b", None)])),
+    );
+    put(
+        &dir,
+        "0003_c",
+        &v2("0003_c", &["0002_b"], json!([hb_table("dk_c", None)])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
+    assert_eq!(
+        migrate(pool, &dir, &opts()).await.unwrap().applied,
+        ["0002_squash"]
+    );
+    let back = downgrade(pool, &dir, 2, &opts()).await.unwrap();
+    assert!(back.rolled_back.contains(&"0002_b".to_owned()), "{back:?}");
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_b", "0002_squash", "0003_c"], "{b:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+    downgrade_to(pool, &dir, "0001_a", &opts()).await.unwrap();
+    let ids: Vec<String> = rows(pool).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(ids, ["0001_a"], "{b:?}");
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// Rollback preflight probes each need under the names the rows have now:
+/// a later rename is followed back, and a need on a column an earlier
+/// reverse data step writes is probed after that step.
+async fn rollback_preflight_follows_renames_and_data_steps(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let string = |c: &str| json!({"column": c, "ty": "string", "max_length": 50, "nullable": true});
+    let id = json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false});
+    let wide = |t: &str, c: &str| {
+        json!({"op": "alter_column", "v": 1, "table": t, "column": c,
+            "changes": {"max_length": {"from": 50, "to": 200}}})
+    };
+    put(
+        &dir,
+        "0001_t",
+        &v2(
+            "0001_t",
+            &[],
+            json!([{"op": "create_table", "v": 1, "table": {"name": "pr_t", "scope": "tenant",
+                    "fields": [id, string("name")]}},
+                {"op": "create_table", "v": 1, "table": {"name": "pr_d", "scope": "tenant",
+                    "fields": [id, string("code")]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_wide",
+        &v2("0002_wide", &["0001_t"], json!([wide("pr_t", "name")])),
+    );
+    put(
+        &dir,
+        "0003_ren",
+        &v2(
+            "0003_ren",
+            &["0002_wide"],
+            json!([{"op": "rename_column", "v": 1, "table": "pr_t", "from": "name", "to": "title"}]),
+        ),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let long = "x".repeat(120);
+    raw_execute_pool(
+        pool,
+        &format!("INSERT INTO pr_t (id, title) VALUES (1, '{long}')"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    for dry_run in [true, false] {
+        let o = Options { dry_run, ..opts() };
+        let e = downgrade(pool, &dir, 2, &o).await.unwrap_err();
+        assert_eq!(e.code(), Some(Code::Blocked), "{b:?}: {e}");
+        assert!(e.to_string().contains("narrows back to 50"), "{e}");
+    }
+    assert_eq!(columns(pool, "pr_t").await, ["id", "title"], "nothing ran");
+    raw_execute_pool(pool, "DELETE FROM pr_t", Vec::new())
+        .await
+        .unwrap();
+    downgrade(pool, &dir, 2, &opts()).await.unwrap();
+    // A reverse data step that writes the column runs first; its probe after it.
+    let touch = json!({"op": "data_sql", "v": 1, "id": "touch_v1",
+        "tables": {"write": ["pr_d.code"]},
+        "up": {"any": "UPDATE {{t:pr_d}} SET {{c:code}} = {{c:code}} WHERE 1 = 0"},
+        "down": {"any": "UPDATE {{t:pr_d}} SET {{c:code}} = {{c:code}} WHERE 1 = 0"}});
+    put(
+        &dir,
+        "0002_wide",
+        &v2(
+            "0002_wide",
+            &["0001_t"],
+            json!([wide("pr_d", "code"), touch]),
+        ),
+    );
+    std::fs::remove_file(dir.join("0003_ren.json")).unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        pool,
+        &format!("INSERT INTO pr_d (id, code) VALUES (1, '{long}')"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let e = downgrade(pool, &dir, 1, &opts()).await.unwrap_err();
+    assert_eq!(e.code(), Some(Code::Blocked), "{b:?}: {e}");
+    assert!(e.to_string().contains("narrows back to 50"), "{e}");
+    raw_execute_pool(pool, "UPDATE pr_d SET code = 'short'", Vec::new())
+        .await
+        .unwrap();
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rows(pool).await.len(), 1);
+}
+
+/// Rolling back `case_insensitive: true -> false` probes the unique index
+/// on the folded values before any statement.
+async fn a_case_insensitive_rollback_probes_folded_duplicates(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_u",
+        &v2(
+            "0001_u",
+            &[],
+            json!([{"op": "create_extension", "v": 1, "name": "citext",
+                    "skipped_on": ["mysql", "sqlite"]},
+                {"op": "create_table", "v": 1, "table": {"name": "ci_users", "scope": "tenant",
+                    "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                               {"column": "email", "ty": "string", "max_length": 100,
+                                "nullable": true, "case_insensitive": true}]},
+                 "indexes": [{"name": "ci_users_email_key", "columns": ["email"], "unique": true}]}]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_cs",
+        &v2(
+            "0002_cs",
+            &["0001_u"],
+            json!([{"op": "alter_column", "v": 1, "table": "ci_users", "column": "email",
+                "changes": {"case_insensitive": {"from": true, "to": false}}}]),
+        ),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    if b == B::My {
+        // MySQL's default collation folds case too: no such rows can exist.
+        return;
+    }
+    raw_execute_pool(
+        pool,
+        "INSERT INTO ci_users (id, email) VALUES (1, 'A@x'), (2, 'a@x')",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let e = downgrade(pool, &dir, 1, &opts()).await.unwrap_err();
+    assert_eq!(e.code(), Some(Code::Blocked), "{b:?}: {e}");
+    assert!(e.to_string().contains("ci_users_email_key"), "{e}");
+    assert_eq!(rows(pool).await.len(), 2, "nothing ran");
+    raw_execute_pool(pool, "DELETE FROM ci_users WHERE id = 2", Vec::new())
+        .await
+        .unwrap();
+    downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+}
+
+/// A squash of an app with an FK into another app installs on a fresh
+/// database with the fast path off: the checkpoint keeps the range's
+/// cross-app `depends_on`, and its FK order sees the other app's tables.
+async fn a_squash_with_a_cross_app_fk_installs_fresh(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let blog = root.path().join("blog/migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("sx_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("sx_b", None)])),
+    );
+    let mut post = in_app(
+        "blog",
+        "0001_post",
+        &[],
+        json!([hb_table("sx_post", Some("sx_b"))]),
+    );
+    post["depends_on"] = json!(["project:0002_b"]);
+    put(&blog, "0001_post", &post);
+    let col = |c: &str| {
+        json!([{"op": "add_column", "v": 1, "table": "sx_post",
+            "column": {"column": c, "ty": "i32", "nullable": true}}])
+    };
+    put(
+        &blog,
+        "0002_x",
+        &in_app("blog", "0002_x", &["0001_post"], col("x")),
+    );
+    put(
+        &blog,
+        "0003_y",
+        &in_app("blog", "0003_y", &["0002_x"], col("y")),
+    );
+    let path = super::super::squash::squash(&dir, &blog, "blog", "0001_post", "0003_y").unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["depends_on"], json!(["project:0002_b"]));
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A fast fresh install cut off after its first unit finishes on the next
+/// run: the rest of the install resumes, the later files record no SQL.
+async fn a_cut_off_fast_fresh_install_finishes(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("ff_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2(
+            "0002_b",
+            &["0001_a"],
+            json!([hb_table("ff_b", Some("ff_a"))]),
+        ),
+    );
+    put(
+        &dir,
+        "0003_c",
+        &v2("0003_c", &["0002_b"], json!([hb_table("ff_c", None)])),
+    );
+    let fast = Options {
+        fast_fresh: true,
+        ..opts()
+    };
+    let cut = Options {
+        crash: Some(Crash::BeforeUnit(1)),
+        ..fast.clone()
+    };
+    migrate(pool, &dir, &cut).await.unwrap_err();
+    let rep = migrate(pool, &dir, &fast)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0001_a", "0002_b", "0003_c"], "{b:?}");
+    assert!(rows(pool).await.iter().all(|r| r.1 == RowState::Applied));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
 }
