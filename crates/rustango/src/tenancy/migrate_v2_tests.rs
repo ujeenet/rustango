@@ -2586,9 +2586,12 @@ async fn provisioning_runs_the_v2_chain_in_database_mode() {
         o.path_prefix = None;
     });
     org.insert(&registry).await.unwrap();
-    crate::tenancy::migrate_one_tenant(&pools, &org, &dir, &registry_url, None)
+    let applied = crate::tenancy::migrate_one_tenant(&pools, &org, &dir, &registry_url, None)
         .await
         .unwrap();
+    // The caller (create-tenant) counts and lists what ran.
+    let names: Vec<_> = applied.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["0001_items"]);
     let t = Pool::connect(&url("p1.db")).await.unwrap();
     assert!(crate::migrate::v2::catalog::read_table(&t, "items")
         .await

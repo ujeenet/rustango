@@ -1207,7 +1207,7 @@ async fn schema_tx(
 ) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
     let mut tx = conn.begin().await?;
     if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
-        raw_execute_tx(&mut tx, "SELECT COUNT(*) FROM sqlite_master", Vec::new()).await?;
+        raw_execute_tx(&mut tx, crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new()).await?;
     }
     Ok(tx)
 }

@@ -294,6 +294,30 @@ async fn a_contract_file_shipped_with_its_expand_file_warns() {
     );
 }
 
+/// `MV2-W010` warns for a pending batched file only, not one already applied.
+#[tokio::test]
+async fn the_inline_move_warning_skips_applied_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    v2_project(&dir);
+    let pool = sqlite(tmp.path()).await;
+    cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    let batched = json!({"engine": 2, "format": 1, "id": "0003_mark", "app": "project",
+        "parents": ["0002_n"], "target": "tenant", "operations": [
+        {"op": "data_sql", "v": 1, "id": "b_v1", "tables": {"read": ["cl_t"], "write": ["cl_t.n"]},
+         "up": {"any": "UPDATE {{t:cl_t}} SET {{c:n}} = 1 WHERE {{batch_range}}"},
+         "batch": {"table": "cl_t", "key": "id", "size": 10},
+         "down": {"noop": "x"}, "allow": [{"code": "MV2-E028", "reason": "x"}]}]});
+    std::fs::write(dir.join("0003_mark.json"), batched.to_string()).unwrap();
+    let w010 = |found: &[crate::migrate::v2::check::Finding]| {
+        found.iter().filter(|f| f.msg.contains("MV2-W010")).count()
+    };
+    let check = || crate::migrate::v2::check::check(&dir, &[Backend::Sqlite], None, Some(&pool));
+    assert_eq!(w010(&check().await.unwrap()), 1);
+    cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    assert_eq!(w010(&check().await.unwrap()), 0);
+}
+
 /// `dbmigrate --help` needs no database and names each verb; `manage
 /// --help` lists the group.
 #[cfg(feature = "manage")]

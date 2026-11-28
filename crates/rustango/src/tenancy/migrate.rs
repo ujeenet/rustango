@@ -665,13 +665,13 @@ pub async fn migrate_one_tenant<DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    // Engine v2: the fleet's own per-tenant run. It reports no v1 migrations.
+    // Engine v2: the fleet's own per-tenant run.
     if matches!(
         crate::migrate::ProjectEngine::of_project(dir)?,
         crate::migrate::ProjectEngine::V2 { .. }
     ) {
-        super::migrate_v2::migrate_tenant(pools, org, dir, registry_url).await?;
-        return Ok(Vec::new());
+        let out = super::migrate_v2::migrate_tenant(pools, org, dir, registry_url).await?;
+        return Ok(out.applied.into_iter().map(named_only).collect());
     }
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
@@ -694,6 +694,22 @@ where
     let _ = registry_url;
 
     run_for_one_tenant_db(pools, org, &project, &chain, observer).await
+}
+
+/// A v2 migration is a file id, not a v1 `Migration`: keep the name, so
+/// callers count and list what ran.
+fn named_only(name: String) -> Migration {
+    Migration {
+        name,
+        created_at: String::new(),
+        prev: None,
+        atomic: true,
+        scope: MigrationScope::Tenant,
+        replaces: Vec::new(),
+        merges: Vec::new(),
+        snapshot: crate::migrate::SchemaSnapshot::default(),
+        forward: Vec::new(),
+    }
 }
 
 async fn migrate_tenants_db_opts<DB: Database>(

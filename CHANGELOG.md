@@ -44,6 +44,10 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 
 ### Fixed
 
+- `create-tenant` on an engine v2 project prints the migrations it applied, not "applied 0".
+- `dbmigrate check` warns `MV2-W010` for pending batched files only, not for ones already applied.
+- `dbmigrate make` treats a narrowing `alter_column` (shorter `max_length`, smaller int) as a contract op and warns that values that do not fit fail the migration.
+- Engine v1 and v2 share one SQLite schema reload before each migration transaction, so a pooled connection never drops or renames a column it has not seen.
 - `runserver` on Postgres migrates through the same boot route as the other backends.
 - An engine v1 system step on MySQL skips an index the database already has, as `IF NOT EXISTS` does on Postgres and SQLite.
 - A tenant schema holding only an engine v2 ledger is not taken for a foreign schema.

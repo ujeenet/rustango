@@ -47,7 +47,8 @@ pub(crate) struct MakeOptions {
     pub(crate) no_split: bool,
 }
 
-/// A contract op (6.8): a drop, a rename, or NOT NULL on an existing column.
+/// A contract op (6.8): a drop, a rename, NOT NULL on an existing column, or
+/// a narrowing alter.
 pub(crate) fn is_contract_op(op: &Op) -> bool {
     match op {
         Op::DropTable { .. }
@@ -60,6 +61,7 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
         | Op::RenameColumn { .. } => true,
         Op::AlterColumn { changes, .. } => {
             changes.nullable.as_ref().is_some_and(|n| n.from && !n.to)
+                || super::preflight::narrows(op)
         }
         _ => false,
     }
@@ -217,6 +219,18 @@ pub(crate) fn make(
     });
     let any_contract = contract.iter().any(|c| *c);
     let mut lines = plan.lines.clone();
+    for op in decoded
+        .iter()
+        .flatten()
+        .filter(|o| super::preflight::narrows(o))
+    {
+        if let Op::AlterColumn { table, column, .. } = op {
+            lines.push(format!(
+                "warning: alter_column {table}.{column} narrows the column; values that do not \
+                 fit fail the migration"
+            ));
+        }
+    }
     // Expand ops in one file, contract ops in the next (6.8), when that
     // split replays to the models; else one file.
     let mut files: Vec<(PathBuf, String)> = Vec::new();

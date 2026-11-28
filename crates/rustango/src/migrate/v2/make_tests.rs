@@ -168,6 +168,37 @@ fn drops_retypes_and_fks_replay() {
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
 }
 
+/// A shorter `max_length` or a smaller int is a contract op and warns; a
+/// wider one does not.
+#[test]
+fn a_narrowing_alter_warns_and_is_a_contract_op() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let warns = |made: &Made| {
+        made.lines
+            .iter()
+            .filter(|l| l.starts_with("warning:"))
+            .count()
+    };
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(20);
+    m.tables[0].fields[3].ty = "i16".into();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 2, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"phase\": \"contract\""), "{text}");
+    // Widening back is neither.
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(80);
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 0, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(!text.contains("\"phase\": \"contract\""), "{text}");
+}
+
 #[test]
 fn a_v1_project_is_refused_with_the_adopt_pointer() {
     let tmp = tempfile::tempdir().unwrap();

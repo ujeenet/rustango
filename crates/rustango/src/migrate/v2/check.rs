@@ -330,14 +330,7 @@ async fn contract_findings(
     let Some(pool) = pool else {
         return Ok(out);
     };
-    let done: std::collections::HashSet<(String, String)> = super::ledger::Ledger::default_names()
-        .rows(pool)
-        .await
-        .map_err(|e| LoadError::new(super::Code::Io, "ledger", e.to_string()))?
-        .into_iter()
-        .filter(|r| r.state == super::ledger::RowState::Applied)
-        .map(|r| (r.app, r.id))
-        .collect();
+    let done = applied_files(pool).await?;
     let pending =
         |l: &super::load::Loaded| !done.contains(&(l.file.app.clone(), l.file.id.clone()));
     let by_id: std::collections::HashMap<(&str, &str), &super::load::Loaded> = project
@@ -382,15 +375,35 @@ async fn contract_findings(
     Ok(out)
 }
 
-/// Every batched op: `MV2-W010` (it runs inline; the app waits), unless
-/// allowed; online, `MV2-W011` above the long-move row threshold.
+/// The `(app, id)` of every file the connected database has applied.
+async fn applied_files(
+    pool: &Pool,
+) -> Result<std::collections::HashSet<(String, String)>, LoadError> {
+    Ok(super::ledger::Ledger::default_names()
+        .rows(pool)
+        .await
+        .map_err(|e| LoadError::new(super::Code::Io, "ledger", e.to_string()))?
+        .into_iter()
+        .filter(|r| r.state == super::ledger::RowState::Applied)
+        .map(|r| (r.app, r.id))
+        .collect())
+}
+
+/// Every pending batched op: `MV2-W010` (it runs inline; the app waits), unless
+/// allowed (online, not for applied files); online, `MV2-W011` above the
+/// long-move row threshold.
 async fn batch_findings(
     project: &super::load::Project,
     pool: Option<&Pool>,
 ) -> Result<Vec<Finding>, LoadError> {
     use super::run::LONG_MOVE_ROWS;
     let mut out = Vec::new();
+    let done = match pool {
+        Some(pool) => applied_files(pool).await?,
+        None => Default::default(),
+    };
     for f in &project.files {
+        let applied = done.contains(&(f.file.app.clone(), f.file.id.clone()));
         for (i, env) in f.file.operations.iter().enumerate() {
             let (Op::DataSql { batch: Some(b), .. } | Op::DataRust { batch: Some(b), .. }) =
                 &env.op
@@ -398,7 +411,7 @@ async fn batch_findings(
                 continue;
             };
             let at = format!("{}#/operations/{i}", f.at);
-            if !env.allow.iter().any(|a| a.code == "MV2-W010") {
+            if !applied && !env.allow.iter().any(|a| a.code == "MV2-W010") {
                 out.push(Finding {
                     severity: Severity::Warning,
                     at: at.clone(),

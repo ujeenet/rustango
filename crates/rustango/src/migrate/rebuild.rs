@@ -615,7 +615,7 @@ impl RebuildConn {
         let mut tx = self.conn.begin_with("BEGIN IMMEDIATE").await?;
         // A connection idle while another one ran DDL prepares `RENAME COLUMN`
         // against its cached schema; reading `sqlite_master` reloads it.
-        sqlx::query("SELECT COUNT(*) FROM sqlite_master")
+        sqlx::query(crate::sql::SQLITE_SCHEMA_RELOAD)
             .fetch_all(&mut *tx)
             .await?;
         Ok(RebuildTx {

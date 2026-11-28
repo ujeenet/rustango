@@ -82,6 +82,14 @@ impl Need {
     }
 }
 
+/// A forward `alter_column` that narrows the column (shorter, smaller int):
+/// values that no longer fit fail the migration.
+pub(crate) fn narrows(op: &Op) -> bool {
+    needs(op)
+        .iter()
+        .any(|n| matches!(n, Need::Range { .. } | Need::MaxLength { .. }))
+}
+
 /// The needs of one reverse op.
 pub(crate) fn needs(op: &Op) -> Vec<Need> {
     match op {
