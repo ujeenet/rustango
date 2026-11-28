@@ -883,7 +883,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
 }
 
 /// The same tenant file, with `phase`.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
     f["phase"] = json!(phase);
