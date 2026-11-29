@@ -1054,6 +1054,56 @@ where
         crate::sql::Pool::from(self.registry.clone())
     }
 
+    /// Match maintenance to the registry cache, whichever process ran the
+    /// fleet: a tenant a run left failed, stopped or rolled back is parked
+    /// at its run id; one a later run applied is freed.
+    ///
+    /// # Errors
+    /// Reading the registry cache.
+    pub(crate) async fn sync_maintenance(&self) -> Result<(), crate::migrate::MigrateError> {
+        let rows = crate::migrate::v2::ledger::cache_runs(&self.registry_pool()).await?;
+        let mut set = self
+            .maintenance
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slug, state, run) in rows {
+            match state.as_str() {
+                "applied" => {
+                    if set.get(&slug).is_some_and(|p| p.run != run) {
+                        set.remove(&slug);
+                    }
+                }
+                // Mid-run: the run decides.
+                "running" => {}
+                _ => {
+                    set.entry(slug).or_insert(Parked { run, checked: None });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::sync_maintenance`] every few seconds while the server runs,
+    /// so a tenant a CLI run leaves behind answers 503 here too.
+    pub(crate) fn watch_maintenance(self: Arc<Self>)
+    where
+        DB: 'static,
+    {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
+            loop {
+                tick.tick().await;
+                if let Err(e) = self.sync_maintenance().await {
+                    tracing::warn!(
+                        target: "rustango::tenancy",
+                        error = %e,
+                        "reading tenant migration states failed; maintenance unchanged"
+                    );
+                }
+            }
+        });
+    }
+
     /// Refuse a request pool for a tenant in maintenance. At most every few
     /// seconds the registry cache is read for it: a newer applied run frees it.
     pub(crate) async fn refuse_maintenance(&self, slug: &str) -> Result<(), TenancyError> {

@@ -119,8 +119,7 @@ cargo rustango new shop --template tenant    # multi-tenancy + operator console
 cd myblog
 cp .env.example .env                         # edit DATABASE_URL
 docker compose up -d postgres                # starts Postgres only
-cargo run -- makemigrations                  # generate migrations from your models
-cargo run -- migrate                         # apply pending migrations
+cargo run -- dbmigrate apply                 # apply migrations (the project ships 0001_initial)
 cargo run                                    # http://localhost:8080
 ```
 
@@ -157,8 +156,8 @@ pub struct Post {
 ```
 
 ```bash
-cargo run -- makemigrations                  # generates migration JSON from the model diff
-cargo run -- migrate                         # applies it
+cargo run -- dbmigrate make                  # generates migration JSON from the model diff
+cargo run -- dbmigrate apply                 # applies it
 cargo run -- make:viewset PostViewSet --model Post
 cargo run -- make:serializer PostSerializer --model Post
 ```
@@ -194,12 +193,12 @@ Supported: every field type (ints, floats, `String`, `bool`, `DateTime`/`Date`, 
 
 ## Migrations
 
-`makemigrations` diffs your models against the last migration snapshot and emits JSON operations; `migrate` applies pending ones, and `downgrade` rolls back. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data migrations are hand-authored with `sql` + `reverse_sql`. `embed_migrations!("migrations")` bakes them into the binary.
+New projects run on migrations engine v2: `dbmigrate make` diffs your models against the files and writes JSON operations, `dbmigrate apply` applies pending ones, and `dbmigrate down` rolls back with a planned, probed rollback ([engine v2 guide](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md)). MariaDB projects stay on engine v1: `makemigrations`, `migrate`, `downgrade`. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data steps are hand-written (`data_sql`, `data_rust`). `embed_migrations!("migrations")` bakes them into the binary.
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
-cargo run -- downgrade                       # roll back the last migration
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
+cargo run -- dbmigrate down 1                # roll back the last migration
 ```
 
 📖 [Adopt an existing schema](https://github.com/ujeenet/rustango/blob/main/docs/manage.md) with `manage inspectdb` — it emits `#[derive(Model)]` source for every table.

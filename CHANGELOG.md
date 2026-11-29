@@ -16,6 +16,8 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 
 ### Added
 
+- `cargo rustango new` starts projects on migrations engine v2: `migrations/0001_initial.json` for the starter model, and next steps, README and `startapp` in `dbmigrate` verbs. `--backend mariadb` stays on engine v1.
+- Engine v2 file-level `tx: "none"` and an op's `tx: "own"` run those ops in their own transaction; a file-level `allow` covers every op in the file.
 - Migration files written for engine v2 are recognised: every v1 verb, boot path, and runner refuses them with a clear error instead of a parse failure, and a v1 migrate refuses a database switched to engine v2 (boot warns and serves).
 - `manage dbmigrate` (`make`, `apply`, `down`, `status`, `check`, `sql`, `adopt`) runs projects on migrations engine v2. `make` refuses a drop and an add of one type until `--rename table.old:new` or `--no-rename`; min/max become range checks each backend quotes, and `check` refuses a bare name a configured backend reserves. Boot migrate of a v2 project binds first and answers 503 until the run ends.
 - Engine v2 `data_sql` steps: `{{t:}}`/`{{c:}}` names checked against a `tables` footprint, typed `{{?}}` binds, verified `noop` downs. Every step the plan needs is resolved before the first statement; a step runs on the runner's own connection with lock and statement timeouts, and a failed statement rolls its unit back.
@@ -48,6 +50,20 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 
 ### Fixed
 
+- Engine v1 verbs on an engine v2 project name the matching v2 verb: `migrate --squash` → `squash`, `--dry-run` → `apply --plan`, `migrate <id>` → `down --to <id>`, `migrate zero` → `down <N>`.
+- The MariaDB refusal points to the commit before `dbmigrate adopt` instead of `manage migrate`; MV2-E008 names `dbmigrate make`.
+- A SQLite rebuild over orphan rows names the FK column and row and says to fix or NULL them, without Rust debug text.
+- Engine v1 log lines no longer show internal function names.
+- An engine v2 `create_table` over a table made by hand is refused before it runs, naming `adopt_table`; an `adopt_table` that differs on a project table says to fix the table, not to run engine v1.
+- Fleet runs: a failed tenant is logged without "continuing" (a failed canary stops the fleet); `down --plan` lists a tenant that would stop the run and still plans the rest; a refused tenant port fails at once with its connect error instead of "pool timed out" after 30 s.
+- A MariaDB tenant database is refused with the clear engine v2 message before the MySQL grant check.
+- On MySQL with `RUSTANGO_TENANT_MIGRATOR`, the tenant login gets row rights on every table the migrator makes (SELECT on the ledger), so a tenant activated after the wide-grant fix can read its tables.
+- A running tenancy server parks a tenant that a CLI run leaves failed or rolled back: it answers 503 until a run applies it.
+- The engine v1 rename hint for a registry table writes the empty file with `--scope registry`, so following it works.
+- `create-tenant` on SQLite and MySQL defaults to database mode and says what it needs.
+- The registry admin's New Org and New Operator forms no longer ask for Created at; it is set on insert.
+- `ModelForm::fields` naming an `editable = false` field fails validation instead of dropping the field.
+- Engine v2 refuses `restore: "data"` at load (it did nothing); `requires` messages name `<app>:<id>` and `dbmigrate apply`.
 - `create-tenant` on an engine v2 project prints the migrations it applied, not "applied 0".
 - `dbmigrate check` warns `MV2-W010` for pending batched files only, not for ones already applied.
 - `dbmigrate make` treats a narrowing `alter_column` (shorter `max_length`, smaller int) as a contract op and warns that values that do not fit fail the migration.

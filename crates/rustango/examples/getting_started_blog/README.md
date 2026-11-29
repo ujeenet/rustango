@@ -30,7 +30,7 @@ It's an in-repo example, so it depends on the framework by path
 docker compose up -d --no-deps postgres
 export DATABASE_URL=postgres://rustango:rustango@localhost:5432/getting_started_blog_dev
 
-cargo run -- migrate     # create the framework + model tables
+cargo run -- dbmigrate apply  # create the framework + model tables (engine v2)
 cargo run -- create-admin alice --superuser  # the admin login
 export JWT_SECRET=$(openssl rand -base64 32)  # signs /api/login tokens (Step 14)
 cargo run                # serve on http://localhost:8080  (admin at /admin)

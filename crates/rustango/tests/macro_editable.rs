@@ -75,3 +75,26 @@ fn editable_does_not_change_ddl() {
         "editable keyword leaked into DDL: {sql}"
     );
 }
+
+/// Naming an `editable = false` field in `ModelForm::fields` is refused,
+/// not silently dropped.
+#[cfg(feature = "forms")]
+#[test]
+fn model_form_refuses_a_listed_non_editable_field() {
+    let data = [("title", "t"), ("computed_score", "3")]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    let form =
+        rustango::forms::ModelForm::new(Post::SCHEMA, data).fields(&["title", "computed_score"]);
+    let errors = form.validate();
+    let msg = errors.get("computed_score").join(" ");
+    assert!(msg.contains("editable = false"), "{msg}");
+    assert!(!form.is_valid());
+    let fine = rustango::forms::ModelForm::new(
+        Post::SCHEMA,
+        [("title".to_owned(), "t".to_owned())].into_iter().collect(),
+    )
+    .fields(&["title"]);
+    assert!(fine.validate().get("computed_score").is_empty());
+}

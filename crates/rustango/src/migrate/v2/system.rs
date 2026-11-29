@@ -13,6 +13,11 @@ use super::LoadError;
 /// `(app, file stem, text)` of every shipped system file.
 const FILES: &[(&str, &str, &str)] = include!("system/files.rs");
 
+/// Whether `app` is one of the framework's shipped system apps.
+pub(crate) fn is_system_app(app: &str) -> bool {
+    FILES.iter().any(|(a, _, _)| *a == app)
+}
+
 /// Only managed models count: an unmanaged one may map the same table with
 /// fewer columns.
 pub(crate) fn compiled(table: &str, column: Option<&str>) -> bool {

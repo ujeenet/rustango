@@ -37,7 +37,8 @@ pub(super) async fn create_tenant<W: Write + Send, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let (request, resume) = parse_create_tenant_args(args)?;
+    let registry = BackendKind::of_pool(&pools.registry_pool());
+    let (request, resume) = parse_create_tenant_args(args, registry)?;
     // Before anything is made: a missing prod key must not strand an admin.
     let handover = match &request.first_admin {
         Some(_) => Some(cli_handover(w)?),
@@ -332,9 +333,11 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
 /// `argv` → [`ProvisionRequest`]. The only place that knows
 /// `--no-migrate` exists: a negative flag is right for a command line
 /// and wrong for a struct field, so it is inverted on the way in.
-/// The `bool` is `--resume`.
+/// The `bool` is `--resume`. `registry` is the backend a tenant gets when
+/// `--backend` is absent: one without schemas defaults to database mode.
 fn parse_create_tenant_args(
     args: &[String],
+    registry: BackendKind,
 ) -> Result<(provision::ProvisionRequest, bool), TenancyError> {
     const HELP: &str = "create-tenant <slug> [--mode schema|database] \
         [--backend postgres|mysql|sqlite] [--display-name <s>] \
@@ -394,12 +397,21 @@ fn parse_create_tenant_args(
             }
         }
     }
-    // A database flag alone means database mode.
-    let mode = mode.unwrap_or(if database_url.is_some() || server.is_some() {
-        StorageMode::Database
-    } else {
-        StorageMode::Schema
-    });
+    // A database flag alone means database mode; so does a backend
+    // without schemas.
+    let schemaless = out
+        .backend
+        .unwrap_or(registry)
+        .validate_storage_mode(StorageMode::Schema)
+        .is_err();
+    let defaulted = mode.is_none();
+    let mode = mode.unwrap_or(
+        if database_url.is_some() || server.is_some() || schemaless {
+            StorageMode::Database
+        } else {
+            StorageMode::Schema
+        },
+    );
     let bad = |m: &str| Err(TenancyError::Validation(format!("create-tenant: {m}")));
     out.first_admin = match (admin_email, admin_username) {
         (Some(email), username) => Some(
@@ -427,6 +439,13 @@ fn parse_create_tenant_args(
         }
         (StorageMode::Database, None, Some(name)) => {
             TenantStorage::Database(DatabaseSource::Server(name))
+        }
+        (StorageMode::Database, None, None) if defaulted => {
+            return bad(&format!(
+                "{} has no schemas, so a tenant uses database mode: give it \
+                 --database-url <url> or --server <name>",
+                out.backend.unwrap_or(registry).label()
+            ))
         }
         (StorageMode::Database, None, None) => {
             return bad("database mode needs --database-url <url> or --server <name>")
@@ -846,4 +865,40 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
         orgs.len()
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// No `--mode` on a backend without schemas means database mode, and
+    /// its error says what database mode needs.
+    #[test]
+    fn create_tenant_defaults_to_database_mode_without_schemas() {
+        let e = parse_create_tenant_args(&args(&["acme"]), BackendKind::Sqlite)
+            .err()
+            .expect("needs a database")
+            .to_string();
+        assert!(e.contains("SQLite has no schemas"), "{e}");
+        assert!(e.contains("--database-url <url> or --server <name>"), "{e}");
+        let (req, _) = parse_create_tenant_args(&args(&["acme"]), BackendKind::Postgres).unwrap();
+        assert_eq!(req.mode(), StorageMode::Schema);
+        let (req, _) =
+            parse_create_tenant_args(&args(&["acme", "--server", "files"]), BackendKind::Sqlite)
+                .unwrap();
+        assert_eq!(req.mode(), StorageMode::Database);
+        // A MySQL tenant on a Postgres registry has no schemas either.
+        let e = parse_create_tenant_args(
+            &args(&["acme", "--backend", "mysql"]),
+            BackendKind::Postgres,
+        )
+        .err()
+        .expect("needs a database")
+        .to_string();
+        assert!(e.contains("MySQL has no schemas"), "{e}");
+    }
 }

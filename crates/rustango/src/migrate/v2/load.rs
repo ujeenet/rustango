@@ -92,7 +92,7 @@ pub(crate) fn load_project(dir: &Path) -> Result<Project, LoadError> {
                 Code::V1File,
                 v1[0].display().to_string(),
                 format!(
-                    "written for engine v1 after the switch: delete it and re-run makemigrations \
+                    "written for engine v1 after the switch: delete it and run `manage dbmigrate make` \
                      ({} v1 file(s): {})",
                     v1.len(),
                     crate::migrate::engine::path_list(&v1)

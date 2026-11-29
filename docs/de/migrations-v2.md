@@ -1,7 +1,8 @@
 # Migrations-Engine v2: `manage dbmigrate`
 
 Projekte auf Engine v2 führen jeden Migrationsbefehl über `manage dbmigrate <verb>` aus.
-Ein Projekt wechselt einmal mit `adopt`; danach lehnen die Verben von Engine v1 es ab.
+Ein Projekt aus `cargo rustango new` startet auf Engine v2 (seine `migrations/0001_initial.json` ist die erste v2-Datei).
+Ein älteres Projekt wechselt einmal mit `adopt`; danach lehnen die Verben von Engine v1 es ab.
 
 Engine v2 läuft auf PostgreSQL, SQLite und MySQL 8.0.16+. MariaDB wird nicht unterstützt: Jedes Verb, auch
 `adopt`, lehnt einen MariaDB-Server ab, bevor es etwas schreibt. Ein MariaDB-Projekt bleibt bei Engine v1
@@ -116,8 +117,8 @@ der Heartbeat des Laufs frisch ist (alle 30 s erneuert); es beendet sich nur dan
 während der Boot-Fleet stoppt sie wie oben, und der Server beendet sich, ohne `/ready` zu öffnen.
 
 Ein Tenant, der beim Boot fehlgeschlagen ist, antwortet auf jede Anfrage, die seine Datenbank öffnet, mit 503 Wartung (ein Handler, der
-die Tenant-Datenbank nie berührt, antwortet weiterhin), bis ein Lauf ihn anwendet. Ein Server parkt nur die Tenants, die
-bei seinem eigenen Boot fehlgeschlagen sind: Einer, der in einem späteren CLI-Lauf fehlschlägt, wird auf einem laufenden Server nicht geparkt.
+die Tenant-Datenbank nie berührt, antwortet weiterhin), bis ein Lauf ihn anwendet. Ein laufender Server liest die Registry
+alle 5 s: Ein Tenant, den ein späterer CLI-Lauf fehlgeschlagen oder zurückgerollt (`down --tenant`) hinterlässt, antwortet dort ebenfalls mit 503.
 
 ### Rechte
 

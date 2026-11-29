@@ -129,7 +129,7 @@ pub(crate) struct File {
     /// A squash checkpoint over an op with no inverse: the id below which
     /// nothing rolls back.
     pub(crate) irreversible_below: Option<String>,
-    pub(crate) allow: Vec<Allow>,
+    /// Each op's `allow` holds the file-level ones too.
     pub(crate) operations: Vec<OpEnvelope>,
 }
 
@@ -303,7 +303,6 @@ pub(crate) struct ColumnChanges {
 pub(crate) enum Restore {
     #[default]
     ShapeOnly,
-    Data,
     /// The forward op copies key and value into an archive table; the
     /// rollback refills the column from it (7.5).
     Archive,
@@ -790,12 +789,20 @@ pub(crate) fn decode(raw: &Value, at: &str) -> Result<File, LoadError> {
         }
     }
     let header: Header = typed(raw.clone(), at)?;
-    let operations = header
+    let mut operations = header
         .operations
         .iter()
         .enumerate()
         .map(|(i, v)| decode_op(v, &format!("{at}#/operations/{i}")))
         .collect::<Result<Vec<_>, _>>()?;
+    // A file-level `allow` silences its checks for every op in the file.
+    for env in &mut operations {
+        for a in &header.allow {
+            if !env.allow.iter().any(|x| x.code == a.code) {
+                env.allow.push(a.clone());
+            }
+        }
+    }
     let depends_on = header
         .depends_on
         .iter()
@@ -827,7 +834,6 @@ pub(crate) fn decode(raw: &Value, at: &str) -> Result<File, LoadError> {
         state: header.state,
         replaces: header.replaces,
         irreversible_below: header.irreversible_below,
-        allow: header.allow,
         operations,
     };
     validate(&file, at)?;
@@ -897,6 +903,14 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
                 "a data op always runs in a transaction",
             ));
         }
+    }
+    if obj.get("restore").and_then(Value::as_str) == Some("data") {
+        return Err(LoadError::new(
+            Code::File,
+            format!("{at}/restore"),
+            "`restore: \"data\"` is not a restore mode: a drop's values come back through \
+             `restore: \"archive\"`, or through a data op that declares `restores`",
+        ));
     }
     let mut payload: Map<String, Value> = obj.clone();
     let tx = payload.remove("tx");
@@ -1059,7 +1073,7 @@ fn validate(file: &File, at: &str) -> Result<(), LoadError> {
                 Code::File,
                 format!("{at}#/requires/{i}"),
                 format!(
-                    "a {} file requires `{prefix}<app>:<id>`, not `{r}`",
+                    "a {} file requires `{prefix}<app>:<id>` or `{prefix}<id>`, not `{r}`",
                     file.target.as_str()
                 ),
             ));

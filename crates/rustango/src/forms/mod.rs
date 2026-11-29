@@ -819,7 +819,8 @@ impl ModelForm {
     }
 
     /// Restrict the form to only the named fields. By default all
-    /// non-PK, non-auto scalar fields are included.
+    /// non-PK, non-auto scalar fields are included. Naming an
+    /// `editable = false` field makes `validate` refuse the form.
     pub fn fields(mut self, fields: &[&str]) -> Self {
         self.include_fields = Some(fields.iter().map(|&s| s.to_owned()).collect());
         self
@@ -894,6 +895,23 @@ impl ModelForm {
     /// Validate form data against the schema. Returns all errors.
     pub fn validate(&self) -> FormErrors {
         let mut errors = FormErrors::default();
+        // Naming a field the form never writes is a mistake, not a no-op.
+        for field in self.schema.scalar_fields().filter(|f| !f.editable) {
+            if self
+                .include_fields
+                .as_ref()
+                .is_some_and(|l| l.iter().any(|n| n == field.name))
+            {
+                errors.add(
+                    field.name,
+                    format!(
+                        "`{}` is `editable = false`, so a form never writes it: remove it from \
+                         `.fields([...])`",
+                        field.name
+                    ),
+                );
+            }
+        }
         for field in self.schema.scalar_fields() {
             if !self.should_include(field) {
                 continue;

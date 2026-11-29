@@ -219,7 +219,7 @@ async fn refuses(backend: Backend, shapes: &[Shape], entries: Vec<(&str, Call)>)
                 .err()
                 .unwrap_or_else(|| panic!("{label} on {shape:?}: not refused"));
             assert!(
-                err.contains("holds engine v2 migrations")
+                err.contains("engine v2 migrations in")
                     || err.contains("mixes engine v1 and engine v2"),
                 "{label} on {shape:?}: {err}"
             );
@@ -388,7 +388,10 @@ async fn a_v2_project_runs_check_deploy(backend: Backend) {
         ] {
             let text = String::from_utf8(out).unwrap();
             let err = r.err().unwrap_or_default();
-            assert!(!err.contains("holds engine v2"), "{what} {shape:?}: {err}");
+            assert!(
+                !err.contains("engine v2 migrations in"),
+                "{what} {shape:?}: {err}"
+            );
             assert!(text.contains("(deploy mode)"), "{what} {shape:?}: {text}");
             assert!(text.contains("dbmigrate check"), "{what} {shape:?}: {text}");
         }

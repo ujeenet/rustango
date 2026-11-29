@@ -22,14 +22,18 @@ cada operación que puede contener un archivo, con sus campos y un ejemplo. Para
 | `depends_on` | Archivos de otras apps que este necesita antes, como `"app:id"`. |
 | `phase` | `expand` (por defecto) o `contract`. Los archivos contract contienen los drops. |
 | `offline` | `true` permite que una operación de datos por lotes y una operación contract compartan archivo. |
+| `requires` | Con tenancy: `"registry:<app>:<id>"` en un archivo tenant, `"tenants:<app>:<id>"` en un archivo de registro (un `<id>` suelto también vale). El archivo espera a que esa migración se haya ejecutado allí. |
+| `tx` | `"none"` ejecuta cada operación en su propia transacción; por defecto PostgreSQL y SQLite agrupan las operaciones de esquema consecutivas. |
+| `allow` | Como el `allow` de una operación, para todas las operaciones del archivo. |
 | `operations` | Las operaciones, en orden. |
 
 Los números de un archivo son enteros. Escribe un decimal como cadena.
 
 Toda operación lleva `"op"` y `"v": 1` (un `v` mayor se rechaza con "upgrade rustango"). Dos claves opcionales sirven en cualquier
 operación. `allow` es `[{"code": "MV2-E028", "reason": "..."}]` y silencia esa comprobación para la operación; `MV2-W010` (un
-movimiento por lotes se ejecuta en línea) también lo admite. `tx`: solo `"tx": "autocommit"` hace algo, y solo en `raw_sql`;
-las operaciones de datos siempre se ejecutan en una transacción.
+movimiento por lotes se ejecuta en línea) también lo admite. `tx`: `"autocommit"` (solo en `raw_sql`) ejecuta la operación fuera de una transacción;
+`"own"` la saca de la transacción que compartiría con sus vecinas. Las operaciones de datos siempre se ejecutan en una
+transacción. El `restore` de un borrado es `"shape_only"` (por defecto) o `"archive"`.
 
 Los nombres tienen como máximo 63 bytes. El `{"scope": ...}` de una tabla debe ser igual al `target` del archivo.
 

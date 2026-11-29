@@ -1038,3 +1038,57 @@ fn a_registry_extension_lives_in_extensions() {
         .unwrap_err();
     assert_eq!(e.code, Code::OtherSchema, "{e}");
 }
+
+/// File-level `tx: "none"` and an op's `tx: "own"` keep schema units apart
+/// on PG and SQLite, as their names say; the default merges them.
+#[test]
+fn tx_none_and_own_keep_units_apart() {
+    let ops = |own: bool| {
+        let mut b = json!({"op": "add_column", "v": 1, "table": "tx_t",
+            "column": col("b", "i32", json!({}))});
+        if own {
+            b["tx"] = json!("own");
+        }
+        json!([create("tx_t", json!([id()]), json!({})), b,
+            {"op": "add_column", "v": 1, "table": "tx_t", "column": col("c", "i32", json!({}))}])
+    };
+    let count = |f: &File| {
+        super::render::render_plan(&State::default(), f, "case.json", &CTX, Backend::Postgres)
+            .unwrap()
+            .0
+            .len()
+    };
+    assert_eq!(count(&file(&ops(false))), 1);
+    assert_eq!(count(&file(&ops(true))), 3, "`own` runs alone");
+    let none = decode(
+        &json!({"engine": 2, "format": 1, "id": "0001_case", "app": "project",
+                "target": "tenant", "tx": "none", "operations": ops(false)}),
+        "case.json",
+    )
+    .unwrap();
+    assert_eq!(count(&none), 3, "`tx: none` runs each op alone");
+}
+
+/// A file-level `allow` silences its check for every op; `restore: "data"`,
+/// which nothing reads, is refused.
+#[test]
+fn file_allow_applies_and_restore_data_is_refused() {
+    let noop = json!([{"op": "data_sql", "v": 1, "id": "fill_v1",
+        "tables": {"write": ["t.c"]}, "up": {"any": "UPDATE {{t:t}} SET {{c:c}} = 1"},
+        "down": {"noop": "x"}}]);
+    let raw = |allow: Option<Value>, ops: &Value| {
+        let mut v = json!({"engine": 2, "format": 1, "id": "0001_case", "app": "project",
+            "target": "tenant", "operations": ops});
+        if let Some(a) = allow {
+            v["allow"] = a;
+        }
+        decode(&v, "case.json")
+    };
+    assert_eq!(raw(None, &noop).unwrap_err().code, Code::Noop);
+    raw(Some(json!([{"code": "MV2-E028", "reason": "x"}])), &noop)
+        .expect("the file-level allow covers the op");
+    let drop = json!([{"op": "drop_column", "v": 1, "table": "t", "column": "c",
+        "restore": "data", "was": col("c", "i32", json!({}))}]);
+    let e = raw(None, &drop).unwrap_err();
+    assert!(e.msg.contains("restores"), "{e}");
+}

@@ -660,11 +660,26 @@ fn startapp_report_does_not_ask_for_the_mod_it_added() {
         patched: vec!["src/lib.rs".into(), "src/urls.rs".into()],
         ..Default::default()
     };
+    let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    write_startapp_report(&mut out, "shop", &report).unwrap();
+    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(!out.contains("add `mod"), "{out}");
     assert!(out.contains("makemigrations"), "{out}");
+    // An engine v2 project is told the v2 verbs.
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("0001_a.json"),
+        r#"{"engine": 2, "format": 1, "id": "0001_a", "app": "project", "target": "tenant", "operations": []}"#,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    write_startapp_report(&mut out, "shop", &report, tmp.path()).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("cargo run -- dbmigrate make\n"), "{out}");
+    assert!(out.contains("cargo run -- dbmigrate apply"), "{out}");
+    assert!(!out.contains("makemigrations"), "{out}");
 }
 
 // -------- dumpdata --------

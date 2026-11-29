@@ -491,47 +491,70 @@ where
                 .map_err(|e| TenancyError::Migrate(e.into()))
         }
     };
+    // A plan runs nothing: a tenant that would stop the run is listed and
+    // the rest of the plan is still shown.
+    let mut refused: Vec<String> = Vec::new();
     if let Some(which) = &cmd.tenants {
         for (slug, t) in fleet::targets(f.pools, f.registry_url, *which).await? {
             let stop = |e: &dyn std::fmt::Display| {
+                if dry {
+                    return TenancyError::Validation(e.to_string());
+                }
                 TenancyError::Validation(format!(
                     "tenant `{slug}`: {e}; later tenants and the registry were not rolled back: \
                      rerun the same command to finish (it stops at the same targets), or use \
                      `--to <id>`"
                 ))
             };
-            let t = match t {
-                Reached::Target(t) => t,
-                Reached::MissingSchema => {
-                    writeln!(w, "tenant {slug}: schema missing, nothing to roll back")?;
-                    continue;
+            let ran: Result<Option<run::Report>, TenancyError> = async {
+                let t = match t {
+                    Reached::Target(t) => t,
+                    Reached::MissingSchema => {
+                        writeln!(w, "tenant {slug}: schema missing, nothing to roll back")?;
+                        return Ok(None);
+                    }
+                    Reached::Unreachable(e) => return Err(stop(&e)),
+                };
+                let open = t.open().await.map_err(|e| stop(&e))?;
+                let opts = back.opts(fleet::tenant_opts(&t));
+                let r = match steps_on(&slug, &open.pool, &opts).await {
+                    Ok(None) => Ok(None),
+                    Ok(Some(n)) if n == 0 && back.to().is_none() => {
+                        Ok(Some(run::Report::default()))
+                    }
+                    Ok(Some(n)) => back
+                        .run_steps(&open.pool, dir, &opts, n)
+                        .await
+                        .map(Some)
+                        .map_err(TenancyError::Migrate),
+                    Err(e) => Err(e),
+                };
+                let recorded = match (&r, dry) {
+                    (Ok(Some(rep)), false) if !rep.rolled_back.is_empty() => {
+                        fleet::record_head(registry, &t, &open.pool).await
+                    }
+                    _ => Ok(()),
+                };
+                open.close().await;
+                let report = r.map_err(|e| stop(&e))?;
+                recorded?;
+                Ok(report)
+            }
+            .await;
+            match ran {
+                Ok(Some(report)) => crate::migrate::v2::cli::write_back(
+                    w,
+                    Some(&format!("tenant {slug}")),
+                    &report,
+                    dry,
+                )?,
+                Ok(None) => {}
+                Err(e) if dry => {
+                    writeln!(w, "tenant {slug}: refused: {e}")?;
+                    refused.push(slug);
                 }
-                Reached::Unreachable(e) => return Err(stop(&e)),
-            };
-            let open = t.open().await.map_err(|e| stop(&e))?;
-            let opts = back.opts(fleet::tenant_opts(&t));
-            let r = match steps_on(&slug, &open.pool, &opts).await {
-                Ok(None) => Ok(None),
-                Ok(Some(n)) if n == 0 && back.to().is_none() => Ok(Some(run::Report::default())),
-                Ok(Some(n)) => back
-                    .run_steps(&open.pool, dir, &opts, n)
-                    .await
-                    .map(Some)
-                    .map_err(TenancyError::Migrate),
-                Err(e) => Err(e),
-            };
-            let recorded = match (&r, dry) {
-                (Ok(Some(rep)), false) if !rep.rolled_back.is_empty() => {
-                    fleet::record_head(registry, &t, &open.pool).await
-                }
-                _ => Ok(()),
-            };
-            open.close().await;
-            let Some(report) = r.map_err(|e| stop(&e))? else {
-                continue;
-            };
-            recorded?;
-            crate::migrate::v2::cli::write_back(w, Some(&format!("tenant {slug}")), &report, dry)?;
+                Err(e) => return Err(e),
+            }
         }
     }
     if cmd.registry_too {
@@ -545,6 +568,13 @@ where
             None => back.run(registry, dir, &opts).await?,
         };
         crate::migrate::v2::cli::write_back(w, Some("registry"), &report, dry)?;
+    }
+    if !refused.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "the run would stop at tenant(s) {} (see above), before later tenants and the \
+             registry; nothing ran",
+            refused.join(", ")
+        )));
     }
     Ok(())
 }

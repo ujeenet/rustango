@@ -149,7 +149,7 @@ impl ProjectEngine {
             Self::V1 => Ok(()),
             Self::V2 { files } => Err(MigrateError::EngineV2 {
                 origin: folders_of(&files),
-                instead: DBMIGRATE.to_owned(),
+                instead: format!("`{DBMIGRATE}`"),
             }),
             Self::Mixed { v1, v2 } => Err(MigrateError::MixedEngine { v1, v2 }),
         }

@@ -141,6 +141,38 @@ async fn new_user_form_does_not_block_submit(pool: &Pool) {
     assert!(password.contains("required"), "{password}");
 }
 
+/// The registry's New Org and New Operator forms do not ask for
+/// `created_at`; a create without it stamps the time.
+async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
+    for uri in ["/rustango_orgs/new", "/rustango_operators/new"] {
+        let (status, html) = send(pool, Method::GET, uri, String::new()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {html}");
+        let created = input_tag(&html, "created_at");
+        assert!(!created.contains("required"), "{uri}: {created}");
+    }
+    let slug = &unique("neworg");
+    let body = form(&[
+        ("slug", slug),
+        ("display_name", slug),
+        ("storage_mode", "database"),
+        ("backend_kind", "sqlite"),
+        ("database_url", "sqlite%3A%3Amemory%3A"),
+        ("active", "true"),
+    ]);
+    let before = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let (status, html) = send(pool, Method::POST, "/rustango_orgs", body).await;
+    assert!(status.is_redirection(), "{status}: {html}");
+    let org = rustango::tenancy::Org::objects()
+        .where_(rustango::tenancy::Org::slug.eq(slug.to_owned()))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the org row");
+    assert!(org.created_at > before, "{}", org.created_at);
+}
+
 async fn admin_created_user_can_log_in(pool: &Pool) {
     let name = unique("adm");
     let (status, body) = create_user(pool, &name, "pw-1763-first").await;
@@ -989,6 +1021,7 @@ tri_dialect_test! {
         console_and_admin_race_keeps_one_active,
         admin_keeps_the_last_active_operator,
         new_user_form_does_not_block_submit,
+        new_org_and_operator_forms_stamp_created_at,
         admin_created_user_can_log_in,
         a_login_upgrades_a_weak_hash,
         editing_a_user_keeps_or_rotates_the_password,

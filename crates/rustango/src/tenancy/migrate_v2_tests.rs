@@ -878,7 +878,26 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
         .unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let resp = app.oneshot(get("bad.localhost")).await.unwrap();
+    let resp = app.clone().oneshot(get("bad.localhost")).await.unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    // Rolled back from the CLI: the running server parks it too.
+    tenancy_cli(
+        &other,
+        &registry_url,
+        &dir,
+        &["dbmigrate", "down", "--tenant", "ok"],
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let resp = app.clone().oneshot(get("ok.localhost")).await.unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    // Applied again by another run: it serves.
+    run_fleet(&other, &root, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let resp = app.oneshot(get("ok.localhost")).await.unwrap();
     assert_eq!(resp.status(), axum::http::StatusCode::OK);
 }
 
@@ -1917,6 +1936,12 @@ async fn mysql_revoke_case(wide_case: bool) {
     // The narrow login alone: it migrates, then gets table-level ledger grants.
     let rep = run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    // A login with no grant of its own can use the tables the migrator made.
+    let as_narrow = Pool::connect(&tenant_url(&narrow, &a.name)).await.unwrap();
+    raw_execute_pool(&as_narrow, "INSERT INTO items (id) VALUES (7)", Vec::new())
+        .await
+        .expect("the tenant login writes its rows");
+    as_narrow.close().await;
     let ledger = Ledger::default_names();
     for t in [ledger.table.as_str(), ledger.events.as_str()] {
         let sql = format!(
@@ -1948,6 +1973,10 @@ async fn mysql_revoke_case(wide_case: bool) {
     .await
     .unwrap();
     assert!(read[0].0 >= 2);
+    // A table a later migration added too.
+    raw_execute_pool(&as_tenant, "INSERT INTO more (id) VALUES (1)", Vec::new())
+        .await
+        .expect("rows in a later table");
     for sql in [
         format!("UPDATE {} SET pos = pos", ledger.table),
         format!("DELETE FROM {}", ledger.events),
@@ -2889,6 +2918,41 @@ async fn dbmigrate_routes_through_the_fleet<DB: sqlx::Database>(
         assert!(!has_table(t, "items").await);
     }
     assert!(!has_table(&registry, "flags").await);
+    // A plan lists a tenant that would stop the run and still plans the rest.
+    let drop = json!([{"op": "drop_index", "v": 1, "table": "items", "name": "items_code_key",
+        "was": {"name": "items_code_key", "columns": ["code"], "unique": true}}]);
+    let mut contract = file("0003_drop_key", &["0001_items"], "tenant", drop);
+    contract["phase"] = json!("contract");
+    put(dir, "0003_drop_key", &contract);
+    cli(&["dbmigrate", "apply"]).await.unwrap();
+    raw_execute_pool(
+        &first.1,
+        "INSERT INTO items (id, code) VALUES (1, 'dup'), (2, 'dup')",
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    let args = ["dbmigrate", "down", "1", "--all-tenants", "--plan"].map(str::to_owned);
+    let e = crate::tenancy::manage::run_with_writer(pools, registry_url, dir, args, &mut out)
+        .await
+        .expect_err("a blocked tenant");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(&format!("tenant {}: refused:", first.0)),
+        "{out}"
+    );
+    assert!(!out.contains("were not rolled back"), "{out}");
+    for (slug, _) in rest {
+        assert!(
+            out.contains(&format!("tenant {slug}")),
+            "{slug} planned: {out}"
+        );
+    }
+    let e = e.to_string();
+    assert!(e.contains(&format!("stop at tenant(s) {}", first.0)), "{e}");
+    assert!(e.contains("nothing ran"), "{e}");
+    assert!(has_table(&first.1, "items").await);
 }
 
 #[cfg(feature = "postgres")]
@@ -4579,4 +4643,48 @@ async fn a_tenant_purged_during_the_run_is_not_recreated() {
         .await,
         0
     );
+}
+
+/// A refused port fails at once with the connect error, not after the
+/// acquire timeout as "pool timed out".
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[tokio::test]
+async fn a_refused_port_fails_at_once_with_its_error() {
+    let mut urls = Vec::new();
+    #[cfg(feature = "postgres")]
+    urls.push("postgres://u:p@127.0.0.1:1/db");
+    #[cfg(feature = "mysql")]
+    urls.push("mysql://u:p@127.0.0.1:1/db");
+    for url in urls {
+        let started = std::time::Instant::now();
+        let e = connect_step(url, None, Some(std::time::Duration::from_secs(20)))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{url} connected"))
+            .to_string();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{url}: {e}"
+        );
+        assert!(!e.contains("timed out"), "{url}: {e}");
+    }
+}
+
+/// MariaDB: the wide-grant check refuses with the clear message before it
+/// reads `mysql.role_edges`, which MariaDB lacks. Runs with `MARIADB_TEST_URL`.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mariadb_is_refused_before_the_grant_check() {
+    let Ok(url) = std::env::var("MARIADB_TEST_URL") else {
+        return;
+    };
+    let pool = Pool::connect(&url).await.unwrap();
+    let e = crate::migrate::v2::ledger::wide_grants(&pool, "nobody")
+        .await
+        .expect_err("MariaDB is refused");
+    assert!(
+        matches!(e, crate::migrate::MigrateError::UnsupportedServer { .. }),
+        "{e}"
+    );
+    pool.close().await;
 }

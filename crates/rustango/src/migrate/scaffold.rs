@@ -61,10 +61,24 @@ pub struct StartAppReport {
     pub manual_steps: Vec<String>,
 }
 
-/// What to run after `startapp`: it registers the module itself, or lists
-/// that edit as a manual step.
-/// One command per line: PowerShell 5.1 has no `&&`.
-pub(crate) const STARTAPP_NEXT: &[&str] = &["cargo run -- makemigrations", "cargo run -- migrate"];
+/// What to run after `startapp`, in the verbs of the project's migrations
+/// engine: it registers the module itself, or lists that edit as a manual
+/// step. One command per line: PowerShell 5.1 has no `&&`.
+/// On engine v2 the app's tables go into `migrations/`, the folder a
+/// scaffolded image ships.
+pub(crate) fn startapp_next(project_root: &Path) -> Vec<String> {
+    let migrations = project_root.join("migrations");
+    match super::ProjectEngine::of_project(&migrations) {
+        Ok(super::ProjectEngine::V2 { .. }) => vec![
+            "cargo run -- dbmigrate make".to_owned(),
+            "cargo run -- dbmigrate apply".to_owned(),
+        ],
+        _ => vec![
+            "cargo run -- makemigrations".to_owned(),
+            "cargo run -- migrate".to_owned(),
+        ],
+    }
+}
 
 /// Write an app module into `project_root/src/<app>/`.
 ///

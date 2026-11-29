@@ -2177,7 +2177,7 @@ jobs:
   # guides no longer matches the API (exactly the `fetch_pool` → `fetch`
   # class of drift these examples were added to catch).
   #
-  # getting_started_blog runs `migrate` first to create its schema;
+  # getting_started_blog runs `dbmigrate apply` (engine v2) first to create its schema;
   # orm_cookbook recreates its tables inside the test itself.
   doc_examples:
     # Service images come from the GHCR mirror (#1688).
@@ -2196,6 +2196,7 @@ jobs:
           # `postgres`, and `tenant_user_extension` calls PG-only `Tenant::conn`.
           - example: getting_started_blog
             migrate: true
+            migrate_cmd: dbmigrate apply
             other_backends: true
           - example: orm_cookbook
             migrate: false
@@ -2272,7 +2273,7 @@ jobs:
       - name: Create schema (migrate)
         if: ${{ matrix.migrate }}
         working-directory: crates/rustango/examples/${{ matrix.example }}
-        run: cargo run --locked -- migrate
+        run: cargo run --locked -- ${{ matrix.migrate_cmd || 'migrate' }}
       # `migrate` and `makemigrations` write any framework step not yet committed.
       - name: System chain is committed
         if: ${{ matrix.chain_check }}

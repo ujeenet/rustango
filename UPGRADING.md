@@ -150,6 +150,8 @@ untouched.
 
 ## 0.71.0
 
+New projects from `cargo rustango new` start on migrations engine v2: they ship `migrations/0001_initial.json` and use `manage dbmigrate make` / `apply`. A `--backend mariadb` project stays on engine v1.
+
 Switching a project to migrations engine v2:
 
 1. Run `manage migrate` (engine v1) on every database until it is at the v1 head. This release adds a system step that re-creates the framework FKs older releases made without `ON DELETE CASCADE`; the v2 switch refuses a database without it.
@@ -228,6 +230,13 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - Engine v2 `down N` does not count an adopt checkpoint as a step: it rolls back other apps' files below it and stops there only when nothing else is left.
 - A squash from the adopt checkpoint replaces it: switch every engine v1 database before `squash --prune`.
 - Engine v2 MySQL transactional units run on a connection closed after the unit.
+- `MigrateError::EngineV2`'s `instead` now holds the whole hint, commands in backticks; the message names the v2 verb that matches the v1 form used.
+- Engine v2 file-level `allow` now applies to every op, and `tx: "none"` (file) or `tx: "own"` (op) splits schema ops into their own transactions on PostgreSQL and SQLite; both were accepted and did nothing. `restore: "data"` is refused at load.
+- On MySQL with `RUSTANGO_TENANT_MIGRATOR`, each run grants the tenant login SELECT, INSERT, UPDATE and DELETE on every table but the ledgers (SELECT on the ledger); the migrator needs those rights `WITH GRANT OPTION`.
+- A running tenancy server reads the registry cache every 5 s and parks a tenant another process left failed, stopped or rolled back.
+- `create-tenant` without `--mode` on a SQLite or MySQL tenant now means database mode, so it asks for `--database-url` or `--server`.
+- `ModelForm::validate` refuses a `.fields([...])` list naming an `editable = false` field.
+- The `Org` and `Operator` admin forms show `created_at` read-only; the admin stamps it on insert.
 - `make --data-rust` stubs call the new `testing::at_url(&url, ...)`, which builds each test on a scratch database (needs `CREATE DATABASE` on servers); `testing::at(&pool, ...)` still takes an empty database.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.

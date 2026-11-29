@@ -76,7 +76,7 @@ cargo rustango new myblog --backend sqlite
 
 El `.env.example`, el `docker-compose.yml` y los niveles de configuración
 generados están todos escritos para SQLite, la base de datos es un fichero que
-crea el primer `cargo run -- migrate`, y puedes saltarte
+crea el primer `cargo run -- dbmigrate apply`, y puedes saltarte
 [el paso 4](#paso-4-arrancar-la-base-de-datos) por completo.
 
 Si ya generaste un proyecto con Postgres y quieres cambiarlo, cada plantilla
@@ -209,8 +209,8 @@ myblog/
 ├── README.md                   # project-specific
 ├── rust-toolchain.toml         # compila con la toolchain estable
 ├── config/                     # tiered settings (default + dev/staging/prod)
-├── migrations/                 # empty — `cargo run -- makemigrations` populates
-├── system/migrations/          # the framework's own tables
+├── migrations/                 # 0001_initial.json: the first engine v2 migration
+├── system/migrations/          # stays empty on engine v2
 └── src/
     ├── lib.rs                  # the app as a library: `pub mod models; …`
     ├── main.rs                 # entry point: `Cli::new().api(urls::api()).run()`
@@ -219,7 +219,9 @@ myblog/
     └── urls.rs                 # `pub fn api()` route aggregator
 ```
 
-Hay un único binario: `cargo run` arranca el servidor HTTP, y cada verbo de gestión (`migrate`, `makemigrations`, `startapp`, `check`, …) pasa por el mismo binario mediante `cargo run -- <verb>`. No hay un binario `manage` aparte.
+Hay un único binario: `cargo run` arranca el servidor HTTP, y cada verbo de gestión (`dbmigrate`, `startapp`, `check`, …) pasa por el mismo binario mediante `cargo run -- <verb>`. No hay un binario `manage` aparte.
+
+El proyecto funciona con el [motor de migraciones v2](migrations-v2.md): `cargo run -- dbmigrate make` escribe una migración a partir de tus modelos y `cargo run -- dbmigrate apply` la ejecuta. `migrations/0001_initial.json` es el archivo que `make` escribió para el modelo inicial `item`, así que empiezas con una.
 
 Los módulos de la app viven en el target de librería (`src/lib.rs`), y `src/main.rs` llega a ellos por el nombre de la crate (`use myblog::urls;`). Eso es lo que permite que las pruebas en `tests/` y los binarios extra en `src/bin/` usen tus modelos.
 
@@ -304,21 +306,31 @@ psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
 
 ## Paso 5: Ejecutar las migraciones integradas
 
-Las migraciones crean las tablas de tu base de datos. Ejecútalas una vez para preparar las propias tablas del framework:
+Las migraciones crean las tablas de tu base de datos. Ejecútalas una vez para preparar las tablas del framework y la tabla inicial `item`:
 
 ```bash
-cargo run -- migrate
+cargo run -- dbmigrate apply
 ```
 
-La primera compilación tarda ~2 minutos (Rust compila todo desde el código fuente). Un proyecto nuevo aún no incluye archivos de migración propios, pero `migrate` no es un no-op: primero genera las migraciones propias del framework a partir de los modelos compilados y las aplica, así que verás algunas líneas `applied …` en lugar de `nothing to migrate`. (Ese mensaje solo aparece cuando todo — framework y proyecto — ya está al día.) También crea la tabla de registro de auditoría, para que los modelos auditados funcionen en cuanto los añadas. Generarás tu primera migración de proyecto en el Paso 9.
+La primera compilación tarda ~2 minutos (Rust compila todo desde el código fuente). `apply` ejecuta primero las migraciones propias del framework (usuarios del admin, tipos de contenido, registro de auditoría, …), que vienen dentro de **Rustango**, luego las de tu proyecto, e imprime:
+
+```
+Applied 0001_initial
+```
+
+La tabla de registro de auditoría ya existe, así que los modelos auditados funcionan en cuanto los añadas. Escribirás tu siguiente migración en el Paso 9.
 
 Comprueba el estado de las migraciones:
 
 ```bash
-cargo run -- showmigrations
+cargo run -- dbmigrate status
 ```
 
-En un proyecto nuevo esto imprime `(no migrations in ./migrations)` y luego la cadena propia del framework bajo `System migrations in ./system/migrations:`. Una vez que crees un modelo y ejecutes `makemigrations` (Paso 9), cada migración aplicada muestra aquí una `[X]`.
+Lista cada migración de tu proyecto, con `[X]` cuando está aplicada:
+
+```
+[X] project:0001_initial
+```
 
 ---
 
@@ -424,24 +436,22 @@ Algunas cosas de Rust a tener en cuenta:
 Ahora convierte ese modelo en una tabla real. Primero, genera la migración a partir de tu modelo:
 
 ```bash
-cargo run -- makemigrations
+cargo run -- dbmigrate make
 ```
 
-Verás algo como:
+Verás:
 
 ```
-wrote ./migrations/0001_create_item_and_posts.json
-    + CreateTable("item")
-    + CreateTable("posts")
-    + CreateIndex { name: "posts_status_published_at_idx", table: "posts", columns: ["status", "published_at"], ... }
+Wrote ./migrations/0002_create_table_posts.json
+  + create_table posts
 ```
 
-Esta primera migración crea tus modelos — `posts`, además del modelo inicial `item` que el andamiaje incluyó en `src/models.rs`. Las tablas propias del framework (usuarios del admin, tipos de contenido, registro de auditoría, …) no están en ella: tienen su propia cadena en `system/migrations/`, que el primer `migrate` escribe y aplica antes que la tuya. Abre el JSON si quieres: contiene las operaciones más una instantánea completa del esquema.
+Esta migración crea `posts` con sus índices; `item` ya está en `0001_initial`. Las tablas propias del framework no están en tus archivos: vienen dentro de **Rustango** y `apply` las ejecuta primero. Abre el JSON si quieres: lista las operaciones, cada una con la definición completa de su tabla.
 
 Aplícala a la base de datos:
 
 ```bash
-cargo run -- migrate
+cargo run -- dbmigrate apply
 ```
 
 Confirma que la tabla existe:
@@ -540,7 +550,7 @@ pub fn admin_router(pool: Pool, settings: &Settings) -> Result<Router, SessionSe
 
 `Builder::new` acepta el pool de cualquier backend, así que este helper no nombra ningún driver y funciona en los tres.
 
-`src/main.rs` entrega el helper al `Cli`, que construye el admin a partir del pool con el que sirve, así que verbos como `makemigrations` siguen funcionando sin base de datos. Conserva la línea `pub mod blog;` del Paso 7 en `src/lib.rs` — eso es lo que registra tu modelo `Post` con el admin. El `main.rs` generado se ve así (recortado):
+`src/main.rs` entrega el helper al `Cli`, que construye el admin a partir del pool con el que sirve, así que verbos como `dbmigrate make` siguen funcionando sin base de datos. Conserva la línea `pub mod blog;` del Paso 7 en `src/lib.rs` — eso es lo que registra tu modelo `Post` con el admin. El `main.rs` generado se ve así (recortado):
 
 ```rust
 use myblog::urls;
@@ -761,8 +771,8 @@ pub struct ApiUser {
 `unique` hace que la base de datos rechace una segunda fila con el mismo nombre de usuario. Crea y aplica la migración, como en el Paso 9:
 
 ```bash
-cargo run -- makemigrations     # wrote ./migrations/0002_create_api_users.json
-cargo run -- migrate
+cargo run -- dbmigrate make     # Wrote ./migrations/0003_create_table_api_users.json
+cargo run -- dbmigrate apply
 ```
 
 Nunca incluyas `password_hash` en un ViewSet ni en un serializer: el framework se niega a montar uno que nombre una columna de credenciales, así que un hash no puede filtrarse por la API. El admin muestra la nueva tabla y enmascara esa columna.
@@ -1313,7 +1323,7 @@ cargo test --test post_smoke
 Estos tests usan la base de datos de `DATABASE_URL`, es decir, tu base de desarrollo, y todo lo que un test escribe se queda ahí. Antes de añadir tests que escriben, dales su propia base de datos. `dotenvy` nunca sustituye una variable ya definida, así que la de la línea de comandos gana a `.env`:
 
 ```bash
-DATABASE_URL="sqlite://./myblog_test.db?mode=rwc" cargo run -- migrate
+DATABASE_URL="sqlite://./myblog_test.db?mode=rwc" cargo run -- dbmigrate apply
 DATABASE_URL="sqlite://./myblog_test.db?mode=rwc" cargo test
 ```
 
@@ -1335,7 +1345,7 @@ cargo run -- check --deploy
 running rustango system check (deploy mode)...
   [info]    6 models registered via inventory
   [info]    database reachable
-  [info]    1 migration(s) on disk
+  [info]    engine v2 project: run `manage dbmigrate check` for its migrations
   [info]    RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key
   [info]    config tier resolved to `dev`
   [warning] RUSTANGO_ENV is unset — set to `prod` so config loaders pick the right tier
@@ -1369,8 +1379,8 @@ export RUSTANGO_ENV=prod
 export DATABASE_URL=postgres://prod-host/myblog
 export RUSTANGO_SESSION_SECRET=$(openssl rand -base64 32)
 
-# 2. Run migrations (ship `migrations/` AND `system/migrations/` with the binary)
-cargo run --release -- migrate
+# 2. Run migrations (ship `migrations/` with the binary)
+cargo run --release -- dbmigrate apply
 
 # 3. Audit
 cargo run --release -- check --deploy
@@ -1390,7 +1400,7 @@ $env:DATABASE_URL = "postgres://prod-host/myblog"
 $bytes = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $env:RUSTANGO_SESSION_SECRET = [Convert]::ToBase64String($bytes)
-cargo run --release -- migrate
+cargo run --release -- dbmigrate apply
 ```
 
 Si un modelo tiene un campo cifrado (`EncryptedString`), define también `RUSTANGO_SECRET_KEY` con 32 bytes aleatorios o más (`openssl rand -base64 48`) y haz una copia de seguridad: sin ella el servidor no arranca, y sin la misma clave los valores guardados no se pueden leer. El blog de esta guía no tiene ese campo, así que funciona sin ella.

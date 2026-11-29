@@ -4769,7 +4769,7 @@ async fn apply_atomic_pool(
     before: &SchemaSnapshot,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    tracing::info!(migration = %mig.name, "applying (atomic, _pool)");
+    tracing::info!(migration = %mig.name, "applying (atomic)");
     #[cfg_attr(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
@@ -4864,7 +4864,7 @@ async fn apply_nonatomic_pool(
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(&mig.forward)?;
-    tracing::info!(migration = %mig.name, "applying (non-atomic, _pool)");
+    tracing::info!(migration = %mig.name, "applying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
     let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot).await;
     let mut steps = render_steps(
@@ -5461,7 +5461,7 @@ async fn unapply_atomic_pool(
     snapshot: &SchemaSnapshot,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    tracing::info!(migration = %target.name, "unapplying (atomic, _pool)");
+    tracing::info!(migration = %target.name, "unapplying (atomic)");
     #[cfg_attr(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
@@ -5599,7 +5599,7 @@ async fn unapply_nonatomic_pool(
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(inverted)?;
-    tracing::info!(migration = %target.name, "unapplying (non-atomic, _pool)");
+    tracing::info!(migration = %target.name, "unapplying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
     let empty = EmptyTables::probe(pool, inverted, snapshot).await;
     let mut steps = render_steps(
