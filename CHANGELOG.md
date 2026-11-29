@@ -44,6 +44,10 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 
 ### Fixed
 
+- `create-tenant` on an engine v2 project prints the migrations it applied, not "applied 0".
+- `dbmigrate check` warns `MV2-W010` for pending batched files only, not for ones already applied.
+- `dbmigrate make` treats a narrowing `alter_column` (shorter `max_length`, smaller int) as a contract op and warns that values that do not fit fail the migration.
+- Engine v1 and v2 share one SQLite schema reload before each migration transaction, so a pooled connection never drops or renames a column it has not seen.
 - `runserver` on Postgres migrates through the same boot route as the other backends.
 - An engine v1 system step on MySQL skips an index the database already has, as `IF NOT EXISTS` does on Postgres and SQLite.
 - A tenant schema holding only an engine v2 ledger is not taken for a foreign schema.
@@ -74,8 +78,41 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - `make --rebase` replays the moved project before it removes the original file; a bad rebase keeps it. The two-leaf error names the `make --merge` and `make --rebase` commands.
 - `make --fill` for a column that already exists is refused instead of ignored.
 - A database that ran part of a squashed range is told to migrate with the last release of the app from before the squash.
+- Engine v2 rollback and `check --drift` after a squash work when another app's migration ran between the squashed ones.
+- Engine v2 `apply` after rolling back into a squashed range (replaced files kept) runs the missing files, then records the checkpoint.
+- Engine v2 rollback probes follow later renames back to today's names, run after a reverse data step that writes the column, and report a column whose type no longer fits instead of a driver error.
+- Engine v2 rollback of `case_insensitive: true -> false` probes the unique indexes on the case-folded values first.
+- A `requires` naming a squashed migration (`registry:<app>:<id>` or the bare id) points at that app's checkpoint on that target only.
+- `make --merge` and `make --rebase` work after a squash.
+- A squash of an app with an FK into another app keeps the cross-app `depends_on` and installs on a fresh database.
+- `dbmigrate make` drops removed tables children first, and drops FKs between two removed tables first.
+- `dbmigrate make --app` writes a many-to-many junction to another app's model or a framework table.
+- A fast fresh tenant install cut off once finishes on the next run instead of re-creating its tables.
 - Engine v1 `migrate` on MariaDB runs the `repair_on_delete` system step instead of failing on `Unknown column 'EXPRESSION'`.
 - Engine v2 on SQLite: a pooled connection that cached the schema before another one added a column can drop or rename it.
+- A booting replica keeps waiting while the lock holder takes over a killed run's migration, instead of failing as if the holder hung.
+- A SIGTERM while waiting for the migrate or fleet lock stops the wait at once and exits non-zero.
+- A canary or tenant that fails before its run (unreachable, set-up) stops the fleet or holds back contract files, as one that fails in its run.
+- Each tenant in maintenance has its own recheck timer, so a busy one never keeps a fixed one on 503.
+- `dbmigrate down --tenant` no longer lifts a tenant's maintenance while it is behind the files.
+- `dbmigrate apply --plan` under tenancy honours `--phase expand`, `--active-only` and `--canary`.
+- Engine v2 SQLite rebuilds keep the table's triggers and views naming it, as engine v1.
+- A case-insensitive string column on MySQL no longer shows false drift.
+- `squash --prune` stays in the checkpoint's own folder and gate.
+- `dbmigrate apply <applied id>` rolls back only its descendants, and `--plan --allow-rollback` prints the plan.
+- Tenancy `runserver` runs `seed` and `before_serve` after the boot fleet, not before.
+- A batched data step that deletes the rows it read no longer fails "a batch must advance".
+- Rolling back a partly run batched `data_sql` whose down has no `{{batch_range}}` is refused instead of touching rows the forward never reached.
+- A column dropped with an archive twice gets its own archive each time.
+- Every `dbmigrate` verb refuses an unknown flag.
+- A fleet run no longer re-creates the schema and login role of a tenant purged during the run.
+- An adopt checkpoint with an FK into another app depends on that app's checkpoint, so a fresh database installs it.
+- An adopt refused for drift or for tables no ledger owns writes nothing, so engine v1 can still migrate the database.
+- Merging branches where one adds an FK and the other renames the column it references is refused.
+- Engine v2 refuses at `make`/load what the database would refuse at apply: dropping a unique index an FK references, an FK to a unique key skipped on a backend or in another column order, a nullable primary key, a type change under a generated column.
+- A squash checkpoint refused over a table no ledger owns writes nothing.
+- A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
+- A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
 
 ## [0.70.0] — 2026-11-22
 

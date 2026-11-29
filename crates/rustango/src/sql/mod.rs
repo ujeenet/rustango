@@ -5,6 +5,10 @@
 //! per dialect — Postgres, `MySQL` and `SQLite` — plus the async executor
 //! that binds and runs them. [`Pool`] is the entry point.
 
+/// SQLite checks `DROP`/`RENAME COLUMN` against the connection's cached schema;
+/// a schema read first reloads it. Run it in every migration DDL transaction.
+pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_master";
+
 mod array;
 mod auto;
 mod backend;

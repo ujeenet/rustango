@@ -133,6 +133,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
     if planned.is_empty() {
         return Err(err(Code::Engine, &at, "no engine v1 migrations to adopt"));
     }
+    link_checkpoints(&mut planned, &at)?;
     // Every checkpoint is written before any v1 file goes.
     for (path, _, body) in &planned {
         use std::io::Write as _;
@@ -154,6 +155,50 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
         }
     }
     Ok(report)
+}
+
+/// Each checkpoint depends on the other apps' checkpoints (same target)
+/// that own the tables its FKs point at: a fresh install creates those
+/// first.
+fn link_checkpoints(
+    planned: &mut [(PathBuf, Vec<PathBuf>, serde_json::Value)],
+    at: &str,
+) -> Result<(), LoadError> {
+    let doc = |body: &serde_json::Value| {
+        serde_json::from_value::<super::state::StateDoc>(body["state"].clone())
+            .map_err(|e| err(Code::File, at, e.to_string()))
+    };
+    let owned: Vec<(String, String, String, std::collections::BTreeSet<String>)> = planned
+        .iter()
+        .map(|(_, _, b)| {
+            let s = |k: &str| b[k].as_str().unwrap_or_default().to_owned();
+            Ok((
+                s("app"),
+                s("id"),
+                s("target"),
+                doc(b)?.tables.into_keys().collect(),
+            ))
+        })
+        .collect::<Result<_, LoadError>>()?;
+    for (_, _, body) in planned.iter_mut() {
+        let d = doc(body)?;
+        let app = body["app"].as_str().unwrap_or_default().to_owned();
+        let target = body["target"].as_str().unwrap_or_default().to_owned();
+        let deps: Vec<(String, String)> = d
+            .tables
+            .values()
+            .flat_map(|t| t.fks.iter().map(|fk| fk.to.clone()))
+            .filter(|to| !d.tables.contains_key(to))
+            .filter_map(|to| {
+                owned
+                    .iter()
+                    .find(|(a, _, tg, tables)| *a != app && *tg == target && tables.contains(&to))
+                    .map(|(a, id, _, _)| (a.clone(), id.clone()))
+            })
+            .collect();
+        super::squash::link_other_apps(body, &app, deps);
+    }
+    Ok(())
 }
 
 /// One checkpoint over `snap`, the state after `prior`'s last migration.
@@ -256,7 +301,7 @@ fn state_of(
     b: Backend,
     at: &str,
 ) -> Result<StateDoc, LoadError> {
-    let mut doc = super::make::state_of(snap, &[b], at)?;
+    let mut doc = super::make::state_of(snap, &super::state::State::default(), &[b], at)?;
     // The system chain owns framework tables (design item 20): one a v1
     // chain touched is named as extern, never owned.
     for t in touched {

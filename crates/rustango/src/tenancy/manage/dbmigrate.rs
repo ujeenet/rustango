@@ -62,9 +62,10 @@ where
     async fn prune_gate(
         &self,
         dir: &Path,
+        folder: &Path,
         id: &str,
     ) -> Result<crate::migrate::v2::squash::PruneGate, MigrateError> {
-        fleet::prune_gate(self.pools, dir, self.registry_url, id)
+        fleet::prune_gate(self.pools, dir, folder, self.registry_url, id)
             .await
             .map_err(back_to_migrate)
     }
@@ -164,7 +165,7 @@ where
     let (mut fo, plan) = fleet_flags(args)?;
     if plan {
         let mut refused = 0;
-        for (label, planned) in fleet::plan_fleet(f.pools, dir, f.registry_url).await? {
+        for (label, planned) in fleet::plan_fleet(f.pools, dir, f.registry_url, &fo).await? {
             writeln!(w, "-- {label}")?;
             match planned {
                 Ok(lines) if lines.is_empty() => writeln!(w, "nothing to apply")?,
@@ -408,7 +409,6 @@ where
     };
     let result = fleet::beating(
         registry,
-        &run_id,
         None,
         Box::pin(down_each(f, dir, cmd, &heads, registry, w)),
     )
@@ -521,7 +521,9 @@ where
                 Err(e) => Err(e),
             };
             let recorded = match (&r, dry) {
-                (Ok(Some(_)), false) => fleet::record_head(registry, &t, &open.pool).await,
+                (Ok(Some(rep)), false) if !rep.rolled_back.is_empty() => {
+                    fleet::record_head(registry, &t, &open.pool).await
+                }
                 _ => Ok(()),
             };
             open.close().await;

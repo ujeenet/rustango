@@ -1271,10 +1271,18 @@ pub(crate) fn op_name(op: &Op) -> &'static str {
     }
 }
 
-/// The archive table of `table.column` (7.5): `__rustango_archive_<16 hex>`.
-pub(crate) fn archive_name(table: &str, column: &str) -> String {
+/// The migration `(app, id)` an op belongs to.
+pub(crate) type Owner<'a> = (&'a str, &'a str);
+
+/// The archive table of `table.column` as migration `owner` drops it
+/// (7.5): `__rustango_archive_<16 hex>`, one per drop, so a later drop of
+/// a re-added column never meets an earlier archive.
+pub(crate) fn archive_name(owner: Owner<'_>, table: &str, column: &str) -> String {
     use sha2::{Digest, Sha256};
-    let h = super::checksum::hex(&Sha256::digest(format!("{table}.{column}").as_bytes()));
+    let (app, id) = owner;
+    let h = super::checksum::hex(&Sha256::digest(
+        format!("{app}:{id}/{table}.{column}").as_bytes(),
+    ));
     format!("__rustango_archive_{}", &h[..16])
 }
 

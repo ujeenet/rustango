@@ -168,6 +168,37 @@ fn drops_retypes_and_fks_replay() {
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
 }
 
+/// A shorter `max_length` or a smaller int is a contract op and warns; a
+/// wider one does not.
+#[test]
+fn a_narrowing_alter_warns_and_is_a_contract_op() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let warns = |made: &Made| {
+        made.lines
+            .iter()
+            .filter(|l| l.starts_with("warning:"))
+            .count()
+    };
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(20);
+    m.tables[0].fields[3].ty = "i16".into();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 2, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"phase\": \"contract\""), "{text}");
+    // Widening back is neither.
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(80);
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 0, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(!text.contains("\"phase\": \"contract\""), "{text}");
+}
+
 #[test]
 fn a_v1_project_is_refused_with_the_adopt_pointer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -495,4 +526,90 @@ fn composite_fks_are_written() {
     m.tables[1].composite_fks.clear();
     let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     assert!(ops_of(&made.path).contains(&"drop_composite_fk".to_owned()));
+}
+
+fn fk_to(to: &str) -> Value {
+    json!({"nullable": true, "fk": {"kind": "fk", "to": to, "on": "id", "on_delete": "CASCADE"}})
+}
+
+/// Removed tables drop children first, whatever their names; two that
+/// point at each other drop their FKs first.
+#[test]
+fn removed_tables_drop_in_fk_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let keep = json!({"name": "mk_keep", "model": "MkKeep", "fields": [id()]});
+    let with = |tables: Vec<Value>| -> SchemaSnapshot {
+        serde_json::from_value(json!({"tables": tables})).unwrap()
+    };
+    let m = with(vec![
+        keep.clone(),
+        json!({"name": "mk_post", "model": "MkPost", "fields": [id()]}),
+        json!({"name": "mk_comment", "model": "MkComment",
+            "fields": [id(), field("post_id", "i64", fk_to("mk_post"))]}),
+        json!({"name": "mk_a", "model": "MkA",
+            "fields": [id(), field("b_id", "i64", fk_to("mk_b"))]}),
+        json!({"name": "mk_b", "model": "MkB",
+            "fields": [id(), field("a_id", "i64", fk_to("mk_a"))]}),
+    ]);
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let made = make(&dir, &dir, &with(vec![keep]), &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let drops: Vec<&str> = v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["op"] == "drop_table")
+        .map(|o| o["table"].as_str().unwrap())
+        .collect();
+    let at = |t: &str| drops.iter().position(|d| *d == t).unwrap();
+    assert!(at("mk_comment") < at("mk_post"), "{drops:?}");
+    assert_eq!(drops.len(), 4, "{drops:?}");
+}
+
+/// `make --app` writes a junction to a model of another app, or to a
+/// framework table, typed from that table's primary key.
+#[test]
+fn a_junction_to_another_apps_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tags = tmp.path().join("tags/migrations");
+    let tag: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_tag", "model": "MkTag", "fields": [field("code", "string",
+            json!({"primary_key": true, "nullable": false, "max_length": 20}))]}]}))
+    .unwrap();
+    make(&dir, &tags, &tag, &opts()).unwrap().unwrap();
+    let blog = tmp.path().join("blog/migrations");
+    let mut post: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_post", "model": "MkPost", "fields": [id()]}]}))
+    .unwrap();
+    post.m2m_tables = serde_json::from_value(json!([{"through": "mk_post_tags",
+        "src_table": "mk_post", "src_col": "post_id", "dst_table": "mk_tag",
+        "dst_col": "tag_id"}]))
+    .unwrap();
+    make(&dir, &blog, &post, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        .unwrap()
+        .states
+        .remove(&Target::Tenant)
+        .unwrap();
+    let j = state.tables.get("mk_post_tags").unwrap();
+    assert_eq!(j.column("tag_id").unwrap().ty, "string");
+    assert_eq!(j.column("tag_id").unwrap().max_length, Some(20));
+    // A framework end comes from the system chain's state.
+    #[cfg(feature = "tenancy")]
+    {
+        post.m2m_tables = serde_json::from_value(json!([{"through": "mk_post_tags",
+            "src_table": "mk_post", "src_col": "post_id", "dst_table": "mk_tag",
+            "dst_col": "tag_id"}, {"through": "mk_post_readers", "src_table": "mk_post",
+            "src_col": "post_id", "dst_table": "rustango_users", "dst_col": "user_id"}]))
+        .unwrap();
+        make(&dir, &blog, &post, &opts())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap();
+    }
 }

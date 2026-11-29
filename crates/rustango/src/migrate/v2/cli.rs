@@ -164,6 +164,7 @@ pub(crate) trait Fleet: Sync {
     async fn prune_gate(
         &self,
         dir: &Path,
+        folder: &Path,
         id: &str,
     ) -> Result<super::squash::PruneGate, MigrateError>;
 }
@@ -195,6 +196,7 @@ impl Fleet for NoFleet {
     }
     async fn prune_gate(
         &self,
+        _: &Path,
         _: &Path,
         _: &str,
     ) -> Result<super::squash::PruneGate, MigrateError> {
@@ -229,6 +231,10 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         } else {
             check.await?;
         }
+    }
+    // A typo is refused, never ignored; the fleet parses its own verbs.
+    if let Some(spec) = flags_of(verb, route, rest) {
+        crate::cli_args::parse(rest, spec)?;
     }
     match (verb, route) {
         ("make", _) if value(rest, "--rebase")?.is_some() => rebase(pool, dir, rest, w).await,
@@ -375,15 +381,22 @@ async fn prune_gate<F: Fleet>(
     if args.iter().any(|a| a == "--assume-all-applied") {
         return Ok(super::squash::PruneGate::Assumed);
     }
+    let folder = app_folder(dir, args)?;
+    let project = super::load::load_project(dir).map_err(load)?;
+    let app = super::squash::squash_checkpoint(&project, &folder, id)
+        .map_err(load)?
+        .file
+        .app
+        .clone();
     match route {
         Route::Single(pool) => Ok(super::squash::PruneGate::Here {
             applied: super::ledger::Ledger::default_names()
                 .rows(pool)
                 .await?
                 .iter()
-                .any(|r| r.id == id && r.state == super::ledger::RowState::Applied),
+                .any(|r| r.app == app && r.id == id && r.state == super::ledger::RowState::Applied),
         }),
-        Route::Fleet(f) => f.prune_gate(dir, id).await,
+        Route::Fleet(f) => f.prune_gate(dir, &folder, id).await,
     }
 }
 
@@ -487,6 +500,92 @@ const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     max_positionals: 1,
 };
 
+const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate make",
+    usage: "dbmigrate make [name] [--app <app>] [--backends a,b] [--fill table.column=<sql>] \
+            [--rename table.old:new | --no-rename] [--no-split] [--tenancy] [--check] | \
+            --merge | --rebase <id> [--force] | --data-rust <name> [--tables a,b] [--write a,b]",
+    switches: &[
+        "--check",
+        "--no-rename",
+        "--no-split",
+        "--tenancy",
+        "--merge",
+        "--force",
+    ],
+    valued: &[
+        "--app",
+        "--backends",
+        "--fill",
+        "--rename",
+        "--rebase",
+        "--data-rust",
+        "--tables",
+        "--write",
+    ],
+    max_positionals: 1,
+};
+
+const STATUS: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate status",
+    usage: "dbmigrate status [--database <alias>]",
+    switches: &[],
+    valued: &["--database"],
+    max_positionals: 0,
+};
+
+const CHECK: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate check",
+    usage: "dbmigrate check [--offline | --drift [--target registry|tenant]] [--backends a,b]",
+    switches: &["--offline", "--drift"],
+    valued: &["--backends", "--target"],
+    max_positionals: 0,
+};
+
+const SQL: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate sql",
+    usage: "dbmigrate sql <id> [--dialect postgres|mysql|sqlite|all]",
+    switches: &[],
+    valued: &["--dialect"],
+    max_positionals: 1,
+};
+
+const ADOPT: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate adopt",
+    usage: "dbmigrate adopt",
+    switches: &[],
+    valued: &[],
+    max_positionals: 0,
+};
+
+const SQUASH: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
+    verb: "dbmigrate squash",
+    usage: "dbmigrate squash <app> <from>..<to> | --prune <id> [--app <app>] \
+            [--assume-all-applied]",
+    switches: &["--assume-all-applied"],
+    valued: &["--prune", "--app"],
+    max_positionals: 2,
+};
+
+/// The flags of a verb this module runs; `apply` and `down` parse their
+/// own, and the fleet parses the verbs it runs.
+fn flags_of<F: Fleet>(
+    verb: &str,
+    route: Route<'_, F>,
+    rest: &[String],
+) -> Option<&'static crate::cli_args::Spec<'static>> {
+    let single = matches!(route, Route::Single(_));
+    match verb {
+        "make" => Some(&MAKE),
+        "status" if single => Some(&STATUS),
+        "check" if single || !rest.iter().any(|a| a == "--drift") => Some(&CHECK),
+        "sql" => Some(&SQL),
+        "adopt" => Some(&ADOPT),
+        "squash" => Some(&SQUASH),
+        _ => None,
+    }
+}
+
 /// Each planned statement, or each rolled-back id, under `label` when given.
 pub(crate) fn write_back<W: Write + ?Sized>(
     w: &mut W,
@@ -588,10 +687,7 @@ pub(crate) async fn apply<W: Write>(
             let report = super::run::downgrade_to(pool, dir, t, &opts)
                 .await
                 .map_err(run_err)?;
-            for id in &report.rolled_back {
-                writeln!(w, "Rolled back {id}").map_err(io)?;
-            }
-            return Ok(());
+            return write_back(w, None, &report, opts.dry_run);
         }
     }
     let report = super::run::migrate(pool, dir, &opts)

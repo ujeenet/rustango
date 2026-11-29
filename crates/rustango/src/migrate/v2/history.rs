@@ -1,7 +1,7 @@
 //! The ledger as rollback and drift read it (7.1, item 28): rows in `seq`
 //! order, except a squash checkpoint recorded on a database that ran rows
 //! it replaces. That one is a marker: it sits right after the last row it
-//! covers and is never a step of its own.
+//! covers, is never a step of its own and adds nothing to replayed state.
 
 use std::collections::BTreeSet;
 
@@ -125,15 +125,16 @@ impl<'r> History<'r> {
             .position(|r| super::run::names(target, &r.app, &r.id))
     }
 
-    /// State after the rows before position `p`; a row a marker earlier
-    /// than `p` covers is in that checkpoint's state, so it is skipped.
+    /// State after the rows before position `p`. A marker adds nothing: the
+    /// rows it covers replay where they ran, so another app's row between
+    /// them finds the tables it needs (item 30).
     ///
     /// # Errors
     /// A stored body that does not replay.
     pub(crate) fn state_before(&self, p: usize, ctx: &Ctx<'_>) -> Result<State, LoadError> {
         let mut state = State::default();
         for j in 0..p {
-            if self.covered_by[j].iter().any(|&m| m < p) {
+            if self.marker[j] {
                 continue;
             }
             let at = format!("ledger:{}:{}", self.rows[j].app, self.rows[j].id);
@@ -213,12 +214,13 @@ impl<'r> History<'r> {
         (after..self.len()).filter(|&p| !self.marker[p]).count()
     }
 
-    /// The steps applied after `target`, newest last: `None` when it is
-    /// not applied.
+    /// The steps `down --to <target>` rolls back, its descendants, newest
+    /// last: `None` when it is not applied.
     pub(crate) fn after(&self, target: &str) -> Option<Vec<String>> {
         let pos = self.position(target)?;
         Some(
-            (pos + 1..self.len())
+            self.descendants(pos)
+                .into_iter()
                 .filter(|&p| !self.marker[p])
                 .map(|p| format!("{}:{}", self.rows[p].app, self.rows[p].id))
                 .collect(),
@@ -290,5 +292,67 @@ mod tests {
             assert_eq!(h.steps_to(Some("project:0002_squash")), 1);
         }
         assert_eq!(h.descendants(0), [1, 2, 3]);
+    }
+
+    fn table_op(name: &str, fk_to: Option<&str>) -> serde_json::Value {
+        let mut fields =
+            vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
+        let mut indexes = Vec::new();
+        if let Some(to) = fk_to {
+            fields.push(json!({"column": "p_id", "ty": "i64", "nullable": true,
+                "fk": {"name": "p_fkey", "to": to, "on": "id"}}));
+            indexes.push(json!({"name": "p_idx", "columns": ["p_id"]}));
+        }
+        json!({"op": "create_table", "v": 1, "indexes": indexes,
+               "table": {"name": name, "scope": "tenant", "fields": fields}})
+    }
+
+    fn in_app(app: &str, id: &str, ops: serde_json::Value) -> Row {
+        let mut r = row(
+            id,
+            json!({"engine": 2, "format": 1, "id": id, "app": app, "target": "tenant",
+                   "operations": ops}),
+        );
+        r.app = app.into();
+        r
+    }
+
+    /// Another app's row between the rows a marker covers replays after the
+    /// tables it points at: the marker's rows stay in state where they ran.
+    #[test]
+    fn a_marker_over_interleaved_apps_replays() {
+        let rows = [
+            in_app("blog", "0001_a", json!([table_op("post", None)])),
+            in_app(
+                "comments",
+                "0001_x",
+                json!([table_op("comment", Some("post"))]),
+            ),
+            in_app("blog", "0002_b", json!([table_op("tag", None)])),
+            {
+                let mut r = squash("0002_squash", &["0001_a", "0002_b"]);
+                let mut v: serde_json::Value = serde_json::from_str(&r.applied_body).unwrap();
+                v["app"] = json!("blog");
+                v["state"] = json!({"tables": {
+                    "post": {"name": "post", "scope": "tenant", "columns": [
+                        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]},
+                    "tag": {"name": "tag", "scope": "tenant", "columns": [
+                        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}});
+                r.applied_body = v.to_string();
+                r.app = "blog".into();
+                r
+            },
+        ];
+        let h = History::read(rows.iter().collect()).unwrap();
+        let ctx = Ctx {
+            target: super::super::state::Target::Tenant,
+            registry: None,
+        };
+        let all = h.state_before(h.len(), &ctx).unwrap();
+        let tables: Vec<&str> = all.tables.keys().map(|k| &**k).collect();
+        assert_eq!(tables, ["comment", "post", "tag"]);
+        for p in 0..h.len() {
+            h.state_before(p, &ctx).unwrap();
+        }
     }
 }

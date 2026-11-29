@@ -352,6 +352,7 @@ pub(crate) fn render_file(
             created: &created,
             at: &op_at,
             registry: ctx.target == Target::Registry,
+            owner: Some((&file.app, &file.id)),
         };
         for mut u in r.op(&env.op, env.tx)? {
             if u.kind == UnitKind::Autocommit && u.probe.is_none() {
@@ -460,6 +461,8 @@ struct Render<'a> {
     at: &'a str,
     /// A registry file: extensions go to [`EXTENSIONS_SCHEMA`] (8.2).
     registry: bool,
+    /// The migration the op is in; `None` when rendering no file's ops.
+    owner: Option<super::format::Owner<'a>>,
 }
 
 /// Where extensions live under tenancy (8.2).
@@ -695,6 +698,7 @@ pub(crate) fn render_install(
             created: &created,
             at,
             registry: false,
+            owner: None,
         };
         let op = Op::CreateTable {
             table: super::format::TableDef {
@@ -965,7 +969,10 @@ impl Render<'_> {
                     .find(|c| c.primary_key)
                     .map(|c| c.column.clone())
                     .ok_or_else(|| self.err(Code::State, "no primary key to archive by"))?;
-                let archive = super::format::archive_name(table, column);
+                let owner = self
+                    .owner
+                    .ok_or_else(|| self.err(Code::State, "an archived drop outside a migration"))?;
+                let archive = super::format::archive_name(owner, table, column);
                 let mut out = ddl(
                     format!(
                         "CREATE TABLE {} AS SELECT {} AS {}, {} AS {} FROM {}",

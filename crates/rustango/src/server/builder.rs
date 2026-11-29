@@ -1381,19 +1381,23 @@ impl<DB: Database> Builder<DB> {
     }
 
     /// Bind first, run the boot fleet behind the boot gate (`/health` 200,
-    /// `/ready` and every route 503), then serve the app (6.11, 8.3). A
-    /// shutdown signal stops the fleet after each tenant's unit in flight.
+    /// `/ready` and every route 503), then `after` (the boot hooks) on the
+    /// registry, then serve the app (6.11, 8.3). A shutdown signal stops
+    /// the fleet after each tenant's unit in flight.
     ///
     /// # Errors
     /// A bind failure, the boot migrate, or [`Self::into_router`].
     #[cfg(feature = "manage")]
-    pub(crate) async fn serve_after_fleet(
+    pub(crate) async fn serve_after_fleet<H, Fut>(
         mut self,
         addr: &str,
         dir: std::path::PathBuf,
+        after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
         crate::sql::Pool: From<sqlx::Pool<DB>>,
+        H: FnOnce(sqlx::Pool<DB>) -> Fut,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
@@ -1408,6 +1412,10 @@ impl<DB: Database> Builder<DB> {
         self.fleet.stop = Some(on_signal.flag());
         let booted = async {
             let b = self.migrate(dir).await?;
+            // Boot hooks see the migrated registry, before `/ready` opens.
+            after(b.registry.clone())
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             b.warn_email_gaps();
             b.into_router().await
         }

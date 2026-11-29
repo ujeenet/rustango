@@ -696,11 +696,11 @@ async fn migrate_project(
     let warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
-    refuse_behind(pool, project, &done, opts).await?;
+    refuse_behind(pool, project, &done, &rows, opts).await?;
     let leaked_before = super::step::leaked_bytes();
     let sweep = sweep_targets(project)?;
     let run_id = new_run_id();
-    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let lock = LockWait::new(opts.stop.as_deref());
     // A dry run writes nothing: no system chain, no ledger table.
     // A configured database's run holds none of the framework's tables.
     let own = opts.database.is_none();
@@ -710,80 +710,103 @@ async fn migrate_project(
         &opts.lock_scope,
         opts.run_as,
         || async {
-            got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
-            // The framework's system apps first, on their own ledger (design
-            // item 23): the project's ledger never holds them.
-            let system = if with_system && own {
-                run_system(pool, &run_id, opts).await?
-            } else {
-                Vec::new()
-            };
-            if !opts.dry_run {
-                ledger.ensure(pool).await?;
-                if let Some(role) = &opts.revoke_from {
-                    ledger.revoke(pool, role).await?;
-                }
+            // A shutdown that came while it waited: run nothing (6.11).
+            if lock.took_lock() {
+                return Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    Some(STOPPED_WAITING.to_owned()),
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
-            let (mut applied, mut planned, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-            let mut sweep = Some(sweep);
-            for &chain in opts.chains() {
-                let mut runner = Runner {
-                    pool,
-                    ledger: &ledger,
-                    run_id: &run_id,
-                    b: backend_of(pool),
-                    opts,
-                    chain,
-                    units_run: 0,
-                    batches_run: 0,
-                    warnings: Vec::new(),
-                    started: std::time::Instant::now(),
-                    planned: Vec::new(),
-                    sweep: sweep.take(),
-                    adopted_later: Vec::new(),
+            // Boxed: the run future is large in debug builds.
+            let work = Box::pin(async {
+                // The framework's system apps first, on their own ledger (design
+                // item 23): the project's ledger never holds them.
+                let system = if with_system && own {
+                    run_system(pool, &run_id, opts).await?
+                } else {
+                    Vec::new()
                 };
-                // A long unit keeps its heartbeat fresh, so boot waiters wait on it.
-                let applying = runner.apply_project(project);
-                let result = tokio::select! {
-                    r = applying => r,
-                    never = heartbeats(
-                        pool,
-                        &ledger,
-                        &run_id,
-                        opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY),
-                    ) => match never {},
-                };
-                planned.append(&mut runner.planned);
-                warnings.append(&mut runner.warnings);
-                sweep = runner.sweep.take();
-                match result {
-                    Ok(ids) => applied.extend(ids),
-                    Err(RunError::Stopped(why)) => {
-                        return Ok((applied, planned, Some(why), warnings, system))
+                if !opts.dry_run {
+                    ledger.ensure(pool).await?;
+                    if let Some(role) = &opts.revoke_from {
+                        ledger.revoke(pool, role).await?;
                     }
-                    Err(e) => return Err(e),
                 }
-                // `apply <id>` stops at its file, in whichever chain it is.
-                let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
-                    super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
-                        let f = &project.files[i].file;
-                        names(t, &f.app, &f.id)
-                    })
-                });
-                if up_to_here {
-                    break;
+                let (mut applied, mut planned, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+                let mut sweep = Some(sweep);
+                for &chain in opts.chains() {
+                    let mut runner = Runner {
+                        pool,
+                        ledger: &ledger,
+                        run_id: &run_id,
+                        b: backend_of(pool),
+                        opts,
+                        chain,
+                        units_run: 0,
+                        batches_run: 0,
+                        warnings: Vec::new(),
+                        started: std::time::Instant::now(),
+                        planned: Vec::new(),
+                        sweep: sweep.take(),
+                        adopted_later: Vec::new(),
+                    };
+                    let result = runner.apply_project(project).await;
+                    planned.append(&mut runner.planned);
+                    warnings.append(&mut runner.warnings);
+                    sweep = runner.sweep.take();
+                    match result {
+                        Ok(ids) => applied.extend(ids),
+                        Err(RunError::Stopped(why)) => {
+                            return Ok((applied, planned, Some(why), warnings, system))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    // `apply <id>` stops at its file, in whichever chain it is.
+                    let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
+                        super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
+                            let f = &project.files[i].file;
+                            names(t, &f.app, &f.id)
+                        })
+                    });
+                    if up_to_here {
+                        break;
+                    }
                 }
+                Ok((applied, planned, None, warnings, system))
+            });
+            if opts.dry_run {
+                return work.await;
             }
-            Ok((applied, planned, None, warnings, system))
+            // From the lock on, every running row's heartbeat stays fresh
+            // (a dead run's too), so boot waiters wait on a live holder.
+            tokio::select! {
+                r = work => r,
+                never = heartbeats(pool, &ledger, opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY)) => match never {},
+            }
         },
     );
     // A boot waiter waits on the holder's heartbeat, never a flat lock timeout (6.11).
-    let (applied, planned, stopped, long_moves, system) = match opts.stale_after {
-        None => run.await?,
-        Some(stale) => tokio::select! {
-            r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r?,
-            e = stale_holder(pool, &ledger, stale, &got_lock) => return Err(e),
-        },
+    let wait = async {
+        match opts.stale_after {
+            None => run.await,
+            Some(stale) => tokio::select! {
+                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r,
+                e = stale_holder(pool, &ledger, stale, lock.held()) => Err(e),
+            },
+        }
+    };
+    let (applied, planned, stopped, long_moves, system) = match lock.unless_stopped(wait).await {
+        Some(r) => r?,
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Some(STOPPED_WAITING.to_owned()),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     let mut warnings = warnings;
     warnings.extend(long_moves);
@@ -852,6 +875,62 @@ async fn migrate_project(
     })
 }
 
+/// The ids `app`'s applied rows stand for: their own, and the files a
+/// recorded squash checkpoint replaced.
+fn ran_ids<'r>(
+    rows: impl Iterator<Item = &'r Row>,
+    app: &str,
+) -> Result<std::collections::HashSet<String>, RunError> {
+    let mut done = std::collections::HashSet::new();
+    for r in rows.filter(|r| r.app == app && r.state == RowState::Applied) {
+        done.insert(r.id.clone());
+        done.extend(super::history::body(r)?.replaces);
+    }
+    Ok(done)
+}
+
+/// For a squash checkpoint `f` not recorded here over files this database
+/// ran only part of: the kept files that bring it to the checkpoint, in
+/// order (an applied older checkpoint first). `None` when it ran none or
+/// all of them, or a missing one is not on disk (refused at the checkpoint).
+fn kept_rest<'p>(
+    project: &'p Project,
+    f: &Loaded,
+    rows: &HashMap<(String, String), Row>,
+) -> Result<Option<Vec<&'p Loaded>>, RunError> {
+    let app = &f.file.app;
+    if f.file.replaces.is_empty() || rows.contains_key(&(app.clone(), f.file.id.clone())) {
+        return Ok(None);
+    }
+    let done = ran_ids(rows.values(), app)?;
+    let touched = |id: &String| done.contains(id) || rows.contains_key(&(app.clone(), id.clone()));
+    if !f.file.replaces.iter().any(touched) || f.file.replaces.iter().all(|r| done.contains(r)) {
+        return Ok(None);
+    }
+    let kept = |id: &str| project.kept.get(&(app.clone(), id.to_owned()));
+    // The widest older checkpoint applied here stands for its own files.
+    let older = project
+        .kept
+        .values()
+        .filter(|l| &l.file.app == app && !l.file.replaces.is_empty())
+        .filter(|l| {
+            rows.get(&(app.clone(), l.file.id.clone()))
+                .is_some_and(|r| r.state == RowState::Applied)
+        })
+        .max_by_key(|l| l.file.replaces.len());
+    let mut out: Vec<&Loaded> = older.into_iter().collect();
+    for id in &f.file.replaces {
+        if older.is_some_and(|o| o.file.replaces.contains(id)) {
+            continue;
+        }
+        match kept(id) {
+            Some(l) => out.push(l),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
 /// `apply <id>` names a file of this project: a typo never runs everything.
 fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunError> {
     let Some(t) = opts.up_to.as_deref() else {
@@ -901,11 +980,13 @@ fn behind(at: &str, legacy: &str) -> RunError {
 }
 
 /// Each pending adopt checkpoint whose v1 base this database has not
-/// reached, refused before anything is written.
+/// reached, and each fresh checkpoint over existing tables, refused before
+/// anything is written.
 async fn refuse_behind(
     pool: &Pool,
     project: &Project,
     done: &std::collections::HashSet<(String, String)>,
+    rows: &[Row],
     opts: &Options,
 ) -> Result<(), RunError> {
     let pending: Vec<&Loaded> = opts
@@ -913,17 +994,99 @@ async fn refuse_behind(
         .iter()
         .flat_map(|&c| super::load::chain(project, c, opts.database.as_deref()))
         .map(|i| &project.files[i])
-        .filter(|f| f.file.base.is_some())
+        .filter(|f| f.file.kind == Kind::Checkpoint)
         .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
         .collect();
-    if pending.is_empty() {
+    let (adopts, squashes): (Vec<&Loaded>, Vec<&Loaded>) =
+        pending.into_iter().partition(|f| f.file.base.is_some());
+    let unrecorded = |f: &Loaded| {
+        !rows
+            .iter()
+            .any(|r| r.app == f.file.app && r.id == f.file.id)
+    };
+    for f in squashes.into_iter().filter(|f| unrecorded(f)) {
+        // A database that ran none of what it replaces installs it fresh.
+        let ran = ran_ids(rows.iter(), &f.file.app)?;
+        if !f.file.replaces.iter().any(|id| ran.contains(id)) {
+            let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+            refuse_unowned(pool, f, &checkpoint).await?;
+        }
+    }
+    if adopts.is_empty() {
         return Ok(());
     }
     let legacy = legacy_applied(pool, opts).await?;
-    for f in pending {
+    for f in adopts {
         let base = f.file.base.as_ref().expect("filtered");
         if !legacy.is_empty() && !legacy.contains(&base.legacy) {
             return Err(behind(&f.at, &base.legacy));
+        }
+        // A checkpoint with no row yet: its drift and ownership checks too.
+        if unrecorded(f) {
+            adopt_case(pool, f, &legacy, opts).await?;
+        }
+    }
+    Ok(())
+}
+
+/// How an adopt checkpoint applies here (9.2).
+enum AdoptCase {
+    /// The database is at the checkpoint's v1 head: verified, its
+    /// differences accepted with `--accept-drift` (empty otherwise).
+    Switch(Vec<super::probe::Mismatch>),
+    /// No v1 ledger and none of its tables: installed from its state.
+    Fresh,
+}
+
+/// Decide `f`'s case on `pool` with the v1 ledger's `legacy` ids, or refuse:
+/// drift without `--accept-drift`, a database behind the v1 head, tables no
+/// ledger owns. Reads only, so the refusal comes before any write.
+async fn adopt_case(
+    pool: &Pool,
+    f: &Loaded,
+    legacy: &std::collections::HashSet<String>,
+    opts: &Options,
+) -> Result<AdoptCase, RunError> {
+    let base = f.file.base.as_ref().expect("an adopt checkpoint");
+    let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+    if legacy.contains(&base.legacy) {
+        let diff = drift(pool, &checkpoint).await?;
+        if !diff.is_empty() && opts.accept_drift.is_none() {
+            let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+            return Err(refused(
+                Code::Drift,
+                &f.at,
+                format!(
+                    "the database differs from the checkpoint: {}; fix it, or pass \
+                     --accept-drift <reason>",
+                    list.join("; ")
+                ),
+            ));
+        }
+        return Ok(AdoptCase::Switch(diff));
+    }
+    if !legacy.is_empty() {
+        return Err(behind(&f.at, &base.legacy));
+    }
+    refuse_unowned(pool, f, &checkpoint).await?;
+    Ok(AdoptCase::Fresh)
+}
+
+/// A checkpoint `f` installs `checkpoint` fresh: refused when one of its
+/// tables exists already. Reads only.
+async fn refuse_unowned(pool: &Pool, f: &Loaded, checkpoint: &State) -> Result<(), RunError> {
+    let hint = if f.file.base.is_some() {
+        ""
+    } else {
+        "; a database not yet on engine v2 switches with a release from before the squash"
+    };
+    for t in checkpoint.tables.keys() {
+        if crate::migrate::try_table_exists_here(pool, t).await? {
+            return Err(refused(
+                Code::Unowned,
+                &f.at,
+                format!("table `{t}` exists but no ledger says how it got there{hint}"),
+            ));
         }
     }
     Ok(())
@@ -966,8 +1129,8 @@ pub(crate) fn names(target: &str, app: &str, id: &str) -> bool {
     }
 }
 
-/// For an applied `target`, the rows applied after it (newest last);
-/// `None` when it is not applied.
+/// For an applied `target`, the rows `down --to <target>` rolls back (its
+/// descendants, newest last); `None` when it is not applied.
 ///
 /// # Errors
 /// Driver failures.
@@ -1023,7 +1186,11 @@ async fn rollback(
     let run_id = new_run_id();
     let own = opts.database.is_none();
     let write = own && !opts.dry_run;
-    let (rolled_back, planned) = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
+    let lock = LockWait::new(opts.stop.as_deref());
+    let run = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
+        if lock.took_lock() {
+            return Err(RunError::Stopped(STOPPED_WAITING.to_owned()));
+        }
         if !opts.dry_run {
             ledger.ensure(pool).await?;
         }
@@ -1044,8 +1211,11 @@ async fn rollback(
         };
         let done = runner.downgrade(back, &project).await?;
         Ok((done, runner.planned))
-    })
-    .await?;
+    });
+    let (rolled_back, planned) = lock
+        .unless_stopped(run)
+        .await
+        .unwrap_or_else(|| Err(RunError::Stopped(STOPPED_WAITING.to_owned())))?;
     Ok(Report {
         planned,
         system: Vec::new(),
@@ -1184,6 +1354,10 @@ const DATA_RETRIES: u32 = 5;
 /// it undoes.
 const ROLLBACK_BEGAN: &str = "rollback_began";
 
+/// The event on a fast fresh install's first row; its reason names the
+/// last file the install covers.
+const FAST_FRESH: &str = "fast_fresh";
+
 /// The largest archive a drop makes without `--accept-archive-size`.
 const ARCHIVE_LIMIT: u64 = 256 << 20;
 
@@ -1207,7 +1381,7 @@ async fn schema_tx(
 ) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
     let mut tx = conn.begin().await?;
     if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
-        raw_execute_tx(&mut tx, "SELECT COUNT(*) FROM sqlite_master", Vec::new()).await?;
+        raw_execute_tx(&mut tx, crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new()).await?;
     }
     Ok(tx)
 }
@@ -1343,8 +1517,10 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
     crate::migrate::manage::fixtures::json_to_sql_value_of(&v, ty)
 }
 
-/// `next` is above `prev` in the key column's own order (its collation, its
-/// type), as the keyset query walks it: a row lies in `(prev, next]`.
+/// `next` is above `prev`: a row in `(prev, next]` puts it there in the key
+/// column's own order (its collation, its type), as the keyset query walks
+/// it; with none left (a batch that deletes what it read), the keys
+/// themselves are compared.
 async fn advances(
     tx: &mut crate::sql::PoolTx<'_>,
     bp: &super::render::BatchPlan,
@@ -1353,16 +1529,21 @@ async fn advances(
 ) -> Result<bool, RunError> {
     let d = tx.dialect();
     let k = d.quote_ident(&bp.key);
-    let mut sql = format!(
-        "SELECT COUNT(*) FROM (SELECT 1 AS one FROM {} WHERE {k} > ",
-        d.quote_ident(&bp.table)
-    );
+    // COUNT keeps the result a BIGINT on every backend.
+    let mut sql = "SELECT COUNT(*) FROM (SELECT 1 AS one) one WHERE ".to_owned();
     d.push_placeholder(&mut sql, 1);
-    sql.push_str(&format!(" AND {k} <= "));
+    sql.push_str(" > ");
     d.push_placeholder(&mut sql, 2);
-    sql.push_str(" LIMIT 1) moved");
-    let rows: Vec<(i64,)> =
-        crate::sql::raw_query_tx(tx, &sql, vec![prev.clone(), next.clone()]).await?;
+    sql.push_str(&format!(
+        " OR EXISTS (SELECT 1 FROM {} WHERE {k} > ",
+        d.quote_ident(&bp.table)
+    ));
+    d.push_placeholder(&mut sql, 3);
+    sql.push_str(&format!(" AND {k} <= "));
+    d.push_placeholder(&mut sql, 4);
+    sql.push(')');
+    let binds = vec![next.clone(), prev.clone(), prev.clone(), next.clone()];
+    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
     Ok(rows.first().is_some_and(|r| r.0 > 0))
 }
 
@@ -1399,15 +1580,90 @@ pub(crate) const LONG_MOVE_ROWS: u64 = 1_000_000;
 /// How often a run holding the lock refreshes its heartbeat.
 pub(crate) const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Refresh this run's heartbeat every `every`; never returns.
+/// Refresh the running rows' heartbeat now, then every `every`; never
+/// returns. Called by the lock holder only.
 async fn heartbeats(
     pool: &Pool,
     ledger: &Ledger,
-    run_id: &str,
     every: std::time::Duration,
 ) -> std::convert::Infallible {
     // Display and boot waiters only (6.2).
-    beat_every(every, || ledger.touch(pool, run_id)).await
+    if let Err(e) = ledger.touch(pool).await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    beat_every(every, || ledger.touch(pool)).await
+}
+
+/// Why a run that a shutdown signal caught waiting for the lock ran nothing.
+pub(crate) const STOPPED_WAITING: &str = "a shutdown signal came while it waited for the lock";
+
+fn stopping(opts: &Options) -> bool {
+    opts.stop
+        .as_ref()
+        .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// A run's wait for its lock (6.11): a shutdown signal that comes while it
+/// waits ends the wait, and the run runs nothing. A stop already set when
+/// the run starts keeps its meaning: the run stops after its unit in
+/// flight. The single database, the rollback and the fleet wait with it.
+pub(crate) struct LockWait<'a> {
+    got_lock: std::sync::atomic::AtomicBool,
+    /// The stop flag, when it was clear at the start.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl<'a> LockWait<'a> {
+    pub(crate) fn new(stop: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        Self {
+            got_lock: std::sync::atomic::AtomicBool::new(false),
+            stop: stop.filter(|s| !s.load(SeqCst)),
+        }
+    }
+
+    /// Called first under the lock: whether a shutdown came while it
+    /// waited, so the run must stop before it does anything.
+    pub(crate) fn took_lock(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.got_lock.store(true, SeqCst);
+        self.stop.is_some_and(|s| s.load(SeqCst))
+    }
+
+    /// Whether the lock is held, for the stale-holder watch.
+    pub(crate) fn held(&self) -> &std::sync::atomic::AtomicBool {
+        &self.got_lock
+    }
+
+    /// `wait`, a lock wait and the run behind it; `None` once a shutdown
+    /// comes while the lock is not held yet. Dropping the wait closes its
+    /// connection, so nothing is held.
+    pub(crate) async fn unless_stopped<F: std::future::Future>(
+        &self,
+        wait: F,
+    ) -> Option<F::Output> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Boxed: a run or fleet future is large in debug builds.
+        let wait = Box::pin(wait);
+        let Some(stop) = self.stop else {
+            return Some(wait.await);
+        };
+        let watch = async {
+            loop {
+                if self.got_lock.load(SeqCst) {
+                    return std::future::pending::<()>().await;
+                }
+                if stop.load(SeqCst) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            out = wait => Some(out),
+            () = watch => None,
+        }
+    }
 }
 
 /// Run `beat` every `every`, best effort; never returns. The single
@@ -1572,10 +1828,7 @@ fn key(f: &File) -> (&str, &str) {
 
 impl Runner<'_> {
     fn stopping(&self) -> bool {
-        self.opts
-            .stop
-            .as_ref()
-            .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+        stopping(self.opts)
     }
 
     /// Rows this binary has no file for: a newer one migrated the database
@@ -1661,11 +1914,23 @@ impl Runner<'_> {
         let fresh = order.iter().all(|&i| {
             let f = &project.files[i].file;
             !rows.contains_key(&(f.app.clone(), f.id.clone()))
-        });
+        }) && !rows.keys().any(|k| project.replaced.contains_key(k));
         if self.opts.fast_fresh && fresh && self.opts.up_to.is_none() {
             if let Some(applied) = self.fast_fresh(project, &order).await? {
                 return Ok(applied);
             }
+        }
+        // A squash over files this database ran only part of runs the rest
+        // from the kept files first, then records its marker (item 30).
+        let mut steps: Vec<(Option<usize>, &Loaded)> = Vec::new();
+        let mut partial: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for &i in &order {
+            let f = &project.files[i];
+            if let Some(rest) = kept_rest(project, f, &rows)? {
+                steps.extend(rest.into_iter().map(|k| (None, k)));
+                partial.insert(i);
+            }
+            steps.push((Some(i), f));
         }
         let mut state = State::default();
         let mut memo = HashMemo::default();
@@ -1684,6 +1949,7 @@ impl Runner<'_> {
         let planned = match &self.opts.plan {
             Some(p)
                 if self.chain == Target::Tenant
+                    && partial.is_empty()
                     && p.serves(project)
                     && order
                         .iter()
@@ -1695,10 +1961,31 @@ impl Runner<'_> {
             }
             _ => false,
         };
-        for i in order {
-            let f = &project.files[i];
+        // A fast fresh install cut off: its first row holds the whole tip
+        // install, so the files after it up to the one its event names are
+        // recorded with no SQL, as that run would have (item 30).
+        let mut fast_upto: Option<String> = None;
+        if let Some(first) = order.first().map(|&i| &project.files[i].file) {
+            let k0 = (first.app.clone(), first.id.clone());
+            let open = order.iter().any(|&i| {
+                let f = &project.files[i].file;
+                !rows.contains_key(&(f.app.clone(), f.id.clone()))
+            });
+            if rows.contains_key(&k0) && open {
+                fast_upto = self
+                    .ledger
+                    .last_reason(self.pool, (&k0.0, &k0.1), FAST_FRESH)
+                    .await?;
+            }
+        }
+        // The state before a partial squash's kept files: its marker's base.
+        let mut before_kept: Option<State> = None;
+        for (i, f) in steps {
             let k = (f.file.app.clone(), f.file.id.clone());
-            let applied_row = applied_set.contains(&i);
+            let applied_row = i.is_some_and(|i| applied_set.contains(&i));
+            if i.is_none() && before_kept.is_none() {
+                before_kept = Some(state.clone());
+            }
             if self.opts.stop_before_contract && f.file.phase == Phase::Contract && !applied_row {
                 break;
             }
@@ -1742,8 +2029,23 @@ impl Runner<'_> {
                         apply_file(&mut state, &f.file, &f.at, &self.ctx())?;
                     }
                 }
+                None if i.is_some_and(|i| partial.contains(&i)) => {
+                    let base = before_kept.take().expect("kept files came first");
+                    if self.opts.dry_run {
+                        // The kept files only planned: the marker has no SQL.
+                        self.plan(&f.file.id, &[]);
+                    } else {
+                        // Recorded over them as a marker; the state is theirs.
+                        self.adopt(f, base, &mut memo).await?;
+                    }
+                    applied.push(f.file.id.clone());
+                }
                 None if f.file.kind == Kind::Checkpoint => {
                     state = self.adopt(f, state, &mut memo).await?;
+                    applied.push(f.file.id.clone());
+                }
+                None if fast_upto.is_some() => {
+                    state = self.installed(f, state, &mut memo).await?;
                     applied.push(f.file.id.clone());
                 }
                 None => {
@@ -1751,6 +2053,9 @@ impl Runner<'_> {
                     state = self.forward(f, state, &mut memo).await?;
                     applied.push(f.file.id.clone());
                 }
+            }
+            if fast_upto.as_deref() == Some(format!("{}:{}", f.file.app, f.file.id).as_str()) {
+                fast_upto = None;
             }
             if self
                 .opts
@@ -1818,7 +2123,7 @@ impl Runner<'_> {
         let first = &project.files[order[0]];
         let mut externs = State::default();
         externs.externs.clone_from(&tip.externs);
-        let tables = fk_order(&tip, &first.at)?;
+        let tables = fk_order(&tip, &externs, &first.at)?;
         let mut units = super::render::render_install(&externs, &tables, &first.at, self.b)?;
         for &(i, n) in &fresh_ops {
             let f = &project.files[i];
@@ -1841,31 +2146,24 @@ impl Runner<'_> {
             return Ok(Some(Vec::new()));
         }
         let mut applied = Vec::with_capacity(order.len());
+        let last = &project.files[*order.last().expect("not empty")].file;
+        let tip_id = format!("{}:{}", last.app, last.id);
         for (pos, &i) in order.iter().enumerate() {
             let f = &project.files[i];
             let mine: &[Unit] = if pos == 0 { &units } else { &[] };
-            self.ledger
-                .insert(
-                    self.pool,
-                    key(&f.file),
-                    &f.checksum,
-                    &f.body,
-                    RowState::Running,
-                    mine,
-                    self.run_id,
-                    (&hashes[pos].0, Some(&hashes[pos].1)),
-                    false,
-                )
+            self.insert_running(f, mine, (&hashes[pos].0, &hashes[pos].1))
                 .await?;
             if pos == 0 {
+                // Names the last file the install covers: a resume records
+                // the rest up to it with no SQL (item 30).
                 self.ledger
                     .event(
                         self.pool,
-                        "fast_fresh",
+                        FAST_FRESH,
                         key(&f.file),
                         Some(&f.checksum),
                         self.run_id,
-                        None,
+                        Some(&tip_id),
                     )
                     .await?;
             }
@@ -1873,6 +2171,48 @@ impl Runner<'_> {
             applied.push(f.file.id.clone());
         }
         Ok(Some(applied))
+    }
+
+    /// A file a cut-off fast fresh install already built: recorded with no SQL.
+    async fn installed(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        let mut after = state.clone();
+        apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &[]);
+            return Ok(after);
+        }
+        let hashes = (state.hash(memo), after.hash(memo));
+        self.insert_running(f, &[], (&hashes.0, &hashes.1)).await?;
+        self.finish(f, &[], 0).await?;
+        Ok(after)
+    }
+
+    /// `f`'s ledger row, `running`, with its unit plan and state hashes.
+    async fn insert_running(
+        &self,
+        f: &Loaded,
+        units: &[Unit],
+        hashes: (&str, &str),
+    ) -> Result<(), RunError> {
+        self.ledger
+            .insert(
+                self.pool,
+                key(&f.file),
+                &f.checksum,
+                &f.body,
+                RowState::Running,
+                units,
+                self.run_id,
+                (hashes.0, Some(hashes.1)),
+                false,
+            )
+            .await?;
+        Ok(())
     }
 
     /// `adopt_table` (3.7): a table that exists is verified against the
@@ -2133,7 +2473,7 @@ impl Runner<'_> {
             }
             out.push(format!(
                 "-- archive of `{table}.{column}` into `{}`: ~{rows} rows, ~{} KiB",
-                super::format::archive_name(table, column),
+                super::format::archive_name((&file.app, &file.id), table, column),
                 bytes >> 10
             ));
         }
@@ -3114,9 +3454,10 @@ impl Runner<'_> {
         let mut conn = crate::migrate::rebuild::RebuildConn::acquire(sq, true).await?;
         let result: Result<(), RunError> = async {
             let mut tx = conn.begin().await?;
-            for s in &u.sql {
-                crate::sql::sqlx::query(s).execute(&mut *tx).await?;
-            }
+            // As engine v1: triggers come back, views keep compiling.
+            let saved = crate::migrate::rebuild::triggers(&mut tx).await?;
+            let what = format!("a table in `{}:{}`", k.0, k.1);
+            crate::migrate::rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
             let mut q = crate::sql::sqlx::query(&sql);
             for b in binds {
@@ -3150,9 +3491,9 @@ impl Runner<'_> {
         state: State,
         memo: &mut HashMemo,
     ) -> Result<State, RunError> {
-        let Some(base) = f.file.base.as_ref() else {
+        if f.file.base.is_none() {
             return self.squash_checkpoint(f, state, memo).await;
-        };
+        }
         let mut after = state.clone();
         apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
         let doc = f.file.state.clone().unwrap_or_default();
@@ -3160,20 +3501,9 @@ impl Runner<'_> {
         let legacy = legacy_applied(self.pool, self.opts).await?;
         let k = key(&f.file);
         let hashes = (state.hash(memo), after.hash(memo));
-        if legacy.contains(&base.legacy) {
-            let diff = drift(self.pool, &checkpoint).await?;
-            if !diff.is_empty() && self.opts.accept_drift.is_none() {
-                let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
-                return Err(refused(
-                    Code::Drift,
-                    &f.at,
-                    format!(
-                        "the database differs from the checkpoint: {}; fix it, or pass \
-                         --accept-drift <reason>",
-                        list.join("; ")
-                    ),
-                ));
-            }
+        // Checked before any write too (`refuse_behind`); again under the lock.
+        let case = adopt_case(self.pool, f, &legacy, self.opts).await?;
+        if let AdoptCase::Switch(diff) = case {
             // Names v1 left to the backend become the checkpoint's: the only
             // DDL the switch runs, one unit per object.
             let renames = super::probe::renames(self.pool, &checkpoint).await?;
@@ -3237,22 +3567,10 @@ impl Runner<'_> {
             self.finish(f, &units, 0).await?;
             return Ok(after);
         }
-        if !legacy.is_empty() {
-            return Err(behind(&f.at, &base.legacy));
-        }
-        for t in checkpoint.tables.keys() {
-            if crate::migrate::try_table_exists_here(self.pool, t).await? {
-                return Err(refused(
-                    Code::Unowned,
-                    &f.at,
-                    format!("table `{t}` exists but no ledger says how it got there"),
-                ));
-            }
-        }
         // Fresh: create the checkpoint's tables as it holds them, FK targets first.
         let mut externs = state.clone();
         externs.externs.extend(checkpoint.externs.clone());
-        let order = fk_order(&checkpoint, &f.at)?;
+        let order = fk_order(&checkpoint, &externs, &f.at)?;
         let units = super::render::render_install(&externs, &order, &f.at, self.b)?;
         if self.opts.dry_run {
             self.plan(&f.file.id, &units);
@@ -3287,16 +3605,7 @@ impl Runner<'_> {
         let mut after = state.clone();
         apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
         let rows = self.ledger.rows(self.pool).await?;
-        // A recorded checkpoint stands for the files it replaced.
-        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for r in rows
-            .iter()
-            .filter(|r| r.app == f.file.app && r.state == RowState::Applied)
-        {
-            done.insert(r.id.clone());
-            let body = super::history::body(r)?;
-            done.extend(body.replaces);
-        }
+        let done = ran_ids(rows.iter(), &f.file.app)?;
         let missing: Vec<&str> = f
             .file
             .replaces
@@ -3325,21 +3634,11 @@ impl Runner<'_> {
             ));
         } else {
             let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
-            for t in checkpoint.tables.keys() {
-                if crate::migrate::try_table_exists_here(self.pool, t).await? {
-                    return Err(refused(
-                        Code::Unowned,
-                        &f.at,
-                        format!(
-                            "table `{t}` exists but no ledger says how it got there; a database \
-                             not yet on engine v2 switches with a release from before the squash"
-                        ),
-                    ));
-                }
-            }
+            // Checked before any write too (`refuse_behind`); again under the lock.
+            refuse_unowned(self.pool, f, &checkpoint).await?;
             let mut externs = state.clone();
             externs.externs.extend(checkpoint.externs.clone());
-            let order = fk_order(&checkpoint, &f.at)?;
+            let order = fk_order(&checkpoint, &externs, &f.at)?;
             let mut units = super::render::render_install(&externs, &order, &f.at, self.b)?;
             // The kept data ops run on the installed state, as a fresh file would.
             if !f.file.operations.is_empty() {
@@ -3453,7 +3752,8 @@ impl Runner<'_> {
         }
         let mut plan: Vec<(&Row, Vec<Unit>)> = Vec::new();
         let mut in_effect_ops: Vec<usize> = Vec::new();
-        let mut downs: Vec<File> = Vec::new();
+        // Each reverse file, the forward op of each of its ops, its plan entry.
+        let mut downs: Vec<(File, Vec<usize>, usize)> = Vec::new();
         for &idx in &chosen {
             let row = hist.rows[idx];
             let at = format!("ledger:{}:{}", row.app, row.id);
@@ -3463,7 +3763,7 @@ impl Runner<'_> {
                 let kept = file
                     .replaces
                     .iter()
-                    .all(|r| project.kept.contains(&(file.app.clone(), r.clone())));
+                    .all(|r| project.kept.contains_key(&(file.app.clone(), r.clone())));
                 if hist.is_marker(idx) && kept {
                     plan.push((row, Vec::new()));
                     in_effect_ops.push(0);
@@ -3504,17 +3804,33 @@ impl Runner<'_> {
                 // From here on a reverse unit names the forward op it undoes.
                 u.op = fwd_op;
             }
+            downs.push((down, of, plan.len()));
             plan.push((row, units));
             in_effect_ops.push(file.operations.len());
-            downs.push(down);
         }
-        // Data probes before any statement (7.1 step 6): every hit is a blocker.
+        // Data probes before any statement (7.1 step 6): every hit is a
+        // blocker; a probe an earlier reverse data step may fix runs after it.
         let mut hits = Vec::new();
+        let mut late: Vec<Vec<(usize, super::preflight::Need)>> = vec![Vec::new(); plan.len()];
         if !downs.is_empty() {
             let now = hist.state_before(hist.len(), &self.ctx())?;
-            let ops: Vec<&OpEnvelope> = downs.iter().flat_map(|f| &f.operations).collect();
-            let needs = super::preflight::checkable(&ops, &now);
-            hits = super::preflight::probe(self.pool, &needs).await?;
+            let ops: Vec<&OpEnvelope> = downs.iter().flat_map(|d| &d.0.operations).collect();
+            let at: Vec<(usize, usize)> = downs
+                .iter()
+                .flat_map(|(_, of, p)| of.iter().map(move |&o| (*p, o)))
+                .collect();
+            let planned = super::preflight::checkable(&ops, &now);
+            hits = super::preflight::probe(self.pool, &planned.now).await?;
+            blockers.extend(
+                planned
+                    .stuck
+                    .into_iter()
+                    .map(|why| refused(Code::Blocked, "rollback plan", why)),
+            );
+            for (i, need) in planned.later {
+                let (p, fwd) = at[i];
+                late[p].push((fwd, need));
+            }
         }
         if blockers.len() == 1 && hits.is_empty() {
             return Err(blockers.remove(0));
@@ -3552,10 +3868,10 @@ impl Runner<'_> {
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.unit_plan, None).await?;
+            self.finish_rollback(row, &row.unit_plan, None, &[]).await?;
             done.push(row.id.clone());
         }
-        for ((row, units), ops) in plan.into_iter().zip(in_effect_ops) {
+        for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
             let k = (row.app.as_str(), row.id.as_str());
             // How many forward ops were in effect: `--resume-forward` needs it.
             // Written first, so a rolling_back row never meets an older count.
@@ -3582,19 +3898,21 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            self.finish_rollback(&mine, &units, Some(0)).await?;
+            self.finish_rollback(&mine, &units, Some(0), &late).await?;
             done.push(row.id.clone());
         }
         Ok(done)
     }
 
     /// Run a rollback's units from `from`, or, for a cut-off one, from where
-    /// its probe says, then drop its row.
+    /// its probe says, then drop its row. Each `late` need (forward op, need)
+    /// is probed right before the first reverse unit of that op.
     async fn finish_rollback(
         &mut self,
         row: &Row,
         units: &[Unit],
         from: Option<usize>,
+        late: &[(usize, super::preflight::Need)],
     ) -> Result<(), RunError> {
         let k = (row.app.as_str(), row.id.as_str());
         let at = match from {
@@ -3609,7 +3927,38 @@ impl Runner<'_> {
                 .claim(self.pool, k, &row.run_id, self.run_id)
                 .await?;
         }
-        let from = self.take_resume(k, at).await?;
+        let mut from = self.take_resume(k, at).await?;
+        let mut probes: Vec<(usize, &super::preflight::Need)> = late
+            .iter()
+            // Reverse units run newest op first: an op's units start at the
+            // first unit of it or of an older op (none: after the last).
+            .map(|(op, n)| {
+                (
+                    units
+                        .iter()
+                        .position(|u| u.op <= *op)
+                        .unwrap_or(units.len()),
+                    n,
+                )
+            })
+            .filter(|(p, _)| *p >= from)
+            .collect();
+        probes.sort_by_key(|(p, _)| *p);
+        for (p, need) in probes {
+            self.run_units(k, &units[..p], from).await?;
+            from = p;
+            let hits = super::preflight::probe(self.pool, std::slice::from_ref(need)).await?;
+            if let Some(h) = hits.first() {
+                return Err(refused(
+                    Code::Blocked,
+                    &format!("ledger:{}:{}", row.app, row.id),
+                    format!(
+                        "the rows do not fit the schema the rollback restores, after its data \
+                         step: {h}; fix them, then run the rollback again"
+                    ),
+                ));
+            }
+        }
         self.run_units(k, units, from).await?;
         self.forget(k, &row.checksum).await
     }
@@ -3670,7 +4019,13 @@ impl Runner<'_> {
             let allow = Allow {
                 data_loss: allow.data_loss || restored(&file.operations[..i], &env.op),
             };
-            for op in invert(&env.op, &states[i + 1], allow, &op_at)? {
+            for op in invert(
+                &env.op,
+                &states[i + 1],
+                allow,
+                &op_at,
+                (&file.app, &file.id),
+            )? {
                 // A raw op keeps its unit kind on the way down.
                 let tx = if matches!(op, Op::RawSql { .. }) {
                     env.tx
@@ -3728,6 +4083,28 @@ impl Runner<'_> {
                 got.is_some_and(|(_, _, batches)| batches > 0)
             };
             if begun {
+                // An unranged down would undo rows the forward never reached.
+                if let Some(Op::DataSql {
+                    id,
+                    down: super::format::DataDown::Sql(d),
+                    ..
+                }) = file.operations.get(next.op).map(|e| &e.op)
+                {
+                    if d.get(self.b)
+                        .is_some_and(|t| !t.0.contains("{{batch_range}}"))
+                    {
+                        return Err(refused(
+                            Code::Blocked,
+                            at,
+                            format!(
+                                "data_sql `{id}` stopped part way and its `down` has no \
+                                 `{{{{batch_range}}}}`: it would undo rows the forward never \
+                                 reached. Run `manage dbmigrate apply` to finish it, then roll \
+                                 back"
+                            ),
+                        ));
+                    }
+                }
                 ops = next.op + 1;
             } else if done > 0 && units[done - 1].op == next.op {
                 return Err(refused(
@@ -3792,37 +4169,29 @@ pub(crate) fn error_class(e: &RunError) -> &'static str {
     }
 }
 
-/// The checkpoint's tables with every FK target before its source.
+/// `state`'s tables, FK targets first; a target in `present` (the state
+/// the install builds on, other apps' tables and externs) exists already.
+///
+/// # Errors
+/// FKs among the tables that form a cycle.
 pub(crate) fn fk_order<'s>(
     state: &'s State,
+    present: &State,
     at: &str,
 ) -> Result<Vec<&'s super::state::TableState>, RunError> {
-    let mut out: Vec<&super::state::TableState> = Vec::new();
-    let mut left: Vec<&super::state::TableState> = state.tables.values().map(|t| &**t).collect();
-    while !left.is_empty() {
-        let before = left.len();
-        let mut i = 0;
-        while i < left.len() {
-            let ready = left[i].fks.iter().all(|fk| {
-                fk.to == left[i].name
-                    || out.iter().any(|t| t.name == fk.to)
-                    || state.externs.contains_key(fk.to.as_str())
-            });
-            if ready {
-                out.push(left.remove(i));
-            } else {
-                i += 1;
-            }
-        }
-        if left.len() == before {
-            return Err(refused(
-                Code::NotEnabled,
-                at,
-                "the checkpoint's FKs form a cycle; a fresh install of it is not enabled yet",
-            ));
-        }
+    let sorted = super::state::fk_sorted(state.tables.values().map(|t| &**t).collect(), |t| {
+        state.externs.contains_key(t)
+            || present.tables.contains_key(t)
+            || present.externs.contains_key(t)
+    });
+    if sorted.iter().any(|(_, cycle)| *cycle) {
+        return Err(refused(
+            Code::NotEnabled,
+            at,
+            "the checkpoint's FKs form a cycle; a fresh install of it is not enabled yet",
+        ));
     }
-    Ok(out)
+    Ok(sorted.into_iter().map(|(t, _)| t).collect())
 }
 
 #[cfg(test)]

@@ -77,6 +77,24 @@ fn conflicting_branches_are_refused_with_both_ops() {
                 "allow": [{"code": "MV2-E028", "reason": "x"}]}]),
             add_col("b"),
         ),
+        // An FK on one side, a rename of the column it references on the other.
+        (
+            json!([{"op": "add_index", "v": 1, "table": "t", "name": "t_a_idx", "columns": ["a"]},
+                   {"op": "alter_column", "v": 1, "table": "t", "column": "a",
+                    "changes": {"ty": {"from": "i32", "to": "i64"}}},
+                   {"op": "add_fk", "v": 1, "table": "t", "column": "a",
+                    "fk": {"to": "t", "on": "id", "name": "t_a_fk"}}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "id", "to": "pk"}]),
+        ),
+        // The same through an inline FK in create_table.
+        (
+            json!([{"op": "create_table", "v": 1, "table": {"name": "c", "scope": "tenant",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                           {"column": "t_id", "ty": "i64", "nullable": true,
+                            "fk": {"to": "t", "on": "id", "name": "c_t_fk"}}]},
+                "indexes": [{"name": "c_t_idx", "columns": ["t_id"]}]}]),
+            json!([{"op": "rename_column", "v": 1, "table": "t", "from": "id", "to": "pk"}]),
+        ),
     ];
     for (left, right) in cases {
         let tmp = tempfile::tempdir().unwrap();

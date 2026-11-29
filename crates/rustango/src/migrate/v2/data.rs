@@ -74,6 +74,19 @@ pub(crate) fn check_op(state: &State, op: &Op, at: &str) -> Result<(), LoadError
         return Ok(());
     };
     let key_col = batch.map(|b| b.key.0.as_str());
+    // A batched down walks back by batch only when every backend's text
+    // names the range: one unranged text would run once per batch.
+    if let (Some(_), DataDown::Sql(d)) = (batch, down) {
+        let ranged = d.texts().filter(|t| t.contains("{{batch_range}}")).count();
+        if ranged > 0 && ranged < d.texts().count() {
+            return Err(LoadError::new(
+                Code::File,
+                format!("{at}/down"),
+                "a batched op's down names `{{batch_range}}` on some backends only: name it \
+                 on all, or on none",
+            ));
+        }
+    }
     for (sql, binds, key) in [(up, binds, "up")].into_iter().chain(match down {
         DataDown::Sql(d) => Some((d, down_binds, "down")),
         _ => None,

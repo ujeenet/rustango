@@ -508,21 +508,34 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let registry = pools.registry_pool();
-    let got_lock = std::sync::atomic::AtomicBool::new(false);
+    let lock = run::LockWait::new(fo.stop.as_deref());
+    let stopped =
+        || TenancyError::Validation(format!("{}: {}", run::STOPPED, run::STOPPED_WAITING));
     let locked = run::fleet_locked(&registry, || async {
-        got_lock.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(fleet_body(pools, &registry, dir, registry_url, fo).await)
+        if lock.took_lock() {
+            return Ok(Err(stopped()));
+        }
+        // Fresh heartbeats from the lock on, a dead run's record's too.
+        // Boxed: the fleet future is large in debug builds.
+        let body = Box::pin(fleet_body(pools, &registry, dir, registry_url, fo));
+        Ok(beating(&registry, fo.heartbeat_every, body).await)
     });
-    let result: Result<Result<FleetReport, TenancyError>, crate::migrate::MigrateError> =
+    let wait = async {
         match fo.stale_after {
-            None => locked.await,
+            None => locked.await.map_err(TenancyError::from),
             // Waits on the holder's heartbeat, never a flat lock timeout (6.11).
             Some(stale) => tokio::select! {
-                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, locked) => r,
-                e = stale_fleet_holder(&registry, stale, &got_lock) => return Err(e),
+                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, locked) => {
+                    r.map_err(TenancyError::from)
+                }
+                e = stale_fleet_holder(&registry, stale, lock.held()) => Err(e),
             },
-        };
-    result?
+        }
+    };
+    match lock.unless_stopped(wait).await {
+        Some(r) => r?,
+        None => Err(stopped()),
+    }
 }
 
 /// Resolves with an error once the fleet lock's holder has a fleet record
@@ -547,17 +560,17 @@ async fn stale_fleet_holder(
     ))
 }
 
-/// `fut` while the fleet record `run_id`'s heartbeat is refreshed every
-/// `every` (30 s by default), so waiters see a live holder (6.11).
+/// `fut` under the fleet lock while the running fleet records' heartbeat
+/// is refreshed at once, then every `every` (30 s by default), so waiters
+/// see a live holder (6.11).
 pub(crate) async fn beating<F: std::future::Future>(
     registry: &crate::sql::Pool,
-    run_id: &str,
     every: Option<std::time::Duration>,
     fut: F,
 ) -> F::Output {
     tokio::select! {
         out = fut => out,
-        never = fleet_heartbeats(registry, run_id, every.unwrap_or(run::HEARTBEAT_EVERY)) => {
+        never = fleet_heartbeats(registry, every.unwrap_or(run::HEARTBEAT_EVERY)) => {
             match never {}
         }
     }
@@ -565,13 +578,13 @@ pub(crate) async fn beating<F: std::future::Future>(
 
 async fn fleet_heartbeats(
     registry: &crate::sql::Pool,
-    run_id: &str,
     every: std::time::Duration,
 ) -> std::convert::Infallible {
-    run::beat_every(every, || {
-        crate::migrate::v2::ledger::fleet_beat(registry, run_id)
-    })
-    .await
+    use crate::migrate::v2::ledger::fleet_beat;
+    if let Err(e) = fleet_beat(registry).await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    run::beat_every(every, || fleet_beat(registry)).await
 }
 
 /// The fleet's tenants by slug order: every org (or the active ones), and
@@ -674,7 +687,7 @@ where
         unknown,
         &mut report,
     ));
-    let result = beating(registry, &run_id, fo.heartbeat_every, work).await;
+    let result = work.await;
     let state = if report.shutdown {
         "stopped"
     } else if result.is_err() || report.failed().next().is_some() || report.stopped {
@@ -816,6 +829,9 @@ where
     let failures = AtomicUsize::new(report.tenants.len());
     let bump = |n: usize| failures.fetch_add(n, SeqCst);
     let mut planned = true;
+    // Failures before this round's survey: one in the round (unreachable,
+    // setup) keeps its contract files off.
+    let mut round_base = 0;
     loop {
         if !std::mem::replace(&mut planned, false) {
             fleet.refuse_blockers(&surveyed).await?;
@@ -837,7 +853,8 @@ where
         let mut ready = Vec::new();
         for s in work {
             match setup(pools, s, registry_url, fo.migrator.as_ref()).await {
-                Ok(t) => ready.push(t),
+                Ok(Some(t)) => ready.push(t),
+                Ok(None) => {}
                 Err(o) => {
                     bump(1);
                     report.record(o);
@@ -863,8 +880,25 @@ where
             .iter()
             .filter(|t| !fo.canaries.contains(&t.slug))
             .collect();
+        // A canary that failed before its run (unreachable, setup) stops it too.
+        let failed_canary = report
+            .failed()
+            .find(|t| fo.canaries.contains(&t.slug))
+            .map(|t| t.slug.clone());
+        if let Some(slug) = failed_canary {
+            tracing::error!(
+                target: "rustango::tenancy",
+                slug = %slug,
+                "a canary failed: the fleet stops"
+            );
+            report.stopped = true;
+            report
+                .skipped
+                .extend(canaries.iter().chain(&rest).map(|t| t.slug.clone()));
+            break;
+        }
         for &expand in stages {
-            let before = failures.load(SeqCst);
+            let before = round_base;
             for (n, t) in canaries.iter().enumerate() {
                 if fo.stopping() {
                     report.shutdown = true;
@@ -968,6 +1002,7 @@ where
             fleet.parallel,
         )
         .await;
+        round_base = failures.load(SeqCst);
         bump(unreachable.len());
         report.tenants.extend(unreachable);
         surveyed = s;
@@ -1098,6 +1133,7 @@ async fn refuse_missing_extensions(
 pub(crate) async fn prune_gate<DB: Database>(
     pools: &TenantPools<DB>,
     dir: &Path,
+    folder: &Path,
     registry_url: &str,
     id: &str,
 ) -> Result<crate::migrate::v2::squash::PruneGate, TenancyError>
@@ -1108,8 +1144,8 @@ where
     use crate::migrate::v2::state::Target as Chain;
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
-    let c = squash_checkpoint(&project, id)
-        .ok_or_else(|| TenancyError::Validation(format!("no squash checkpoint `{id}`")))?
+    let c = squash_checkpoint(&project, folder, id)
+        .map_err(|e| migrate_err(run::RunError::Load(e)))?
         .file
         .clone();
     let ledger = crate::migrate::v2::ledger::Ledger::default_names();
@@ -1270,10 +1306,22 @@ async fn setup<DB: Database>(
     s: Surveyed,
     registry_url: &str,
     migrator: Option<&MigratorLogin>,
-) -> Result<Target, TenantOutcome>
+) -> Result<Option<Target>, TenantOutcome>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    // A tenant purged since the survey: its schema and role stay gone.
+    if !org_exists(pools, &s.org.slug)
+        .await
+        .map_err(|e| unreachable_of(&s.org.slug, &e))?
+    {
+        tracing::warn!(
+            target: "rustango::tenancy",
+            slug = %s.org.slug,
+            "tenant removed during the fleet run; it is not migrated"
+        );
+        return Ok(None);
+    }
     let target = match s.target {
         Some(t) if t.own_database() => t,
         _ => target_as(pools, &s.org, registry_url, migrator)
@@ -1283,7 +1331,21 @@ where
     prepare(pools, &target)
         .await
         .map_err(|e| unreachable_of(&target.slug, &e))?;
-    Ok(target)
+    Ok(Some(target))
+}
+
+/// Whether `slug`'s org row is still in the registry.
+async fn org_exists<DB: Database>(pools: &TenantPools<DB>, slug: &str) -> Result<bool, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    use crate::core::Column as _;
+    use crate::sql::ExistsPool as _;
+    Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .exists(&pools.registry_pool())
+        .await
+        .map_err(|e| TenancyError::Migrate(crate::migrate::MigrateError::from(e)))
 }
 
 /// A schema tenant with work gets its login role set up (or its password
@@ -1643,7 +1705,8 @@ pub(crate) async fn backends(
     Ok(out)
 }
 
-/// After a tenant's rollback: the registry cache holds its new head.
+/// After a tenant's rollback: the registry cache holds its new head, as
+/// `rolled_back`.
 ///
 /// # Errors
 /// Writing the cache.
@@ -1656,10 +1719,11 @@ pub(crate) async fn record_head(
         .await
         .map_err(migrate_err)?;
     crate::migrate::v2::ledger::cache_ensure(registry).await?;
+    // Not `applied`: the tenant is behind the files, so maintenance holds.
     crate::migrate::v2::ledger::cache_put(
         registry,
         &t.slug,
-        "applied",
+        "rolled_back",
         head_of(&head).as_deref(),
         None,
         &run::new_run_id(),
@@ -1678,11 +1742,15 @@ pub(crate) async fn plan_fleet<DB: Database>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
+    fo: &FleetOptions,
 ) -> Result<Vec<(String, Result<Vec<String>, String>)>, TenancyError>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let registry = pools.registry_pool();
+    // The tenants the run would take, canaries first, refused as it refuses.
+    let (orgs, _) = fleet_orgs(&registry, fo).await?;
+    refuse_unknown_canaries(fo, &orgs)?;
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
     let reg = Options {
@@ -1700,7 +1768,15 @@ where
     let applied = run::applied_ids(&registry, &reg)
         .await
         .map_err(migrate_err)?;
-    for (slug, t) in targets(pools, registry_url, Tenants::All).await? {
+    let mut all = targets(pools, registry_url, Tenants::All).await?;
+    all.retain(|(slug, _)| orgs.iter().any(|o| o.slug == *slug));
+    all.sort_by_key(|(slug, _)| {
+        fo.canaries
+            .iter()
+            .position(|c| c == slug)
+            .unwrap_or(usize::MAX)
+    });
+    for (slug, t) in all {
         let planned = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
             Reached::MissingSchema => Ok(vec!["schema missing, would create".to_owned()]),
@@ -1710,6 +1786,7 @@ where
                     let opts = Options {
                         dry_run: true,
                         registry_applied: Some(applied.clone()),
+                        stop_before_contract: fo.expand_only,
                         ..tenant_opts(&t)
                     };
                     let r = run::migrate_loaded(&open.pool, &project, &opts).await;

@@ -59,6 +59,13 @@ fn write_reaches_read(w: &Key, r: &Key) -> bool {
 }
 
 impl Keys {
+    /// An FK reads its target table and the target columns it names: a
+    /// rename of one breaks the `REFERENCES` on a database that ran it first.
+    fn fk_target<S: AsRef<str>>(&mut self, to: &str, on: &[S]) {
+        self.reads.insert(table(to));
+        self.reads.extend(on.iter().map(|c| col(to, c.as_ref())));
+    }
+
     /// The first key on which `self` and `other` do not commute.
     pub(crate) fn conflict(&self, other: &Self) -> Option<(Key, Key)> {
         let pairs = |a: &Self, b: &Self| -> Option<(Key, Key)> {
@@ -143,7 +150,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             for f in &t.fields {
                 if let Some(fk) = &f.fk {
                     k.writes.insert(name(&fk.name));
-                    k.reads.insert(table(&fk.to));
+                    k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
                 }
             }
             k.writes.extend(indexes.iter().map(|i| name(&i.name)));
@@ -153,7 +160,10 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             k.writes.insert(table(t));
             k.writes.extend(was.indexes.iter().map(|i| name(&i.name)));
             k.writes.extend(was.checks.iter().map(|c| name(&c.name)));
-            k.writes.extend(was.fks.iter().map(|f| name(&f.name)));
+            for f in &was.fks {
+                k.writes.insert(name(&f.name));
+                k.fk_target(&f.to, &f.on);
+            }
         }
         Op::RenameTable { from, to } => {
             k.writes.insert(table(from));
@@ -175,7 +185,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             }
             if let Some(fk) = &column.fk {
                 k.writes.insert(name(&fk.name));
-                k.reads.insert(table(&fk.to));
+                k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
             }
         }
         Op::DropColumn {
@@ -199,7 +209,7 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
         } => {
             k.writes.insert(name(&fk.name));
             k.reads.insert(col(t, column));
-            k.reads.insert(table(&fk.to));
+            k.fk_target(&fk.to, std::slice::from_ref(&fk.on));
         }
         Op::DropFk {
             table: t,
@@ -208,11 +218,12 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
         } => {
             k.writes.insert(name(&was.name));
             k.reads.insert(col(t, column));
+            k.fk_target(&was.to, std::slice::from_ref(&was.on));
         }
         Op::AddCompositeFk { table: t, fk: f } | Op::DropCompositeFk { table: t, was: f } => {
             k.writes.insert(name(&f.name));
             k.reads.extend(f.columns.iter().map(|c| col(t, c)));
-            k.reads.insert(table(&f.to));
+            k.fk_target(&f.to, &f.on);
         }
         Op::AddIndex {
             table: t, index, ..

@@ -190,7 +190,13 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - Database-mode tenants are migrated over short-lived connections instead of the app's cached tenant pools.
 - Engine v2 `make --fill t.c=…` for a column that already exists is refused (it was ignored); set its NULL rows in a data step first.
 - Engine v2 `make` writes `skipped_on` on partial, `INCLUDE` and non-btree indexes for the backends that cannot build them; an existing file without it still fails to load on such a backend until you add it.
-- A second engine v2 `squash` no longer lists the earlier checkpoint in `replaces`. A checkpoint written by a pre-release 0.71.0 build keeps working.
+- Every `manage dbmigrate` verb refuses an unknown flag (`make`, `status`, `check`, `sql`, `adopt` and `squash` used to ignore it).
+- `dbmigrate squash --prune <id>` finds the checkpoint in the folder `--app` names (the project folder without it), never another app's with the same id.
+- `dbmigrate apply <applied id>` rolls back only that migration's descendants, as `down --to <id>`; an unrelated later row no longer needs `--allow-rollback`.
+- Engine v2 archive tables (`restore: "archive"`) are named per migration, so a column dropped twice gets two archives.
+- A batched `data_sql` whose `down` names `{{batch_range}}` on some backends only is refused at load; one stopped part way with an unranged `down` refuses rollback until `apply` finishes it.
+- Under tenancy, `Cli::seed` and `Cli::before_serve` on an engine v2 project run after the boot fleet migrated the registry and tenants, before `/ready` opens.
+- A tenant rolled back with `dbmigrate down --tenant` is recorded `rolled_back` in the registry cache and stays in maintenance until a run applies it.
 - `ContentType` now declares its `(app_label, model_name)` unique index, so on engine v1 the next `migrate` writes a system step that adds it (an index already there is kept), and `ContentType::upsert` targets that pair instead of the primary key.
 
 ## 0.70.0

@@ -490,6 +490,27 @@ impl TableState {
     }
 }
 
+/// `tables` with each after the tables its FKs point at among them, where
+/// `outside` says a target exists already. A table only a cycle holds back
+/// comes next anyway, flagged `true`. Creates take this order, drops its
+/// reverse.
+pub(crate) fn fk_sorted(
+    mut left: Vec<&TableState>,
+    outside: impl Fn(&str) -> bool,
+) -> Vec<(&TableState, bool)> {
+    let mut out: Vec<(&TableState, bool)> = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let ready = left.iter().position(|t| {
+            t.fks.iter().all(|fk| {
+                fk.to == t.name || outside(&fk.to) || out.iter().any(|(o, _)| o.name == fk.to)
+            })
+        });
+        let (i, forced) = ready.map_or((0, true), |i| (i, false));
+        out.push((left.remove(i), forced));
+    }
+    out
+}
+
 /// A column of a table this chain does not own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

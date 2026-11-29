@@ -39,8 +39,9 @@ pub(crate) struct Project {
     /// `(app, id)` a squash checkpoint replaces → that checkpoint's id
     /// (9.6). Their files, when still on disk, are not in `files`.
     pub(crate) replaced: BTreeMap<(String, String), String>,
-    /// The replaced `(app, id)`s whose files are still on disk (7.7).
-    pub(crate) kept: std::collections::BTreeSet<(String, String)>,
+    /// The replaced files still on disk (7.7), by `(app, id)`: a database
+    /// that ran part of a squashed range runs the rest from them.
+    pub(crate) kept: BTreeMap<(String, String), Loaded>,
 }
 
 /// Each target's final state, and the state hash before and after each file.
@@ -231,8 +232,9 @@ fn refuse_framework_writes(files: &[Loaded]) -> Result<(), LoadError> {
 /// Squash checkpoints stand for the ids they replace, at load (9.6): the
 /// replaced files leave the graph, and every `parents`, `depends_on` and
 /// `requires` naming one names the checkpoint. An older squash checkpoint
-/// whose files a newer one replaces is replaced by it too.
-fn remap_replaced(project: &mut Project) {
+/// whose files a newer one replaces is replaced by it too. `make --merge`
+/// and `--rebase` read leaves through this too.
+pub(crate) fn remap_replaced(project: &mut Project) {
     for l in &project.files {
         for id in &l.file.replaces {
             let k = (l.file.app.clone(), id.clone());
@@ -256,19 +258,29 @@ fn remap_replaced(project: &mut Project) {
                 .insert((l.file.app.clone(), l.file.id.clone()), outer);
         }
     }
-    project.kept = project
-        .files
-        .iter()
-        .map(|l| (l.file.app.clone(), l.file.id.clone()))
-        .filter(|k| project.replaced.contains_key(k))
-        .collect();
     if project.replaced.is_empty() {
         return;
     }
     let replaced = &project.replaced;
-    project
+    let (kept, files): (Vec<Loaded>, Vec<Loaded>) = std::mem::take(&mut project.files)
+        .into_iter()
+        .partition(|l| replaced.contains_key(&(l.file.app.clone(), l.file.id.clone())));
+    project.files = files;
+    project.kept = kept
+        .into_iter()
+        .map(|l| ((l.file.app.clone(), l.file.id.clone()), l))
+        .collect();
+    // Each checkpoint's target, and the ids still in each target's graph.
+    let target_of: BTreeMap<(String, String), Target> = project
         .files
-        .retain(|l| !replaced.contains_key(&(l.file.app.clone(), l.file.id.clone())));
+        .iter()
+        .map(|l| ((l.file.app.clone(), l.file.id.clone()), l.file.target))
+        .collect();
+    let live: std::collections::BTreeSet<(Target, String)> = project
+        .files
+        .iter()
+        .map(|l| (l.file.target, l.file.id.clone()))
+        .collect();
     let to = |app: &str, id: &str| replaced.get(&(app.to_owned(), id.to_owned())).cloned();
     for l in &mut project.files {
         let app = l.file.app.clone();
@@ -286,17 +298,46 @@ fn remap_replaced(project: &mut Project) {
             }
         }
         for r in &mut l.file.requires {
-            if let Some((side, id)) = r.split_once(':') {
-                // `requires` names another target; a checkpoint there has the app's ids.
-                if let Some(c) = replaced
-                    .iter()
-                    .find(|((_, rid), _)| rid == id)
-                    .map(|(_, c)| c.clone())
-                {
-                    *r = format!("{side}:{c}");
-                }
+            if let Some(c) = required_checkpoint(r, replaced, &target_of, &live) {
+                *r = c;
             }
         }
+    }
+}
+
+/// The checkpoint a `requires` (`<side>:<app>:<id>` or `<side>:<id>`)
+/// names once its id is squashed: the same app's on the side's target. A
+/// bare id another file of that target still has, or two squashes match,
+/// stays as written.
+fn required_checkpoint(
+    r: &str,
+    replaced: &BTreeMap<(String, String), String>,
+    target_of: &BTreeMap<(String, String), Target>,
+    live: &std::collections::BTreeSet<(Target, String)>,
+) -> Option<String> {
+    let (side, rest) = r.split_once(':')?;
+    let target = match side {
+        "registry" => Target::Registry,
+        "tenants" => Target::Tenant,
+        _ => return None,
+    };
+    let (app, id) = match rest.split_once(':') {
+        Some((a, i)) => (Some(a), i),
+        None if live.contains(&(target, rest.to_owned())) => return None,
+        None => (None, rest),
+    };
+    let hits: std::collections::BTreeSet<(&str, &str)> = replaced
+        .iter()
+        .filter(|((a, rid), c)| {
+            rid == id
+                && app.is_none_or(|x| x == a)
+                && target_of.get(&(a.clone(), (*c).clone())) == Some(&target)
+        })
+        .map(|((a, _), c)| (a.as_str(), c.as_str()))
+        .collect();
+    match hits.into_iter().collect::<Vec<_>>()[..] {
+        [(a, c)] => Some(format!("{side}:{a}:{c}")),
+        _ => None,
     }
 }
 
@@ -764,6 +805,71 @@ mod tests {
         let e = load_file(Path::new("0001_a.json"), &v.to_string()).unwrap_err();
         assert_eq!(e.code, Code::NotInteger);
         assert!(e.at.ends_with("#/allow/0/n"), "{e}");
+    }
+
+    /// A `requires` naming a squashed id names that app's checkpoint on its
+    /// target: `<app>:<id>` matches the app, and a bare id never matches
+    /// another target's or another app's squash.
+    #[test]
+    fn requires_follow_a_squash_of_their_app_and_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let reg = |id: &str, parents: &[&str]| {
+            let mut v = file("project", id, parents, json!([]));
+            v["target"] = json!("registry");
+            v
+        };
+        write(&dir, "0001_initial", &reg("0001_initial", &[]));
+        write(&dir, "0002_b", &reg("0002_b", &["0001_initial"]));
+        let mut squash = reg("0002_squash", &[]);
+        squash["kind"] = json!("checkpoint");
+        squash["replaces"] = json!(["0001_initial", "0002_b"]);
+        squash["state"] = json!({"tables": {}});
+        write(&dir, "0002_squash", &squash);
+        let blog = tmp.path().join("blog/migrations");
+        let mut t = file("blog", "0001_initial", &[], json!([]));
+        t["requires"] = json!(["registry:project:0002_b"]);
+        write(&blog, "0001_initial", &t);
+        let mut t2 = file("blog", "0002_c", &["0001_initial"], json!([]));
+        t2["requires"] = json!(["registry:0002_b"]);
+        write(&blog, "0002_c", &t2);
+        let p = load_project(&dir).unwrap();
+        let req = |id: &str| {
+            p.files
+                .iter()
+                .find(|f| f.file.app == "blog" && f.file.id == id)
+                .unwrap()
+                .file
+                .requires
+                .clone()
+        };
+        assert_eq!(req("0001_initial"), ["registry:project:0002_squash"]);
+        assert_eq!(req("0002_c"), ["registry:project:0002_squash"]);
+        // blog squashing its own tenant `0001_initial` leaves a registry
+        // `requires` of the same bare id alone.
+        let other = tempfile::tempdir().unwrap();
+        let dir = other.path().join("migrations");
+        write(&dir, "0001_initial", &reg("0001_initial", &[]));
+        let blog = other.path().join("blog/migrations");
+        write(
+            &blog,
+            "0001_initial",
+            &file("blog", "0001_initial", &[], json!([])),
+        );
+        let mut t = file("blog", "0002_d", &["0001_initial"], json!([]));
+        t["requires"] = json!(["registry:0001_initial"]);
+        write(&blog, "0002_d", &t);
+        let mut squash = file("blog", "0002_squash", &[], json!([]));
+        squash["kind"] = json!("checkpoint");
+        squash["replaces"] = json!(["0001_initial", "0002_d"]);
+        squash["state"] = json!({"tables": {}});
+        let mut more = file("blog", "0003_e", &["0002_d"], json!([]));
+        more["requires"] = json!(["registry:0001_initial"]);
+        write(&blog, "0003_e", &more);
+        write(&blog, "0002_squash", &squash);
+        let p = load_project(&dir).unwrap();
+        let e = p.files.iter().find(|f| f.file.id == "0003_e").unwrap();
+        assert_eq!(e.file.requires, ["registry:0001_initial"]);
     }
 
     /// An edited adopt checkpoint is caught by its state hash.

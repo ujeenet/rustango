@@ -2002,21 +2002,8 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
         }
-        let (seed, before_serve) = (self.seed.take(), self.before_serve.take());
-        if seed.is_some() || before_serve.is_some() {
-            // The builder's hook gets (pools, registry, url); ours get the registry.
-            builder = builder
-                .seed_with(move |_pools, registry, _url| async move {
-                    run_boot_hooks(seed, before_serve, &crate::sql::Pool::from(registry)).await
-                })
-                .await?;
-        }
-        if let Some((dir, fleet)) = fleet_boot {
-            builder.fleet = fleet;
-            builder.serve_after_fleet(&self.bind, dir).await?;
-        } else {
-            builder.serve(&self.bind).await?;
-        }
+        let hooks = (self.seed.take(), self.before_serve.take());
+        serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
         Ok(())
     }
@@ -2104,23 +2091,44 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
         }
-        let (seed, before_serve) = (self.seed.take(), self.before_serve.take());
-        if seed.is_some() || before_serve.is_some() {
-            // The builder's hook gets (pools, registry, url); ours get the registry.
-            builder = builder
-                .seed_with(move |_pools, registry, _url| async move {
-                    run_boot_hooks(seed, before_serve, &crate::sql::Pool::from(registry)).await
-                })
-                .await?;
-        }
-        if let Some((dir, fleet)) = fleet_boot {
-            builder.fleet = fleet;
-            builder.serve_after_fleet(&self.bind, dir).await?;
-        } else {
-            builder.serve(&self.bind).await?;
-        }
+        let hooks = (self.seed.take(), self.before_serve.take());
+        serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
         Ok(())
+    }
+}
+
+/// Serve the tenancy server. [`Cli::seed`] and [`Cli::before_serve`] run
+/// on the registry before it serves; with a boot fleet, after it migrated
+/// the registry and tenants (8.3), never on the old schema.
+#[cfg(feature = "tenancy")]
+async fn serve_tenancy<DB: sqlx::Database>(
+    mut builder: crate::server::Builder<DB>,
+    bind: &str,
+    fleet_boot: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let any = seed.is_some() || before_serve.is_some();
+    // The builder's hook gets the registry pool; ours take it as `Pool`.
+    let hooks = move |registry: sqlx::Pool<DB>| async move {
+        run_boot_hooks(seed, before_serve, &crate::sql::Pool::from(registry)).await
+    };
+    match fleet_boot {
+        Some((dir, fleet)) => {
+            builder.fleet = fleet;
+            builder.serve_after_fleet(bind, dir, hooks).await
+        }
+        None => {
+            if any {
+                builder = builder
+                    .seed_with(move |_pools, registry, _url| hooks(registry))
+                    .await?;
+            }
+            builder.serve(bind).await
+        }
     }
 }
 
@@ -5052,5 +5060,71 @@ mod observability_without_admin_tests {
             .expect("request");
         let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"sqlite");
+    }
+
+    /// The tenancy boot hooks see the registry the boot fleet migrated:
+    /// on a fresh registry they never run against missing tables.
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
+    #[tokio::test]
+    async fn tenancy_boot_hooks_run_after_the_fleet() {
+        static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn marks(pool: &crate::sql::Pool) -> SeedFut<'_> {
+            Box::pin(async move {
+                crate::sql::raw_query_pool::<(i64,)>(
+                    "SELECT COUNT(*) FROM reg_marks",
+                    Vec::new(),
+                    pool,
+                )
+                .await?;
+                SEEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite:{}?mode=rwc",
+            tmp.path().join("registry.db").display()
+        );
+        let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let root = tmp.path().join("project");
+        let dir = root.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = serde_json::json!({"engine": 2, "format": 1, "id": "0001_marks",
+            "app": "project", "parents": [], "target": "registry", "operations": [
+            {"op": "create_table", "v": 1, "table": {"name": "reg_marks", "scope": "registry",
+             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+        std::fs::write(dir.join("0001_marks.json"), reg.to_string()).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let b = crate::server::Builder::from_pool(registry, url, "localhost").with_health();
+        let addr = format!("127.0.0.1:{port}");
+        let seed: SeedFn = Box::new(marks);
+        let fleet = Some((root, crate::tenancy::migrate_v2::FleetOptions::default()));
+        let server = serve_tenancy(b, &addr, fleet, (Some(seed), None));
+        let ready = async {
+            for _ in 0..200 {
+                if let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                    let req = "GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+                    if s.write_all(req.as_bytes()).await.is_ok() {
+                        let mut buf = Vec::new();
+                        let _ = s.read_to_end(&mut buf).await;
+                        if String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200") {
+                            return;
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("/ready never opened");
+        };
+        tokio::select! {
+            r = server => panic!("the server ended: {:?}", r.err().map(|e| e.to_string())),
+            () = ready => {}
+        }
+        assert!(SEEN.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

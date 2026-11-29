@@ -883,7 +883,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
 }
 
 /// The same tenant file, with `phase`.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
     f["phase"] = json!(phase);
@@ -1283,7 +1283,7 @@ async fn boot_binds_before_the_fleet_runs() {
     let b = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
         .with_health();
     let addr = format!("127.0.0.1:{port}");
-    let server = b.serve_after_fleet(&addr, root);
+    let server = b.serve_after_fleet(&addr, root, |_| async { Ok(()) });
     let client = async {
         let mut health = None;
         for _ in 0..100 {
@@ -1963,7 +1963,7 @@ async fn prune_waits_for_tenants<DB: sqlx::Database>(
     };
     run_one(slugs[0], dir.to_path_buf()).await;
     crate::migrate::v2::squash::squash(dir, dir, "project", "0001_a", "0003_c").unwrap();
-    let gate = prune_gate(pools, dir, registry_url, "0003_squash")
+    let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
         .await
         .unwrap();
     assert_eq!(
@@ -1996,7 +1996,7 @@ async fn prune_waits_for_tenants<DB: sqlx::Database>(
     raw_execute_pool(&reg, &set("bogus"), Vec::new())
         .await
         .unwrap();
-    let gate = prune_gate(pools, dir, registry_url, "0003_squash")
+    let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
         .await
         .unwrap();
     let crate::migrate::v2::squash::PruneGate::Fleet { behind } = &gate else {
@@ -2009,7 +2009,7 @@ async fn prune_waits_for_tenants<DB: sqlx::Database>(
     raw_execute_pool(&reg, &set(&was[0].0), Vec::new())
         .await
         .unwrap();
-    let gate = prune_gate(pools, dir, registry_url, "0003_squash")
+    let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
         .await
         .unwrap();
     let removed = crate::migrate::v2::squash::prune(dir, dir, "0003_squash", &gate).unwrap();
@@ -2586,9 +2586,12 @@ async fn provisioning_runs_the_v2_chain_in_database_mode() {
         o.path_prefix = None;
     });
     org.insert(&registry).await.unwrap();
-    crate::tenancy::migrate_one_tenant(&pools, &org, &dir, &registry_url, None)
+    let applied = crate::tenancy::migrate_one_tenant(&pools, &org, &dir, &registry_url, None)
         .await
         .unwrap();
+    // The caller (create-tenant) counts and lists what ran.
+    let names: Vec<_> = applied.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["0001_items"]);
     let t = Pool::connect(&url("p1.db")).await.unwrap();
     assert!(crate::migrate::v2::catalog::read_table(&t, "items")
         .await
@@ -3070,8 +3073,23 @@ async fn a_shutdown_stops_the_fleet_after_the_unit_in_flight() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = {
         let (reg, stop) = (reg.clone(), stop.clone());
+        // t1's own ledger row: its unit is in flight (the cache says
+        // `running` before t1 takes its lock, and a stop then runs nothing).
+        let row = format!(
+            "SELECT COUNT(*) FROM s_t1.{} WHERE id = '0002_slow' AND state = 'running'",
+            Ledger::default_names().table
+        );
         tokio::spawn(async move {
             assert!(wait_running(&reg, "t1").await, "t1 never ran");
+            for _ in 0..500 {
+                let n: Vec<(i64,)> = raw_query_pool(&row, Vec::new(), &reg)
+                    .await
+                    .unwrap_or_default();
+                if n.first().is_some_and(|r| r.0 > 0) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         })
     };
@@ -3799,4 +3817,599 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
     tx.commit().await.unwrap();
     other.await.unwrap().expect("the second revoke reads again");
     a.close().await;
+}
+
+/// Squash under the fleet (item 30): a tenant `requires` naming a squashed
+/// registry id follows the checkpoint; a tenant squash marker over another
+/// app's row rolls back with `down`, and the next apply runs the kept file.
+async fn squash_under_the_fleet<DB: sqlx::Database>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let table = |name: &str, scope: &str, fk_to: Option<&str>| {
+        let mut fields =
+            vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
+        let mut op = json!({"op": "create_table", "v": 1, "table": {"name": name, "scope": scope}});
+        if let Some(to) = fk_to {
+            fields.push(json!({"column": "p_id", "ty": "i64", "nullable": true,
+                "fk": {"name": format!("{name}_p_id_fkey"), "to": to, "on": "id"}}));
+            op["indexes"] = json!([{"name": format!("{name}_p_id_idx"), "columns": ["p_id"]}]);
+        }
+        op["table"]["fields"] = json!(fields);
+        json!([op])
+    };
+    let fleet = || async {
+        let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    };
+    put(
+        dir,
+        "0001_reg",
+        &file(
+            "0001_reg",
+            &[],
+            "registry",
+            table("sqf_one", "registry", None),
+        ),
+    );
+    put(
+        dir,
+        "0002_reg",
+        &file(
+            "0002_reg",
+            &["0001_reg"],
+            "registry",
+            table("sqf_two", "registry", None),
+        ),
+    );
+    crate::migrate::v2::squash::squash(dir, dir, "project", "0001_reg", "0002_reg").unwrap();
+    let mut a = file("0003_a", &[], "tenant", table("sqf_post", "tenant", None));
+    a["requires"] = json!(["registry:project:0002_reg"]);
+    put(dir, "0003_a", &a);
+    let mut x = file(
+        "0001_x",
+        &[],
+        "tenant",
+        table("sqf_comment", "tenant", Some("sqf_post")),
+    );
+    x["app"] = json!("comments");
+    x["depends_on"] = json!(["project:0003_a"]);
+    put(
+        &dir.parent().unwrap().join("comments/migrations"),
+        "0001_x",
+        &x,
+    );
+    put(
+        dir,
+        "0004_b",
+        &file(
+            "0004_b",
+            &["0003_a"],
+            "tenant",
+            table("sqf_tag", "tenant", None),
+        ),
+    );
+    fleet().await;
+    crate::migrate::v2::squash::squash(dir, dir, "project", "0003_a", "0004_b").unwrap();
+    fleet().await;
+    let down = ["dbmigrate", "down", "1", "--all-tenants"];
+    tenancy_cli(pools, registry_url, dir, &down)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    fleet().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("sqf").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    squash_under_the_fleet(&f.pools(), &f.db.url, &f.dir()).await;
+}
+
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
+async fn squash_under_the_fleet_db_mode<DB: sqlx::Database>(
+    registry_url: String,
+    urls: [String; 2],
+    kind: crate::tenancy::BackendKind,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    for (slug, url) in ["d0", "d1"].into_iter().zip(&urls) {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    squash_under_the_fleet(&pools, &registry_url, &dir).await;
+    registry.close().await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_db_mode_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "sqr").await,
+        Scratch::create(&admin, "sqa").await,
+        Scratch::create(&admin, "sqb").await,
+    );
+    squash_under_the_fleet_db_mode::<sqlx::MySql>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::tenancy::BackendKind::MySql,
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn squash_under_the_fleet_in_db_mode_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    squash_under_the_fleet_db_mode::<sqlx::Sqlite>(
+        url("registry.db"),
+        [url("a.db"), url("b.db")],
+        crate::tenancy::BackendKind::Sqlite,
+    )
+    .await;
+}
+
+/// A tenant's fast fresh install cut off once finishes on the next fleet
+/// run, and through provisioning (item 30).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn a_cut_off_fast_fresh_tenant_finishes<DB: sqlx::Database>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    orgs: [Org; 2],
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let table = |name: &str| {
+        json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
+    };
+    put(
+        dir,
+        "0001_a",
+        &file("0001_a", &[], "tenant", table("ffc_a")),
+    );
+    put(
+        dir,
+        "0002_b",
+        &file("0002_b", &["0001_a"], "tenant", table("ffc_b")),
+    );
+    put(
+        dir,
+        "0003_c",
+        &file("0003_c", &["0002_b"], "tenant", table("ffc_c")),
+    );
+    for org in &orgs {
+        let t = target(pools, org, registry_url).await.unwrap();
+        let cut = run::Options {
+            fast_fresh: true,
+            crash: Some(run::Crash::BeforeUnit(1)),
+            ..super::tenant_opts(&t)
+        };
+        run::migrate(&t.pool().await, dir, &cut).await.unwrap_err();
+    }
+    crate::tenancy::migrate_one_tenant(pools, &orgs[1], dir, registry_url, None)
+        .await
+        .unwrap_or_else(|e| panic!("provisioning: {e}"));
+    let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    for org in &orgs {
+        let t = target(pools, org, registry_url).await.unwrap();
+        let p = t.pool().await;
+        for tb in ["ffc_a", "ffc_b", "ffc_c"] {
+            assert!(
+                crate::migrate::v2::catalog::read_table(&p, tb)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{}: {tb}",
+                org.slug
+            );
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_cut_off_fast_fresh_tenant_finishes_in_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("ffc").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    let orgs = [f.org("t1").await, f.org("t2").await];
+    a_cut_off_fast_fresh_tenant_finishes(&f.pools(), &f.db.url, &f.dir(), orgs).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut orgs = Vec::new();
+    for slug in ["d0", "d1"] {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.database_url = Some(url(&format!("{slug}.db")));
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+        orgs.push(org);
+    }
+    let orgs: [Org; 2] = orgs.try_into().unwrap();
+    a_cut_off_fast_fresh_tenant_finishes(&pools, &registry_url, &dir, orgs).await;
+    registry.close().await;
+}
+
+// ---- bug hunt round 2 (item 31) ----
+
+/// A SQLite registry with database-mode tenants, `migrations/` beside it.
+#[cfg(feature = "sqlite")]
+struct LiteFleet {
+    tmp: tempfile::TempDir,
+    registry_url: String,
+    registry: Pool,
+    pools: TenantPools<sqlx::Sqlite>,
+}
+
+#[cfg(feature = "sqlite")]
+impl LiteFleet {
+    /// The registry chain run once, so the orgs table exists.
+    async fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry_url = format!(
+            "sqlite:{}?mode=rwc",
+            tmp.path().join("registry.db").display()
+        );
+        let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+        let f = Self {
+            registry: raw.clone().into(),
+            pools: TenantPools::new(raw),
+            registry_url,
+            tmp,
+        };
+        std::fs::create_dir_all(f.dir()).unwrap();
+        f.fleet(&FleetOptions::default()).await.unwrap();
+        f
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.tmp.path().join("migrations")
+    }
+
+    fn url(&self, name: &str) -> String {
+        format!("sqlite:{}?mode=rwc", self.tmp.path().join(name).display())
+    }
+
+    async fn fleet(&self, fo: &FleetOptions) -> Result<FleetReport, TenancyError> {
+        run_fleet(&self.pools, &self.dir(), &self.registry_url, fo).await
+    }
+
+    /// A database-mode org on `url`.
+    async fn add(&self, slug: &str, url: &str, active: bool) {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.database_url = Some(url.to_owned());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+            o.active = active;
+        });
+        org.insert(&self.registry).await.unwrap();
+    }
+
+    async fn tenant_has(&self, db: &str, table: &str) -> bool {
+        let p = Pool::connect(&self.url(db)).await.unwrap();
+        let has = has_table(&p, table).await;
+        p.close().await;
+        has
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn lite_table(name: &str) -> Value {
+    json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
+}
+
+/// An expand file and a contract file after it.
+#[cfg(feature = "sqlite")]
+fn expand_then_contract(dir: &Path, parents: &[&str]) {
+    put(
+        dir,
+        "0001_e",
+        &phased("0001_e", parents, "expand", lite_table("e1")),
+    );
+    put(
+        dir,
+        "0002_c",
+        &phased("0002_c", &["0001_e"], "contract", lite_table("c1")),
+    );
+}
+
+/// A tenant failing before its run (unreachable) still stops the fleet as
+/// a canary, and keeps contract files off the others (8.3).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_tenant_failing_before_its_run_holds_the_fleet() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    // Not fresh: a fresh tenant installs the tip in one go.
+    put(
+        &f.dir(),
+        "0000_base",
+        &file("0000_base", &[], "tenant", lite_table("b0")),
+    );
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    f.add("t2", "sqlite:/nonexistent/dir/t2.db?mode=ro", true)
+        .await;
+    expand_then_contract(&f.dir(), &["0000_base"]);
+    let rep = f
+        .fleet(&FleetOptions {
+            canaries: vec!["t2".into()],
+            ..FleetOptions::default()
+        })
+        .await
+        .unwrap();
+    assert!(rep.stopped, "{rep:?}");
+    assert!(!f.tenant_has("t1.db", "e1").await, "the fleet went on");
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert!(f.tenant_has("t1.db", "e1").await, "{rep:?}");
+    assert!(
+        !f.tenant_has("t1.db", "c1").await,
+        "contract ran before t2's expand head"
+    );
+}
+
+/// Each parked tenant has its own recheck timer: a busy one never keeps
+/// a fixed one on 503.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn each_parked_tenant_is_rechecked_on_its_own() {
+    use crate::migrate::v2::ledger::cache_put;
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    for slug in ["a", "b"] {
+        cache_put(&f.registry, slug, "failed", None, Some("x"), "r1")
+            .await
+            .unwrap();
+    }
+    f.pools.set_maintenance([
+        ("a".to_owned(), Some("r1".to_owned())),
+        ("b".to_owned(), Some("r1".to_owned())),
+    ]);
+    cache_put(&f.registry, "b", "applied", None, None, "r2")
+        .await
+        .unwrap();
+    let mut freed = false;
+    for _ in 0..5 {
+        assert!(f.pools.refuse_maintenance("a").await.is_err());
+        if f.pools.refuse_maintenance("b").await.is_ok() {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    assert!(freed, "b stayed parked behind a's rechecks");
+}
+
+/// `down --tenant` on a parked tenant keeps it parked: it is now further
+/// behind the files the running binary needs.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_tenant_down_keeps_it_parked() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    put(
+        &f.dir(),
+        "0001_a",
+        &file("0001_a", &[], "tenant", lite_table("a1")),
+    );
+    put(
+        &f.dir(),
+        "0002_b",
+        &file("0002_b", &["0001_a"], "tenant", lite_table("b1")),
+    );
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    let (_, run) = crate::migrate::v2::ledger::cache_one(&f.registry, "t1")
+        .await
+        .unwrap()
+        .unwrap();
+    f.pools.set_maintenance([("t1".to_owned(), run)]);
+    tenancy_cli(
+        &f.pools,
+        &f.registry_url,
+        &f.dir(),
+        &["dbmigrate", "down", "1", "--tenant", "t1"],
+    )
+    .await
+    .unwrap();
+    assert!(!f.tenant_has("t1.db", "b1").await);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        f.pools.refuse_maintenance("t1").await.is_err(),
+        "a tenant behind head was freed"
+    );
+}
+
+/// `apply --plan` shows what the same command without it runs: expand
+/// files only with `--phase expand`, active tenants with `--active-only`,
+/// and an unknown canary refused.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_fleet_plan_honours_the_rollout_flags() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    f.add("t2", &f.url("t2.db"), false).await;
+    expand_then_contract(&f.dir(), &[]);
+    let out = tenancy_cli(
+        &f.pools,
+        &f.registry_url,
+        &f.dir(),
+        &[
+            "dbmigrate",
+            "apply",
+            "--plan",
+            "--phase",
+            "expand",
+            "--active-only",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("-- tenant t1") && out.contains("e1"), "{out}");
+    assert!(!out.contains("tenant t2"), "an inactive tenant: {out}");
+    assert!(!out.contains("c1"), "a contract file: {out}");
+    let e = tenancy_cli(
+        &f.pools,
+        &f.registry_url,
+        &f.dir(),
+        &["dbmigrate", "apply", "--plan", "--canary", "nope"],
+    )
+    .await
+    .unwrap_err();
+    assert!(e.to_string().contains("--canary"), "{e}");
+}
+
+/// A fleet waiter stops at once on a shutdown signal, holding nothing (6.11).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_fleet_waiter_stops_on_a_shutdown() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+    let holder_pool = f.registry.clone();
+    let holder = tokio::spawn(async move {
+        run::fleet_locked(&holder_pool, || async {
+            held_tx.send(()).unwrap();
+            let _ = go.await;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+    held.await.unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fo = FleetOptions {
+        stop: Some(stop.clone()),
+        stale_after: Some(std::time::Duration::from_secs(60)),
+        ..FleetOptions::default()
+    };
+    let signal = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), f.fleet(&fo));
+    let ((), waited) = tokio::join!(signal, waited);
+    let e = waited
+        .expect("still waiting after the signal")
+        .expect_err("a stopped wait fails");
+    assert!(e.to_string().contains("waited for the lock"), "{e}");
+    go_tx.send(()).unwrap();
+    holder.await.unwrap();
+}
+
+/// A tenant purged after the survey is not set up again: no schema, no
+/// role.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_tenant_purged_during_the_run_is_not_recreated() {
+    use crate::core::Model as _;
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("purged").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    let org = f.org("t1").await;
+    raw_execute_pool(
+        &f.registry(),
+        &format!("DELETE FROM {} WHERE slug = 't1'", Org::SCHEMA.table),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let s = Surveyed {
+        org,
+        target: None,
+        applied: std::collections::BTreeSet::new(),
+        current: false,
+    };
+    let got = setup(&f.pools(), s, &f.db.url, None).await;
+    assert!(
+        matches!(got, Ok(None)),
+        "{:?}",
+        got.map(|t| t.map(|t| t.slug))
+    );
+    assert_eq!(
+        count(
+            &f.registry(),
+            "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 's_t1'"
+        )
+        .await,
+        0
+    );
 }

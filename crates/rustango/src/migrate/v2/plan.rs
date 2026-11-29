@@ -108,7 +108,7 @@ impl TipPlanner {
             }
             for (k, env) in f.file.operations.iter().enumerate().rev() {
                 let at = format!("{}#/operations/{k}", f.at);
-                undo(&mut s, &env.op, &at, self.target).ok()?;
+                undo(&mut s, &env.op, &at, self.target, (&f.file.app, &f.file.id)).ok()?;
             }
         }
         Some(s)
@@ -135,7 +135,13 @@ fn ids(project: &Project) -> Vec<(String, String)> {
 
 /// `op`'s state inverse on `s`, the state after it: data steps change no
 /// schema state; `raw_sql` and `state_only` undo their declared state.
-fn undo(s: &mut State, op: &Op, at: &str, target: Target) -> Result<(), LoadError> {
+fn undo(
+    s: &mut State,
+    op: &Op,
+    at: &str,
+    target: Target,
+    owner: super::format::Owner<'_>,
+) -> Result<(), LoadError> {
     match op {
         Op::DataSql { .. } | Op::DataRust { .. } => Ok(()),
         // A forget has no state inverse here: forward replay decides.
@@ -148,11 +154,20 @@ fn undo(s: &mut State, op: &Op, at: &str, target: Target) -> Result<(), LoadErro
             "an adopt op has no state inverse",
         )),
         Op::RawSql { .. } | Op::StateOnly { .. } => {
-            super::invert::undo_nested(s, &op.nested(at)?, at, target).map(drop)
+            super::invert::undo_nested(s, &op.nested(at)?, at, target, owner).map(drop)
         }
         _ => {
-            for inv in invert(op, s, Allow { data_loss: true }, at)? {
+            for inv in invert(op, s, Allow { data_loss: true }, at, owner)? {
                 apply(s, &inv, at, &ctx(target), &[])?;
+            }
+            // Re-creating names the pkey and sequence anew; forward replay
+            // kept the dropped table's (a rename keeps the pkey, a clash counts).
+            if let Op::DropTable { was, .. } = op {
+                let t = s.tables.get_mut(was.name.as_str()).map(Arc::make_mut);
+                if let Some(t) = t {
+                    t.pg_pkey.clone_from(&was.pg_pkey);
+                    t.pg_sequence.clone_from(&was.pg_sequence);
+                }
             }
             Ok(())
         }
