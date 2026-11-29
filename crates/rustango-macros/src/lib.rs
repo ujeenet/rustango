@@ -4135,7 +4135,7 @@ fn inherent_impl_tokens(
                 quote!(::core::clone::Clone::clone(&self.#pk_ident))
             };
             let assignments = &fields.update_assignments;
-            let unset_dispatch = if fields.has_auto {
+            let unset_dispatch = if fields.pk_is_auto {
                 quote! {
                     if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
                         return self.insert(pool).await.map(|()| 1u64);
@@ -6782,7 +6782,33 @@ fn inherent_impl_tokens(
             let upsert_pushes = &fields.insert_pushes;
             let (gen_idents, gen_cols): (Vec<_>, Vec<_>) =
                 fields.uuid_v7_fields.iter().cloned().unzip();
-            let upsert_returning = &fields.returning_cols;
+            // A `unique_together` hit keeps the stored row's id, so a
+            // Rust-filled PK is read back (the one `Auto` not in `returning_cols`).
+            let pk_readback = upsert_unique.is_some() && gen_cols.contains(&pk_column);
+            let mut upsert_returning = fields.returning_cols.clone();
+            if pk_readback {
+                upsert_returning.push(quote!(#pk_column));
+            }
+            let readback_guard = if pk_readback {
+                quote! {
+                    #root::sql::__macro_internals::refuse_unreadable_pk(
+                        &_executor, <Self as #root::core::Model>::SCHEMA,
+                    )?;
+                }
+            } else {
+                quote!()
+            };
+            let readback_assign = if pk_readback {
+                quote! {
+                    self.#pk_ident = #root::sql::Auto::Set(
+                        #root::sql::__macro_internals::returned_uuid(
+                            <Self as #root::core::Model>::SCHEMA, &_row,
+                        )?,
+                    );
+                }
+            } else {
+                quote!()
+            };
             let auto_now_idents = &fields.auto_now_idents;
             // Prefer the first `unique_together`: a server-assigned PK never
             // collides, so a PK-only target would always insert.
@@ -6808,10 +6834,17 @@ fn inherent_impl_tokens(
                 &unit_keep,
                 &quote! {
                     let _query = self.__rustango_upsert_query();
+                    // Every `Auto` filled Rust-side: nothing to read back.
+                    if _query.returning.is_empty() {
+                        return #root::sql::__macro_internals::insert_owned_on(_executor, _query)
+                            .await;
+                    }
+                    #readback_guard
                     let _row = #root::sql::__macro_internals::insert_returning_on(
                         _executor, _query,
                     )
                     .await?;
+                    #readback_assign
                     #root::sql::apply_auto_pk(_row, self)
                 },
             );
@@ -14273,6 +14306,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         #fname, &__v, __max_length, __min_length, __min, __max, __choices,
                         &mut __errors,
                     );
+                    #root::forms::validators::check_model_rules(#fname, &__v, __sf, &mut __errors);
                 }
             }
         })

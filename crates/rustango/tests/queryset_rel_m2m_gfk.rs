@@ -218,7 +218,7 @@ fn gfk_where_has_emits_exists_with_content_type_filter() {
     let sql = Postgres.compile_select(&q).expect("emit").sql;
     assert!(
         sql.contains(
-            r#"EXISTS (SELECT 1 FROM "rmg_gcomment" WHERE "rmg_gcomment"."object_pk" = "rmg_article"."id" AND "rmg_gcomment"."content_type_id" = (SELECT "id" FROM "rustango_content_types" WHERE "table" = $1)"#
+            r#"EXISTS (SELECT 1 FROM "rmg_gcomment" WHERE "rmg_gcomment"."object_pk" = "rmg_article"."id" AND "rmg_gcomment"."content_type_id" = (SELECT "id" FROM "rustango_content_types" WHERE "app_label" = $1 AND "model_name" = $2)"#
         ),
         "GFK where_has should EXISTS over the child with a content-type discriminator: {sql}"
     );
@@ -232,7 +232,7 @@ fn gfk_annotate_count_projects_count_with_ct_filter() {
         .expect("compile");
     let sql = Postgres.compile_aggregate(&q).expect("emit").sql;
     assert!(
-        sql.contains(r#"(SELECT COUNT(*) FROM "rmg_gcomment" WHERE "rmg_gcomment"."object_pk" = "rmg_article"."id" AND "rmg_gcomment"."content_type_id" = (SELECT "id" FROM "rustango_content_types" WHERE "table" = $1)) AS "comments_count""#),
+        sql.contains(r#"(SELECT COUNT(*) FROM "rmg_gcomment" WHERE "rmg_gcomment"."object_pk" = "rmg_article"."id" AND "rmg_gcomment"."content_type_id" = (SELECT "id" FROM "rustango_content_types" WHERE "app_label" = $1 AND "model_name" = $2)) AS "comments_count""#),
         "GFK annotate_count column: {sql}"
     );
 }
@@ -264,7 +264,7 @@ fn gfk_uses_backtick_quoting_on_mysql() {
     let sql = MySql.compile_select(&q).expect("emit").sql;
     assert!(
         sql.contains("FROM `rmg_gcomment` WHERE `rmg_gcomment`.`object_pk` = `rmg_article`.`id`")
-            && sql.contains("(SELECT `id` FROM `rustango_content_types` WHERE `table` = ?)"),
+            && sql.contains("(SELECT `id` FROM `rustango_content_types` WHERE `app_label` = ? AND `model_name` = ?)"),
         "MySQL GFK shape: {sql}"
     );
 }

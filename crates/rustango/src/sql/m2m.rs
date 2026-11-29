@@ -274,27 +274,30 @@ impl M2MManager {
 
     /// Whether the junction itself rejects a duplicate `(src, dst)` link.
     fn link_key(&self) -> LinkKey {
-        let auto = inventory::iter::<crate::core::ModelEntry>
-            .into_iter()
-            .flat_map(|e| e.schema.m2m.iter())
-            .any(|r| r.auto_create && r.through == self.through);
-        let ends = [self.src_col, self.dst_col];
-        let keyed = |s: &ModelSchema| {
-            s.fields
-                .iter()
-                .any(|f| (f.primary_key || f.unique) && ends.contains(&f.column))
-                || s.indexes.iter().any(|i| {
-                    i.unique
-                        && i.where_clause.is_none()
-                        && i.columns.iter().all(|c| ends.contains(c))
-                })
-        };
-        let registered = crate::core::ModelEntry::for_table(self.through).map(|e| e.schema);
-        if auto || registered.is_some_and(keyed) {
-            LinkKey::Unique
-        } else {
-            LinkKey::Unkeyed
-        }
+        link_key(self.through, &[self.src_col, self.dst_col])
+    }
+}
+
+/// Whether `through` has a unique key over a subset of `ends`, the columns
+/// that identify one link.
+fn link_key(through: &'static str, ends: &[&'static str]) -> LinkKey {
+    let auto = inventory::iter::<crate::core::ModelEntry>
+        .into_iter()
+        .flat_map(|e| e.schema.m2m.iter())
+        .any(|r| r.auto_create && r.through == through);
+    let keyed = |s: &ModelSchema| {
+        s.fields
+            .iter()
+            .any(|f| (f.primary_key || f.unique) && ends.contains(&f.column))
+            || s.indexes.iter().any(|i| {
+                i.unique && i.where_clause.is_none() && i.columns.iter().all(|c| ends.contains(c))
+            })
+    };
+    let registered = crate::core::ModelEntry::for_table(through).map(|e| e.schema);
+    if auto || registered.is_some_and(keyed) {
+        LinkKey::Unique
+    } else {
+        LinkKey::Unkeyed
     }
 }
 
@@ -825,7 +828,8 @@ impl GenericM2MManager {
             vec![self.pk_col, self.ct_col, self.dst_col],
             link.iter().map(|f| f.value.clone()).collect(),
         );
-        if !insert_link(LinkKey::Unique, link, &query, pool).await? {
+        let key = link_key(self.through, &[self.pk_col, self.ct_col, self.dst_col]);
+        if !insert_link(key, link, &query, pool).await? {
             return Ok(());
         }
         #[cfg(feature = "signals")]

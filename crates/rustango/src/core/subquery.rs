@@ -63,7 +63,7 @@ use super::expr::{CaseBranch, Expr};
 use super::query::{
     AggregateExpr, AggregateQuery, CtFilter, Op, RelAggKind, RelCorrelation, SelectQuery, WhereExpr,
 };
-use super::schema::{GenericReverseRelation, M2MRelation, ReverseRelation};
+use super::schema::{GenericReverseRelation, M2MRelation, ModelSchema, ReverseRelation};
 use super::SqlValue;
 
 /// `EXISTS (subquery)` — true when the subquery returns at least one
@@ -159,7 +159,8 @@ pub fn reverse_has_exists(rel: &ReverseRelation) -> WhereExpr {
             rhs: Expr::OuterRef(rel.self_pk_column),
         },
         ..SelectQuery::new(rel.child_schema)
-    };
+    }
+    .with_global_scopes();
     WhereExpr::Exists(Box::new(inner))
 }
 
@@ -174,7 +175,8 @@ pub fn reverse_has_not_exists(rel: &ReverseRelation) -> WhereExpr {
             rhs: Expr::OuterRef(rel.self_pk_column),
         },
         ..SelectQuery::new(rel.child_schema)
-    };
+    }
+    .with_global_scopes();
     WhereExpr::NotExists(Box::new(inner))
 }
 
@@ -192,11 +194,11 @@ pub fn reverse_has_aggregate(rel: &ReverseRelation, agg: AggregateExpr) -> Expr 
     let inner = AggregateQuery {
         model: rel.child_schema,
         joins: Vec::new(),
-        where_clause: WhereExpr::ExprCompare {
+        where_clause: rel.child_schema.with_global_scopes(WhereExpr::ExprCompare {
             lhs: Expr::Column(rel.child_fk_column),
             op: Op::Eq,
             rhs: Expr::OuterRef(rel.self_pk_column),
-        },
+        }),
         group_by: Vec::new(),
         group_by_exprs: Vec::new(),
         // The alias is unused in a scalar subquery, but the aggregate
@@ -325,27 +327,32 @@ pub fn m2m_has_aggregate(
 /// [`crate::contenttypes::ContentType`]. They are inlined instead of
 /// read from `ContentType::SCHEMA` so `core` does not depend on the
 /// contenttypes app module.
-fn ct_filter(rel: &GenericReverseRelation, parent_table: &'static str) -> CtFilter {
+fn ct_filter(rel: &GenericReverseRelation, parent: &'static ModelSchema) -> CtFilter {
+    // The natural key `get_for_model` reads: proxies share the table.
+    let app_label = crate::core::ModelEntry::for_schema(parent)
+        .and_then(|e| e.resolved_app_label())
+        .unwrap_or("project");
     CtFilter {
         ct_column: rel.ct_column,
-        parent_table,
         ct_table: "rustango_content_types",
         ct_pk: "id",
-        ct_table_col: "table",
+        ct_app_col: "app_label",
+        ct_name_col: "model_name",
+        app_label,
+        model_name: parent.name.to_ascii_lowercase(),
     }
 }
 
 /// `[NOT ]EXISTS (SELECT 1 FROM <child> WHERE <pk_column> =
 /// <outer>.<self_pk> AND <ct_column> = (SELECT id FROM
-/// rustango_content_types WHERE "table" = '<parent_table>'))` —
-/// generic (polymorphic) relation existence. `parent_table` is the
-/// querying model's table name, a compile-time constant. The nested
-/// subquery resolves its content-type id, so no async lookup is
-/// needed.
+/// rustango_content_types WHERE app_label = '<app>' AND model_name =
+/// '<model>'))` — generic (polymorphic) relation existence for the
+/// `parent` model. The nested subquery resolves its content-type id, so
+/// no async lookup is needed.
 #[must_use]
 pub fn generic_has_exists(
     rel: &GenericReverseRelation,
-    parent_table: &'static str,
+    parent: &'static ModelSchema,
     negated: bool,
 ) -> WhereExpr {
     WhereExpr::RelExists {
@@ -353,7 +360,7 @@ pub fn generic_has_exists(
         correlation: RelCorrelation::Fk {
             fk_column: rel.pk_column,
             outer_column: rel.self_pk_column,
-            ct: Some(ct_filter(rel, parent_table)),
+            ct: Some(ct_filter(rel, parent)),
         },
         negated,
     }
@@ -365,7 +372,7 @@ pub fn generic_has_exists(
 #[must_use]
 pub fn generic_has_aggregate(
     rel: &GenericReverseRelation,
-    parent_table: &'static str,
+    parent: &'static ModelSchema,
     kind: RelAggKind,
     column: Option<&'static str>,
 ) -> Expr {
@@ -376,7 +383,7 @@ pub fn generic_has_aggregate(
         correlation: RelCorrelation::Fk {
             fk_column: rel.pk_column,
             outer_column: rel.self_pk_column,
-            ct: Some(ct_filter(rel, parent_table)),
+            ct: Some(ct_filter(rel, parent)),
         },
     }
 }

@@ -315,16 +315,19 @@ pub enum RelAggKind {
 /// Content-type check for a generic FK. AND-ed into a
 /// [`RelCorrelation::Fk`] so a polymorphic child table keeps only the
 /// rows that point at *this* parent model. Emits `<ct_column> =
-/// (SELECT <ct_pk> FROM <ct_table> WHERE <ct_table_col> =
-/// '<parent_table>')`: the parent's content-type id is resolved in
-/// SQL, so no async lookup is needed while the query is built.
+/// (SELECT <ct_pk> FROM <ct_table> WHERE <ct_app_col> = '<app_label>'
+/// AND <ct_name_col> = '<model_name>')`: the parent's content-type id
+/// is resolved in SQL by its natural key, so no async lookup is needed
+/// while the query is built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtFilter {
     pub ct_column: &'static str,
-    pub parent_table: &'static str,
     pub ct_table: &'static str,
     pub ct_pk: &'static str,
-    pub ct_table_col: &'static str,
+    pub ct_app_col: &'static str,
+    pub ct_name_col: &'static str,
+    pub app_label: &'static str,
+    pub model_name: String,
 }
 
 /// How a raw-table relation subquery ([`WhereExpr::RelExists`] /
@@ -1827,6 +1830,21 @@ impl BulkUpdateQuery {
             update_columns,
             rows,
         }
+    }
+
+    /// Check every row's values against the field limits (length, choices,
+    /// validators, ranges), as an INSERT does.
+    ///
+    /// # Errors
+    /// As [`InsertQuery::validate`].
+    pub fn validate(&self) -> Result<(), QueryError> {
+        self.rows.iter().try_for_each(|row| {
+            validate_row(
+                self.model,
+                &self.update_columns,
+                row.get(1..).unwrap_or_default(),
+            )
+        })
     }
 }
 
