@@ -4,8 +4,7 @@
 use std::path::Path;
 
 use super::format::Op;
-use super::replay::Ctx;
-use super::state::{Backend, CheckBody, ColumnDef, State};
+use super::state::{Backend, CheckBody, ColumnDef};
 use super::LoadError;
 use crate::migrate::snapshot::SchemaSnapshot;
 use crate::sql::Pool;
@@ -59,23 +58,13 @@ pub(crate) async fn check(
     // and every hand-written check expression.
     let mut exprs: Vec<(String, ColumnDef, String)> = Vec::new();
     let mut checks: Vec<(String, String)> = Vec::new();
-    // Each target in canonical order, so an op sees the state it runs on.
-    let all = &project.files;
-    let files = project
-        .order
-        .iter()
-        .flat_map(|(target, idx)| idx.iter().map(move |&i| (*target, &all[i])));
-    let mut states: std::collections::BTreeMap<super::state::Target, State> =
-        std::collections::BTreeMap::new();
-    for (target, f) in files {
-        let state = states.entry(target).or_default();
-        let ctx = Ctx {
-            target,
-            registry: None,
-        };
+    // Each chain in canonical order, one state per configured database, so
+    // an op sees the state it runs on.
+    super::load::walk_chains(&project, |_, i, state, ctx| {
+        let f = &project.files[i];
         // A checkpoint brings its state in whole; its kept ops are data ops.
         if f.file.kind == super::format::Kind::Checkpoint {
-            super::replay::apply_file(state, &f.file, &f.at, &ctx)?;
+            super::replay::apply_file(state, &f.file, &f.at, ctx)?;
         }
         let mut created: Vec<String> = Vec::new();
         for (i, env) in f.file.operations.iter().enumerate() {
@@ -85,7 +74,7 @@ pub(crate) async fn check(
             let op_at = format!("{}#/operations/{i}", f.at);
             let mut after = state.clone();
             let here: Vec<&str> = created.iter().map(String::as_str).collect();
-            super::replay::apply(&mut after, &env.op, &op_at, &ctx, &here)?;
+            super::replay::apply(&mut after, &env.op, &op_at, ctx, &here)?;
             if let Op::CreateTable { table, .. } = &env.op {
                 created.push(table.name.clone());
             }
@@ -167,7 +156,8 @@ pub(crate) async fn check(
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     for (at, sql) in &checks {
         out.extend(reserved_names(sql, backends, at));
     }

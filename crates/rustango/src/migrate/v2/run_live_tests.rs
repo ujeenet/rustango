@@ -3540,6 +3540,133 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
     assert_eq!(batch_events(&db.pool, "0002_mark").await, 30);
 }
 
+/// The lock's session never idles out on MySQL (`wait_timeout`), and a
+/// lock lost mid-run stops its holder at once, with no second run needed.
+async fn a_lost_lock_stops_its_holder(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let ids: Vec<i64> = (1..=60).collect();
+    let (_root, dir) = ed_project(&db.pool, &ids).await;
+    let mut slow = batched_sql(1);
+    slow["batch"]["sleep_ms"] = json!(150);
+    put(
+        &dir,
+        "0002_mark",
+        &vs("0002_mark", &["0001_user"], json!([slow])),
+    );
+    let a_pool = Pool::connect(&db.url).await.unwrap();
+    let da = dir.clone();
+    let a = tokio::spawn(async move { migrate(&a_pool, &da, &Options::default()).await });
+    while batch_events(&db.pool, "0002_mark").await < 3 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if b == B::Pg {
+        raw_execute_pool(
+            &db.pool,
+            "SELECT pg_terminate_backend(pid) FROM pg_locks \
+             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    } else {
+        let holder: Vec<(i64, String)> = crate::sql::raw_query_pool(
+            "SELECT CAST(t.PROCESSLIST_ID AS SIGNED), CAST(v.VARIABLE_VALUE AS CHAR) \
+             FROM performance_schema.metadata_locks m \
+             JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID \
+             JOIN performance_schema.variables_by_thread v ON v.THREAD_ID = t.THREAD_ID \
+             WHERE m.OBJECT_TYPE = 'USER LEVEL LOCK' AND m.LOCK_STATUS = 'GRANTED' \
+             AND v.VARIABLE_NAME = 'wait_timeout'",
+            Vec::new(),
+            &db.pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(holder.len(), 1, "{holder:?}");
+        assert!(
+            holder[0].1.parse::<u64>().unwrap() >= 86_400,
+            "the lock session can idle out: {holder:?}"
+        );
+        raw_execute_pool(&db.pool, &format!("KILL {}", holder[0].0), Vec::new())
+            .await
+            .unwrap();
+    }
+    let e = a.await.unwrap().expect_err("a lost lock stops the run");
+    assert!(e.to_string().contains("lock lost"), "{e}");
+    assert!(
+        batch_events(&db.pool, "0002_mark").await < 60,
+        "ran on unlocked"
+    );
+}
+
+/// A gone thread of another login is gone to a login that sees every
+/// thread (PROCESS): no rights refusal, so resume is not stuck.
+async fn a_gone_thread_of_another_login_is_gone(b: B) {
+    if b != B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let (server_uuid, server_started): (String, i64) = crate::sql::raw_query_pool(
+        "SELECT @@server_uuid, CAST(UNIX_TIMESTAMP() - VARIABLE_VALUE AS SIGNED) \
+         FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'",
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap()
+    .remove(0);
+    let gone = super::super::session::Session::Mysql {
+        id: 4_000_000_000,
+        server_uuid,
+        server_started,
+        user: "some_old_tenant_login".to_owned(),
+        statement: "ALTER TABLE t ADD COLUMN c INT".to_owned(),
+    };
+    let r = super::super::session::reap(&db.pool, &gone, Duration::from_secs(1), false).await;
+    assert!(
+        matches!(r, Ok(super::super::session::Reaped::Gone)),
+        "{r:?}"
+    );
+}
+
+/// A cut-off reverse unit refuses `--resume-forward` naming the v2 verb
+/// that settles it.
+async fn a_cut_reverse_unit_names_dbmigrate_down(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_author",
+        &v2("0001_author", &[], json!([author()])),
+    );
+    put(
+        &dir,
+        "0002_ix",
+        &v2("0002_ix", &["0001_author"], raw_index()),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let cut = Options {
+        crash: Some(Crash::AfterStart(0)),
+        ..opts()
+    };
+    downgrade(pool, &dir, 1, &cut).await.expect_err("cut off");
+    let again = Options {
+        resume_forward: true,
+        ..opts()
+    };
+    let e = migrate(pool, &dir, &again).await.expect_err("refused");
+    let msg = e.to_string();
+    assert!(msg.contains("`manage dbmigrate down`"), "{b:?}: {msg}");
+    assert!(!msg.contains("`downgrade`"), "{b:?}: {msg}");
+}
+
 /// Session settings of the pool's connections, one line each.
 async fn pool_sessions(pool: &Pool, n: usize) -> Vec<String> {
     let sql = match pool.dialect().kind() {
@@ -4708,6 +4835,9 @@ per_backend!(
     any_other_partial_is_refused_and_the_ledger_untouched,
     a_waiter_exits_when_the_holders_heartbeat_is_stale,
     a_killed_lock_backend_stops_the_run_by_fencing,
+    a_lost_lock_stops_its_holder,
+    a_gone_thread_of_another_login_is_gone,
+    a_cut_reverse_unit_names_dbmigrate_down,
     pool_session_state_is_unchanged_after_migrate,
     a_long_move_warns_w011,
     the_heartbeat_ticks_during_a_long_unit,
@@ -4757,6 +4887,8 @@ per_backend!(
     a_case_insensitive_rollback_probes_folded_duplicates,
     a_squash_with_a_cross_app_fk_installs_fresh,
     a_cut_off_fast_fresh_install_finishes,
+    a_rolled_back_fast_fresh_install_applies_with_sql,
+    a_new_file_before_a_fast_fresh_tip_runs_its_sql,
     a_boot_waiter_waits_while_a_dead_row_is_taken_over,
     a_lock_waiter_stops_on_a_shutdown,
     a_rebuild_keeps_triggers_and_views,
@@ -7262,6 +7394,85 @@ async fn a_cut_off_fast_fresh_install_finishes(b: B) {
     assert_eq!(rep.applied, ["0001_a", "0002_b", "0003_c"], "{b:?}");
     assert!(rows(pool).await.iter().all(|r| r.1 == RowState::Applied));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A finished fast fresh install rolled back part way: the next apply runs
+/// the files' SQL again, the old event records nothing.
+async fn a_rolled_back_fast_fresh_install_applies_with_sql(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("fr_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("fr_b", None)])),
+    );
+    put(
+        &dir,
+        "0003_c",
+        &v2("0003_c", &["0002_b"], json!([hb_table("fr_c", None)])),
+    );
+    let fast = Options {
+        fast_fresh: true,
+        ..opts()
+    };
+    migrate(pool, &dir, &fast).await.unwrap();
+    downgrade_to(pool, &dir, "project:0001_a", &opts())
+        .await
+        .unwrap();
+    assert!(columns(pool, "fr_b").await.is_empty(), "{b:?}");
+    migrate(pool, &dir, &fast)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(pool, "fr_b").await, ["id"], "{b:?}");
+    assert_eq!(columns(pool, "fr_c").await, ["id"], "{b:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A new file sorting inside an old fast fresh install's range is not one
+/// of its files: it runs its SQL.
+async fn a_new_file_before_a_fast_fresh_tip_runs_its_sql(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let blog = root.path().join("blog/migrations");
+    put(
+        &blog,
+        "0001_a",
+        &in_app("blog", "0001_a", &[], json!([hb_table("fn_a", None)])),
+    );
+    put(
+        &dir,
+        "0001_p",
+        &v2("0001_p", &[], json!([hb_table("fn_p", None)])),
+    );
+    let fast = Options {
+        fast_fresh: true,
+        ..opts()
+    };
+    migrate(pool, &dir, &fast).await.unwrap();
+    put(
+        &blog,
+        "0002_b",
+        &in_app(
+            "blog",
+            "0002_b",
+            &["0001_a"],
+            json!([hb_table("fn_b", None)]),
+        ),
+    );
+    let rep = migrate(pool, &dir, &fast)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_b"], "{b:?}");
+    assert_eq!(columns(pool, "fn_b").await, ["id"], "{b:?}");
 }
 
 /// A squash checkpoint installing fresh over a table no ledger owns is

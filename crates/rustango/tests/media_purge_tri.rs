@@ -271,7 +271,7 @@ async fn a_pending_row_outlives_its_upload_url(pool: &Pool) {
     assert_eq!(row_count(pool, old).await, 0);
 }
 
-/// `total` soft-deleted rows with keys `o/0`.. in id order.
+/// `total` soft-deleted rows with generated-shape keys numbered `0`.. in id order.
 async fn seed_orphans(pool: &Pool, total: usize) {
     use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
     let gone = Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).unwrap();
@@ -280,7 +280,7 @@ async fn seed_orphans(pool: &Pool, total: usize) {
             .map(|i| {
                 vec![
                     SqlValue::String("default".into()),
-                    SqlValue::String(format!("o/{i}")),
+                    SqlValue::String(format!("o/00000000-0000-4000-8000-{i:012}-x")),
                     SqlValue::String("text/plain".into()),
                     SqlValue::I64(1),
                     SqlValue::String("o.txt".into()),
@@ -325,8 +325,8 @@ async fn the_orphan_sweep_reads_a_bounded_page(pool: &Pool) {
 async fn failed_orphans_do_not_starve_the_rest(pool: &Pool) {
     seed_orphans(pool, 10_050).await;
     let fail_first_page = |key: &str| {
-        key.strip_prefix("o/")
-            .and_then(|n| n.parse::<usize>().ok())
+        key.strip_prefix("o/00000000-0000-4000-8000-")
+            .and_then(|n| n.get(..12)?.parse::<usize>().ok())
             .is_some_and(|n| n < 10_000)
     };
     let mgr = manager(
@@ -342,6 +342,91 @@ async fn failed_orphans_do_not_starve_the_rest(pool: &Pool) {
     assert_eq!(left, 10_000, "rows past the failed page were not purged");
 }
 
+/// `disk` and `storage_key` are the server's: a REST edit of a row leaves
+/// them, so the row cannot be pointed at another object.
+#[cfg_attr(not(feature = "admin"), allow(unused_variables))]
+async fn generic_writes_cannot_repoint_a_row(pool: &Pool) {
+    #[cfg(feature = "admin")]
+    viewset_cannot_repoint(pool).await;
+}
+
+#[cfg(feature = "admin")]
+async fn viewset_cannot_repoint(pool: &Pool) {
+    use rustango::core::Model as _;
+    let mgr = manager(pool, GatedStorage::default());
+    let id = seed_pending(&mgr, pool).await;
+    let before = Media::objects()
+        .where_(Media::id.eq(id))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let fields: Vec<&str> = Media::SCHEMA.scalar_fields().map(|f| f.name).collect();
+    let app = rustango::viewset::ViewSet::for_model(Media::SCHEMA, &fields)
+        .allow_anonymous()
+        .router("/media", pool.clone());
+    let body = serde_json::json!({
+        "disk": "other-tenant", "storage_key": "victim/secret.png",
+        "original_filename": "renamed.txt",
+    });
+    let resp = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method(axum::http::Method::PATCH)
+            .uri(format!("/media/{id}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let row = Media::objects()
+        .where_(Media::id.eq(id))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.original_filename, "renamed.txt");
+    assert_eq!(
+        (row.disk, row.storage_key),
+        (before.disk, before.storage_key)
+    );
+}
+
+/// A row whose key the manager did not generate is never purged: the
+/// object it names stays, and so does the row.
+async fn purge_deletes_only_a_generated_key(pool: &Pool) {
+    let storage = Arc::new(GatedStorage::default());
+    storage.inner.save("victim/secret.png", b"x").await.unwrap();
+    let registry = StorageRegistry::new()
+        .set("default", storage.clone())
+        .with_default("default");
+    let mgr = MediaManager::new(pool.clone(), registry);
+    let id = seed_pending(&mgr, pool).await;
+    Media::objects()
+        .where_(Media::id.eq(id))
+        .update()
+        .set("storage_key", "victim/secret.png")
+        .execute_pool(pool)
+        .await
+        .unwrap();
+    let row = Media::objects()
+        .where_(Media::id.eq(id))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let e = mgr.purge(&row).await.expect_err("a foreign key was purged");
+    assert!(
+        e.to_string()
+            .contains("not one the media manager generated"),
+        "{e}"
+    );
+    assert!(storage.inner.exists("victim/secret.png").await.unwrap());
+    assert_eq!(row_count(pool, id).await, 1);
+}
+
 tri_dialect_test!(
     setup: setup,
     sqlite: file,
@@ -352,5 +437,7 @@ tri_dialect_test!(
         a_pending_row_outlives_its_upload_url,
         the_orphan_sweep_reads_a_bounded_page,
         failed_orphans_do_not_starve_the_rest,
+        generic_writes_cannot_repoint_a_row,
+        purge_deletes_only_a_generated_key,
     ]
 );

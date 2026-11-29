@@ -1,7 +1,7 @@
 //! `migrate-tenant-storage <slug> --to schema|database` — flip a
 //! populated tenant between `schema` and `database` storage modes
 //! safely. Closes the gap that locks `storage_mode` in the operator
-//! console (`op_orgs_edit.html` LOCKED_ORG_FIELDS) — without this
+//! console (`storage_mode` is `editable = false` on `Org`) — without this
 //! verb, an operator who flips the field via raw SQL ends up with
 //! the data sitting at the OLD location and no resolver pointing at
 //! it (split-brain).
