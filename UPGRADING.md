@@ -219,6 +219,10 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
 - An engine v2 SQLite rebuild refuses rows it leaves pointing at no parent row, and `ctx.raw` in a Rust data step refuses `COMMIT`, `SET`, `PRAGMA` and, on MySQL, DDL.
 
+On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
+
+`CtFilter` drops `parent_table` and `ct_table_col` for `ct_app_col`, `ct_name_col`, `app_label` and `model_name`; `subquery::generic_has_exists` and `generic_has_aggregate` take the parent `&'static ModelSchema` instead of its table name.
+
 ## 0.70.0
 
 - A write body or form value holding a NUL byte now answers 400 on every backend (admin, ViewSet, `CreateView`, `UpdateView`, `FormView`, `ListView` bulk actions, operator console forms, media JSON bodies, string keys in the URL); MySQL and SQLite used to store it. A JSON, array or hstore value with a `\u0000` escape is refused as a field error. The filter 400 message now reads "a value must not contain a NUL byte".

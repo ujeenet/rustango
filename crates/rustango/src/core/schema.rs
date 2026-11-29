@@ -1841,6 +1841,20 @@ impl ModelEntry {
             .find(|e| e.schema.table == model.table && e.schema.name == model.name)
     }
 
+    /// The model that owns `table`: a proxy shares its base's table, so
+    /// the base wins over it.
+    #[must_use]
+    pub(crate) fn for_base_table(table: &str) -> Option<&'static Self> {
+        let on_table = || {
+            inventory::iter::<Self>
+                .into_iter()
+                .filter(move |e| e.schema.table == table)
+        };
+        on_table()
+            .find(|e| !e.schema.proxy)
+            .or_else(|| on_table().next())
+    }
+
     /// The registered entry whose table is `table`.
     #[must_use]
     pub fn for_table(table: &str) -> Option<&'static Self> {

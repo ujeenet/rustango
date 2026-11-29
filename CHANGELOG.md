@@ -113,6 +113,18 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A squash checkpoint refused over a table no ledger owns writes nothing.
 - A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
 - A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
+- A relation lookup such as `author__name__regex` (also `iregex`, JSON `contains`, array and range ops) builds on every backend instead of failing at fetch.
+- On MySQL `update().set_expr` reads the row's old values like PG and SQLite, ordering assignments to make it so; a swap (`a = b, b = a`) is refused there.
+- `upsert` on a `default_uuid_v7` model writes the row, and a `unique_together` hit reads the stored id back (MySQL refuses that shape before writing).
+- An audited model with a plain PK and an `auto_now` field compiles.
+- A generic M2M `add` on a pivot with no unique key stays a no-op the second time.
+- `where_has`, `where_doesnt_have`, `where_has_count`, `annotate_count` and relation sums apply the child's global scopes.
+- Generic-relation subqueries pick the parent's content type by its natural key, so a proxy sharing the table no longer breaks them.
+- On MySQL, `distinct_on(..).select_for_update()` keeps its `FOR UPDATE`.
+- `routed()` sends a locking read to the write pool.
+- `bulk_update` checks max length, choices, validators and ranges like every other write.
+- A serializer's `validate()` runs the model's named validators and refuses `""` on a non-blank `choices` field.
+- A RETURNING `bulk_insert` in an `atomic` block on SQLite refuses to run after the block was rolled back.
 - `CreateView` and `UpdateView` keep superuser-only fields locked for other users, as the admin does.
 - `CreateView` and `UpdateView` read a renamed field by its name only, so a validator sees the value that is written.
 - A `ListView` custom action checks each selected row against the "change" hook and the action's own hook.

@@ -26,8 +26,20 @@ pub struct Note {
     pub label: String,
 }
 
+/// An `Auto` PK, so `bulk_insert` asks for RETURNING.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "asp_bulk")]
+#[allow(dead_code)]
+pub struct Bulk {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub label: String,
+}
+
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Bulk>(pool).await;
 }
 
 /// A second, one-connection pool on the same database.
@@ -711,6 +723,37 @@ async fn sqlite_rollback_refuses_later_statements(pool: &Pool) {
     assert_eq!(ids(pool).await, Vec::<i64>::new(), "nothing autocommitted");
 }
 
+/// RETURNING bulk inserts take the same gate as every other statement.
+async fn sqlite_rollback_refuses_bulk_insert_returning(pool: &Pool) {
+    if dialect(pool) != rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let p = one_conn(pool).await;
+    let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
+        let mut guard = tx.lock().await?;
+        #[cfg(feature = "sqlite")]
+        #[allow(irrefutable_let_patterns)]
+        if let rustango::sql::TxConn::Sqlite(t) = guard.conn() {
+            use rustango::sql::{sqlx, sqlx::Executor as _};
+            (&mut **t).execute(sqlx::raw_sql("ROLLBACK")).await?;
+        }
+        let mut rows = vec![Bulk {
+            id: rustango::sql::Auto::Unset,
+            label: "b".into(),
+        }];
+        let next = Bulk::bulk_insert_on(&mut rows, &mut *guard).await;
+        assert!(
+            matches!(next, Err(ExecError::AtomicAborted)),
+            "got {next:?}"
+        );
+        Ok(())
+    }))
+    .await;
+    assert!(matches!(res, Err(ExecError::AtomicAborted)), "got {res:?}");
+    let n = Bulk::objects().fetch(pool).await.unwrap().len();
+    assert_eq!(n, 0, "nothing autocommitted");
+}
+
 async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
     if dialect(pool) != rustango::sql::DialectKind::Mysql {
         return; // Only MySQL commits implicitly on DDL.
@@ -1009,6 +1052,7 @@ tri_dialect_test! {
         joined_blocks_on_other_pools_keep_their_own_hooks,
         on_commit_in_the_closures_sync_part_belongs_to_its_block,
         sqlite_rollback_refuses_later_statements,
+        sqlite_rollback_refuses_bulk_insert_returning,
         mysql_ddl_implicit_commit_is_reported,
         join_lock_during_background_settle_is_refused,
         on_reads_refuse_a_dead_atomic_block,

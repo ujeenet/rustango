@@ -78,6 +78,32 @@ pub fn check_value(
     }
 }
 
+/// The rules the model write enforces beyond [`check_value`]: named
+/// validators, and `""` on a non-blank `choices` field. Runs the ORM's own
+/// check so the two cannot drift; length and non-empty choices stay
+/// `check_value`'s, under the serializer's own bounds.
+pub fn check_model_rules(
+    field: &str,
+    value: &Value,
+    schema: Option<&crate::core::FieldSchema>,
+    errors: &mut FormErrors,
+) {
+    use crate::core::{validate_value, QueryError, SqlValue};
+    let (Some(schema), Some(s)) = (schema, value.as_str()) else {
+        return;
+    };
+    match validate_value("", schema, &SqlValue::String(s.to_owned())) {
+        Err(QueryError::MaxLengthExceeded { .. }) => {}
+        Err(QueryError::InvalidChoice { .. }) if !s.is_empty() => {}
+        Err(e) => {
+            if let Some((_, msg)) = e.value_rejection() {
+                errors.add(field, msg);
+            }
+        }
+        Ok(()) => {}
+    }
+}
+
 /// A type `#[serializer(max_length / min_length)]` can bound.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(

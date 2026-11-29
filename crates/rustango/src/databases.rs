@@ -231,13 +231,19 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// automatic version of [`Self::using`].
     ///
     /// Read terminals only, as with [`Self::using`]. For writes call
-    /// `fetch(&write_pool_for(T::SCHEMA))`.
+    /// `fetch(&write_pool_for(T::SCHEMA))`. A locking read
+    /// (`select_for_update`) goes to the write pool, where its
+    /// lock holds.
     ///
     /// # Panics
     /// If the chosen alias is not registered. See [`pool`].
     #[must_use]
     pub fn routed(self) -> UsingQuerySet<T> {
-        let pool = read_pool_for(T::SCHEMA);
+        let pool = if self.is_locking() {
+            write_pool_for(T::SCHEMA)
+        } else {
+            read_pool_for(T::SCHEMA)
+        };
         UsingQuerySet { qs: self, pool }
     }
 }

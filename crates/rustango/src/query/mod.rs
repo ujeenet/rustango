@@ -364,6 +364,11 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// Whether a row lock (`FOR UPDATE` / `FOR SHARE`) is set.
+    pub(crate) fn is_locking(&self) -> bool {
+        self.lock_mode.is_some()
+    }
+
     /// Eloquent `Builder::lockForUpdate()`. Alias of
     /// [`Self::select_for_update`], with the same rules.
     #[must_use]
@@ -1530,7 +1535,7 @@ impl<T: Model> QuerySet<T> {
             .iter()
             .find(|g| g.name == name)
         {
-            return Some(subquery::generic_has_exists(g, T::SCHEMA.table, negated));
+            return Some(subquery::generic_has_exists(g, T::SCHEMA, negated));
         }
         None
     }
@@ -1557,7 +1562,7 @@ impl<T: Model> QuerySet<T> {
         {
             return Some(subquery::generic_has_aggregate(
                 g,
-                T::SCHEMA.table,
+                T::SCHEMA,
                 RelAggKind::Count,
                 None,
             ));
@@ -3923,7 +3928,7 @@ impl<T: Model> AggregateBuilder<T> {
             }
             let expr = AggregateExpr::RelatedAggregate(Box::new(subquery::generic_has_aggregate(
                 g,
-                T::SCHEMA.table,
+                T::SCHEMA,
                 rel_kind(&agg),
                 column,
             )));
