@@ -197,7 +197,6 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - A batched `data_sql` whose `down` names `{{batch_range}}` on some backends only is refused at load; one stopped part way with an unranged `down` refuses rollback until `apply` finishes it.
 - Under tenancy, `Cli::seed` and `Cli::before_serve` on an engine v2 project run after the boot fleet migrated the registry and tenants, before `/ready` opens.
 - A tenant rolled back with `dbmigrate down --tenant` is recorded `rolled_back` in the registry cache and stays in maintenance until a run applies it.
-- An `Org`'s `slug`, `storage_mode`, `backend_kind`, `schema_name` and `database_url` are `editable = false`: the generic admin and ViewSets leave them as stored, and refuse to create a tenant. Use the operator console or `create-tenant` / `edit-tenant`.
 - A `Media` row's `disk` and `storage_key` are `editable = false`; `purge`, the orphan sweeps and tenant decommission delete only keys of the shape the manager generates (`[prefix/]<uuid>-<name>`) and keep rows with any other key.
 - `editable = false` now also keeps a field out of ViewSet bodies, `ModelForm`s, template views and admin inlines, not only the admin change form.
 - A MySQL migrate or fleet lock run sets `wait_timeout` on its lock session, and a run whose lock goes mid-run stops with "lock lost".

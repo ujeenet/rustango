@@ -153,7 +153,6 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - An engine v2 schema unit on SQLite takes the write lock at `BEGIN`, so a concurrent heartbeat no longer fails it with "database is locked".
 - `has_all_perms_pool` with an empty codename list grants nothing.
 - A fast fresh install's resume records only its own files with no SQL; files rolled back or added later run their SQL.
-- The generic admin and ViewSets no longer write a tenant's slug, storage mode, backend, schema name or database URL, nor create a tenant.
 - The tenant admin and ViewSets no longer write a media row's disk or storage key, and media deletes skip keys the manager did not generate.
 - `manage check --deploy` runs its audit on an engine v2 project.
 - Boot no longer fails when `[migrate] fleet_canaries` names no tenant (a fresh registry or a deleted tenant); it warns.
