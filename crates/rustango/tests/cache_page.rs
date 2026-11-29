@@ -1693,3 +1693,65 @@ async fn query_keys_bound_the_entries_a_query_can_create() {
         "default keys the raw query"
     );
 }
+
+/// A locale layer outside the cache: each language gets its own entry, so the
+/// first visitor's language is not served to everyone.
+#[tokio::test]
+async fn a_locale_layer_outside_the_cache_keys_the_page_by_language() {
+    let cache = Arc::new(InMemoryCache::new());
+    let app: Router = Router::new()
+        .route(
+            "/home",
+            get(
+                |l: axum::Extension<rustango::i18n::middleware::ActiveLocale>| async move {
+                    l.0 .0.clone()
+                },
+            ),
+        )
+        .layer(CachePageLayer::new(cache).tenant_agnostic(true))
+        .layer(rustango::i18n::middleware::LocaleMiddleware::new(&[
+            "en", "fr",
+        ]));
+    for (lang, want) in [("fr", "fr"), ("en", "en"), ("fr", "fr")] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::ACCEPT_LANGUAGE, lang)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(body_to_string(r.into_body()).await, want, "{lang}");
+    }
+}
+
+/// A session layer outside the cache: a page that mints a CSRF token (so the
+/// layer sets a cookie) is not stored for the next visitor.
+#[cfg(all(feature = "sessions", feature = "csrf"))]
+#[tokio::test]
+async fn a_page_that_mints_a_session_token_is_not_stored() {
+    use rustango::cache::BoxedCache;
+    use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+    let store = SessionStore::new(Arc::new(InMemoryCache::new()) as BoxedCache);
+    let app: Router = Router::new()
+        .route(
+            "/form",
+            get(|s: CurrentSession| async move { s.csrf_token() }),
+        )
+        .layer(CachePageLayer::new(Arc::new(InMemoryCache::new())).tenant_agnostic(true))
+        .layer(SessionLayer::new(store).allow_global());
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let r = app
+            .clone()
+            .oneshot(Request::builder().uri("/form").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(r.headers().contains_key(header::SET_COOKIE));
+        tokens.push(body_to_string(r.into_body()).await);
+    }
+    assert_ne!(tokens[0], tokens[1], "visitor B got visitor A's token");
+}

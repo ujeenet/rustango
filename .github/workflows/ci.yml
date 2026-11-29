@@ -1649,6 +1649,8 @@ jobs:
           binary(=used_jti_store_tri) |
           binary(=admin_write_errors_tri) |
           binary(=admin_write_targets_tri) |
+          binary(=admin_inline_blank_rows_tri) |
+          binary(=template_views_fk_targets_tri) |
           binary(=admin_edit_tri) |
           binary(=crud_refusals_tri) |
           binary(=admin_audit_writes_tri) |
@@ -1706,6 +1708,7 @@ jobs:
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           binary(=agent_grants_unique_tri) |
+          binary(=mcp_resources_order_tri) |
           binary(=admin_totp_replay_tri) |
           binary(=operator_console_totp_tri) |
           binary(=tenant_admin_tables_tri) |

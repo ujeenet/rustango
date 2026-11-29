@@ -3198,7 +3198,12 @@ mod tests {
             );
             match http_status(pb, "/ready").await {
                 Some(200) => break,
-                Some(503) => assert_eq!(http_status(pb, "/anything").await, Some(503)),
+                Some(503) => match http_status(pb, "/anything").await {
+                    Some(503) => {}
+                    // B opened its gate between the two calls.
+                    Some(404) => assert_eq!(http_status(pb, "/ready").await, Some(200)),
+                    other => panic!("/anything on B: {other:?}"),
+                },
                 other => panic!("/ready on B: {other:?}"),
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

@@ -13,10 +13,11 @@
 //!   instead of being dropped, so it can resync.
 //! - **Shutdown**: a stopping server sends Close 1001 (going away).
 //!
-//! The upgrade itself is yours to guard: axum does not check the
-//! `Origin` header, so a page on any site can open a socket to you.
-//! Check `Origin` (and authenticate the user) before calling
-//! `on_upgrade`.
+//! [`WsHub::upgrade`](crate::ws::WsHub::upgrade) refuses a handshake whose `Origin` is neither the
+//! request's own host nor in [`WsHub::trusted_origins`](crate::ws::WsHub::trusted_origins), the rule the CSRF
+//! layer applies to a POST, because the CSRF layer skips a GET and a page
+//! on any site could otherwise open a socket with the visitor's cookies.
+//! A bare `on_upgrade` has no such check; authenticate the user too.
 //!
 //! ## Quick start
 //!
@@ -36,10 +37,11 @@
 //! async fn ws_route(
 //!     ws: WebSocketUpgrade,
 //!     shutdown: Shutdown,
+//!     headers: HeaderMap,
 //!     State(hub): State<WsHub<Tick>>,
 //! ) -> Response {
-//!     // Applies `max_message_bytes` to the frame reader too.
-//!     hub.upgrade(ws, shutdown)
+//!     // Checks `Origin`, and applies `max_message_bytes` to the frame reader.
+//!     hub.upgrade(ws, shutdown, &headers)
 //! }
 //!
 //! let app = Router::new().route("/ws", get(ws_route)).with_state(hub);
@@ -68,6 +70,8 @@ pub struct WsHub<T: Clone + Send + 'static> {
     config: WsConfig,
     /// Open-socket slots; `None` means no cap. See [`Self::max_connections`].
     slots: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Origins besides the request's own host that may open a socket.
+    trusted_origins: std::sync::Arc<[String]>,
 }
 
 /// Per-connection tuning knobs.
@@ -109,7 +113,21 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
             bus,
             config,
             slots: None,
+            trusted_origins: std::sync::Arc::default(),
         }
+    }
+
+    /// Origins other than the request's own host that [`Self::upgrade`]
+    /// accepts, in the CSRF layer's syntax (`https://app.example.com`,
+    /// `https://*.example.com`). Use `CsrfConfig::trusted_origins`.
+    #[must_use]
+    pub fn trusted_origins<I, S>(mut self, origins: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.trusted_origins = origins.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Hold at most `n` sockets open through [`Self::upgrade`]; past it
@@ -146,16 +164,22 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
     /// Upgrade with the frame and message reader capped at
     /// `max_message_bytes`, then run [`ws_handler`]. A bare
     /// `on_upgrade` reads up to 64 MiB before the size check (#1957).
+    /// A cross-origin handshake (`headers` is the request's) is a `403`.
     #[must_use = "the upgrade response must be returned"]
     pub fn upgrade(
         &self,
         ws: axum::extract::WebSocketUpgrade,
         shutdown: Shutdown,
+        headers: &axum::http::HeaderMap,
     ) -> axum::response::Response
     where
         T: DeserializeOwned,
     {
         use axum::response::IntoResponse as _;
+        if !crate::forms::csrf::handshake_origin_allowed(headers, &self.trusted_origins) {
+            return crate::api_errors::ApiError::forbidden("WebSocket Origin not allowed")
+                .into_response();
+        }
         let slot = match &self.slots {
             Some(slots) => match std::sync::Arc::clone(slots).try_acquire_owned() {
                 Ok(slot) => Some(slot),
@@ -213,8 +237,11 @@ where
     T: Clone + Send + Serialize + DeserializeOwned + 'static,
 {
     let mut rx = hub.bus.subscribe();
-    // `interval` panics on zero.
-    let keepalive = hub.config.keepalive.max(Duration::from_millis(1));
+    // `interval` panics on zero, and `now + keepalive` on a huge value.
+    let keepalive = hub
+        .config
+        .keepalive
+        .clamp(Duration::from_millis(1), MAX_KEEPALIVE);
     let send_limit = send_timeout(keepalive);
     let on_message = hub.config.on_message;
     let max_bytes = hub.config.max_message_bytes;
@@ -338,6 +365,9 @@ enum Step<T> {
     Tick,
 }
 
+/// Longest keepalive; a larger one (`Duration::MAX` for "no pings") is cut to it.
+const MAX_KEEPALIVE: Duration = Duration::from_secs(365 * 24 * 3600);
+
 /// Shortest time a send may take; a short keepalive must not drop slow readers.
 const SEND_TIMEOUT_FLOOR: Duration = Duration::from_secs(10);
 
@@ -373,10 +403,12 @@ mod tests {
         let hub = WsHub::new(EventBus::<Tick>::new(4)).max_message_bytes(1024);
         let app = axum::Router::new().route(
             "/ws",
-            axum::routing::get(move |ws: axum::extract::WebSocketUpgrade| {
-                let hub = hub.clone();
-                async move { hub.upgrade(ws, Shutdown::default()) }
-            }),
+            axum::routing::get(
+                move |ws: axum::extract::WebSocketUpgrade, headers: axum::http::HeaderMap| {
+                    let hub = hub.clone();
+                    async move { hub.upgrade(ws, Shutdown::default(), &headers) }
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -425,10 +457,12 @@ mod tests {
     async fn serve(hub: WsHub<String>) -> std::net::SocketAddr {
         let app = axum::Router::new().route(
             "/ws",
-            axum::routing::get(move |ws: axum::extract::WebSocketUpgrade| {
-                let hub = hub.clone();
-                async move { hub.upgrade(ws, Shutdown::default()) }
-            }),
+            axum::routing::get(
+                move |ws: axum::extract::WebSocketUpgrade, headers: axum::http::HeaderMap| {
+                    let hub = hub.clone();
+                    async move { hub.upgrade(ws, Shutdown::default(), &headers) }
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -467,14 +501,21 @@ mod tests {
 
     /// Send the upgrade request; the response head and the socket.
     async fn handshake(addr: std::net::SocketAddr) -> (Vec<u8>, tokio::net::TcpStream) {
+        handshake_with(addr, "").await
+    }
+
+    /// [`handshake`] with `extra` header lines (each ending in CRLF).
+    async fn handshake_with(
+        addr: std::net::SocketAddr,
+        extra: &str,
+    ) -> (Vec<u8>, tokio::net::TcpStream) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-        tcp.write_all(
-            b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
-        )
-        .await
-        .unwrap();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
+        );
+        tcp.write_all(req.as_bytes()).await.unwrap();
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             let mut b = [0u8; 1];
@@ -482,6 +523,49 @@ mod tests {
             head.push(b[0]);
         }
         (head, tcp)
+    }
+
+    /// A handshake from another origin is a 403; the host's own, a trusted one and
+    /// a client with no `Origin` get through.
+    #[tokio::test]
+    async fn a_cross_origin_handshake_is_refused() {
+        let addr = serve(
+            WsHub::new(EventBus::<String>::new(4)).trusted_origins(["https://*.trusted.test"]),
+        )
+        .await;
+        for (origin, ok) in [
+            (Some("https://evil.test"), false),
+            (Some("null"), false),
+            (Some("https://sibling.example.test"), false),
+            (Some("http://x"), true),
+            (Some("https://a.trusted.test"), true),
+            (None, true),
+        ] {
+            let extra = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
+            let (head, _tcp) = handshake_with(addr, &extra).await;
+            let want: &[u8] = if ok { b"HTTP/1.1 101" } else { b"HTTP/1.1 403" };
+            assert!(
+                head.starts_with(want),
+                "{origin:?}: {}",
+                String::from_utf8_lossy(&head)
+            );
+        }
+    }
+
+    /// `Duration::MAX` as the keepalive must not panic the connection task.
+    #[tokio::test]
+    async fn a_huge_keepalive_does_not_kill_the_socket() {
+        use tokio::io::AsyncReadExt as _;
+        let hub = WsHub::new(EventBus::<String>::new(4)).keepalive(Duration::MAX);
+        let mut tcp = open(hub.clone()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(hub.broadcast("hi".into()), 1, "the connection task died");
+        let mut h = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(3), tcp.read_exact(&mut h))
+            .await
+            .expect("no frame")
+            .unwrap();
+        assert_eq!(h[0], 0x81, "a text frame");
     }
 
     /// A peer that never answers a ping is closed, not kept forever.

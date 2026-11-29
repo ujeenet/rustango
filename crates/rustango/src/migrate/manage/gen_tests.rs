@@ -446,7 +446,7 @@ fn make_verbs_name_the_feature_their_output_needs() {
         ("make:worker", "jobs-postgres"),
         ("make:scheduled", "scheduler"),
         ("make:notification", "notifications"),
-        ("make:test", "admin"),
+        ("make:test", "test-client"),
     ] {
         assert_eq!(missing_make_feature(verb, none), Some(feature), "{verb}");
         assert_eq!(missing_make_feature(verb, |_| true), None, "{verb}");
@@ -455,7 +455,11 @@ fn make_verbs_name_the_feature_their_output_needs() {
         assert_eq!(missing_make_feature(verb, none), None, "{verb}");
     }
     let err = make_cmd("make:test", &[], &mut Vec::new(), none).unwrap_err();
-    assert!(err.to_string().contains("`admin`"), "{err}");
+    assert!(err.to_string().contains("`test-client`"), "{err}");
+    // Either feature builds `TestClient`.
+    for on in ["admin", "test-client"] {
+        assert_eq!(missing_make_feature("make:test", |f| f == on), None, "{on}");
+    }
 }
 
 /// In a project that renamed the dependency to `rgo`, `make:*` writes `rgo::`.
@@ -509,6 +513,7 @@ fn make_viewset_needs_the_feature_of_its_template() {
 fn compiled_feature_matches_the_build() {
     for (feature, on) in [
         ("admin", cfg!(feature = "admin")),
+        ("test-client", cfg!(feature = "test-client")),
         ("tenancy", cfg!(feature = "tenancy")),
         ("serializer", cfg!(feature = "serializer")),
         ("forms", cfg!(feature = "forms")),
@@ -2244,7 +2249,48 @@ fn good_prod_env() -> DeployAuditEnv {
         apex_domain: ApexDomain::Tenancy(Some("app.example.com".into())),
         bind: Some("0.0.0.0:8080".into()),
         ungated_admin: false,
+        disclose_errors: false,
+        template_debug: false,
     }
+}
+
+/// Error disclosure and the template debug page are named; a clean env is not.
+#[test]
+fn deploy_audit_warns_on_disclosure_switches() {
+    assert!(run(&good_prod_env())
+        .warnings
+        .iter()
+        .all(|w| !w.contains("DISCLOSE") && !w.contains("TEMPLATE_DEBUG")));
+    for (disclose_errors, template_debug, name) in [
+        (true, false, "RUSTANGO_DISCLOSE_ERRORS"),
+        (false, true, "RUSTANGO_TEMPLATE_DEBUG"),
+    ] {
+        let env = DeployAuditEnv {
+            disclose_errors,
+            template_debug,
+            ..good_prod_env()
+        };
+        let r = run(&env);
+        assert!(
+            r.warnings.iter().any(|w| w.contains(name)),
+            "{name}: {:?}",
+            r.warnings
+        );
+    }
+}
+
+/// The snapshot reads the same switches the server does.
+#[test]
+fn the_deploy_env_reads_the_disclosure_switches() {
+    let _g = crate::error::test_env::lock();
+    std::env::set_var("RUSTANGO_DISCLOSE_ERRORS", "1");
+    std::env::set_var("RUSTANGO_TEMPLATE_DEBUG", "true");
+    let on = deploy_audit_env(false);
+    std::env::remove_var("RUSTANGO_DISCLOSE_ERRORS");
+    std::env::remove_var("RUSTANGO_TEMPLATE_DEBUG");
+    let off = deploy_audit_env(false);
+    assert!(on.disclose_errors && on.template_debug);
+    assert!(!off.disclose_errors && !off.template_debug);
 }
 
 /// #2425 — the tenant-scheme warning is the tenancy dispatcher's, so a

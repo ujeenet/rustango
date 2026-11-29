@@ -887,9 +887,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
                         r#"  var inp=document.querySelector('input[name="{name}"]');"#,
                         r#"  if(!inp)return;"#,
                         r#"  var dl=document.getElementById('{datalist}');"#,
-                        r#"  var url='{prefix}/{target}/__autocomplete';"#,
+                        r#"  var url='{prefix}/{target}/__autocomplete?from={from}&q=';"#,
                         r#"  function refresh(){{"#,
-                        r#"    fetch(url+'?q='+encodeURIComponent(inp.value)).then(function(r){{return r.json();}}).then(function(j){{"#,
+                        r#"    fetch(url+encodeURIComponent(inp.value)).then(function(r){{return r.json();}}).then(function(j){{"#,
                         // Text nodes, never innerHTML: `text` is row data (#2144).
                         r#"      dl.replaceChildren.apply(dl,(j.results||[]).map(function(o){{var op=document.createElement('option');op.value=o.id;op.textContent=o.text||o.id;return op;}}));"#,
                         r#"    }}).catch(function(){{}});"#,
@@ -903,6 +903,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                     name = escaped_name,
                     prefix = render::escape(admin_prefix),
                     target = escaped_target,
+                    from = render::escape(&url_encode(&format!("{}.{}", model.table, f.name))),
                 );
             }
         }

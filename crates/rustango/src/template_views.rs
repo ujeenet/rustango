@@ -2805,44 +2805,47 @@ async fn hidden_fk(
     (columns, values): (&[&'static str], &[SqlValue]),
     stored: Option<(&'static FieldSchema, &SqlValue)>,
 ) -> Result<(), WriteFailed> {
+    use crate::fk_target::{first_hidden_in, FkTarget, FkWrite};
+    // Scopes and live rows need no hooks; only the "view" hook is admin's.
     #[cfg(feature = "admin")]
-    {
-        use crate::object_permissions::Hooks;
-        use crate::viewset::fk_target::{first_hidden_in, hooked_targets, FkTarget, FkWrite};
-        let written = schema
-            .scalar_fields()
-            .filter(|f| columns.contains(&f.column));
-        let targets = hooked_targets(written, (parts, Hooks::All), |_, _| Vec::new());
-        if targets.is_empty() {
-            return Ok(());
-        }
-        let pairs: Vec<(&'static str, SqlValue)> = columns
-            .iter()
-            .copied()
-            .zip(values.iter().cloned())
-            .collect();
-        let admits =
-            |t: &FkTarget, row: &Value| Hooks::All.allows(t.model.table, "view", parts, Some(row));
-        let owner = (schema, &row_scope(schema, parts)[..]);
-        let writes = [FkWrite {
-            values: &pairs,
-            stored,
-        }];
-        match first_hidden_in(pool, tx, owner, &targets, &writes, admits).await {
-            Ok(None) => Ok(()),
-            Ok(Some((_, field))) => Err(WriteFailed::Refused(HashMap::from([(
-                field.name.to_owned(),
-                "no such object".to_owned(),
-            )]))),
-            Err(e) => Err(WriteFailed::Error(template_error(&format!(
-                "check related rows: {e}"
-            )))),
-        }
-    }
+    let gated = |model: &'static ModelSchema| {
+        crate::object_permissions::Hooks::All.any(model.table, "view")
+    };
     #[cfg(not(feature = "admin"))]
-    {
-        let _ = (pool, tx, parts, schema, columns, values, stored);
-        Ok(())
+    let gated = |_: &'static ModelSchema| false;
+    let targets: Vec<FkTarget> = schema
+        .scalar_fields()
+        .filter(|f| columns.contains(&f.column))
+        .filter_map(|f| FkTarget::of(f, |model| (row_scope(model, parts), gated(model))))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let pairs: Vec<(&'static str, SqlValue)> = columns
+        .iter()
+        .copied()
+        .zip(values.iter().cloned())
+        .collect();
+    #[cfg(feature = "admin")]
+    let admits = |t: &FkTarget, row: &Value| {
+        crate::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
+    };
+    #[cfg(not(feature = "admin"))]
+    let admits = |_: &FkTarget, _: &Value| true;
+    let owner = (schema, &row_scope(schema, parts)[..]);
+    let writes = [FkWrite {
+        values: &pairs,
+        stored,
+    }];
+    match first_hidden_in(pool, tx, owner, &targets, &writes, admits).await {
+        Ok(None) => Ok(()),
+        Ok(Some((_, field))) => Err(WriteFailed::Refused(HashMap::from([(
+            field.name.to_owned(),
+            "no such object".to_owned(),
+        )]))),
+        Err(e) => Err(WriteFailed::Error(template_error(&format!(
+            "check related rows: {e}"
+        )))),
     }
 }
 

@@ -1,5 +1,5 @@
 //! A write may only point an FK at a target row the writer can see.
-//! Shared by the ViewSet and the admin; each brings its own scope.
+//! Shared by the ViewSet, the admin and the template views; each brings its own scope.
 
 use std::collections::HashSet;
 
@@ -51,13 +51,25 @@ impl FkTarget {
     /// `SELECT` of the target row `value` names, inside the scope.
     fn probe(&self, value: &SqlValue) -> SelectQuery {
         let mut q = SelectQuery::by_pk(self.model, self.on.column, value.clone());
-        q.where_clause = super::narrow(q.where_clause, self.scope.clone());
+        q.where_clause = narrow(q.where_clause, self.scope.clone());
         q
     }
 }
 
+/// `expr` narrowed by `extra`. An empty `extra` returns `expr`
+/// unchanged, so a ViewSet with no backends builds the same SQL.
+pub(crate) fn narrow(expr: WhereExpr, extra: Vec<WhereExpr>) -> WhereExpr {
+    if extra.is_empty() {
+        return expr;
+    }
+    let mut all = vec![expr];
+    all.extend(extra);
+    WhereExpr::And(all)
+}
+
 /// The FKs among `fields` whose target hides rows from this request: its row
 /// scope, its "view" hook, and `extra` filters per field.
+#[cfg(feature = "admin")]
 pub(crate) fn hooked_targets(
     fields: impl IntoIterator<Item = &'static FieldSchema>,
     (parts, hooks): (
@@ -119,10 +131,10 @@ pub(crate) async fn first_hidden_in(
         if !asked.is_empty() {
             // One read per bind-cap batch: a big bulk create names more keys than one IN binds.
             let mut base = SelectQuery::new(target.model);
-            base.where_clause = super::narrow(base.where_clause, target.scope.clone());
+            base.where_clause = narrow(base.where_clause, target.scope.clone());
             for batch in crate::sql::select_key_batches(pool, &base, false, asked)? {
                 let mut q = SelectQuery::by_pk_in(target.model, target.on.column, batch);
-                q.where_clause = super::narrow(q.where_clause, target.scope.clone());
+                q.where_clause = narrow(q.where_clause, target.scope.clone());
                 for row in read_all(pool, tx.as_deref_mut(), &q, &target.fields()).await? {
                     if !target.gated || admits(target, &row) {
                         keys.insert(key_text(&row, target.on));
@@ -158,7 +170,7 @@ pub(crate) async fn first_hidden_in(
                     Op::Eq,
                     value.clone(),
                 )));
-                q.where_clause = super::narrow(q.where_clause, held);
+                q.where_clause = narrow(q.where_clause, held);
                 if read_one(pool, tx.as_deref_mut(), &q, &[pk_field])
                     .await?
                     .is_some()

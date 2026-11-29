@@ -277,8 +277,10 @@ pub(super) fn missing_make_feature(
     has_feature: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
     let feature = match cmd {
-        // `make:test` writes a `test_client` test, which is `admin`-gated.
-        "make:test" => "admin",
+        // `make:test` writes a `test_client` test: `admin` or `test-client` builds it.
+        "make:test" => {
+            return (!has_feature("admin") && !has_feature("test-client")).then_some("test-client")
+        }
         "make:serializer" => "serializer",
         "make:form" => "forms",
         "make:job" => "jobs",
@@ -295,6 +297,7 @@ pub(super) fn missing_make_feature(
 pub(super) fn compiled_feature(feature: &str) -> bool {
     match feature {
         "admin" => cfg!(feature = "admin"),
+        "test-client" => cfg!(feature = "test-client"),
         "tenancy" => cfg!(feature = "tenancy"),
         "serializer" => cfg!(feature = "serializer"),
         "forms" => cfg!(feature = "forms"),

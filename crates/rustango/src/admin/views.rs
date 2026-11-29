@@ -1740,6 +1740,21 @@ fn push_date(q: &mut ListQuery, year: Option<i32>, month: Option<u32>, day: Opti
 /// rows; past them it returns fewer.
 const AUTOCOMPLETE_MAX_PAGES: i64 = 5;
 
+/// The target column the FK `from` (`table.field`) stores, if that field is
+/// an FK to `target`: only a column some FK already names is ever offered as the key.
+fn autocomplete_key(
+    target: &'static crate::core::ModelSchema,
+    from: &str,
+) -> Option<&'static FieldSchema> {
+    let (owner, field) = from.split_once('.')?;
+    let owner = crate::core::ModelEntry::for_table(owner)?.schema;
+    let (crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on }) =
+        owner.field(field)?.relation?;
+    (to == target.table)
+        .then(|| target.field_by_column(on))
+        .flatten()
+}
+
 pub(crate) async fn autocomplete_view(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
@@ -1767,6 +1782,12 @@ pub(crate) async fn autocomplete_view(
         }
     };
     let display_field = model.display_field().unwrap_or(pk_field);
+    // The column the asking FK stores (`on = "code"`), else the pk.
+    let key_field = match params.get("from") {
+        Some(from) => autocomplete_key(model, from)
+            .ok_or_else(|| AdminError::BadRequest("`from` is not an FK to this model".into()))?,
+        None => pk_field,
+    };
 
     // With no search column, a query matches nothing (#2391).
     let search = (!q.is_empty()).then(|| SearchClause {
@@ -1810,7 +1831,7 @@ pub(crate) async fn autocomplete_view(
                 .filter_map(|row| {
                     // Rows are keyed by field name; a renamed column is not the key.
                     let get = |f: &FieldSchema| row.get(f.name).or_else(|| row.get(f.column));
-                    let id = get(pk_field)?.clone();
+                    let id = get(key_field)?.clone();
                     let text = get(display_field)
                         .and_then(|v| v.as_str().map(str::to_owned))
                         .unwrap_or_else(|| id.to_string());

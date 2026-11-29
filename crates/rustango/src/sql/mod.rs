@@ -92,7 +92,7 @@ pub(crate) use executor::rolled_back;
 pub use executor::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use executor::row_to_json_sqlite;
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::select_key_batches;
 #[cfg(feature = "template_views")]
 pub(crate) use executor::select_stored_uuids;
@@ -130,7 +130,7 @@ pub use executor::{
 pub(crate) use executor::WriteTx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::{run_on, RowRef};
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]

@@ -162,14 +162,22 @@ pub struct Shutdown {
     stop: Option<tokio::sync::watch::Receiver<()>>,
     /// Counts in the drain, like the connection that carried the request.
     _open: Option<tokio::sync::watch::Receiver<()>>,
+    /// The connection's cap slot: an upgraded socket outlives the connection
+    /// future, so it keeps the slot while it holds this.
+    _slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 #[cfg(feature = "_axum")]
 impl Shutdown {
-    fn new(stop: tokio::sync::watch::Receiver<()>, open: tokio::sync::watch::Receiver<()>) -> Self {
+    fn new(
+        stop: tokio::sync::watch::Receiver<()>,
+        open: tokio::sync::watch::Receiver<()>,
+        slot: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self {
         Self {
             stop: Some(stop),
             _open: Some(open),
+            _slot: Some(slot),
         }
     }
 
@@ -179,6 +187,7 @@ impl Shutdown {
         Self {
             stop: Some(stop),
             _open: None,
+            _slot: None,
         }
     }
 
@@ -372,6 +381,7 @@ async fn serve_with(
             () = &mut signal => break,
         };
         let Ok(slot) = slot else { break };
+        let slot = std::sync::Arc::new(slot);
         // `Listener::accept` retries accept errors (EMFILE) like `axum::serve`.
         let (io, addr) = tokio::select! {
             conn = axum::serve::Listener::accept(&mut listener) => conn,
@@ -381,7 +391,7 @@ async fn serve_with(
         let on_request = std::sync::Arc::clone(&served);
         let open = open_rx.clone();
         // An upgraded socket outlives its connection future; this keeps it in the drain.
-        let shutdown = Shutdown::new(stop_rx.clone(), open.clone());
+        let shutdown = Shutdown::new(stop_rx.clone(), open.clone(), std::sync::Arc::clone(&slot));
         // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
         let svc =
             app.clone()
@@ -559,6 +569,67 @@ mod tests {
         }
     }
 
+    /// An open WebSocket keeps its connection slot after the connection future ends.
+    #[cfg(feature = "websocket")]
+    #[tokio::test]
+    async fn an_open_websocket_holds_a_connection_slot() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let hub = crate::ws::WsHub::new(crate::sse::EventBus::<String>::new(4));
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/ws",
+                axum::routing::get(
+                    move |ws: axum::extract::WebSocketUpgrade,
+                          shutdown: Shutdown,
+                          headers: axum::http::HeaderMap| {
+                        let hub = hub.clone();
+                        async move { hub.upgrade(ws, shutdown, &headers) }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_with(
+            Box::pin(async move {
+                let _ = on_stop.await;
+            }),
+            listener,
+            app,
+            std::time::Duration::from_millis(200),
+            ConnLimits {
+                first_head: std::time::Duration::from_secs(30),
+                keep_alive: std::time::Duration::from_secs(30),
+                max_connections: 1,
+            },
+        ));
+        let mut ws = tokio::net::TcpStream::connect(addr).await.unwrap();
+        ws.write_all(
+            b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            ws.read_exact(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        let mut second = tokio::spawn(get(addr, "/"));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(400), &mut second).await;
+        assert!(early.is_err(), "an open socket left the connection cap");
+        drop(ws);
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(3), second)
+            .await
+            .expect("served once the socket closed")
+            .unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        drop(stop);
+    }
+
     /// `drain_on` serving `app` until the returned sender fires.
     async fn spawn_drained(
         app: axum::Router,
@@ -686,9 +757,11 @@ mod tests {
             "/ws",
             axum::routing::get({
                 let hub = hub.clone();
-                move |ws: axum::extract::WebSocketUpgrade, shutdown: Shutdown| {
+                move |ws: axum::extract::WebSocketUpgrade,
+                      shutdown: Shutdown,
+                      headers: axum::http::HeaderMap| {
                     let hub = hub.clone();
-                    async move { hub.upgrade(ws, shutdown) }
+                    async move { hub.upgrade(ws, shutdown, &headers) }
                 }
             }),
         );
