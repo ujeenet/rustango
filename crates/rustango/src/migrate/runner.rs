@@ -2824,6 +2824,46 @@ async fn sqlite_lock_options(
     ))
 }
 
+/// Whether another connection holds `pool`'s SQLite write lock now. SQLite
+/// has one writer: a migration unit in flight holds it for its whole run, so
+/// the holder's heartbeat waits behind it. `false` off SQLite or in memory.
+pub(crate) async fn sqlite_write_locked(pool: &crate::sql::Pool) -> bool {
+    #[cfg(feature = "sqlite")]
+    #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
+    if let crate::sql::Pool::Sqlite(sq) = pool {
+        use sqlx::{ConnectOptions as _, Connection as _};
+        let file: Option<String> =
+            sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
+                .fetch_one(sq)
+                .await
+                .ok();
+        let Some(file) = file.filter(|f| !f.is_empty()) else {
+            return false;
+        };
+        let opts = (*sq.connect_options())
+            .clone()
+            .filename(file)
+            .busy_timeout(std::time::Duration::ZERO);
+        let Ok(mut conn) = opts.connect().await else {
+            return false;
+        };
+        let busy = match sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await {
+            Ok(_) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
+                false
+            }
+            Err(e) => e
+                .as_database_error()
+                .and_then(|d| d.code()?.parse::<i32>().ok())
+                .is_some_and(|c| c & 0xff == 5),
+        };
+        let _ = conn.close().await;
+        return busy;
+    }
+    let _ = pool;
+    false
+}
+
 /// The migrate lock's own connection, outside the pool, so a pool of one
 /// still runs the body. Dropping it, as a cancelled run does, releases the lock.
 struct LockSession<C: sqlx::Connection>(C);

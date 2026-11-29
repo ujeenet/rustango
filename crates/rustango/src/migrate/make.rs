@@ -344,7 +344,9 @@ pub(crate) fn legacy_baseline(
     current: &SchemaSnapshot,
     model_scope: crate::core::ModelScope,
 ) -> SchemaSnapshot {
-    legacy_chain_snapshot(prior_scoped, current).filtered_to_scope(model_scope)
+    // A table no model owns came from this scope's own chain (framework
+    // tables are re-taken from `current`): it stays, so it drops here.
+    legacy_chain_snapshot(prior_scoped, current).filtered_by_scope(model_scope, model_scope)
 }
 
 /// [`legacy_baseline`] before the scope filter: a tenancy chain's
@@ -2288,6 +2290,48 @@ mod tests {
             assert!(!dir.join("0003_merge.json").exists(), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A registry model removed or moved to another table drops its table,
+    /// and a move is refused as a rename that would lose the rows.
+    #[test]
+    fn a_removed_registry_model_drops_its_table() {
+        let root = tempdir();
+        let dir = root.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let prior = Migration {
+            name: "0001_initial".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            prev: None,
+            atomic: true,
+            scope: MigrationScope::Registry,
+            replaces: Vec::new(),
+            merges: Vec::new(),
+            snapshot: snap_with(vec![t("rg_plans")]),
+            forward: vec![],
+        };
+        file::write(&dir.join("0001_initial.json"), &prior).unwrap();
+        let moved = [
+            (ModelScope::Registry, snap_with(vec![t("rg_billing_plans")])),
+            (ModelScope::Tenant, snap_with(vec![])),
+        ];
+        let err = make_tenancy_from(&dir, &moved, None, DropAndAdd::Refuse)
+            .expect_err("the move is refused");
+        assert!(err.to_string().contains("renamed table"), "{err}");
+        let gone = [
+            (ModelScope::Registry, snap_with(vec![])),
+            (ModelScope::Tenant, snap_with(vec![])),
+        ];
+        let run = make_tenancy_from(&dir, &gone, None, DropAndAdd::Refuse).expect("planned");
+        let registry = run.app[0].1.as_ref().expect("a registry file");
+        assert_eq!(registry.scope, MigrationScope::Registry);
+        assert!(
+            format!("{:?}", registry.forward).contains("DropTable"),
+            "{:?}",
+            registry.forward
+        );
+        assert!(run.app[1].1.is_none(), "the tenant scope drops nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A refused tenant scope writes nothing: not the registry file planned

@@ -444,6 +444,15 @@ async fn run(
 /// Drop the role, first revoking what it holds in schemas that outlive it,
 /// such as the copy a storage move leaves behind.
 pub(crate) async fn drop_role(registry: &PgPool, name: &str) -> Result<(), TenancyError> {
+    // PG checks CREATEROLE before IF EXISTS: with no role, touch nothing.
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
+            .bind(name)
+            .fetch_one(registry)
+            .await?;
+    if !exists {
+        return Ok(());
+    }
     let held: Vec<String> = sqlx::query_scalar(
         "SELECT n.nspname::text FROM pg_catalog.pg_namespace n \
          CROSS JOIN LATERAL aclexplode(n.nspacl) a \

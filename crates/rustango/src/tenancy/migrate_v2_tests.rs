@@ -4423,6 +4423,44 @@ async fn a_tenant_down_keeps_it_parked() {
     );
 }
 
+/// A tenant in maintenance refuses request pools, and runtime DDL, but an
+/// operator still reaches it: a purge must list its media.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn an_operator_reaches_a_tenant_in_maintenance() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("parked").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    raw_execute_pool(&f.registry(), "CREATE SCHEMA s_t1", Vec::new())
+        .await
+        .unwrap();
+    let pools = f.pools().config(crate::tenancy::TenantPoolsConfig {
+        schema_tenant_roles: false,
+        ..crate::tenancy::TenantPoolsConfig::default()
+    });
+    let org = f.org("t1").await;
+    pools.set_maintenance([("t1".to_owned(), None)]);
+    assert!(pools.scoped_pool_dyn(&org).await.is_err(), "request pool");
+    assert!(pools.ddl_pool(&org).await.is_err(), "runtime DDL");
+    let (pool, own) = pools
+        .operator_pool_dyn(&org)
+        .await
+        .expect("an operator reaches a parked tenant");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM pg_namespace WHERE nspname = 's_t1'"
+        )
+        .await,
+        1
+    );
+    if own {
+        pool.close().await;
+    }
+}
+
 /// `apply --plan` shows what the same command without it runs: expand
 /// files only with `--phase expand`, active tenants with `--active-only`,
 /// and an unknown canary refused.

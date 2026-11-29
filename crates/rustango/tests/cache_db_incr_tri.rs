@@ -283,9 +283,17 @@ async fn touch_extends_only_live_rows(pool: &Pool) {
     let _ = cache.drop_table().await;
 }
 
+/// `replace` updates a live row only; absent, expired and deleted rows stay gone.
+async fn replace_writes_only_live_rows(pool: &Pool) {
+    let cache = fresh(pool, "rustango_cache_replace").await;
+    cache_incr_parity::assert_replace_rules(&cache, pool.backend_name()).await;
+    let _ = cache.drop_table().await;
+}
+
 tri_dialect_test! {
     setup: noop,
     scenarios: [
+        replace_writes_only_live_rows,
         touch_extends_only_live_rows,
         parallel_incr_loses_nothing,
         incr_ttl_and_reset,

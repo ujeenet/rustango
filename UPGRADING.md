@@ -203,6 +203,14 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - A MySQL migrate or fleet lock run sets `wait_timeout` on its lock session, and a run whose lock goes mid-run stops with "lock lost".
 - `manage check` on an engine v2 project runs (deploy audit included) and points to `manage dbmigrate check` for its migrations.
 - `ContentType` now declares its `(app_label, model_name)` unique index, so on engine v1 the next `migrate` writes a system step that adds it (an index already there is kept), and `ContentType::upsert` targets that pair instead of the primary key.
+- `Cache` gains `replace` (write a key only while it is live), with a default; a wrapping cache must forward it. Sessions write back through it, so a session ended mid-request stays ended.
+- A user's session revocation record is now JSON stored with `set_forever`; older integer values still load. Going back to an older release logs out users who were revoked since.
+- With `max_cached_scoped_pools = 0` and schema tenant roles off, a registry connection a tenant borrowed is reset with `DISCARD ALL`: session settings your pool sets after connect are reset too; put them in the connect options.
+- Operator commands (`purge-tenant`, `flush`, `dumpdata`, …) now reach a tenant in maintenance; requests and `TenantPools::ddl_pool` still get `TenancyError::Maintenance`.
+- Tenancy `manage prune` runs registry prunables on the registry and tenant ones on every active tenant; `--tenant <slug>` or `--registry` runs one side.
+- Tenancy `sso-deactivate-idle` refuses unknown arguments; `--tenant <slug>` limits it to one tenant.
+- `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
+- An engine v2 SQLite rebuild refuses rows it leaves pointing at no parent row, and `ctx.raw` in a Rust data step refuses `COMMIT`, `SET`, `PRAGMA` and, on MySQL, DDL.
 
 ## 0.70.0
 
