@@ -2017,6 +2017,105 @@ async fn an_invalid_index_left_by_a_drop_is_dropped_again(b: B) {
     );
 }
 
+/// A rolled-back drop of a renamed table gets back the pkey and sequence
+/// names state keeps, not the ones PG picks for the new name.
+async fn a_rolled_back_drop_keeps_its_pg_names(b: B) {
+    if b != B::Pg {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "pn_customer",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false}]}});
+    put(&dir, "0001_c", &v2("0001_c", &[], json!([create])));
+    let rename = json!({"op": "rename_table", "v": 1, "from": "pn_customer", "to": "pn_client"});
+    put(&dir, "0002_r", &v2("0002_r", &["0001_c"], json!([rename])));
+    // `was` is the table as state holds it after the rename.
+    let p = super::super::load::load_project(&dir).unwrap();
+    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let was = serde_json::to_value(state.tables["pn_client"].as_ref()).unwrap();
+    let drop = json!({"op": "drop_table", "v": 1, "table": "pn_client", "was": was});
+    put(&dir, "0003_d", &v2("0003_d", &["0002_r"], json!([drop])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let lossy = Options {
+        accept_data_loss: true,
+        ..Options::default()
+    };
+    downgrade(pool, &dir, 1, &lossy).await.unwrap();
+    std::fs::remove_file(dir.join("0003_d.json")).unwrap();
+    let p = super::super::load::load_project(&dir).unwrap();
+    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let want = &state.tables["pn_client"];
+    let pkey: Vec<(String,)> = crate::sql::raw_query_pool(
+        "SELECT conname::text FROM pg_constraint \
+         WHERE conrelid = 'pn_client'::regclass AND contype = 'p'",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(Some(pkey[0].0.as_str()), want.pg_pkey.as_deref());
+    let seq: Vec<(String,)> = crate::sql::raw_query_pool(
+        "SELECT pg_get_serial_sequence('pn_client', 'id')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        seq[0].0.rsplit('.').next(),
+        want.pg_sequence.as_deref(),
+        "sequence"
+    );
+    // The next unit's exact probe of the table passes.
+    let rename = json!({"op": "rename_table", "v": 1, "from": "pn_client", "to": "pn_buyer"});
+    put(&dir, "0004_r", &v2("0004_r", &["0002_r"], json!([rename])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+}
+
+/// An FK added over rows that point at nothing is refused on every backend;
+/// on SQLite the rebuild's `foreign_key_check` refuses it.
+async fn an_fk_over_orphan_rows_is_refused(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let parent = json!({"op": "create_table", "v": 1, "table": {"name": "fo_parent",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+    let child = json!({"op": "create_table", "v": 1, "table": {"name": "fo_child",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+        {"column": "parent_id", "ty": "i64", "nullable": true}]},
+        "indexes": [{"name": "fo_child_parent_idx", "columns": ["parent_id"]}]});
+    put(&dir, "0001_t", &v2("0001_t", &[], json!([parent, child])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    for sql in [
+        "INSERT INTO fo_parent (id) VALUES (1)",
+        "INSERT INTO fo_child (id, parent_id) VALUES (1, 1)",
+        "INSERT INTO fo_child (id, parent_id) VALUES (2, 99)",
+    ] {
+        raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+    }
+    let fk = json!({"op": "add_fk", "v": 1, "table": "fo_child", "column": "parent_id",
+        "fk": {"to": "fo_parent", "on": "id", "name": "fo_child_parent_fk"}});
+    put(&dir, "0002_fk", &v2("0002_fk", &["0001_t"], json!([fk])));
+    let err = migrate(pool, &dir, &opts()).await.err();
+    assert!(err.is_some(), "{b:?}: an FK over an orphan row applied");
+    if b == B::Lite {
+        let msg = err.unwrap().to_string();
+        assert!(msg.contains("FOREIGN KEY points at no row"), "{msg}");
+    }
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM fo_child").await, 2);
+    raw_execute_pool(pool, "DELETE FROM fo_child WHERE id = 2", Vec::new())
+        .await
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+}
+
 /// Drift tells a unique index from a unique constraint (review fix 8).
 async fn drift_sees_a_constraint_kind(b: B) {
     if b == B::My {
@@ -2307,6 +2406,29 @@ impl SwallowV1 {
     }
 }
 
+/// Writes, then ends the unit's transaction through `ctx.raw`.
+#[crate::data_step(app = "steps", id = "commit_v1")]
+impl CommitV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        t.query().update(ctx, &[("greeting", "x".into())]).await?;
+        ctx.raw("COMMIT", Vec::new(), None).await?;
+        Ok(batch.done())
+    }
+}
+
+/// Writes, then runs DDL MySQL commits on its own.
+#[crate::data_step(app = "steps", id = "truncate_v1")]
+impl TruncateV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        t.query().update(ctx, &[("greeting", "x".into())]).await?;
+        ctx.raw("TRUNCATE TABLE {{t:st_user}}", Vec::new(), None)
+            .await?;
+        Ok(batch.done())
+    }
+}
+
 /// Reaches for the app's default pool inside the step.
 #[crate::data_step(app = "steps", id = "escape_v1")]
 impl EscapeV1 {
@@ -2427,7 +2549,12 @@ async fn rust_step_guards(b: B) {
         ("swallow_v1", "rolled back"),
         ("escape_v1", "databases::default()"),
         ("outside_v1", "not in the op's `tables`"),
+        ("commit_v1", "not allowed in a transactional unit"),
+        ("truncate_v1", "MySQL commits"),
     ] {
+        if id == "truncate_v1" && b != B::My {
+            continue;
+        }
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         // A registered default pool, so only the guard can refuse it.
@@ -4813,6 +4940,8 @@ per_backend!(
     custom_ledgers_keep_their_names,
     an_invalid_index_left_by_a_drop_is_dropped_again,
     drift_sees_a_constraint_kind,
+    a_rolled_back_drop_keeps_its_pg_names,
+    an_fk_over_orphan_rows_is_refused,
     drift_sees_an_fk_on_update,
     a_dropped_run_frees_the_lock,
     a_rust_step_runs_both_ways,
@@ -4906,14 +5035,16 @@ per_backend!(
 #[crate::data_step(app = "aslow", id = "sleep_v1")]
 impl SleepV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        tokio::time::sleep(Duration::from_millis(3000)).await;
+        // Well past the waiter's staleness plus its confirm window.
+        tokio::time::sleep(Duration::from_millis(5000)).await;
         Ok(batch.done())
     }
 }
 
 /// A killed run left `0002_bio` running with an old heartbeat; the next
 /// holder works on another app first. A booting waiter keeps waiting: the
-/// holder keeps the dead row's heartbeat fresh from the lock on (6.11).
+/// holder keeps the dead row's heartbeat fresh from the lock on (6.11), and
+/// on SQLite its long unit, which blocks the beat, holds the write lock.
 async fn a_boot_waiter_waits_while_a_dead_row_is_taken_over(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;

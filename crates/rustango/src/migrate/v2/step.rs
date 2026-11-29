@@ -355,6 +355,9 @@ impl<'t> StepCtx<'t> {
             "ctx.raw",
         )
         .map_err(|e| HistError::Footprint(e.to_string()))?;
+        // The unit is one transaction: nothing may commit or outlive it.
+        super::render::raw_statement_checks(&sql, b, false)
+            .map_err(|m| HistError::Footprint(format!("ctx.raw: {m}")))?;
         let Some((table, cols)) = columns else {
             self.execute(&sql, binds).await?;
             return Ok(Vec::new());

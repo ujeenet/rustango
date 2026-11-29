@@ -293,6 +293,27 @@ impl Cache for RedisCache {
         Ok(reply.is_some())
     }
 
+    /// `SET … XX` writes only an existing key, in one round trip.
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        super::check_text(value)?;
+        let mut conn = self.conn.clone();
+        let mut cmd = redis::cmd("SET");
+        cmd.arg(key).arg(value).arg("XX");
+        if let Some(ms) = self.effective_ttl_ms(ttl) {
+            cmd.arg("PX").arg(ms);
+        }
+        let reply: Option<String> = cmd
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| CacheError::Connection(e.to_string()))?;
+        Ok(reply.is_some())
+    }
+
     /// `PEXPIRE` / `PERSIST` never create a key, so a racing `delete` stays deleted (#2300).
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         let mut conn = self.conn.clone();

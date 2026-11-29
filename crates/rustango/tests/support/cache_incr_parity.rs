@@ -71,3 +71,51 @@ pub async fn assert_incr_rules(cache: &dyn Cache, name: &str) {
     );
     assert_eq!(cache.get("parity:nul").await.expect("get"), None, "{name}");
 }
+
+/// `Cache::replace` writes a live key only: never an absent or expired one.
+pub async fn assert_replace_rules(cache: &dyn Cache, name: &str) {
+    use std::time::Duration;
+    assert!(
+        !cache.replace("rep:absent", "v", None).await.unwrap(),
+        "{name}"
+    );
+    assert_eq!(
+        cache.get("rep:absent").await.unwrap(),
+        None,
+        "{name}: created"
+    );
+
+    cache.set("rep:live", "old", None).await.unwrap();
+    assert!(
+        cache.replace("rep:live", "new", None).await.unwrap(),
+        "{name}"
+    );
+    assert_eq!(cache.get("rep:live").await.unwrap().as_deref(), Some("new"));
+    // Same value and expiry still counts as a write (MySQL counts changed rows).
+    assert!(
+        cache.replace("rep:live", "new", None).await.unwrap(),
+        "{name}: same"
+    );
+
+    cache
+        .set("rep:old", "v", Some(Duration::from_millis(50)))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(
+        !cache.replace("rep:old", "w", None).await.unwrap(),
+        "{name}: expired"
+    );
+    assert_eq!(cache.get("rep:old").await.unwrap(), None, "{name}: revived");
+
+    cache.delete("rep:live").await.unwrap();
+    assert!(
+        !cache.replace("rep:live", "x", None).await.unwrap(),
+        "{name}: deleted"
+    );
+    assert_eq!(
+        cache.get("rep:live").await.unwrap(),
+        None,
+        "{name}: revived"
+    );
+}

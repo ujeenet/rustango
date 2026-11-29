@@ -124,6 +124,21 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - The migrate and fleet locks no longer idle out on MySQL, and a run that loses its lock stops.
 - MySQL resume treats a vanished thread of another login as gone when the migrator holds `PROCESS`.
 - Engine v2 refusals name `manage dbmigrate down`, not `downgrade`.
+- A request that writes its session no longer brings it back after a concurrent logout.
+- "Sign out other devices" keeps the current session valid while it runs.
+- A user's session revocation state no longer expires or gets evicted from the cache.
+- Rolling back a `drop_table` of a renamed table on Postgres restores the pkey and sequence names state keeps.
+- A SQLite rebuild that leaves rows pointing at no parent row (an `add_fk` over orphans) is refused, as on Postgres and MySQL.
+- `ctx.raw` in a Rust data step refuses statements that would end or outlive the unit's transaction.
+- `migrate --squash` never writes its file under a name it replaces.
+- Tenancy `makemigrations` drops the table of a removed registry model and refuses a registry table rename that would lose its rows.
+- On SQLite a booting replica no longer gives up on a migrate holder whose long unit blocks its heartbeat.
+- Purging a schema tenant with tenant roles off no longer needs `CREATEROLE`.
+- Purging a tenant in maintenance deletes its media objects.
+- A registry connection a schema tenant borrowed goes back with none of the tenant's session state.
+- Tenancy `manage prune` runs tenant prunables on the tenants, not the registry, and takes `--tenant` or `--registry`.
+- Tenancy `sso-deactivate-idle` reads `--help` and `--tenant` and refuses unknown arguments.
+- The tenancy `manage` dispatcher uses far less stack in debug builds; a fleet `dbmigrate` no longer overflows a 2 MiB thread.
 
 ## [0.70.0] — 2026-11-22
 

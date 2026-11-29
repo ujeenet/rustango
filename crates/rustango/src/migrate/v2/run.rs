@@ -1713,8 +1713,13 @@ async fn stale_holder(
 ) -> RunError {
     let probe = || async {
         // The ledger may not exist yet: keep waiting.
-        let row = ledger.stale_running(pool, stale).await.ok().flatten();
-        row.map(|(app, id, age)| (format!("`{app}:{id}`"), age))
+        let (app, id, age) = ledger.stale_running(pool, stale).await.ok().flatten()?;
+        // On SQLite the holder's own unit blocks its beat: a held write lock
+        // is a holder at work, not a hung one.
+        if crate::migrate::runner::sqlite_write_locked(pool).await {
+            return None;
+        }
+        Some((format!("`{app}:{id}`"), age))
     };
     let (holder, age) = stale_lock_holder(stale, got_lock, probe).await;
     RunError::Db(MigrateError::Validation(format!(
@@ -3507,7 +3512,12 @@ impl Runner<'_> {
             // As engine v1: triggers come back, views keep compiling.
             let saved = crate::migrate::rebuild::triggers(&mut tx).await?;
             let what = format!("a table in `{}:{}`", k.0, k.1);
+            // An older stored plan names no table: check every one.
+            let table = u.rebuilds.as_deref();
+            let before = crate::migrate::rebuild::orphans(&mut tx, table).await?;
             crate::migrate::rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
+            let after = crate::migrate::rebuild::orphans(&mut tx, table).await?;
+            crate::migrate::rebuild::refuse_new_orphans(&what, &before, after)?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
             let mut q = crate::sql::sqlx::query(&sql);
             for b in binds {
