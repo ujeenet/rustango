@@ -320,9 +320,9 @@ pub(crate) async fn steps_to_head(
 fn requires_met(f: &Loaded, opts: &Options) -> Result<(), RunError> {
     for req in &f.file.requires {
         let (side, id) = req.split_once(':').unwrap_or(("", req));
-        let (set, verb) = match side {
-            "registry" => (&opts.registry_applied, "the registry"),
-            "tenants" => (&opts.tenants_applied, "every tenant"),
+        let set = match side {
+            "registry" => &opts.registry_applied,
+            "tenants" => &opts.tenants_applied,
             _ => {
                 return Err(refused(
                     Code::File,
@@ -348,7 +348,7 @@ fn requires_met(f: &Loaded, opts: &Options) -> Result<(), RunError> {
             return Err(refused(
                 Code::State,
                 &f.at,
-                format!("`{id}` must be applied on {verb} first: run `manage dbmigrate apply`"),
+                format!("apply {side} `{id}` first (`manage dbmigrate apply`)"),
             ));
         }
     }
@@ -2433,7 +2433,11 @@ impl Runner<'_> {
             let mut after = before.clone();
             apply(&mut after, &env.op, &at, &self.ctx(), &[])?;
             if let Op::CreateTable { table, .. } = &env.op {
+                // A table the migrations know (dropped and made again here) is theirs.
+                // Only a real run refuses: in a fleet's plan it would block every tenant.
                 if f.file.kind == Kind::Migration
+                    && !self.opts.dry_run
+                    && state.tables.get(table.name.as_str()).is_none()
                     && crate::migrate::try_table_exists_here(self.pool, &table.name).await?
                 {
                     return Err(refused(

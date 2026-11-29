@@ -33,4 +33,4 @@ Zwei Versionen wurden zurückgezogen. `0.51.0` und `0.51.1` versprachen einen Mi
 
 Hebe den Pin an, lass deine Tests laufen und lies die `Changed`- und `Removed`-Einträge für jede Version, die du übersprungen hast — nicht nur für die, auf der du landest. Die meisten Upgrades sind eine Versionsanhebung und sonst nichts.
 
-Wenn sich ein Modell geändert hat, zeigt dir `cargo run -- makemigrations`, was sich bewegt hat, bevor irgendetwas die Datenbank berührt.
+Wenn sich ein Modell geändert hat, zeigt dir `cargo run -- dbmigrate make --check` (Engine v1: `makemigrations`), was sich bewegt hat, bevor irgendetwas die Datenbank berührt.

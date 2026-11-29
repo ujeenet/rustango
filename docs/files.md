@@ -184,8 +184,8 @@ pub struct Profile {
 Then create the table, as in Step 9:
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 The URL is built from the key when you need it. Move the files to S3 later and

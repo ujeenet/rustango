@@ -207,8 +207,9 @@ mod tests {
             patched: vec!["src/lib.rs".into()],
             ..Default::default()
         };
+        let tmp = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
-        super::write_report(&mut out, "shop", "src", &report, None).unwrap();
+        super::write_report(&mut out, "shop", "src", &report, None, tmp.path()).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("add `mod"), "{out}");
         assert!(!out.contains("init-tenancy"), "{out}");

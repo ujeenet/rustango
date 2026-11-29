@@ -1184,8 +1184,8 @@ jobs:
             cd firstapp
             cp .env.example .env
             cargo build
-            cargo run -- makemigrations
-            cargo run -- migrate
+            cargo run -- dbmigrate make
+            cargo run -- dbmigrate apply
             cargo run -- create-admin ci-admin --superuser --generate
           )
           "$rgo" new firsttenant --template tenant --backend sqlite --rustango-path "$path"
@@ -1193,8 +1193,8 @@ jobs:
             cd firsttenant
             cp .env.example .env
             cargo build
-            cargo run -- makemigrations
-            cargo run -- migrate
+            cargo run -- dbmigrate make
+            cargo run -- dbmigrate apply
             cargo run -- create-operator ci-operator --generate
             mkdir -p var/tenants
             cargo run -- add-db-server files --sqlite-dir "$(cygpath -m "$PWD/var/tenants")"
@@ -1217,7 +1217,7 @@ jobs:
           cargo run -q -- dumpdata > dump.json
           if ($LASTEXITCODE -ne 0) { throw "dumpdata failed" }
           $env:DATABASE_URL = "sqlite://./copy_dev.db?mode=rwc"
-          Run cargo run -q -- migrate
+          Run cargo run -q -- dbmigrate apply
           Run cargo run -q -- loaddata dump.json
           Remove-Item Env:DATABASE_URL
           Set-Location "$env:RUNNER_TEMP\firsttenant"

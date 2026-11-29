@@ -185,8 +185,8 @@ pub struct Profile {
 Dann lege die Tabelle an, wie in Schritt 9:
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 Die URL wird bei Bedarf aus dem Key gebaut. Ziehen die Dateien später nach S3

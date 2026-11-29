@@ -33,4 +33,4 @@ Two versions were yanked. `0.51.0` and `0.51.1` promised a migration reconcile t
 
 Bump the pin, run your tests, and read the `Changed` and `Removed` entries for every version you skipped — not just the one you land on. Most upgrades are a version bump and nothing else.
 
-If a model changed, `cargo run -- makemigrations` shows you what moved before anything touches the database.
+If a model changed, `cargo run -- dbmigrate make --check` (engine v1: `makemigrations`) shows you what moved before anything touches the database.

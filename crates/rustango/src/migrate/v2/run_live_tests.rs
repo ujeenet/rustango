@@ -2126,13 +2126,14 @@ async fn an_fk_over_orphan_rows_is_refused(b: B) {
 async fn a_hand_made_table_names_adopt_table(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
-    raw_execute_pool(
-        pool,
-        "CREATE TABLE hm_card (id BIGINT PRIMARY KEY, code VARCHAR(50) NOT NULL)",
-        Vec::new(),
-    )
-    .await
-    .unwrap();
+    // Made by hand as each backend's engine would make it, so only the
+    // nullability below differs.
+    let ddl = if b == B::Lite {
+        "CREATE TABLE hm_card (id INTEGER PRIMARY KEY, code TEXT NOT NULL)"
+    } else {
+        "CREATE TABLE hm_card (id BIGINT PRIMARY KEY, code VARCHAR(50) NOT NULL)"
+    };
+    raw_execute_pool(pool, ddl, Vec::new()).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     let table = |nullable: bool| {

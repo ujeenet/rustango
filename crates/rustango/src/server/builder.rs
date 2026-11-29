@@ -845,7 +845,7 @@ impl<DB: Database> Builder<DB> {
             (slug, run)
         }));
         // A tenant a later CLI run leaves behind is parked too.
-        self.pools.clone().watch_maintenance();
+        self.pools.watch_maintenance();
         Ok(())
     }
 

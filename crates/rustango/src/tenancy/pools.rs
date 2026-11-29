@@ -1083,17 +1083,20 @@ where
         Ok(())
     }
 
-    /// [`Self::sync_maintenance`] every few seconds while the server runs,
+    /// [`Self::sync_maintenance`] every few seconds while the pools live,
     /// so a tenant a CLI run leaves behind answers 503 here too.
-    pub(crate) fn watch_maintenance(self: Arc<Self>)
+    pub(crate) fn watch_maintenance(self: &Arc<Self>)
     where
         DB: 'static,
     {
+        // Weak: the watcher never keeps the pools (and their connections) open.
+        let pools = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
             loop {
                 tick.tick().await;
-                if let Err(e) = self.sync_maintenance().await {
+                let Some(pools) = pools.upgrade() else { return };
+                if let Err(e) = pools.sync_maintenance().await {
                     tracing::warn!(
                         target: "rustango::tenancy",
                         error = %e,

@@ -96,11 +96,12 @@ fn v2_instead(args: &[String]) -> String {
     let dbm = crate::migrate::DBMIGRATE;
     let rest = args.get(1..).unwrap_or_default();
     let has = |f: &str| rest.iter().any(|a| a == f);
-    // The first positional, skipping the value of `--tenant`.
+    // The first positional, skipping the values of `--tenant` and `--fake`.
+    let valued = ["--tenant", "--fake"];
     let target = rest
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with('-') && (*i == 0 || rest[i - 1] != "--tenant"))
+        .find(|(i, a)| !a.starts_with('-') && (*i == 0 || !valued.contains(&rest[i - 1].as_str())))
         .map(|(_, a)| a.as_str());
     match args.first().map_or("", String::as_str) {
         "migrate" | "migrate-tenants" | "migrate-registry" if has("--squash") => {
@@ -109,6 +110,10 @@ fn v2_instead(args: &[String]) -> String {
         "migrate" | "migrate-tenants" | "migrate-registry" if has("--dry-run") => {
             format!("`{dbm} apply --plan`")
         }
+        "migrate" | "migrate-tenants" | "migrate-registry" if has("--fake") => format!(
+            "`{dbm} apply`; a table made by hand is taken over with an `adopt_table` op, \
+             not `--fake`"
+        ),
         "migrate" | "migrate-tenants" | "migrate-registry" => match target {
             Some("zero") => format!(
                 "`{dbm} down <N>`, with N at least the number of files `{dbm} status` \
@@ -339,6 +344,7 @@ mod tests {
             of(&["migrate", "--tenant", "acme"]),
             "`manage dbmigrate apply`"
         );
+        assert!(of(&["migrate", "--fake", "0001_a"]).contains("`adopt_table`"));
         assert_eq!(of(&["downgrade"]), "`manage dbmigrate down`");
         assert_eq!(of(&["makemigrations"]), "`manage dbmigrate make`");
     }

@@ -33,4 +33,4 @@ Deux versions ont été retirées. `0.51.0` et `0.51.1` promettaient une réconc
 
 Relevez l'épinglage, lancez vos tests et lisez les entrées `Changed` et `Removed` de chaque version que vous avez sautée — pas seulement celle sur laquelle vous arrivez. La plupart des mises à niveau se résument à un changement de version, et rien d'autre.
 
-Si un modèle a changé, `cargo run -- makemigrations` vous montre ce qui a bougé avant que quoi que ce soit ne touche la base de données.
+Si un modèle a changé, `cargo run -- dbmigrate make --check` (moteur v1 : `makemigrations`) vous montre ce qui a bougé avant que quoi que ce soit ne touche la base de données.

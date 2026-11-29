@@ -33,4 +33,4 @@ Se retiraron dos versiones. `0.51.0` y `0.51.1` prometían una reconciliación d
 
 Sube el pin, ejecuta tus tests y lee las entradas `Changed` y `Removed` de todas las versiones que te saltaste — no solo la de destino. La mayoría de las actualizaciones son una subida de versión y nada más.
 
-Si cambió un modelo, `cargo run -- makemigrations` te muestra qué se movió antes de que nada toque la base de datos.
+Si cambió un modelo, `cargo run -- dbmigrate make --check` (motor v1: `makemigrations`) te muestra qué se movió antes de que nada toque la base de datos.

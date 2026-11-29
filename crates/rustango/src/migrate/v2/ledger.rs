@@ -1014,7 +1014,8 @@ impl Ledger {
             .collect();
         let accounts: Vec<(String,)> = raw_query_pool(
             &format!(
-                "SELECT CONCAT(QUOTE(User), '@', QUOTE(Host)) FROM mysql.user WHERE User = {}",
+                "SELECT CAST(CONCAT(QUOTE(User), '@', QUOTE(Host)) AS CHAR) FROM mysql.user \
+                 WHERE User = {}",
                 p(pool, 1)
             ),
             vec![s(login)],
@@ -1022,7 +1023,7 @@ impl Ledger {
         )
         .await?;
         let tables: Vec<(String,)> = raw_query_pool(
-            "SELECT TABLE_NAME FROM information_schema.TABLES \
+            "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
             Vec::new(),
             pool,
@@ -1030,7 +1031,8 @@ impl Ledger {
         .await?;
         let held: Vec<(String, String, String)> = raw_query_pool(
             &format!(
-                "SELECT GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES \
+                "SELECT CAST(GRANTEE AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(PRIVILEGE_TYPE AS CHAR) \
+                 FROM information_schema.TABLE_PRIVILEGES \
                  WHERE TABLE_SCHEMA = DATABASE() AND {}",
                 grantee_is(pool, 1)
             ),

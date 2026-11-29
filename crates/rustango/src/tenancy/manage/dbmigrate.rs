@@ -550,7 +550,11 @@ where
                 )?,
                 Ok(None) => {}
                 Err(e) if dry => {
-                    writeln!(w, "tenant {slug}: refused: {e}")?;
+                    let why = match e {
+                        TenancyError::Validation(m) => m,
+                        other => other.to_string(),
+                    };
+                    writeln!(w, "tenant {slug}: refused: {why}")?;
                     refused.push(slug);
                 }
                 Err(e) => return Err(e),
