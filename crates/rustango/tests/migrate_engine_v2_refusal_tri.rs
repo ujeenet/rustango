@@ -359,8 +359,49 @@ async fn v1_refuses_v2_cli_sqlmigrate(backend: Backend) {
     .await;
 }
 
-async fn v1_refuses_v2_cli_check(backend: Backend) {
-    refuses(backend, PROJECT, vec![("check", cli(&["check"]))]).await;
+/// `check --deploy` on a v2 project runs the deploy audit, single database
+/// and tenancy; only its v1 migration audit points at `dbmigrate check`.
+/// A mixed project is still refused.
+async fn a_v2_project_runs_check_deploy(backend: Backend) {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((pool, url, _guard)) = fresh(backend, tmp.path()).await else {
+        return;
+    };
+    for shape in [Shape::V2, Shape::V1System] {
+        let root = tmp.path().join(format!("{shape:?}"));
+        let dir = lay_out(&root, shape);
+        let args = || ["check", "--deploy"].map(String::from);
+        let mut out = Vec::new();
+        let single =
+            rustango::migrate::manage::run_with_writer(&pool, &dir, args(), &mut out).await;
+        let mut tout = Vec::new();
+        let tenancy = with_pools!(&pool, |pools| rustango::tenancy::manage::run_with_writer(
+            &pools,
+            &url,
+            &dir,
+            args().to_vec(),
+            &mut tout
+        ));
+        for (what, r, out) in [
+            ("single", single.map_err(|e| e.to_string()), out),
+            ("tenancy", tenancy, tout),
+        ] {
+            let text = String::from_utf8(out).unwrap();
+            let err = r.err().unwrap_or_default();
+            assert!(!err.contains("holds engine v2"), "{what} {shape:?}: {err}");
+            assert!(text.contains("(deploy mode)"), "{what} {shape:?}: {text}");
+            assert!(text.contains("dbmigrate check"), "{what} {shape:?}: {text}");
+        }
+    }
+    refuses(
+        backend,
+        &[Shape::MixedApps, Shape::MixedFolder],
+        vec![
+            ("check", cli(&["check"])),
+            ("tenancy check", tenancy_cli(&["check"])),
+        ],
+    )
+    .await;
 }
 
 async fn v1_refuses_v2_cli_forget_pending(backend: Backend) {
@@ -437,7 +478,6 @@ async fn v1_refuses_v2_tenancy_verbs(backend: Backend) {
         PROJECT,
         vec![
             ("downgrade", tenancy_cli(&["downgrade"])),
-            ("check", tenancy_cli(&["check"])),
             (
                 "forget-pending",
                 tenancy_cli(&["forget-pending", "0001_initial"]),
@@ -956,7 +996,7 @@ per_backend!(
     v1_refuses_v2_cli_makemigrations,
     v1_refuses_v2_cli_showmigrations,
     v1_refuses_v2_cli_sqlmigrate,
-    v1_refuses_v2_cli_check,
+    a_v2_project_runs_check_deploy,
     v1_refuses_v2_cli_forget_pending,
     v1_refuses_v2_cli_add_data_op,
     v1_refuses_v2_tenancy_migrate,

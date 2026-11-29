@@ -245,7 +245,13 @@ pub(crate) async fn reap(
             statement,
         } => {
             let mut conn = pool.acquire().await.map_err(MigrateError::from)?;
-            let (uuid_now, started_now, user_now, seen) = mysql_now(&mut conn, *id)
+            let MysqlNow {
+                uuid: uuid_now,
+                started: started_now,
+                user: user_now,
+                sees_all,
+                seen,
+            } = mysql_now(&mut conn, *id)
                 .await
                 .map_err(MigrateError::Driver)?;
             // Another server, or the same one restarted: thread ids restart too.
@@ -272,7 +278,7 @@ pub(crate) async fn reap(
             }
             match seen {
                 // Gone, if it was ours to see; another user's thread needs PROCESS.
-                None if &user_now == user => return Ok(Reaped::Gone),
+                None if &user_now == user || sees_all => return Ok(Reaped::Gone),
                 None => {
                     return Err(ReapError::NoRights(
                         s.clone(),
@@ -328,27 +334,48 @@ pub(crate) async fn reap(
     not(any(feature = "postgres", feature = "sqlite")),
     allow(irrefutable_let_patterns, unreachable_code)
 )]
-async fn mysql_now(
-    conn: &mut PoolConn,
-    id: u64,
-) -> Result<(String, i64, String, Option<(String, Option<String>)>), sqlx::Error> {
+async fn mysql_now(conn: &mut PoolConn, id: u64) -> Result<MysqlNow, sqlx::Error> {
     #[cfg(feature = "mysql")]
     if let PooledConn::Mysql(c) = conn.conn() {
         let (uuid, started) = mysql_server(&mut **c).await?;
-        let user: String = sqlx::query_scalar("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)")
-            .fetch_one(&mut **c)
-            .await?;
+        // PROCESS shows every user's threads: this login's own grant, or
+        // another user's thread in view, proves it.
+        let me = "SUBSTRING_INDEX(CURRENT_USER(), '@', 1)";
+        let sql = format!(
+            "SELECT {me}, EXISTS (SELECT 1 FROM information_schema.USER_PRIVILEGES \
+             WHERE PRIVILEGE_TYPE = 'PROCESS' AND {} = {me}) \
+             OR EXISTS (SELECT 1 FROM information_schema.PROCESSLIST WHERE USER <> {me})",
+            super::ledger::GRANTEE_USER
+        );
+        let (user, sees_all): (String, bool) = sqlx::query_as(&sql).fetch_one(&mut **c).await?;
         let seen: Option<(String, Option<String>)> =
             sqlx::query_as("SELECT USER, INFO FROM information_schema.PROCESSLIST WHERE ID = ?")
                 .bind(id)
                 .fetch_optional(&mut **c)
                 .await?;
-        return Ok((uuid, started, user, seen));
+        return Ok(MysqlNow {
+            uuid,
+            started,
+            user,
+            sees_all,
+            seen,
+        });
     }
     let _ = (conn, id);
     Err(sqlx::Error::Protocol(
         "a MySQL session on another backend".into(),
     ))
+}
+
+/// The server, login and thread as seen now, to compare with a recorded session.
+struct MysqlNow {
+    uuid: String,
+    started: i64,
+    user: String,
+    /// The login sees every user's threads.
+    sees_all: bool,
+    /// The thread's user and statement, if visible.
+    seen: Option<(String, Option<String>)>,
 }
 
 async fn gone<F, Fut>(

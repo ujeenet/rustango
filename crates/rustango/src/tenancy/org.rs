@@ -49,7 +49,9 @@ pub struct Org {
     #[rustango(primary_key)]
     pub id: rustango::Auto<i64>,
 
-    #[rustango(max_length = 64, unique)]
+    // `editable = false` on the five placement fields: only the console
+    // and CLI (`org_edit`, provisioning) write them, with their checks.
+    #[rustango(max_length = 64, unique, editable = false)]
     #[rustango(
         help_text = "Short unique id of the tenant, e.g. `acme`: lowercase letters, digits and `-`. It names the schema or database and the default host `acme.<apex>`, so it cannot change after creation."
     )]
@@ -64,7 +66,7 @@ pub struct Org {
     pub display_name: String,
 
     /// Where the tenant's data lives. See [`StorageMode`].
-    #[rustango(text_enum, max_length = 16)]
+    #[rustango(text_enum, max_length = 16, editable = false)]
     #[rustango(
         help_text = "`database`: the tenant has its own database. `schema`: a Postgres schema in the registry database. Set at creation; changing it does not move data."
     )]
@@ -73,7 +75,7 @@ pub struct Org {
 
     /// Backend driver for this tenant. Schema mode needs
     /// [`BackendKind::Postgres`]; see [`BackendKind::validate_storage_mode`].
-    #[rustango(text_enum, max_length = 16, default = "'postgres'")]
+    #[rustango(text_enum, max_length = 16, default = "'postgres'", editable = false)]
     #[rustango(
         help_text = "The tenant database's driver: `postgres`, `mysql` or `sqlite`. Always the registry's backend. `schema` mode needs `postgres`."
     )]
@@ -84,6 +86,7 @@ pub struct Org {
     /// time. For `storage_mode = "schema"` this is `None` (the
     /// registry pool is reused). For `"database"` it is the
     /// connection-URL reference (literal, env-var, or vault path).
+    #[rustango(editable = false)]
     #[rustango(
         help_text = "Database mode only: how to reach the tenant's database. A connection URL, an `env:` reference or a vault path, resolved when the pool is built. Security: a literal URL holds the password; prefer a reference. Empty in schema mode."
     )]
@@ -91,7 +94,7 @@ pub struct Org {
     pub database_url: Option<String>,
 
     /// Schema name in `"schema"` mode. `None` means "use the slug".
-    #[rustango(max_length = 64)]
+    #[rustango(max_length = 64, editable = false)]
     #[rustango(
         help_text = "Schema mode only: the Postgres schema holding the tenant's tables. Empty means the slug."
     )]

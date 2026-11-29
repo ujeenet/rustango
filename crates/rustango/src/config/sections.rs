@@ -1148,6 +1148,7 @@ pub struct MigrateSettings {
     /// Tenants the boot fleet migrates at once; `None` means one by one.
     pub fleet_parallel: Option<usize>,
     /// Tenants the boot fleet migrates first; a failure stops the fleet.
+    /// A slug no tenant has is warned about and skipped.
     pub fleet_canaries: Vec<String>,
     /// The boot fleet stops after more tenants than this failed.
     pub fleet_max_failures: Option<usize>,

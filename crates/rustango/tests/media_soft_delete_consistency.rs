@@ -828,7 +828,10 @@ async fn purge_pending_stops_at_one_batch() {
         if i > 0 {
             sql.push(',');
         }
-        sql.push_str("('default','k','text/plain',1,'x.txt','pending','2000-01-01 00:00:00','{}')");
+        sql.push_str(
+            "('default','00000000-0000-4000-8000-000000000000-k','text/plain',1,'x.txt',\
+             'pending','2000-01-01 00:00:00','{}')",
+        );
     }
     rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
         .await

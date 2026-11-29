@@ -113,6 +113,17 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A squash checkpoint refused over a table no ledger owns writes nothing.
 - A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
 - A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
+- A fast fresh install's resume records only its own files with no SQL; files rolled back or added later run their SQL.
+- The generic admin and ViewSets no longer write a tenant's slug, storage mode, backend, schema name or database URL, nor create a tenant.
+- The tenant admin and ViewSets no longer write a media row's disk or storage key, and media deletes skip keys the manager did not generate.
+- `manage check --deploy` runs its audit on an engine v2 project.
+- Boot no longer fails when `[migrate] fleet_canaries` names no tenant (a fresh registry or a deleted tenant); it warns.
+- `dbmigrate check` keeps one state per configured database.
+- `cargo rustango new --backend mariadb` runs a MariaDB dev server and says the project stays on engine v1.
+- A MySQL tenant login with database writes through a wildcard database grant or a role is refused like a direct grant.
+- The migrate and fleet locks no longer idle out on MySQL, and a run that loses its lock stops.
+- MySQL resume treats a vanished thread of another login as gone when the migrator holds `PROCESS`.
+- Engine v2 refusals name `manage dbmigrate down`, not `downgrade`.
 
 ## [0.70.0] — 2026-11-22
 

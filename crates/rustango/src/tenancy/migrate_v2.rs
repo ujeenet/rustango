@@ -382,6 +382,18 @@ pub(crate) fn refuse_engine_schema(slug: &str, schema: &str) -> Result<(), Tenan
     Ok(())
 }
 
+/// What a canary slug no tenant of the run has does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum UnknownCanary {
+    /// `--canary`: a typo, refused before anything runs.
+    #[default]
+    Refuse,
+    /// Boot's `[migrate] fleet_canaries`: a fresh registry or a deleted
+    /// tenant must not stop boot; warned and left out.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    Skip,
+}
+
 /// How a fleet run goes (8.3): `migrate-tenants` flags, or boot's
 /// `[migrate]` settings.
 #[derive(Debug, Clone, Default)]
@@ -393,6 +405,8 @@ pub(crate) struct FleetOptions {
     pub(crate) parallel: usize,
     /// Slugs migrated first, one by one; a canary failure stops the fleet.
     pub(crate) canaries: Vec<String>,
+    /// What a canary slug no tenant has does.
+    pub(crate) unknown_canary: UnknownCanary,
     /// Inactive tenants are left out (`--active-only`); by default every
     /// tenant is migrated (decision 10).
     pub(crate) active_only: bool,
@@ -620,21 +634,33 @@ async fn fleet_orgs(
     Ok((orgs, unknown))
 }
 
-/// A `--canary` slug no tenant of this run has is a typo: refused.
-fn refuse_unknown_canaries(fo: &FleetOptions, orgs: &[Org]) -> Result<(), TenancyError> {
-    let unknown: Vec<&str> = fo
+/// `fo` with only the canaries a tenant of this run has, as
+/// [`FleetOptions::unknown_canary`] says.
+fn known_canaries(fo: &FleetOptions, orgs: &[Org]) -> Result<FleetOptions, TenancyError> {
+    let (known, unknown): (Vec<String>, Vec<String>) = fo
         .canaries
         .iter()
-        .filter(|c| !orgs.iter().any(|o| o.slug == **c))
-        .map(String::as_str)
-        .collect();
-    if unknown.is_empty() {
-        return Ok(());
+        .cloned()
+        .partition(|c| orgs.iter().any(|o| o.slug == *c));
+    if !unknown.is_empty() {
+        match fo.unknown_canary {
+            UnknownCanary::Refuse => {
+                return Err(TenancyError::Validation(format!(
+                    "--canary names no tenant of this run: {}; nothing was changed",
+                    unknown.join(", ")
+                )))
+            }
+            UnknownCanary::Skip => tracing::warn!(
+                target: "rustango::tenancy",
+                canaries = %unknown.join(", "),
+                "[migrate] fleet_canaries names no tenant of this run; left out"
+            ),
+        }
     }
-    Err(TenancyError::Validation(format!(
-        "--canary names no tenant of this run: {}; nothing was changed",
-        unknown.join(", ")
-    )))
+    Ok(FleetOptions {
+        canaries: known,
+        ..fo.clone()
+    })
 }
 
 /// A tenant run's options.
@@ -660,7 +686,7 @@ where
 {
     let mut report = FleetReport::default();
     let (orgs, unknown) = fleet_orgs(registry, fo).await?;
-    refuse_unknown_canaries(fo, &orgs)?;
+    let fo = &known_canaries(fo, &orgs)?;
     // Read once for the whole run (every tenant plans from it).
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
@@ -1750,7 +1776,7 @@ where
     let registry = pools.registry_pool();
     // The tenants the run would take, canaries first, refused as it refuses.
     let (orgs, _) = fleet_orgs(&registry, fo).await?;
-    refuse_unknown_canaries(fo, &orgs)?;
+    let fo = &known_canaries(fo, &orgs)?;
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;
     let reg = Options {

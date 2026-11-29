@@ -448,6 +448,25 @@ pub(crate) fn plan_hash(project: &Project) -> String {
     super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()))
 }
 
+/// A fast fresh install's event reason: its tip `app:id`, a space, and a
+/// hash of the files it covers in order with their checksums.
+fn fast_cover(project: &Project, order: &[usize]) -> String {
+    use sha2::Digest as _;
+    let parts: Vec<String> = order
+        .iter()
+        .map(|&i| {
+            let f = &project.files[i];
+            format!("{}:{}:{}", f.file.app, f.file.id, f.checksum)
+        })
+        .collect();
+    let tip = order.last().map_or_else(String::new, |&i| {
+        let f = &project.files[i].file;
+        format!("{}:{}", f.app, f.id)
+    });
+    let hash = super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()));
+    format!("{tip} {hash}")
+}
+
 /// The extensions the registry and `every_database` chains create in the
 /// registry database on PG (8.2).
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
@@ -1354,8 +1373,8 @@ const DATA_RETRIES: u32 = 5;
 /// it undoes.
 const ROLLBACK_BEGAN: &str = "rollback_began";
 
-/// The event on a fast fresh install's first row; its reason names the
-/// last file the install covers.
+/// The event on a fast fresh install's first row; its reason is
+/// [`fast_cover`] of the files the install covers.
 const FAST_FRESH: &str = "fast_fresh";
 
 /// The largest archive a drop makes without `--accept-archive-size`.
@@ -1972,10 +1991,7 @@ impl Runner<'_> {
                 !rows.contains_key(&(f.app.clone(), f.id.clone()))
             });
             if rows.contains_key(&k0) && open {
-                fast_upto = self
-                    .ledger
-                    .last_reason(self.pool, (&k0.0, &k0.1), FAST_FRESH)
-                    .await?;
+                fast_upto = self.fast_cut_off(project, &order, (&k0.0, &k0.1)).await?;
             }
         }
         // The state before a partial squash's kept files: its marker's base.
@@ -2146,8 +2162,7 @@ impl Runner<'_> {
             return Ok(Some(Vec::new()));
         }
         let mut applied = Vec::with_capacity(order.len());
-        let last = &project.files[*order.last().expect("not empty")].file;
-        let tip_id = format!("{}:{}", last.app, last.id);
+        let cover = fast_cover(project, &order);
         for (pos, &i) in order.iter().enumerate() {
             let f = &project.files[i];
             let mine: &[Unit] = if pos == 0 { &units } else { &[] };
@@ -2163,7 +2178,7 @@ impl Runner<'_> {
                         key(&f.file),
                         Some(&f.checksum),
                         self.run_id,
-                        Some(&tip_id),
+                        Some(&cover),
                     )
                     .await?;
             }
@@ -2171,6 +2186,41 @@ impl Runner<'_> {
             applied.push(f.file.id.clone());
         }
         Ok(Some(applied))
+    }
+
+    /// The tip a cut-off fast fresh install still owes rows up to: only
+    /// while the files up to it are the ones it installed and none of their
+    /// rows was rolled back since (item 30).
+    async fn fast_cut_off(
+        &self,
+        project: &Project,
+        order: &[usize],
+        first: (&str, &str),
+    ) -> Result<Option<String>, RunError> {
+        let Some((event, Some(reason))) =
+            self.ledger.last_event(self.pool, first, FAST_FRESH).await?
+        else {
+            return Ok(None);
+        };
+        let Some((tip, _)) = reason.split_once(' ') else {
+            return Ok(None);
+        };
+        let Some(end) = order.iter().position(|&i| {
+            let f = &project.files[i].file;
+            format!("{}:{}", f.app, f.id) == tip
+        }) else {
+            return Ok(None);
+        };
+        let covered = &order[..=end];
+        if fast_cover(project, covered) != reason {
+            return Ok(None);
+        }
+        let undone = self.ledger.rolled_back_since(self.pool, event).await?;
+        let rolled_back = covered.iter().any(|&i| {
+            let f = &project.files[i].file;
+            undone.iter().any(|(a, m)| *a == f.app && *m == f.id)
+        });
+        Ok((!rolled_back).then(|| tip.to_owned()))
     }
 
     /// A file a cut-off fast fresh install already built: recorded with no SQL.
@@ -2546,7 +2596,7 @@ impl Runner<'_> {
             return Err(refused(
                 Code::State,
                 &f.at,
-                "a reverse unit was cut off: run `downgrade` to settle it first",
+                "a reverse unit was cut off: run `manage dbmigrate down` to settle it first",
             ));
         }
         let m: usize = self
@@ -2567,8 +2617,8 @@ impl Runner<'_> {
                     Code::State,
                     &f.at,
                     format!(
-                        "the rollback stopped inside the undo of op {}: run `downgrade` to finish \
-                         it, then apply",
+                        "the rollback stopped inside the undo of op {}: run `manage dbmigrate \
+                         down` to finish it, then apply",
                         next.op
                     ),
                 ));
