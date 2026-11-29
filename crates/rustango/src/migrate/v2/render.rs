@@ -111,6 +111,9 @@ pub(crate) struct Unit {
     /// A batched data unit: it runs once per batch, each batch its own tx.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) batch: Option<BatchPlan>,
+    /// A rebuild unit's table: its FKs and referrers are checked for orphans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rebuilds: Option<String>,
 }
 
 /// How a batched unit walks its table, frozen with the plan.
@@ -204,6 +207,33 @@ const MYSQL_DDL: &[&str] = &[
     "CACHE INDEX",
     "RESET",
 ];
+
+/// The one-statement, comment-aware checks of a resolved raw statement on
+/// `b`; a transactional unit refuses what would end it or outlive it.
+/// `raw_sql`, `data_sql` and a step's `ctx.raw` all pass through here.
+pub(super) fn raw_statement_checks(s: &str, b: Backend, autocommit: bool) -> Result<(), String> {
+    let (code, stmts) = strip_comments(s, b == Backend::Mysql);
+    if stmts > 1 {
+        return Err(format!(
+            "{stmts} statements in one op: write one op per statement"
+        ));
+    }
+    let head = first_words(&code, 2);
+    let starts = |p: &str| head == p || head.starts_with(&format!("{p} "));
+    if starts("PRAGMA") {
+        return Err("`PRAGMA` is not allowed in raw_sql".into());
+    }
+    let set_local = b == Backend::Postgres && starts("SET LOCAL");
+    if !autocommit && !set_local && SESSION_STMTS.iter().any(|p| starts(p.trim_end())) {
+        return Err(format!("`{s}` is not allowed in a transactional unit"));
+    }
+    if !autocommit && b == Backend::Mysql && MYSQL_DDL.iter().any(|p| starts(p)) {
+        return Err(format!(
+            "MySQL commits `{s}` on its own: mark the op `tx: \"autocommit\"` with a probe"
+        ));
+    }
+    Ok(())
+}
 
 /// The `$tag$` opening a PG dollar-quoted string at `i`, if one does.
 fn dollar_tag(b: &[char], i: usize) -> Option<Vec<char>> {
@@ -492,6 +522,7 @@ fn tx(sql: Vec<String>) -> Vec<Unit> {
         binds: Vec::new(),
         step: None,
         batch: None,
+        rebuilds: None,
     }]
 }
 
@@ -504,6 +535,7 @@ fn auto(sql: String, probe: Vec<Expect>) -> Unit {
         binds: Vec::new(),
         step: None,
         batch: None,
+        rebuilds: None,
     }
 }
 
@@ -706,6 +738,7 @@ pub(crate) fn render_install(
                 scope: t.scope,
                 fields: Vec::new(),
                 comment: t.comment.clone(),
+                pg_names: None,
             },
             indexes: t.indexes.clone(),
             checks: Vec::new(),
@@ -757,6 +790,7 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
                 binds: Vec::new(),
                 step: None,
                 batch: None,
+                rebuilds: None,
             })
         }
         (Renamed::Check(k), Backend::Postgres) => (
@@ -810,6 +844,7 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
         binds: Vec::new(),
         step: None,
         batch: None,
+        rebuilds: None,
     })
 }
 
@@ -822,6 +857,36 @@ pub(crate) fn create_table_sql_for(d: &dyn Dialect, t: &TableState) -> String {
 impl Render<'_> {
     fn err(&self, code: Code, msg: impl Into<String>) -> LoadError {
         LoadError::new(code, self.at, msg)
+    }
+
+    /// PG names a new table's pkey and sequence after the table; state may
+    /// keep older names (a rolled-back drop of a renamed table): rename to them.
+    fn keep_pg_names(&self, ts: &TableState) -> Vec<String> {
+        use super::state::pg_object_name;
+        let d = self.d;
+        let taken = |n: &str| super::replay::taken(self.before, n);
+        let pk = pg_object_name(&ts.name, None, "pkey", taken);
+        let mut sql = Vec::new();
+        if let Some(want) = ts.pg_pkey.as_ref().filter(|w| **w != pk) {
+            sql.push(format!(
+                "ALTER TABLE {} RENAME CONSTRAINT {} TO {}",
+                q(d, &ts.name),
+                q(d, &pk),
+                q(d, want)
+            ));
+        }
+        let auto = ts.columns.iter().find(|c| c.auto);
+        if let (Some(c), Some(want)) = (auto, &ts.pg_sequence) {
+            let seq = pg_object_name(&ts.name, Some(&c.column), "seq", |n| taken(n) || n == pk);
+            if *want != seq {
+                sql.push(format!(
+                    "ALTER SEQUENCE {} RENAME TO {}",
+                    q(d, &seq),
+                    q(d, want)
+                ));
+            }
+        }
+        sql
     }
 
     fn table(&self, s: &State, t: &str) -> Result<Arc<TableState>, LoadError> {
@@ -852,6 +917,7 @@ impl Render<'_> {
                 binds: Vec::new(),
                 step: None,
                 batch: None,
+                rebuilds: None,
             })
             .collect()
     }
@@ -899,6 +965,7 @@ impl Render<'_> {
             binds: Vec::new(),
             step: None,
             batch: None,
+            rebuilds: Some(t.name.clone()),
         }]
     }
 
@@ -1058,6 +1125,9 @@ impl Render<'_> {
                         .filter(|i| !skipped(i, self.b) && !i.constraint)
                     {
                         sql.push(create_index(d, &ts.name, ix, false));
+                    }
+                    if pg {
+                        sql.extend(self.keep_pg_names(&ts));
                     }
                     tx(sql)
                 }
@@ -1388,6 +1458,7 @@ impl Render<'_> {
                         binds: Vec::new(),
                         step: None,
                         batch: None,
+                        rebuilds: None,
                     }]
                 } else {
                     tx(vec![stmt])
@@ -1425,6 +1496,7 @@ impl Render<'_> {
                     binds: binds.clone(),
                     step: None,
                     batch: batch.as_ref().and_then(|b| BatchPlan::of(b, self.before)),
+                    rebuilds: None,
                 }]
             }
             Op::DataRust {
@@ -1466,6 +1538,7 @@ impl Render<'_> {
                         tables: scope,
                     }),
                     batch: batch.as_ref().and_then(|b| BatchPlan::of(b, self.before)),
+                    rebuilds: None,
                 }]
             }
             Op::StateOnly { .. }
@@ -1549,33 +1622,7 @@ impl Render<'_> {
     /// The one-statement, comment-aware checks of a raw statement whose
     /// placeholders are already resolved (a data op's).
     fn statement_checks(&self, s: String, autocommit: bool) -> Result<String, LoadError> {
-        let (code, stmts) = strip_comments(&s, self.b == Backend::Mysql);
-        if stmts > 1 {
-            return Err(self.err(
-                Code::Raw,
-                format!("{stmts} statements in one op: write one op per statement"),
-            ));
-        }
-        let head = first_words(&code, 2);
-        let starts = |p: &str| head == p || head.starts_with(&format!("{p} "));
-        if starts("PRAGMA") {
-            return Err(self.err(Code::Raw, "`PRAGMA` is not allowed in raw_sql"));
-        }
-        let set_local = self.b == Backend::Postgres && starts("SET LOCAL");
-        if !autocommit && !set_local && SESSION_STMTS.iter().any(|p| starts(p.trim_end())) {
-            return Err(self.err(
-                Code::Raw,
-                format!("`{s}` is not allowed in a transactional unit"),
-            ));
-        }
-        if !autocommit && self.b == Backend::Mysql && MYSQL_DDL.iter().any(|p| starts(p)) {
-            return Err(self.err(
-                Code::Raw,
-                format!(
-                    "MySQL commits `{s}` on its own: mark the op `tx: \"autocommit\"` with a probe"
-                ),
-            ));
-        }
+        raw_statement_checks(&s, self.b, autocommit).map_err(|m| self.err(Code::Raw, m))?;
         Ok(s)
     }
 
@@ -1770,6 +1817,7 @@ impl Render<'_> {
                         binds: Vec::new(),
                         step: None,
                         batch: None,
+                        rebuilds: None,
                     },
                     auto(
                         format!("ALTER TABLE {t} MODIFY COLUMN {}", col_def(d, column)),

@@ -266,6 +266,10 @@ pub(crate) struct TableDef {
     pub(crate) fields: Vec<Field>,
     #[serde(default)]
     pub(crate) comment: Option<String>,
+    /// Never in a file: the inverse of a `drop_table` keeps the dropped
+    /// table's PG pkey and sequence names (a renamed table's are not its own).
+    #[serde(skip)]
+    pub(crate) pg_names: Option<(Option<String>, Option<String>)>,
 }
 
 /// `{from, to}` of one `alter_column` change.

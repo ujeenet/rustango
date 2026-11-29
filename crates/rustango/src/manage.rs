@@ -1440,6 +1440,7 @@ impl Cli {
             return crate::tenancy::migrate_v2::FleetOptions {
                 parallel: m.fleet_parallel.unwrap_or(1),
                 canaries: m.fleet_canaries.clone(),
+                unknown_canary: crate::tenancy::migrate_v2::UnknownCanary::Skip,
                 max_failures: m.fleet_max_failures,
                 active_only: m.fleet_active_only,
                 migrator: crate::tenancy::migrate_v2::MigratorLogin::from_env(),
@@ -1448,6 +1449,7 @@ impl Cli {
             };
         }
         crate::tenancy::migrate_v2::FleetOptions {
+            unknown_canary: crate::tenancy::migrate_v2::UnknownCanary::Skip,
             migrator: crate::tenancy::migrate_v2::MigratorLogin::from_env(),
             stale_after: Some(self.boot_stale_after()),
             ..Default::default()

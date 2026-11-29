@@ -1757,6 +1757,68 @@ async fn mysql_tenant_login_with_database_writes_refuses() {
     mysql_revoke_case(true).await;
 }
 
+/// Database-wide writes through a wildcard database grant or a role count
+/// as wide too; a table-level grant does not.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_wildcard_and_role_grants_are_wide() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let db = Scratch::create(&admin, "wg").await;
+    let pid = std::process::id();
+    let (card, role, roled, narrow) = (
+        format!("wgc_{pid}"),
+        format!("wgr_{pid}"),
+        format!("wgu_{pid}"),
+        format!("wgn_{pid}"),
+    );
+    let pattern = format!("{}%", db.name[..db.name.len() - 1].replace('_', "\\_"));
+    let root = Pool::connect(&db.url).await.unwrap();
+    // Unprepared: MySQL refuses `CREATE ROLE` over the prepared protocol.
+    let raw = sqlx::MySqlPool::connect(&db.url).await.unwrap();
+    for sql in [
+        format!("CREATE USER '{card}'@'%' IDENTIFIED BY 'pw'"),
+        format!("CREATE USER '{roled}'@'%' IDENTIFIED BY 'pw'"),
+        format!("CREATE USER '{narrow}'@'%' IDENTIFIED BY 'pw'"),
+        format!("CREATE ROLE '{role}'"),
+        format!("GRANT ALL ON `{pattern}`.* TO '{card}'@'%'"),
+        format!("GRANT INSERT, DELETE ON `{}`.* TO '{role}'", db.name),
+        format!("GRANT '{role}' TO '{roled}'@'%'"),
+        "CREATE TABLE t (id INT PRIMARY KEY)".to_owned(),
+        format!("GRANT INSERT ON `{}`.`t` TO '{narrow}'@'%'", db.name),
+    ] {
+        sqlx::raw_sql(&sql)
+            .execute(&raw)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let mut found = Vec::new();
+    for login in [&card, &roled, &narrow] {
+        let wide = crate::migrate::v2::ledger::wide_grants(&root, login).await;
+        found.push((login.clone(), wide.map(|w| w.is_some())));
+    }
+    for who in [&card, &roled, &narrow] {
+        let sql = format!("DROP USER IF EXISTS '{who}'@'%'");
+        let _ = sqlx::raw_sql(&sql).execute(&raw).await;
+    }
+    let _ = sqlx::raw_sql(&format!("DROP ROLE IF EXISTS '{role}'"))
+        .execute(&raw)
+        .await;
+    raw.close().await;
+    root.close().await;
+    drop(db);
+    let want = [true, true, false];
+    let wrong: Vec<String> = found
+        .into_iter()
+        .zip(want)
+        .filter(|((_, got), wide)| got.as_ref().ok() != Some(wide))
+        .map(|((login, got), _)| format!("{login}: {got:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 #[cfg(feature = "mysql")]
 async fn mysql_revoke_case(wide_case: bool) {
     let _g = serial().lock().await;
@@ -4096,6 +4158,73 @@ async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
     registry.close().await;
 }
 
+/// Boot's `[migrate] fleet_canaries` naming no tenant (a fresh registry, a
+/// deleted canary) warns and runs the rest; `--canary` still refuses.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_config_canary_with_no_tenant_does_not_stop_boot() {
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let dir = tmp.path().join("migrations");
+    put(
+        &dir,
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let cli = FleetOptions {
+        canaries: vec!["acme".into()],
+        ..FleetOptions::default()
+    };
+    let boot = FleetOptions {
+        unknown_canary: UnknownCanary::Skip,
+        ..cli.clone()
+    };
+    run_fleet(&pools, &dir, &registry_url, &cli)
+        .await
+        .expect_err("--canary names no tenant");
+    run_fleet(&pools, &dir, &registry_url, &boot)
+        .await
+        .unwrap_or_else(|e| panic!("boot on a fresh registry: {e}"));
+    use crate::core::Model as _;
+    assert!(
+        crate::migrate::try_table_exists_here(&registry, Org::SCHEMA.table)
+            .await
+            .unwrap()
+    );
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "d0".into();
+        o.display_name = "d0".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        o.database_url = Some(url("d0.db"));
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    let rep = run_fleet(
+        &pools,
+        &dir,
+        &registry_url,
+        &FleetOptions {
+            canaries: vec!["acme".into(), "d0".into()],
+            ..boot
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("a deleted canary: {e}"));
+    let ran: Vec<&str> = rep.tenants.iter().map(|t| t.slug.as_str()).collect();
+    assert_eq!(ran, ["d0"], "{rep:?}");
+    registry.close().await;
+}
+
 // ---- bug hunt round 2 (item 31) ----
 
 /// A SQLite registry with database-mode tenants, `migrations/` beside it.
@@ -4292,6 +4421,44 @@ async fn a_tenant_down_keeps_it_parked() {
         f.pools.refuse_maintenance("t1").await.is_err(),
         "a tenant behind head was freed"
     );
+}
+
+/// A tenant in maintenance refuses request pools, and runtime DDL, but an
+/// operator still reaches it: a purge must list its media.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn an_operator_reaches_a_tenant_in_maintenance() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("parked").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    raw_execute_pool(&f.registry(), "CREATE SCHEMA s_t1", Vec::new())
+        .await
+        .unwrap();
+    let pools = f.pools().config(crate::tenancy::TenantPoolsConfig {
+        schema_tenant_roles: false,
+        ..crate::tenancy::TenantPoolsConfig::default()
+    });
+    let org = f.org("t1").await;
+    pools.set_maintenance([("t1".to_owned(), None)]);
+    assert!(pools.scoped_pool_dyn(&org).await.is_err(), "request pool");
+    assert!(pools.ddl_pool(&org).await.is_err(), "runtime DDL");
+    let (pool, own) = pools
+        .operator_pool_dyn(&org)
+        .await
+        .expect("an operator reaches a parked tenant");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM pg_namespace WHERE nspname = 's_t1'"
+        )
+        .await,
+        1
+    );
+    if own {
+        pool.close().await;
+    }
 }
 
 /// `apply --plan` shows what the same command without it runs: expand

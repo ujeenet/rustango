@@ -744,6 +744,27 @@ pub(super) fn stamp_replaces<W: Write>(
         if claims.is_empty() {
             continue;
         }
+        // Under a replaced name, a DB that ran the old file would count the
+        // squash applied and skip the rest.
+        let taken = |n: &str| removed.iter().any(|(r, _)| r == n) || file_path(dir, n).exists();
+        if removed.iter().any(|(r, _)| *r == mig.name) {
+            let old = file_path(dir, &mig.name);
+            let index = mig.name.split('_').next().unwrap_or_default().to_owned();
+            let name = (1..)
+                .map(|k| match k {
+                    1 => format!("{index}_squashed"),
+                    k => format!("{index}_squashed_{k}"),
+                })
+                .find(|n| !taken(n))
+                .expect("an unbounded range has a free name");
+            writeln!(
+                w,
+                "  {} renamed {name}: it would reuse a replaced name",
+                mig.name
+            )?;
+            std::fs::remove_file(&old)?;
+            mig.name = name;
+        }
         writeln!(w, "  {} now replaces: {}", mig.name, claims.join(", "))?;
         mig.replaces = claims;
         file::write(&file_path(dir, &mig.name), &mig)?;
@@ -876,6 +897,45 @@ mod squash_aside_tests {
             .expect_err("mixed project");
         assert!(matches!(err, MigrateError::SystemChainV2 { .. }), "{err}");
         assert_eq!(names(&dir), ORIGINAL);
+    }
+
+    /// A squash never writes its file under a name it replaces.
+    #[test]
+    fn a_squash_never_reuses_a_replaced_name() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = |n: &str, prev: &str| {
+            format!(
+                r#"{{"name": "{n}", "prev": "{prev}", "created_at": "", "snapshot": {{"tables": []}}, "forward": []}}"#
+            )
+        };
+        let first = r#"{"name": "0001_initial", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#;
+        std::fs::write(file_path(&dir, "0001_initial"), first).unwrap();
+        std::fs::write(
+            file_path(&dir, "0002_auto"),
+            body("0002_auto", "0001_initial"),
+        )
+        .unwrap();
+        let before: std::collections::HashSet<String> = ["0001_initial".to_owned()].into();
+        let scope = crate::migrate::MigrationScope::default();
+        let removed: Vec<_> = ["0002_auto", "0002_squashed", "0003_auto"]
+            .map(|n| (n.to_owned(), scope))
+            .into();
+        stamp_replaces(&dir, &before, &removed, &mut Vec::new()).unwrap();
+        let mut names: Vec<String> = file::list_dir(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["0001_initial", "0002_squashed_2"]);
+        let new = file::list_dir(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.name == "0002_squashed_2")
+            .unwrap();
+        assert_eq!(new.replaces, ["0002_auto", "0002_squashed", "0003_auto"]);
     }
 
     /// A backup left by an interrupted squash refuses the next one.

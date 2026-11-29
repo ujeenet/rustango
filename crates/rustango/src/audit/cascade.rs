@@ -49,29 +49,49 @@ fn canonical_entries() -> Vec<&'static ModelEntry> {
     by_table.into_values().collect()
 }
 
-fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
-    let entries = canonical_entries();
-    let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
-    for &entry in &entries {
-        let audited = entry.schema.audit_track.is_some();
-        for field in entry.schema.fields {
+/// Every FK with an `on_delete` action: `(child, fk column, action, parent table, parent column)`.
+fn on_delete_refs(
+    entries: Vec<&'static ModelEntry>,
+) -> impl Iterator<
+    Item = (
+        &'static ModelEntry,
+        &'static str,
+        OnDeleteAction,
+        &'static str,
+        &'static str,
+    ),
+> {
+    entries.into_iter().flat_map(|entry| {
+        entry.schema.fields.iter().filter_map(move |field| {
             let (Some(action), Some(Relation::Fk { to, on } | Relation::O2O { to, on })) =
                 (field.fk_on_delete, field.relation)
             else {
-                continue;
+                return None;
             };
-            let sets = match action {
-                OnDeleteAction::Cascade => false,
-                OnDeleteAction::SetNull | OnDeleteAction::SetDefault if audited => true,
-                _ => continue,
-            };
-            graph.entry(to).or_default().push(Edge {
-                child: entry,
-                fk_column: field.column,
-                on,
-                sets,
-            });
-        }
+            Some((entry, field.column, action, to, on))
+        })
+    })
+}
+
+fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
+    let entries = canonical_entries();
+    let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
+    for (entry, fk_column, action, to, on) in on_delete_refs(entries.clone()) {
+        let sets = match action {
+            OnDeleteAction::Cascade => false,
+            OnDeleteAction::SetNull | OnDeleteAction::SetDefault
+                if entry.schema.audit_track.is_some() =>
+            {
+                true
+            }
+            _ => continue,
+        };
+        graph.entry(to).or_default().push(Edge {
+            child: entry,
+            fk_column,
+            on,
+            sets,
+        });
     }
     // Tables whose cascade reaches an audited model, to a fixed point.
     let mut reaches: HashSet<&str> = entries
@@ -106,6 +126,81 @@ fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
     }
     graph.retain(|_, es| !es.is_empty());
     graph
+}
+
+/// Every `ON DELETE CASCADE` edge out of `table`, audited or not.
+#[cfg(feature = "admin")]
+fn cascade_edges(table: &str) -> &'static [Edge] {
+    static GRAPH: OnceLock<HashMap<&'static str, Vec<Edge>>> = OnceLock::new();
+    GRAPH
+        .get_or_init(|| {
+            let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
+            for (child, fk_column, action, to, on) in on_delete_refs(canonical_entries()) {
+                if action == OnDeleteAction::Cascade {
+                    graph.entry(to).or_default().push(Edge {
+                        child,
+                        fk_column,
+                        on,
+                        sets: false,
+                    });
+                }
+            }
+            graph
+        })
+        .get(table)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The tables a hard delete of `table` rows may cascade into, transitively.
+#[cfg(feature = "admin")]
+pub(crate) fn cascade_tables(table: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut frontier = vec![table];
+    while let Some(parent) = frontier.pop() {
+        for edge in cascade_edges(parent) {
+            let child = edge.child.schema.table;
+            if child != table && !out.contains(&child) {
+                out.push(child);
+                frontier.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// The rows a hard delete of `rows` of `model` takes with it through
+/// `ON DELETE CASCADE`, per child table and chunk of keys, read locked in `tx`.
+#[cfg(feature = "admin")]
+pub(crate) async fn cascaded_rows(
+    tx: &mut PoolTx<'_>,
+    model: &'static ModelSchema,
+    rows: WhereExpr,
+) -> Result<Vec<(&'static ModelSchema, WhereExpr)>, ExecError> {
+    let mut out = Vec::new();
+    // Per edge, the keys already followed: a cycle ends when no key is new.
+    let mut seen: HashSet<(&'static str, &'static str, String)> = HashSet::new();
+    let mut frontier = vec![(model, rows)];
+    while let Some((parent, rows)) = frontier.pop() {
+        for edge in cascade_edges(parent.table) {
+            let child = edge.child.schema;
+            let keys: Vec<SqlValue> = column_values(tx, parent, rows.clone(), edge.on)
+                .await?
+                .into_iter()
+                .filter(|k| !matches!(k, SqlValue::Null))
+                .filter(|k| seen.insert((child.table, edge.fk_column, format!("{k:?}"))))
+                .collect();
+            for chunk in keys.chunks(BULK_AUDIT_CHUNK) {
+                let reached = WhereExpr::Predicate(Filter::new(
+                    edge.fk_column,
+                    Op::In,
+                    SqlValue::List(chunk.to_vec()),
+                ));
+                out.push((child, reached.clone()));
+                frontier.push((child, reached));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// An audited table a truncate of `table` changes: rows it takes, or, for a

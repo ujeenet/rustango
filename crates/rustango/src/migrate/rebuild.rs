@@ -235,54 +235,75 @@ impl TableRebuild {
             &saved,
         )
         .await?;
-        // Step 10, for this table and its referrers: only a row the rebuild
-        // orphaned refuses it, not an old one elsewhere.
-        let new: Vec<_> = self
-            .orphans(tx)
-            .await?
-            .into_iter()
-            .filter(|o| !before.contains(o))
-            .collect();
-        if let Some((table, rowid, parent)) = new.first() {
-            return Err(super::MigrateError::Validation(format!(
-                "rebuilding `{}` left {} row(s) whose FOREIGN KEY points at no row, \
-                 first `{table}` rowid {rowid:?} -> `{parent}`",
-                self.table(),
-                new.len()
-            )));
-        }
-        Ok(())
+        // Step 10, for this table and its referrers.
+        let after = self.orphans(tx).await?;
+        refuse_new_orphans(&format!("`{}`", self.table()), &before, after)
     }
 
-    /// `PRAGMA foreign_key_check` rows of this table and the tables that
-    /// reference it; none when FK enforcement was off to begin with.
     #[cfg(feature = "sqlite")]
-    async fn orphans(
-        &self,
-        tx: &mut RebuildTx<'_>,
-    ) -> Result<Vec<(String, Option<i64>, String)>, sqlx::Error> {
-        if !tx.check {
-            return Ok(Vec::new());
-        }
-        let mut tables: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
-             WHERE m.type = 'table' AND f.\"table\" = ?",
-        )
-        .bind(self.table())
-        .fetch_all(&mut *tx.tx)
-        .await?;
-        tables.push(self.table().to_owned());
-        let mut out = Vec::new();
-        for t in &tables {
-            let rows: Vec<(String, Option<i64>, String, i64)> =
-                sqlx::query_as("SELECT * FROM pragma_foreign_key_check(?)")
-                    .bind(t)
-                    .fetch_all(&mut *tx.tx)
-                    .await?;
-            out.extend(rows.into_iter().map(|(t, r, p, _)| (t, r, p)));
-        }
-        Ok(out)
+    async fn orphans(&self, tx: &mut RebuildTx<'_>) -> Result<Vec<Orphan>, sqlx::Error> {
+        orphans(tx, Some(self.table())).await
     }
+}
+
+/// A `PRAGMA foreign_key_check` row: child table, rowid, parent table.
+#[cfg(feature = "sqlite")]
+pub(crate) type Orphan = (String, Option<i64>, String);
+
+/// `PRAGMA foreign_key_check` rows of `table` and the tables that reference
+/// it (every table when `None`); none when FK enforcement was off to begin with.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn orphans(
+    tx: &mut RebuildTx<'_>,
+    table: Option<&str>,
+) -> Result<Vec<Orphan>, sqlx::Error> {
+    if !tx.check {
+        return Ok(Vec::new());
+    }
+    let Some(table) = table else {
+        let rows: Vec<(String, Option<i64>, String, i64)> =
+            sqlx::query_as("SELECT * FROM pragma_foreign_key_check")
+                .fetch_all(&mut *tx.tx)
+                .await?;
+        return Ok(rows.into_iter().map(|(t, r, p, _)| (t, r, p)).collect());
+    };
+    let mut tables: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+         WHERE m.type = 'table' AND f.\"table\" = ?",
+    )
+    .bind(table)
+    .fetch_all(&mut *tx.tx)
+    .await?;
+    tables.push(table.to_owned());
+    let mut out = Vec::new();
+    for t in &tables {
+        let rows: Vec<(String, Option<i64>, String, i64)> =
+            sqlx::query_as("SELECT * FROM pragma_foreign_key_check(?)")
+                .bind(t)
+                .fetch_all(&mut *tx.tx)
+                .await?;
+        out.extend(rows.into_iter().map(|(t, r, p, _)| (t, r, p)));
+    }
+    Ok(out)
+}
+
+/// Refuse when `after` holds an orphan `before` did not: only a row the
+/// rebuild orphaned refuses it, not an old one elsewhere (step 10).
+#[cfg(feature = "sqlite")]
+pub(crate) fn refuse_new_orphans(
+    what: &str,
+    before: &[Orphan],
+    after: Vec<Orphan>,
+) -> Result<(), super::MigrateError> {
+    let new: Vec<_> = after.into_iter().filter(|o| !before.contains(o)).collect();
+    if let Some((table, rowid, parent)) = new.first() {
+        return Err(super::MigrateError::Validation(format!(
+            "rebuilding {what} left {} row(s) whose FOREIGN KEY points at no row, \
+             first `{table}` rowid {rowid:?} -> `{parent}`",
+            new.len()
+        )));
+    }
+    Ok(())
 }
 
 /// Run a rebuild's `statements` (`DROP TABLE` + `RENAME TO`) in `tx` as

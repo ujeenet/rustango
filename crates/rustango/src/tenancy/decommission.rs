@@ -354,7 +354,10 @@ async fn purge_media<DB: Database>(
     let mut first_error = None;
     for m in rows {
         let deleted = match storage.map(|s| s.disk(&m.disk)) {
-            Some(Some(disk)) => disk.delete(&m.storage_key).await.map_err(|e| e.to_string()),
+            Some(Some(disk)) => match crate::media::generated_key(&m) {
+                Ok(key) => disk.delete(key).await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            },
             Some(None) => Err(format!("unknown disk `{}`", m.disk)),
             None => Err("no `TenantPoolsConfig::media_storage` set".to_owned()),
         };

@@ -157,17 +157,9 @@ fn undo(
             super::invert::undo_nested(s, &op.nested(at)?, at, target, owner).map(drop)
         }
         _ => {
+            // The inverse of a drop keeps the dropped table's PG names.
             for inv in invert(op, s, Allow { data_loss: true }, at, owner)? {
                 apply(s, &inv, at, &ctx(target), &[])?;
-            }
-            // Re-creating names the pkey and sequence anew; forward replay
-            // kept the dropped table's (a rename keeps the pkey, a clash counts).
-            if let Op::DropTable { was, .. } = op {
-                let t = s.tables.get_mut(was.name.as_str()).map(Arc::make_mut);
-                if let Some(t) = t {
-                    t.pg_pkey.clone_from(&was.pg_pkey);
-                    t.pg_sequence.clone_from(&was.pg_sequence);
-                }
             }
             Ok(())
         }

@@ -186,7 +186,7 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - SIGTERM or Ctrl-C during `dbmigrate apply` or an engine v2 boot finishes the unit in flight, records the migration as `stopped` and exits non-zero; the next run resumes. Under tenancy each tenant finishes its unit, no other tenant starts, and the fleet record says `stopped`.
 - A fleet `down N` stores each database's target in its fleet record. Rerunning the same command after a failure stops at those targets; another `down N` is refused while it is open (pass `--to <id>` or `--abandon-fleet-run`), and `apply` abandons it.
 - With `RUSTANGO_TENANT_MIGRATOR` on Postgres, a tenant whose login owns its own database is refused: make the migrator the owner (`ALTER DATABASE <db> OWNER TO <migrator>`) or run the fleet as a superuser.
-- `--canary` (and `fleet_canaries`) refuses a slug no tenant has, and canaries run in the order given.
+- `--canary` refuses a slug no tenant has; boot's `fleet_canaries` warns and skips it. Canaries run in the order given.
 - Database-mode tenants are migrated over short-lived connections instead of the app's cached tenant pools.
 - Engine v2 `make --fill t.c=…` for a column that already exists is refused (it was ignored); set its NULL rows in a data step first.
 - Engine v2 `make` writes `skipped_on` on partial, `INCLUDE` and non-btree indexes for the backends that cannot build them; an existing file without it still fails to load on such a backend until you add it.
@@ -197,6 +197,11 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - A batched `data_sql` whose `down` names `{{batch_range}}` on some backends only is refused at load; one stopped part way with an unranged `down` refuses rollback until `apply` finishes it.
 - Under tenancy, `Cli::seed` and `Cli::before_serve` on an engine v2 project run after the boot fleet migrated the registry and tenants, before `/ready` opens.
 - A tenant rolled back with `dbmigrate down --tenant` is recorded `rolled_back` in the registry cache and stays in maintenance until a run applies it.
+- An `Org`'s `slug`, `storage_mode`, `backend_kind`, `schema_name` and `database_url` are `editable = false`: the generic admin and ViewSets leave them as stored, and refuse to create a tenant. Use the operator console or `create-tenant` / `edit-tenant`.
+- A `Media` row's `disk` and `storage_key` are `editable = false`; `purge`, the orphan sweeps and tenant decommission delete only keys of the shape the manager generates (`[prefix/]<uuid>-<name>`) and keep rows with any other key.
+- `editable = false` now also keeps a field out of ViewSet bodies, `ModelForm`s, template views and admin inlines, not only the admin change form.
+- A MySQL migrate or fleet lock run sets `wait_timeout` on its lock session, and a run whose lock goes mid-run stops with "lock lost".
+- `manage check` on an engine v2 project runs (deploy audit included) and points to `manage dbmigrate check` for its migrations.
 - `ContentType` now declares its `(app_label, model_name)` unique index, so on engine v1 the next `migrate` writes a system step that adds it (an index already there is kept), and `ContentType::upsert` targets that pair instead of the primary key.
 - `WsHub::upgrade(ws, shutdown)` is now `upgrade(ws, shutdown, &headers)` (add an `axum::http::HeaderMap` extractor) and answers `403` to a handshake whose `Origin` is neither the request's host nor in `WsHub::trusted_origins([..])`. A hand-written `on_upgrade` has no check. Open WebSockets now count against `RUSTANGO_MAX_CONNECTIONS`.
 - A ViewSet filter backend that reads a key shaped like a lookup on a `filter_fields` field (`price__min`) must declare it with `ViewSet::filter_backend_params(&["price__min"])`; any other unknown lookup is a `400` even with a backend mounted.
@@ -204,6 +209,25 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `dispatch_email` adds a `Message-ID` header to a queued email that has none.
 - `upsert_pool` stores a translation's locale normalized (`pt-br`) and removes other spellings of it; the editor and `refresh_overrides_pool` fold the spellings of one locale into one, the newest row winning.
 - The admin `__autocomplete` endpoint takes `?from=<table>.<field>` to return the column that FK stores; a `from` that is not an FK to the target is a `400`.
+- A hard delete whose `ON DELETE CASCADE` reaches child rows is refused (403 naming the child table) unless the user may delete those rows too: `{child}.delete` in an admin with per-user perms, or on a ViewSet or template view gated by codenames; on every surface each child row must pass the child's scopes and "view" and "delete" hooks. Deleting a user with roles or API keys now needs `rustango_user_roles.delete` / `rustango_api_keys.delete` for a non-superuser.
+- `CreateView` and `UpdateView` leave out `register_admin_superuser_fields!` fields for anyone but a superuser; a `ListView` custom action is refused (403) when a selected row fails the "change" hook or a hook named after the action.
+- `CreateView` and `UpdateView` read a field with `#[rustango(column = ...)]` by its field name only; a POST key naming the column is ignored.
+- Every audit row now stores `[set]` / `[changed]` for a secret column (`FieldSchema::is_credential`, sealed casts included) instead of its value; code reading old values from `changes` gets the marker.
+- `permissions::has_all_perms_pool` returns `false` for an empty codename list (it returned `true` for any user).
+- `forms::csrf::verify_form_token` cannot see the request scheme, so it now refuses a POST without an `Origin` header.
+- `CurrentSession::login` and `SessionStore::login` start an empty session when the session belonged to another user.
+- `Cache` gains `replace` (write a key only while it is live), with a default; a wrapping cache must forward it. Sessions write back through it, so a session ended mid-request stays ended.
+- A user's session revocation record is now JSON stored with `set_forever`; older integer values still load. Going back to an older release logs out users who were revoked since.
+- With `max_cached_scoped_pools = 0` and schema tenant roles off, a registry connection a tenant borrowed is reset with `DISCARD ALL`: session settings your pool sets after connect are reset too; put them in the connect options.
+- Operator commands (`purge-tenant`, `flush`, `dumpdata`, …) now reach a tenant in maintenance; requests and `TenantPools::ddl_pool` still get `TenancyError::Maintenance`.
+- Tenancy `manage prune` runs registry prunables on the registry and tenant ones on every active tenant; `--tenant <slug>` or `--registry` runs one side.
+- Tenancy `sso-deactivate-idle` refuses unknown arguments; `--tenant <slug>` limits it to one tenant.
+- `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
+- An engine v2 SQLite rebuild refuses rows it leaves pointing at no parent row, and `ctx.raw` in a Rust data step refuses `COMMIT`, `SET`, `PRAGMA` and, on MySQL, DDL.
+
+On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
+
+`CtFilter` drops `parent_table` and `ct_table_col` for `ct_app_col`, `ct_name_col`, `app_label` and `model_name`; `subquery::generic_has_exists` and `generic_has_aggregate` take the parent `&'static ModelSchema` instead of its table name.
 
 ## 0.70.0
 

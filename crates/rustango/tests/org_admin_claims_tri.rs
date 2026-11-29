@@ -170,20 +170,6 @@ async fn admin_org_edit_refuses_another_tenants_routing(pool: &Pool) {
     );
 }
 
-async fn admin_org_create_refuses_a_taken_host(pool: &Pool) {
-    let (host, prefix, port) = owner(pool).await;
-    let slug = name(pool, "create");
-    for (what, form) in [
-        ("host", org_form(&slug, &host, "", "")),
-        ("prefix", org_form(&slug, "", &prefix, "")),
-        ("port", org_form(&slug, "", "", &port.to_string())),
-    ] {
-        let (status, html) = send(pool, Method::POST, "/rustango_orgs", form).await;
-        refused(status, &html, what);
-        assert!(org_named(pool, &slug).await.is_none(), "{what}: created");
-    }
-}
-
 async fn admin_host_create_refuses_a_base_host(pool: &Pool) {
     let (host, _, _) = owner(pool).await;
     let id = org(pool, &name(pool, "extra")).await;
@@ -314,33 +300,6 @@ async fn admin_and_cli_racing_for_a_prefix_one_wins(pool: &Pool) {
         }
     }
     eprintln!("admin won {} / cli won {}", wins.0, wins.1);
-}
-
-/// Two admin creates of one free host: MySQL breaks the tie with a
-/// deadlock, which must retry and read "already used", not a failed save.
-async fn admin_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
-    for i in 0..10 {
-        let host = format!("{}.race.test", name(pool, &format!("host{i}")));
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-        let create = |slug: String| {
-            let (pool, barrier, form) = (
-                pool.clone(),
-                barrier.clone(),
-                org_form(&slug, &host, "", ""),
-            );
-            tokio::spawn(async move {
-                barrier.wait().await;
-                send(&pool, Method::POST, "/rustango_orgs", form).await
-            })
-        };
-        let a = create(name(pool, &format!("ra{i}")));
-        let b = create(name(pool, &format!("rb{i}")));
-        let results = [a.await.unwrap(), b.await.unwrap()];
-        let won = results.iter().filter(|(s, _)| s.is_redirection()).count();
-        assert_eq!(won, 1, "round {i}: {results:?}");
-        let (status, html) = results.iter().find(|(s, _)| !s.is_redirection()).unwrap();
-        refused(*status, html, "racing admin create");
-    }
 }
 
 /// An extra host added inside the Org page is claimed like one added alone.
@@ -622,27 +581,99 @@ async fn viewset_org_edit_refuses_another_tenants_routing(pool: &Pool) {
     assert_eq!(row.host_pattern.as_deref(), Some(own.as_str()));
 }
 
-/// Two REST creates of one free host: one gets it, the other is refused
-/// (MySQL's deadlock is retried), never both.
-async fn viewset_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
-    for i in 0..10 {
-        let host = format!("{}.vsrace.test", name(pool, &format!("vh{i}")));
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-        let create = |slug: String| {
-            let (pool, barrier, body) = (pool.clone(), barrier.clone(), org_json(&slug, &host));
-            tokio::spawn(async move {
-                barrier.wait().await;
-                api(&pool, Method::POST, "/orgs", body).await
-            })
-        };
-        let a = create(name(pool, &format!("va{i}")));
-        let b = create(name(pool, &format!("vb{i}")));
-        let results = [a.await.unwrap(), b.await.unwrap()];
-        let won = results.iter().filter(|(s, _)| s.is_success()).count();
-        assert_eq!(won, 1, "round {i}: {results:?}");
-        let (status, text) = results.iter().find(|(s, _)| !s.is_success()).unwrap();
-        api_refused(*status, text, "racing REST create");
-    }
+/// Where a tenant lives is set by the console and CLI only: a generic
+/// admin or REST edit leaves slug, storage, backend, schema and URL as stored.
+async fn generic_edits_leave_where_a_tenant_lives(pool: &Pool) {
+    use rustango::core::Model as _;
+    let victim = name(pool, "victim");
+    org(pool, &victim).await;
+    let slug = name(pool, "placed");
+    let id = org(pool, &slug).await;
+    let before = org_named(pool, &slug).await.unwrap();
+    let form = [
+        ("slug", victim.as_str()),
+        ("display_name", "renamed"),
+        ("storage_mode", "schema"),
+        ("backend_kind", "postgres"),
+        ("schema_name", victim.as_str()),
+        ("database_url", "sqlite%3A%2F%2Fregistry.db"),
+        ("active", "true"),
+        ("created_at", "2026-01-01T00:00"),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{k}={v}"))
+    .collect::<Vec<_>>()
+    .join("&");
+    let (status, html) = send(pool, Method::POST, &format!("/rustango_orgs/{id}"), form).await;
+    assert!(status.is_redirection(), "{status}: {html}");
+    // `database_url` is a credential no ViewSet may list.
+    let fields: Vec<&str> = Org::SCHEMA
+        .scalar_fields()
+        .map(|f| f.name)
+        .filter(|n| *n != "database_url")
+        .collect();
+    let app = rustango::viewset::ViewSet::for_model(Org::SCHEMA, &fields)
+        .allow_anonymous()
+        .router("/all", pool.clone());
+    let body = serde_json::json!({
+        "display_name": "renamed again", "slug": victim, "storage_mode": "schema",
+        "backend_kind": "postgres",
+        "schema_name": victim,
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/all/{id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let row = Org::objects()
+        .where_(Org::id.eq(id))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.display_name, "renamed again");
+    assert_eq!(
+        (
+            &row.slug,
+            row.storage_mode,
+            row.backend_kind,
+            &row.schema_name,
+            &row.database_url
+        ),
+        (
+            &before.slug,
+            before.storage_mode,
+            before.backend_kind,
+            &before.schema_name,
+            &before.database_url
+        )
+    );
+}
+
+/// A tenant is created by the console or `create-tenant`, which provision
+/// it; the generic admin and REST refuse to write a bare registry row.
+async fn generic_creates_of_a_tenant_are_refused(pool: &Pool) {
+    let slug = name(pool, "bare");
+    let (status, html) = send(
+        pool,
+        Method::POST,
+        "/rustango_orgs",
+        org_form(&slug, "", "", ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("create-tenant"), "{html}");
+    let (status, text) = api(pool, Method::POST, "/orgs", org_json(&slug, "")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("create-tenant"), "{text}");
+    assert!(org_named(pool, &slug).await.is_none());
 }
 
 tri_dialect_test! {
@@ -651,18 +682,17 @@ tri_dialect_test! {
     scenarios: [
         viewset_host_create_refuses_a_base_host,
         viewset_org_edit_refuses_another_tenants_routing,
-        viewset_org_creates_racing_for_a_host_one_wins,
-        admin_org_creates_racing_for_a_host_one_wins,
         admin_inline_host_refuses_a_base_host,
         admin_inline_host_sees_a_racing_base_claim,
         admin_writes_clear_the_org_cache,
         viewset_writes_clear_the_host_cache,
         admin_org_edit_refuses_another_tenants_routing,
-        admin_org_create_refuses_a_taken_host,
         admin_host_create_refuses_a_base_host,
         admin_org_edit_keeps_and_normalizes_its_own_routing,
         admin_and_cli_racing_for_a_prefix_one_wins,
         admin_org_edit_keeps_a_legacy_console_prefix,
         console_edit_keeps_a_legacy_console_prefix,
+        generic_edits_leave_where_a_tenant_lives,
+        generic_creates_of_a_tenant_are_refused,
     ],
 }

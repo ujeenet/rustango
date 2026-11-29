@@ -228,6 +228,20 @@ pub async fn prune_pretend(
     Ok(reports)
 }
 
+/// The registered prunable tables whose model lives in `scope`; a table no
+/// model owns counts as tenant, as migrations count it.
+#[cfg(feature = "tenancy")]
+pub(crate) fn names_in_scope(scope: crate::core::ModelScope) -> Vec<&'static str> {
+    registered_names()
+        .into_iter()
+        .filter(|n| {
+            crate::core::ModelEntry::for_table(n)
+                .map_or(crate::core::ModelScope::Tenant, |e| e.schema.scope)
+                == scope
+        })
+        .collect()
+}
+
 /// Every registered prunable table name. Use it to list them, or to
 /// check a `--model` or `--except` flag before running.
 #[must_use]

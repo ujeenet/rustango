@@ -277,6 +277,42 @@ impl Lockout {
     /// A reserved attempt failed. Only failures lock: at `max_attempts`
     /// failures in the window, however many attempts are in flight.
     pub async fn reserved_failed(&self, account: &str, slot: ReservedSlot) {
+        self.count_failed(account, slot, false).await;
+    }
+
+    /// A reserved second-factor code was wrong: a failure that a later right
+    /// code clears again ([`Self::reserved_code_succeeded`]).
+    #[cfg(feature = "totp")]
+    pub(crate) async fn reserved_code_failed(&self, account: &str, slot: ReservedSlot) {
+        self.count_failed(account, slot, true).await;
+    }
+
+    /// A reserved second-factor code was right: clear the failures wrong
+    /// codes made in this window, never password ones, and give the slot back.
+    #[cfg(feature = "totp")]
+    pub(crate) async fn reserved_code_succeeded(&self, account: &str, slot: ReservedSlot) {
+        if let Ok(Some(id)) = self.window(account, false).await {
+            let codes_key = self.window_codes_key(account, &id);
+            let codes = i64::from(self.read_count(&codes_key).await);
+            if codes > 0 {
+                let ttl = Some(self.window_left(&id));
+                let failures = self.window_failures_key(account, &id);
+                let attempts = self.window_counter_key(account, &id);
+                for key in [&failures, &attempts] {
+                    if let Ok(n) = self.cache.decr(key, codes, ttl).await {
+                        if n < 0 {
+                            let _ = self.cache.incr(key, -n, ttl).await;
+                        }
+                    }
+                }
+                let _ = self.cache.delete(&codes_key).await;
+            }
+        }
+        self.release(account, slot).await;
+    }
+
+    /// Count a failure on the slot's window; `code` marks a wrong code.
+    async fn count_failed(&self, account: &str, slot: ReservedSlot, code: bool) {
         let id = match slot.window {
             Some(id) => id,
             None => match self.window(account, true).await {
@@ -285,6 +321,13 @@ impl Lockout {
             },
         };
         let key = self.window_failures_key(account, &id);
+        if code {
+            let codes = self.window_codes_key(account, &id);
+            let _ = self
+                .cache
+                .incr(&codes, 1, Some(self.window_left(&id)))
+                .await;
+        }
         let failures = match self.cache.incr(&key, 1, Some(self.window_left(&id))).await {
             Ok(n) => n,
             Err(e) => {
@@ -374,6 +417,10 @@ impl Lockout {
                 .cache
                 .delete(&self.window_failures_key(account, &id))
                 .await;
+            let _ = self
+                .cache
+                .delete(&self.window_codes_key(account, &id))
+                .await;
         }
         let _ = self.cache.delete(&self.window_key(account)).await;
     }
@@ -388,8 +435,8 @@ impl Lockout {
     /// The key prefixes holding the counters and locks of every account
     /// starting with `prefix`, in [`Self::cache`].
     #[cfg(feature = "tenancy")]
-    pub(crate) fn account_prefixes(&self, prefix: &str) -> [String; 4] {
-        ["attempts", "failures", "window", "locked"]
+    pub(crate) fn account_prefixes(&self, prefix: &str) -> [String; 5] {
+        ["attempts", "failures", "codes", "window", "locked"]
             .map(|kind| format!("{}{kind}:{prefix}", self.key_prefix))
     }
 
@@ -489,6 +536,11 @@ impl Lockout {
 
     fn window_failures_key(&self, account: &str, window_id: &str) -> String {
         format!("{}failures:{account}:{window_id}", self.key_prefix)
+    }
+
+    /// Failures in the window that wrong second-factor codes made.
+    fn window_codes_key(&self, account: &str, window_id: &str) -> String {
+        format!("{}codes:{account}:{window_id}", self.key_prefix)
     }
 
     fn window_key(&self, account: &str) -> String {

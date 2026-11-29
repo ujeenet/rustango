@@ -141,6 +141,11 @@ pub(crate) fn apply(
             s.tables
                 .insert(Arc::from(table.name.as_str()), Arc::new(fresh));
             name_pg_objects(s, &table.name);
+            if let Some((pkey, sequence)) = &table.pg_names {
+                let t = get_table(s, &table.name);
+                t.pg_pkey.clone_from(pkey);
+                t.pg_sequence.clone_from(sequence);
+            }
             for c in checks {
                 add_check(s, at, &table.name, c)?;
             }

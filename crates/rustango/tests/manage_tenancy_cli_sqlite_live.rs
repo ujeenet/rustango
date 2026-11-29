@@ -185,6 +185,35 @@ impl Booted {
     }
 }
 
+/// `sso-deactivate-idle` reads its arguments: help, one tenant, or a refusal.
+#[cfg(feature = "sso")]
+#[tokio::test]
+async fn sso_deactivate_idle_reads_its_arguments() {
+    let b = boot().await;
+    b.tenant("acme").await;
+    let help = b
+        .run(&["sso-deactivate-idle", "--help"])
+        .await
+        .expect("help");
+    assert!(help.contains("sso-deactivate-idle [--tenant"), "{help}");
+    assert!(
+        !help.contains("deactivated"),
+        "--help ran the sweep: {help}"
+    );
+    for (args, want) in [
+        (&["sso-deactivate-idle", "--bogus"][..], "unknown flag"),
+        (&["sso-deactivate-idle", "--tenant", "nope"], "not found"),
+        (&["sso-deactivate-idle", "extra"], "does not take"),
+    ] {
+        let err = b.run(args).await.expect_err(&args.join(" "));
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    match b.run(&["sso-deactivate-idle", "--tenant", "acme"]).await {
+        Ok(out) => assert!(out.contains("acme:"), "{out}"),
+        Err(e) => assert!(e.contains("1 tenant"), "{e}"),
+    }
+}
+
 #[tokio::test]
 async fn create_user_never_takes_a_flag_as_the_username() {
     let b = boot().await;

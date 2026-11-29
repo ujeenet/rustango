@@ -54,6 +54,7 @@ pub struct Tag {
 #[derive(Model)]
 #[rustango(
     table = "rmg_article",
+    app = "rmg",
     generic_has(
         name = "comments",
         child = "GComment",
@@ -294,7 +295,7 @@ mod sqlite_live {
         }
         // content type rows: id 1 = rmg_article, id 99 = some other model.
         let cts = "INSERT INTO rustango_content_types (id, app_label, model_name, \"table\") \
-                   VALUES (1, 'app', 'article', 'rmg_article'), (99, 'app', 'other', 'rmg_other')";
+                   VALUES (1, 'rmg', 'article', 'rmg_article'), (99, 'rmg', 'other', 'rmg_other')";
         for stmt in std::iter::once(cts.to_owned()).chain(seed_sql(1, 99)) {
             sqlx::query(&stmt).execute(&p).await.expect(&stmt);
         }

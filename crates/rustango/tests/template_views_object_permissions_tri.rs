@@ -84,6 +84,56 @@ fn add(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
 }
 rustango::register_object_permission!("tvop_note", "add", add);
 rustango::register_object_permission!("tvop_tag", "view", view);
+fn touch(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
+    !title(row).starts_with("nope")
+}
+rustango::register_object_permission!("tvop_note", "touch", touch);
+
+/// A superuser-only flag.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_member", app = "tvop")]
+pub struct Member {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+    pub boss: bool,
+}
+rustango::register_admin_superuser_fields!(Member, Add, [boss]);
+rustango::register_admin_superuser_fields!(Member, Change, [boss]);
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_post", app = "tvop")]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+}
+
+/// Goes with its post.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_reply", app = "tvop")]
+pub struct Reply {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub post: ForeignKey<Post>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+}
+rustango::register_object_permission!("tvop_reply", "view", view);
+
+/// A field stored under another column name.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_alias", app = "tvop")]
+pub struct Alias {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(column = "label_col", max_length = 32)]
+    pub label: String,
+}
+rustango::register_object_permission!("tvop_reply", "delete", delete);
 
 fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(1))]
@@ -94,6 +144,11 @@ const CSRF: &str = "tvop-csrf-token-tvop-csrf-token-tvop-csrf-x";
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
+    rustango::testkit::matrix::drop_table(pool, Reply::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Post>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Member>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Alias>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Pin>(pool).await;
     rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
@@ -205,8 +260,81 @@ fn app(pool: &Pool) -> axum::Router {
             .allow_anonymous()
             .template("list.html")
             .bulk_actions(true)
-            .router("/tags", t, pool.clone()),
+            .router("/tags", t.clone(), pool.clone()),
     )
+    .merge(
+        ListView::for_model(Note::SCHEMA)
+            .allow_anonymous()
+            .template("list.html")
+            .bulk_actions(true)
+            .action("touch", "Touch", Arc::new(touch_rows))
+            .router("/touch", t.clone(), pool.clone()),
+    )
+    .merge(
+        CreateView::for_model(Member::SCHEMA, &["name", "boss"])
+            .allow_anonymous()
+            .template("page.html")
+            .success_url("/done")
+            .router("/members", t.clone(), pool.clone()),
+    )
+    .merge(
+        UpdateView::for_model(Member::SCHEMA, &["name", "boss"])
+            .allow_anonymous()
+            .template("page.html")
+            .success_url("/done")
+            .router("/members", t.clone(), pool.clone()),
+    )
+    .merge(
+        CreateView::for_model(Alias::SCHEMA, &["label"])
+            .allow_anonymous()
+            .template("page.html")
+            .success_url("/done")
+            .validator(|data| {
+                let mut errs = rustango::forms::FormErrors::default();
+                if data.get("label").is_some_and(|l| l == "bad") {
+                    errs.add("label", "refused");
+                }
+                if errs.is_empty() {
+                    Ok(())
+                } else {
+                    Err(errs)
+                }
+            })
+            .router("/aliases", t.clone(), pool.clone()),
+    )
+    .merge(
+        DeleteView::for_model(Post::SCHEMA)
+            .allow_anonymous()
+            .template("page.html")
+            .success_url("/done")
+            .router("/posts", t.clone(), pool.clone()),
+    )
+    .merge(
+        ListView::for_model(Post::SCHEMA)
+            .allow_anonymous()
+            .template("list.html")
+            .bulk_actions(true)
+            .router("/posts", t, pool.clone()),
+    )
+}
+
+/// The `touch` action: retitles the rows it is handed.
+fn touch_rows<'a>(
+    pool: &'a Pool,
+    pks: &'a [SqlValue],
+) -> rustango::template_views::BulkActionFuture<'a> {
+    Box::pin(async move {
+        use rustango::core::{Assignment, UpdateQuery, WhereExpr};
+        let q = UpdateQuery::new(
+            Note::SCHEMA,
+            vec![Assignment::new("title", SqlValue::from("touched"))],
+            WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
+        );
+        rustango::sql::update_pool(pool, &q)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
 }
 
 async fn send(app: &axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
@@ -575,9 +703,149 @@ async fn a_bulk_soft_delete_audits_only_the_rows_it_stamps(pool: &Pool) {
     assert_eq!(audited, [("soft_delete".to_owned(), ids[0].to_string())]);
 }
 
+/// A non-superuser's form never writes a superuser-only field; a superuser's does.
+async fn superuser_only_fields_stay_locked(pool: &Pool) {
+    let member = app(pool);
+    let (status, body) = send(&member, Method::POST, "/members/new", "name=a&boss=on").await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let row = Member::objects()
+        .fetch(pool)
+        .await
+        .expect("fetch")
+        .remove(0);
+    assert!(!row.boss, "a member's create set a superuser-only field");
+    let uri = format!("/members/{}/edit", row.id.get().unwrap());
+    let (status, body) = send(&member, Method::POST, &uri, "name=b&boss=on").await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let boss = |pool: &Pool| {
+        let pool = pool.clone();
+        async move {
+            let row = Member::objects()
+                .fetch(&pool)
+                .await
+                .expect("fetch")
+                .remove(0);
+            (row.name, row.boss)
+        }
+    };
+    assert_eq!(boss(pool).await, ("b".to_owned(), false));
+    let root = app(pool).layer(axum::Extension(rustango::admin::AdminSession::new(
+        1, "root", true,
+    )));
+    let (status, _) = send(&root, Method::POST, &uri, "name=c&boss=on").await;
+    assert!(status.is_redirection(), "{status}");
+    assert_eq!(boss(pool).await, ("c".to_owned(), true));
+    // Left out of a member's form, the flag keeps its stored value.
+    let (status, _) = send(&member, Method::POST, &uri, "name=d").await;
+    assert!(status.is_redirection(), "{status}");
+    assert_eq!(boss(pool).await, ("d".to_owned(), true));
+}
+
+/// A custom bulk action runs the "change" hook and its own named hook on
+/// every selected row: one refused row refuses the action, a 403.
+async fn a_custom_action_runs_the_change_and_named_hooks(pool: &Pool) {
+    let ids = notes(pool, &["locked-a", "nope-b", "open-c", "hidden-d"]).await;
+    let app = app(pool);
+    let pick = |pks: &[i64]| {
+        let picks: String = pks
+            .iter()
+            .map(|p| format!("&_selected_action={p}"))
+            .collect();
+        format!("action=touch{picks}")
+    };
+    for refused in [ids[0], ids[1]] {
+        let (status, body) = send(&app, Method::POST, "/touch", &pick(&[refused, ids[2]])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert_eq!(
+        titles(pool).await,
+        ["hidden-d", "locked-a", "nope-b", "open-c"],
+        "a refused action ran"
+    );
+    let (status, body) = send(&app, Method::POST, "/touch", &pick(&[ids[2], ids[3]])).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(
+        titles(pool).await,
+        ["hidden-d", "locked-a", "nope-b", "touched"]
+    );
+}
+
+async fn post_with(pool: &Pool, replies: &[&str]) -> i64 {
+    let mut p = Post {
+        id: Auto::default(),
+        title: "p".to_owned(),
+    };
+    p.insert(pool).await.expect("seed post");
+    let id = *p.id.get().expect("pk");
+    for t in replies {
+        let mut r = Reply {
+            id: Auto::default(),
+            post: ForeignKey::unloaded(id),
+            title: (*t).to_owned(),
+        };
+        r.insert(pool).await.expect("seed reply");
+    }
+    id
+}
+
+async fn counts(pool: &Pool) -> (usize, usize) {
+    let posts = Post::objects().fetch(pool).await.expect("posts").len();
+    let replies = Reply::objects().fetch(pool).await.expect("replies").len();
+    (posts, replies)
+}
+
+/// A delete may not cascade into a row the child's "delete" or "view" hook
+/// refuses: 403 and nothing goes. Rows it may delete go with the parent.
+async fn a_delete_cannot_cascade_past_the_child_hooks(pool: &Pool) {
+    let app = app(pool);
+    let keep = post_with(pool, &["fine", "keep-x"]).await;
+    let hidden = post_with(pool, &["hidden-x"]).await;
+    for id in [keep, hidden] {
+        let (status, body) = send(&app, Method::POST, &format!("/posts/{id}/delete"), "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("tvop_reply"), "{body}");
+        let picks = format!("action=delete_selected&_selected_action={id}");
+        let (status, _) = send(&app, Method::POST, "/posts", &picks).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(counts(pool).await, (2, 3), "a refused delete cascaded");
+    let fine = post_with(pool, &["fine-a", "fine-b"]).await;
+    let bare = post_with(pool, &[]).await;
+    let (status, _) = send(&app, Method::POST, &format!("/posts/{fine}/delete"), "").await;
+    assert!(status.is_redirection(), "{status}");
+    let picks = format!("action=delete_selected&_selected_action={bare}");
+    let (status, _) = send(&app, Method::POST, "/posts", &picks).await;
+    assert!(status.is_redirection(), "{status}");
+    assert_eq!(counts(pool).await, (2, 3));
+}
+
+/// The validator sees the value the form writes: a field is read by its
+/// name only, never by a renamed column's key.
+async fn the_validator_sees_what_is_written(pool: &Pool) {
+    let app = app(pool);
+    for form in ["label_col=bad", "label=ok&label_col=bad", "label=bad"] {
+        let (status, body) = send(&app, Method::POST, "/aliases/new", form).await;
+        let saved: Vec<String> = Alias::objects()
+            .fetch(pool)
+            .await
+            .expect("fetch")
+            .into_iter()
+            .map(|a| a.label)
+            .collect();
+        assert!(
+            !saved.contains(&"bad".to_owned()),
+            "{form}: {status} {body}"
+        );
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        the_validator_sees_what_is_written,
+        superuser_only_fields_stay_locked,
+        a_custom_action_runs_the_change_and_named_hooks,
+        a_delete_cannot_cascade_past_the_child_hooks,
         a_bulk_soft_delete_audits_only_the_rows_it_stamps,
         a_create_runs_the_add_hook,
         an_edit_cannot_hide_its_row,

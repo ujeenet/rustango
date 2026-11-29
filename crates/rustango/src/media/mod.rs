@@ -183,11 +183,12 @@ impl MediaStatus {
 pub struct Media {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 255)]
+    // Server-owned: set by the manager, never by an admin or REST write.
+    #[rustango(max_length = 255, editable = false)]
     #[rustango(help_text = "Name of the storage disk holding the file, e.g. `default` or `s3`.")]
     #[rustango(verbose_name = "Disk")]
     pub disk: String,
-    #[rustango(max_length = 512)]
+    #[rustango(max_length = 512, editable = false)]
     #[rustango(help_text = "The file's path on its disk.")]
     #[rustango(verbose_name = "Storage key")]
     pub storage_key: String,
@@ -619,7 +620,9 @@ impl MediaManager {
                 .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")));
         }
         if mismatched {
-            let _ = storage.delete(&media.storage_key).await;
+            if let Ok(key) = generated_key(&media) {
+                let _ = storage.delete(key).await;
+            }
         }
         let mut updated = media;
         updated.status = new_status.as_str().to_owned();
@@ -759,7 +762,7 @@ impl MediaManager {
         // stale row. Leaving the row soft-deleted lets the next sweep
         // retry it.
         let storage = self.resolve_disk(&m.disk)?;
-        storage.delete(&m.storage_key).await?;
+        storage.delete(generated_key(m)?).await?;
         // Links first. `rustango_media_tag_links.media_id` has no
         // foreign key, so deleting the media row alone would leave
         // them behind, and `popular_tags` counts links.
@@ -978,6 +981,7 @@ impl MediaManager {
             return Err(no_id());
         };
         let storage = self.resolve_disk(&m.disk)?;
+        let key = generated_key(m)?;
         let claimed = Media::objects()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
@@ -991,7 +995,7 @@ impl MediaManager {
         }
         // A missing key is a no-op, so an error here is real; the claimed
         // row stays for the next sweep.
-        storage.delete(&m.storage_key).await?;
+        storage.delete(key).await?;
         let row = Media::objects()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
@@ -2079,6 +2083,29 @@ fn upload_matches(meta: &crate::storage::ObjectMeta, media: &Media) -> bool {
             .is_none_or(|t| norm(t) == norm(stored_content_type(&media.mime)))
 }
 
+/// `m.storage_key`, if it has the shape [`build_key`] gives: a delete
+/// never reaches an object the manager did not name.
+///
+/// # Errors
+/// `Other` for any other key; the caller keeps the row.
+pub(crate) fn generated_key(m: &Media) -> Result<&str, MediaError> {
+    let key = m.storage_key.as_str();
+    let name = key.rsplit('/').next().unwrap_or(key);
+    let generated = name.len() >= 37
+        && name.as_bytes()[36] == b'-'
+        && name
+            .get(..36)
+            .is_some_and(|u| uuid::Uuid::parse_str(u).is_ok())
+        && !key.split('/').any(|seg| seg == "..");
+    if generated {
+        Ok(key)
+    } else {
+        Err(MediaError::Other(format!(
+            "media key `{key}` is not one the media manager generated; not deleted"
+        )))
+    }
+}
+
 /// Build a storage key: `<prefix>/<uuid>-<sanitized filename>`.
 fn build_key(prefix: &str, original_filename: &str) -> String {
     let prefix = prefix.trim_end_matches('/');
@@ -2137,6 +2164,23 @@ mod tests {
         // Both should produce the same shape — exactly one slash.
         assert_eq!(a.matches('/').count(), 1);
         assert_eq!(b.matches('/').count(), 1);
+    }
+
+    #[test]
+    fn only_a_built_key_is_deletable() {
+        let row = |key: String| Media {
+            storage_key: key,
+            ..bare_media()
+        };
+        for k in [build_key("avatars/", "a.png"), build_key("", "")] {
+            assert!(generated_key(&row(k.clone())).is_ok(), "{k}");
+        }
+        for k in [
+            "victim/secret.png",
+            "a/../b/0190a1b2-0000-4000-8000-000000000000-x",
+        ] {
+            assert!(generated_key(&row(k.to_owned())).is_err(), "{k}");
+        }
     }
 
     #[test]

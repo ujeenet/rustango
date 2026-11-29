@@ -304,6 +304,60 @@ async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER, "login must succeed");
 }
 
+/// Over TLS the login form needs an Origin, as the CSRF layer does: a
+/// matching token pair alone does not sign in.
+#[tokio::test]
+async fn a_tls_login_without_an_origin_is_refused() {
+    use rustango::admin::AdminUser;
+    let pool: Pool = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("sqlite")
+        .into();
+    rustango::testkit::create_tables_for::<AdminUser>(&pool)
+        .await
+        .unwrap();
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(&pool)
+        .await
+        .unwrap();
+    let mut u = AdminUser::new_with_password("alice", "correct-horse", true).unwrap();
+    u.insert(&pool).await.unwrap();
+    let app = app_with_session_auth(pool);
+    let token = "ffffffffffffffffffffffffffffffff";
+    let login = |origin: Option<&str>| {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("https://admin.example.com/login")
+            .header(header::HOST, "admin.example.com")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("rustango_csrf={token}"));
+        if let Some(o) = origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        req.body(Body::from(format!(
+            "_csrf={token}&username=alice&password=correct-horse"
+        )))
+        .unwrap()
+    };
+    let resp = app.clone().oneshot(login(None)).await.unwrap();
+    assert_ne!(
+        resp.status(),
+        StatusCode::SEE_OTHER,
+        "signed in with no Origin over TLS"
+    );
+    let resp = app
+        .oneshot(login(Some("https://admin.example.com")))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::SEE_OTHER,
+        "a same-origin login must pass"
+    );
+}
+
 /// An app with `alice` signed in: `(app, "csrf=…; session=…" cookie, csrf token)`.
 async fn signed_in() -> (axum::Router, String, String) {
     signed_in_as(true).await

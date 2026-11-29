@@ -472,10 +472,6 @@ pub(crate) fn admin_audit_diff_entry(
     )
 }
 
-/// Stands in for a secret in the audit log.
-const SECRET_CHANGED: &str = "[changed]";
-const SECRET_SET: &str = "[set]";
-
 /// What the audit log records for a write: the form without secrets, a
 /// marker for each secret written, and timestamps the server stamped.
 pub(super) fn audit_form(
@@ -506,7 +502,7 @@ pub(super) fn audit_form(
             continue;
         };
         if super::helpers::is_secret_field(admin_cfg, f) {
-            out.insert(f.name.to_owned(), SECRET_CHANGED.to_owned());
+            out.insert(f.name.to_owned(), crate::audit::SECRET_CHANGED.to_owned());
         } else if let crate::core::SqlValue::DateTime(at) = value {
             out.insert(f.name.to_owned(), at.to_rfc3339());
         } else if !out.contains_key(f.name) {
@@ -530,8 +526,8 @@ fn mask_secrets(
     let mut row = row.clone();
     for f in model.scalar_fields() {
         if super::helpers::is_secret_field(admin_cfg, f) {
-            if let Some(v) = row.get_mut(f.name).filter(|v| !v.is_null()) {
-                *v = Value::String(SECRET_SET.to_owned());
+            if let Some(v) = row.get_mut(f.name) {
+                *v = crate::audit::mask_secret(v);
             }
         }
     }
@@ -689,7 +685,7 @@ mod tests {
         let out = audit_form(model, &crate::core::AdminConfig::DEFAULT, &form, &written);
         assert_eq!(
             out.get("password_hash").map(String::as_str),
-            Some(SECRET_CHANGED)
+            Some(crate::audit::SECRET_CHANGED)
         );
     }
 }

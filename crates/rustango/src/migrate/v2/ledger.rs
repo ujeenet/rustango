@@ -127,6 +127,9 @@ impl Ledger {
 /// The system chain's v2 ledger table.
 pub(crate) const SYSTEM_LEDGER: &str = "__rustango_system_v2";
 
+/// The event written with the delete of a rolled-back row.
+const ROLLED_BACK: &str = "rolled_back";
+
 fn col(name: &str, ty: &str, nullable: bool, max_length: Option<u32>) -> ColumnDef {
     ColumnDef {
         portable_default: None,
@@ -709,12 +712,12 @@ fn events_table(name: &str) -> TableState {
     )
 }
 
-/// MySQL `GRANTEE` (`'user'@'host'`) names the login bound at `n`.
+/// The user part of a MySQL `GRANTEE` (`'user'@'host'`).
+pub(crate) const GRANTEE_USER: &str = "SUBSTRING(GRANTEE, 2, LOCATE('''@', GRANTEE) - 2)";
+
+/// MySQL `GRANTEE` names the login bound at `n`.
 fn grantee_is(pool: &Pool, n: usize) -> String {
-    format!(
-        "SUBSTRING(GRANTEE, 2, LOCATE('''@', GRANTEE) - 2) = {}",
-        p(pool, n)
-    )
+    format!("{GRANTEE_USER} = {}", p(pool, n))
 }
 
 /// Write privileges MySQL `login` holds on the whole database or server:
@@ -729,15 +732,20 @@ pub(crate) async fn wide_grants(pool: &Pool, login: &str) -> Result<Option<Strin
     if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
         return Ok(None);
     }
+    // The login and every role granted to it, nested ones too: a granted
+    // role can be switched on with `SET ROLE`. A database grant may be a
+    // wildcard pattern (`tenant\_%`), matched as MySQL does, with LIKE.
     let sql = format!(
-        "SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES \
-         WHERE TABLE_SCHEMA = DATABASE() AND PRIVILEGE_TYPE IN {WRITES} AND {} \
+        "WITH RECURSIVE who (u) AS (SELECT CAST({} AS CHAR(80)) UNION \
+         SELECT e.FROM_USER FROM mysql.role_edges e JOIN who ON e.TO_USER = who.u) \
+         SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES \
+         WHERE (TABLE_SCHEMA = DATABASE() OR DATABASE() LIKE TABLE_SCHEMA) \
+         AND PRIVILEGE_TYPE IN {WRITES} AND {GRANTEE_USER} IN (SELECT u FROM who) \
          UNION SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES \
-         WHERE PRIVILEGE_TYPE IN {WRITES} AND {}",
-        grantee_is(pool, 1),
-        grantee_is(pool, 2)
+         WHERE PRIVILEGE_TYPE IN {WRITES} AND {GRANTEE_USER} IN (SELECT u FROM who)",
+        p(pool, 1),
     );
-    let found: Vec<(String,)> = raw_query_pool(&sql, vec![s(login), s(login)], pool).await?;
+    let found: Vec<(String,)> = raw_query_pool(&sql, vec![s(login)], pool).await?;
     if found.is_empty() {
         return Ok(None);
     }
@@ -1451,7 +1459,7 @@ impl Ledger {
             vec![s(key.0), s(key.1), s(run_id)],
             true,
         ));
-        let (sql, binds) = self.event_stmt(d, "rolled_back", key, Some(checksum), run_id, None);
+        let (sql, binds) = self.event_stmt(d, ROLLED_BACK, key, Some(checksum), run_id, None);
         out.push((sql, binds, false));
         Ok(out)
     }
@@ -1799,16 +1807,50 @@ impl Ledger {
         key: (&str, &str),
         kind: &str,
     ) -> Result<Option<String>, MigrateError> {
+        Ok(self
+            .last_event(pool, key, kind)
+            .await?
+            .and_then(|(_, reason)| reason))
+    }
+
+    /// The newest `kind` event of `key`: `(event id, reason)`.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub(crate) async fn last_event(
+        &self,
+        pool: &Pool,
+        key: (&str, &str),
+        kind: &str,
+    ) -> Result<Option<(i64, Option<String>)>, MigrateError> {
         let sql = format!(
-            "SELECT reason FROM {} WHERE app = {} AND mig = {} AND kind = {} ORDER BY id DESC",
+            "SELECT id, reason FROM {} WHERE app = {} AND mig = {} AND kind = {} ORDER BY id DESC",
             self.qe(pool),
             p(pool, 1),
             p(pool, 2),
             p(pool, 3),
         );
-        let rows: Vec<(Option<String>,)> =
+        let rows: Vec<(i64, Option<String>)> =
             raw_query_pool(&sql, vec![s(key.0), s(key.1), s(kind)], pool).await?;
-        Ok(rows.into_iter().next().and_then(|r| r.0))
+        Ok(rows.into_iter().next())
+    }
+
+    /// `(app, mig)` of every row forgotten by a rollback after event `id`.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub(crate) async fn rolled_back_since(
+        &self,
+        pool: &Pool,
+        id: i64,
+    ) -> Result<Vec<(String, String)>, MigrateError> {
+        let sql = format!(
+            "SELECT app, mig FROM {} WHERE kind = {} AND id > {}",
+            self.qe(pool),
+            p(pool, 1),
+            p(pool, 2),
+        );
+        Ok(raw_query_pool(&sql, vec![s(ROLLED_BACK), SqlValue::I64(id)], pool).await?)
     }
 }
 
