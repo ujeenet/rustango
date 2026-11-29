@@ -2987,11 +2987,10 @@ impl RetagV1 {
     }
 }
 
-/// The typed cells of [`UndoTypesV1`]: `(column, ty, a, b)`. `b` holds what
-/// a backend stores differently: trailing zeros, nanoseconds, key order.
-fn undo_type_cells(
-    pg: bool,
-) -> Vec<(
+/// The typed cells of [`UndoTypesV1`], one per type a step writes:
+/// `(column, ty, a, b)`. `b` holds what a backend stores differently:
+/// trailing zeros, nanoseconds, key order.
+fn undo_type_cells() -> Vec<(
     &'static str,
     &'static str,
     crate::core::SqlValue,
@@ -3010,7 +3009,7 @@ fn undo_type_cells(
     };
     let tm = |n: u32| V::Time(chrono::NaiveTime::from_hms_nano_opt(6, 7, 8, n).unwrap());
     let day = |d: u32| V::Date(chrono::NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
-    let mut cells = vec![
+    vec![
         ("c_i16", "i16", V::I16(-3), V::I16(4)),
         ("c_i32", "i32", V::I32(-30), V::I32(40)),
         ("c_i64", "i64", V::I64(-300), V::I64(400)),
@@ -3046,22 +3045,7 @@ fn undo_type_cells(
             V::Binary(vec![0, 1]),
             V::Binary(vec![0, 255, 16]),
         ),
-    ];
-    if pg {
-        cells.push((
-            "c_arr",
-            "array_text",
-            V::Array(vec![V::String("x".into())]),
-            V::Array(vec![V::String("y".into()), V::String("z".into())]),
-        ));
-        cells.push((
-            "c_range",
-            "range_int",
-            V::RangeLiteral("[1,5)".into()),
-            V::RangeLiteral("[2,9)".into()),
-        ));
-    }
-    cells
+    ]
 }
 
 /// Inserts row 1 (NULLs) and rows 2 and 3 (`a`), then sets rows 1 and 2
@@ -3070,9 +3054,8 @@ fn undo_type_cells(
 impl UndoTypesV1 {
     async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
         use crate::core::SqlValue as V;
-        let pg = ctx.dialect().kind() == crate::sql::DialectKind::Postgres;
         let t = ctx.table("ut_t")?;
-        let cells = undo_type_cells(pg);
+        let cells = undo_type_cells();
         t.insert(ctx, &[("id", V::I64(1))]).await?;
         for id in [2_i64, 3] {
             let mut row = vec![("id", V::I64(id))];
@@ -4736,9 +4719,11 @@ async fn an_id_two_apps_share_is_refused(b: B) {
         e.to_string().contains("aa:0001_x") && e.to_string().contains("bb:0001_x"),
         "{e}"
     );
-    let rep = downgrade_to(pool, &dir, "aa:0001_x", &opts())
-        .await
-        .unwrap();
+    let loss = Options {
+        accept_data_loss: true,
+        ..opts()
+    };
+    let rep = downgrade_to(pool, &dir, "aa:0001_x", &loss).await.unwrap();
     assert_eq!(rep.rolled_back, ["0002_y"]);
 }
 
@@ -4749,7 +4734,7 @@ async fn undo_restores_every_column_type(b: B) {
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
-    let cells = undo_type_cells(b == B::Pg);
+    let cells = undo_type_cells();
     let mut fields =
         vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
     for (c, ty, _, _) in &cells {
@@ -4774,23 +4759,25 @@ async fn undo_restores_every_column_type(b: B) {
         downgrade(pool, &dir, 1, &opts()).await.unwrap().rolled_back,
         ["0002_types"]
     );
+    let mut wrong = Vec::new();
     for (c, _, _, _) in &cells {
         let nulls = count(
             pool,
             &format!("SELECT COUNT(*) FROM ut_t WHERE id = 1 AND {c} IS NULL"),
         )
         .await;
-        assert_eq!(nulls, 1, "{b:?}: `{c}` of row 1 not restored to NULL");
         let same = count(
             pool,
-            &format!("SELECT COUNT(*) FROM ut_t r2, ut_t r3 WHERE r2.id = 2 AND r3.id = 3 AND r2.{c} = r3.{c}"),
+            &format!(
+                "SELECT COUNT(*) FROM ut_t r2, ut_t r3 WHERE r2.id = 2 AND r3.id = 3 AND r2.{c} = r3.{c}"
+            ),
         )
         .await;
-        assert_eq!(
-            same, 1,
-            "{b:?}: `{c}` of row 2 not restored to its old value"
-        );
+        if (nulls, same) != (1, 1) {
+            wrong.push(format!("{c} (row 1 NULL: {nulls}, row 2 old: {same})"));
+        }
     }
+    assert!(wrong.is_empty(), "{b:?}: not restored: {wrong:?}");
 }
 
 /// A drop whose data an earlier op of the same migration `restores`

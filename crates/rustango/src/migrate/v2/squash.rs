@@ -509,12 +509,14 @@ mod tests {
     /// the project loads with one leaf.
     #[test]
     fn a_squash_from_the_adopt_checkpoint_replaces_it() {
+        // The hash of an empty state.
+        const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("migrations");
         std::fs::create_dir_all(&dir).unwrap();
         let adopt = json!({"engine": 2, "format": 1, "kind": "checkpoint", "id": "0003_adopt",
             "app": "project", "target": "tenant", "parents": [],
-            "base": {"legacy": "0002_x", "state_sha256": "00"}, "state": {}, "operations": []});
+            "base": {"legacy": "0002_x", "state_sha256": EMPTY}, "state": {}, "operations": []});
         let next = json!({"engine": 2, "format": 1, "id": "0004_changes", "app": "project",
             "target": "tenant", "parents": ["0003_adopt"], "operations": [{"op": "create_table",
             "v": 1, "table": {"name": "sq_t", "scope": "tenant", "fields": [

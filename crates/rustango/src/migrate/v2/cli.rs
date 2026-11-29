@@ -677,7 +677,7 @@ pub(crate) async fn apply<W: Write>(
     };
     // An applied target with later rows means rolling back (decision 6).
     if let Some(t) = target {
-        let later = super::run::applied_after(pool, &opts, t)
+        let later = super::run::applied_after(pool, dir, &opts, t)
             .await
             .map_err(run_err)?;
         if let Some(later) = later {

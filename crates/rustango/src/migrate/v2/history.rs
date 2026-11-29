@@ -214,7 +214,7 @@ impl<'r> History<'r> {
         let first = gone.last().copied().unwrap_or(self.len());
         (0..first)
             .rev()
-            .find(|&p| self.is_step(p))
+            .find(|&p| self.bodies[p].base.is_none())
             .map(|p| format!("{}:{}", self.rows[p].app, self.rows[p].id))
     }
 

@@ -995,16 +995,24 @@ fn up_to_files(
     Some(out)
 }
 
+/// The file `target` names in `project`; a bare id several apps have is
+/// refused, whichever of them a database ran.
+fn named_in(project: &Project, target: &str) -> Result<Option<usize>, LoadError> {
+    named_at(
+        target,
+        project
+            .files
+            .iter()
+            .map(|f| (f.file.app.as_str(), f.file.id.as_str())),
+    )
+}
+
 /// `apply <id>` names a file of this project: a typo never runs everything.
 fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunError> {
     let Some(t) = opts.up_to.as_deref() else {
         return Ok(());
     };
-    let ids = project
-        .files
-        .iter()
-        .map(|f| (f.file.app.as_str(), f.file.id.as_str()));
-    if named_at(t, ids)?.is_some() {
+    if named_in(project, t)?.is_some() {
         return Ok(());
     }
     let why = match project.replaced.iter().find(|((a, i), _)| names(t, a, i)) {
@@ -1227,12 +1235,14 @@ pub(crate) fn named_at<'a>(
 /// descendants, newest last); `None` when it is not applied.
 ///
 /// # Errors
-/// Driver failures.
+/// Driver failures; a load error; a bare id several apps have.
 pub(crate) async fn applied_after(
     pool: &Pool,
+    dir: &Path,
     opts: &Options,
     target: &str,
 ) -> Result<Option<Vec<String>>, RunError> {
+    named_in(&load_project(dir)?, target)?;
     let rows = Ledger::of(opts).rows(pool).await?;
     Ok(History::read(rows.iter().collect())?.after(target)?)
 }
@@ -1276,6 +1286,9 @@ async fn rollback(
 ) -> Result<Report, RunError> {
     // A project that does not load is refused before the lock.
     let project = load_project(dir)?;
+    if let Back::To(t) = back {
+        named_in(&project, t)?;
+    }
     let ledger = Ledger::of(opts);
     let run_id = new_run_id();
     let own = opts.database.is_none();

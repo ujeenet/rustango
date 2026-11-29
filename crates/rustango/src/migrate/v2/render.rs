@@ -343,18 +343,26 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
                 if head == "CREATE" && depth == 0 && body_kind {
                     compound = true;
                 }
+                let mut end = end;
                 match word.as_str() {
                     "BEGIN" if compound => depth += 1,
                     "CASE" if depth > 0 => depth += 1,
                     "END" if depth > 0 => {
-                        // `END IF` / `END LOOP` close what never opened a level.
-                        let next: String = b[end..]
-                            .iter()
-                            .skip_while(|c| c.is_whitespace())
-                            .take_while(|c| c.is_ascii_alphabetic())
-                            .collect::<String>()
-                            .to_ascii_uppercase();
-                        if !matches!(next.as_str(), "IF" | "LOOP" | "WHILE" | "REPEAT") {
+                        // `END IF` / `END LOOP` close what never opened a
+                        // level; `END CASE` closes its `CASE`. One token.
+                        let from = (end..b.len())
+                            .find(|&j| !b[j].is_whitespace())
+                            .unwrap_or(b.len());
+                        let to = (from..b.len())
+                            .find(|&j| !b[j].is_ascii_alphabetic())
+                            .unwrap_or(b.len());
+                        let next: String =
+                            b[from..to].iter().collect::<String>().to_ascii_uppercase();
+                        let unopened = matches!(next.as_str(), "IF" | "LOOP" | "WHILE" | "REPEAT");
+                        if unopened || next == "CASE" {
+                            end = to;
+                        }
+                        if !unopened {
                             depth -= 1;
                         }
                     }
