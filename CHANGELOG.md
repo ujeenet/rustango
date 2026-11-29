@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Documentation
+
+- Migrations engine v2 guides are published: every operation, Rust data steps, adopting a table made by hand (the replacement for `--fake`), and rolling back, in all four languages. `models.md` now says a `ForeignKey<T>` column is named after its field, a `Decimal` field needs your own `rust_decimal` dependency, and `admin.md` says the admin cannot edit many-to-many fields.
+
 ## [0.71.0] — 2026-11-27
 
 Migrations engine v2 does not support MariaDB (MySQL 8.0.16+ only): every `dbmigrate` verb, `adopt` and `make` included, refuses it before writing a table or a file. MariaDB projects keep using engine v1 (`manage migrate`).

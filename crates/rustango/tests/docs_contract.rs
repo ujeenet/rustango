@@ -87,6 +87,12 @@ const UNBACKED: &[(&str, usize)] = &[
     ("database-tuning.md", 0),
     ("glossary.md", 0),
     ("migrations.md", 0),
+    // Engine v2 guides. Prose, tables and JSON examples; the data-steps page holds four Rust examples.
+    ("migrations-v2.md", 0),
+    ("migrations-v2-operations.md", 0),
+    ("migrations-v2-data-steps.md", 4),
+    ("migrations-v2-adopt.md", 0),
+    ("migrations-v2-rollback.md", 0),
     // Added when #1391 published the page. Pure prose, links and a table —
     // a zero row rather than a carve-out for fence-less pages, so that a
     // Rust example added here later is still caught by the budget.

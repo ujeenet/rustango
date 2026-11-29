@@ -7,6 +7,13 @@ Engine v2 runs on PostgreSQL, SQLite and MySQL 8.0.16+. It does not support Mari
 included, refuses a MariaDB server before it writes anything. A MariaDB project stays on engine v1
 (`manage migrate`, `makemigrations`).
 
+More pages on engine v2:
+
+- [Every operation](migrations-v2-operations.md): each op a file can hold, with its fields and an example.
+- [Rust data steps](migrations-v2-data-steps.md): `#[data_step]`, batches, undo, resume and tests.
+- [A table you made by hand](migrations-v2-adopt.md): `adopt_table` and `adopt_column`, the replacement for `--fake`.
+- [Rolling back](migrations-v2-rollback.md): `down N`, `down --to`, going to zero, `--cascade`.
+
 ## Verbs
 
 | Verb | What it does |
@@ -35,14 +42,15 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `--no-split` | `make` | Keep contract ops in the one file. |
 | `--merge` | `make` | Write a merge file over two leaves. Branches that do not commute are refused (`MV2-E033`). |
 | `--rebase <id> [--force]` | `make` | Move a leaf on top of the other one. Refused once a database ran it or a remote branch has it. |
-| `--data-rust <name>` | `make` | Write a `data_rust` op, its step stub and a test. |
+| `--data-rust <name> [--tables a,b] [--write a,b]` | `make` | Write a `data_rust` op, its step stub and a test. `--tables` is the read list, `--write` the write list. See [Rust data steps](migrations-v2-data-steps.md). |
 | `--check` | `make` | Fail when the models have changes no file has. |
 | `--backends pg,mysql,sqlite` | `make`, `check` | The backends the project runs on; every default must be one string on all of them. Default: the connected one. |
 | `--plan` / `--dry-run` | `apply`, `down` | Print what would run; write nothing. |
 | `--allow-rollback` | `apply` | Allow `apply <earlier id>` to roll back. |
 | `--resume-forward` | `apply` | Take a half rolled back file forward again. |
 | `--accept-drift <reason>` | `apply` | Record an adopt checkpoint over a database that differs from it. |
-| `--accept-step-change` | `apply` | Resume a partial `data_rust` step whose code changed. |
+| `--accept-step-change <step id> --reason <why>` | `apply` | Resume a partial or failed `data_rust` step whose code changed. |
+| `--accept-archive-size` | `apply` | Allow a `"restore": "archive"` drop to archive more than 256 MiB. |
 | `--accept-failover <reason>` | `apply` | Resume after a MySQL failover without ending the recorded DDL session. |
 | `--accept-data-loss` | `down` | Allow a rollback that re-creates dropped tables or columns empty. |
 | `--cascade` | `down --to` | Roll back dependents in other apps too. |
@@ -141,7 +149,7 @@ current leaf), then run `check`.
   {"op": "data_sql", "v": 1, "id": "fill_slug_v1",
    "tables": {"read": ["post"], "write": ["post.slug"]},
    "up": {"any": "UPDATE {{t:post}} SET {{c:slug}} = {{c:title}} WHERE {{c:slug}} IS NULL"},
-   "down": {"noop": "the column is dropped on rollback"},
+   "down": {"any": "UPDATE {{t:post}} SET {{c:slug}} = NULL"},
    "batch": {"table": "post", "key": "id", "size": 1000}},
   {"op": "raw_sql", "v": 1, "id": "post_title_trgm",
    "up": {"postgres": "CREATE INDEX post_title_trgm ON post USING gin (title gin_trgm_ops)"},
@@ -205,7 +213,7 @@ model default maps to one.
 
 The framework's system chain owns every `rustango_*` table. A project file may declare one with `extern_table`
 and write its rows, but a file that creates, alters, drops or renames one is refused (`MV2-E034`).
-`adopt_table` takes over an existing table: it verifies the full definition and runs no DDL, or creates the table on a fresh database.
+`adopt_table` takes over an existing table: it verifies the full definition and runs no DDL, or creates the table on a fresh database. See [a table you made by hand](migrations-v2-adopt.md).
 `adopt_column` takes over one column the same way, and its `indexes` list takes over indexes on it: each is verified if present and created if missing.
 The system apps run before your project, on their own ledger `__rustango_system_v2`.
 

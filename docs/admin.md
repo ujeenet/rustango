@@ -229,6 +229,10 @@ FK columns have three editing modes:
 - **`autocomplete_fields`** — an Ajax typeahead that queries the target model's
   `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
 
+Many-to-many fields are not editable in the admin. The form has no input for an
+`m2m(...)` relation, so a save leaves its junction rows as they are. Change them in
+code with the relation's accessor, for example `product.tags_m2m().set(...)`.
+
 ### Prepopulated & read-only fields
 
 `prepopulated_fields = "slug:title"` emits client-side JS that slugifies the
