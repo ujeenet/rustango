@@ -22,7 +22,8 @@ manage dbmigrate down 3      # the last three
 ```
 
 N compte les migrations appliquées dans l'ordre où le ledger les a enregistrées, toutes apps confondues, et non dans l'ordre des fichiers. Un checkpoint de
-squash enregistré par-dessus des fichiers déjà exécutés ne compte pas comme une étape à lui seul.
+squash enregistré par-dessus des fichiers déjà exécutés ne compte pas comme une étape à lui seul, pas plus qu'un
+checkpoint d'adopt : `down` prend les fichiers des autres apps de part et d'autre, et ne s'y arrête que s'il ne reste rien d'autre.
 
 ## Revenir à une migration nommée
 
@@ -33,6 +34,8 @@ manage dbmigrate down --to 0004_rename
 `--to <id>` garde `<id>` appliquée et annule ce qui en descend : les fichiers suivants de la même app (via
 `parents`) et les fichiers de n'importe quelle app qui en dépendent par `depends_on`. Les fichiers d'apps sans rapport exécutés après elle restent. L'id
 doit être appliqué ici, sinon la commande s'arrête avec « is not applied here ». `down 3` et `--to` ensemble sont refusés.
+Écrivez `<app>:<id>` (`catalog:0004_rename`) quand plusieurs apps ont cet id : un id seul qu'elles partagent est refusé,
+en nommant chaque `<app>:<id>`.
 
 ## Revenir à zéro
 

@@ -21,8 +21,6 @@ More pages on engine v2:
 | `make [name]` | Writes the next file from your models. Contract ops (drops, renames, NOT NULL on an existing column) go in a second `phase: contract` file. |
 | `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. |
 | `down [N]` / `down --to <id>` | Rolls back the last N files, or the descendants of `<id>`. Planned in full before anything runs; `--plan` prints that plan and runs nothing. |
-
-An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that several apps have is refused, naming each `<app>:<id>`.
 | `status` | Lists applied, pending and partial files. |
 | `check` | Checks files, defaults and data steps; online it also warns about long moves and a contract file shipped with its expand file (`MV2-W012`). |
 | `check --drift` | Compares the database with the state at its applied files. |
@@ -30,6 +28,8 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `adopt` | Switches an engine v1 project: one checkpoint per app and target, then the v1 files go. |
 | `squash <app> <from>..<to>` | Replaces an app's chain from its root with one checkpoint. |
 | `squash --prune <checkpoint>` | Deletes the replaced files once every database (every tenant, under tenancy) ran the checkpoint. |
+
+An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that several apps have is refused, naming each `<app>:<id>`.
 
 ## Flags
 

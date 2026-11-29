@@ -90,9 +90,10 @@ first columns are the FK's columns (`MV2-E012`). Rolling back drops the table wi
 {"op": "rename_table", "v": 1, "from": "coupon", "to": "discount"}
 ```
 
-`make` never writes this op: for a model whose table name changed it writes `create_table` and `drop_table`, which
-loses the rows. Look for a `DROP TABLE` in `apply --plan` and write `rename_table` yourself. FKs pointing at the
-table follow it. On PostgreSQL the owned sequence is renamed; the primary key constraint keeps its old name.
+When a table goes and one sharing a column with it comes, `make` refuses until you say which: `make --rename
+coupon:discount` writes this op and keeps the rows, `--no-rename` writes `drop_table` and `create_table`. FKs
+pointing at the table follow it. On PostgreSQL the owned sequence is renamed; the primary key, unique, check and
+FK constraints keep their old names, and `make` keeps them too.
 
 ### alter_table_comment
 
@@ -257,11 +258,12 @@ composite FK is not enabled.
 | `tx` | `"autocommit"` runs the statement outside the migration's transaction. |
 | `probe` | Required with `tx: "autocommit"`. See below. |
 
-Each op is one statement: a `;` inside quotes, comments and `$$` bodies does not count. A `BEGIN ... END` body (a
-SQLite trigger, a MySQL multi-statement trigger) counts as several statements and is refused. `PRAGMA` is never
-allowed. In a transaction, `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` and `USE` are refused (PostgreSQL's `SET LOCAL`
-is fine and lasts for that op), and on MySQL so is anything MySQL commits by itself (`CREATE`, `ALTER`,
-`DROP`, ...): mark those `autocommit`. A tenant file's SQL cannot name another schema (`MV2-E031`).
+Each op is one statement: a `;` inside quotes, comments, `$$` bodies and the `BEGIN ... END` body of a trigger
+(SQLite, MySQL) does not count. `PRAGMA` is refused, but SQLite's `PRAGMA defer_foreign_keys` in a transaction.
+In a transaction, `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` and `USE` are refused; what ends with the unit is fine:
+PostgreSQL's `SET LOCAL`, `SET CONSTRAINTS` and `SET TRANSACTION`, MySQL user variables (`SET @x`) and temporary
+tables. On MySQL anything else MySQL commits by itself (`CREATE`, `ALTER`, `DROP`, ...) is refused: mark those
+`autocommit`. A tenant file's SQL cannot name another schema (`MV2-E031`).
 
 **What a probe means.** An autocommit statement commits on its own, so a run that dies at that moment leaves the
 database in an unknown state. On the next run the engine asks the probe whether the statement's effect is there:

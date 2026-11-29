@@ -19,7 +19,7 @@ Weitere Seiten zu Engine v2:
 | Verb | Was es tut |
 |---|---|
 | `make [name]` | Schreibt die nächste Datei aus deinen Modellen. Contract-Operationen (Drops, Umbenennungen, NOT NULL auf einer bestehenden Spalte) landen in einer zweiten Datei mit `phase: contract`. |
-| `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID hält es danach an. `--plan` gibt das SQL aus und führt nichts aus. |
+| `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID wendet es nur diese Datei und ihre Vorfahren an (Eltern, `depends_on`). `--plan` gibt das SQL aus und führt nichts aus. |
 | `down [N]` / `down --to <id>` | Rollt die letzten N Dateien zurück, oder die Nachfahren von `<id>`. Wird vollständig geplant, bevor etwas läuft; `--plan` gibt diesen Plan aus und führt nichts aus. |
 | `status` | Listet angewendete, ausstehende und teilweise angewendete Dateien. |
 | `check` | Prüft Dateien, Defaults und Datenschritte; online warnt es auch vor langen Verschiebungen und vor einer Contract-Datei, die zusammen mit ihrer Expand-Datei ausgeliefert wird (`MV2-W012`). |
@@ -29,12 +29,15 @@ Weitere Seiten zu Engine v2:
 | `squash <app> <from>..<to>` | Ersetzt die Kette einer App ab ihrer Wurzel durch einen Checkpoint. |
 | `squash --prune <checkpoint>` | Löscht die ersetzten Dateien, sobald jede Datenbank (unter Tenancy jeder Tenant) den Checkpoint ausgeführt hat. |
 
+Eine `<id>` ist `<app>:<id>` (`orders:0002_fields`) oder eine bloße ID. Eine bloße ID, die mehrere Apps haben, wird abgelehnt; die Meldung nennt jede `<app>:<id>`.
+
 ## Flags
 
 | Flag | Verb | Bedeutung |
 |---|---|---|
 | `--app <app>` | `make`, `squash --prune` | Im Ordner dieser App arbeiten. |
 | `--rename t.old:new` / `--no-rename` | `make` | Ein Drop und ein Add desselben Typs: Daten behalten, oder droppen und neu anlegen. |
+| `--rename old_table:new_table` | `make` | Eine Tabelle geht, und eine mit einer gemeinsamen Spalte kommt: `rename_table` behält die Zeilen (die Tabelle behält ihre Constraint-Namen). Ohne das Flag, oder `--no-rename`, lehnt `make` ab. |
 | `--fill t.c=<sql>` | `make` | Wert, den eine neue NOT-NULL-Spalte in bestehende Zeilen schreibt. Ein `--fill` für eine Spalte, die schon existiert, wird abgelehnt. |
 | `--no-split` | `make` | Contract-Operationen in derselben Datei lassen. |
 | `--merge` | `make` | Schreibt eine Merge-Datei über zwei Leaves. Zweige, die nicht kommutieren, werden abgelehnt (`MV2-E033`). |
@@ -64,7 +67,8 @@ SIGTERM oder Strg-C während `apply` (oder eines Engine-v2-Boots) beendet die la
 als `stopped` und beendet mit einem Wert ungleich null; der nächste Lauf setzt fort. Ein startendes Replikat wartet auf
 das Migrate-Lock, solange der Heartbeat des Halters frisch ist (alle 30 s erneuert), und beendet sich nur dann mit einem
 Wert ungleich null, wenn er älter ist als `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs`
-gilt nur für Engine v1.
+gilt nur für Engine v1. Unter SQLite hält eine lange Einheit das eine Schreib-Lock, daher schreibt der Halter seinen
+Heartbeat zusätzlich in eine Datei neben der Datenbank (`<db-Datei>-rgo-beat`, am Ende des Laufs gelöscht); der Wartende liest diese.
 
 ## Targets
 
@@ -182,7 +186,8 @@ aktuelle Leaf gesetzt) und führe dann `check` aus.
 
 - `squash <app> <from>..<to>` beginnt an der Wurzel der App (der Adopt-Checkpoint oder die erste Datei); ein anderes `from` wird
   abgelehnt (`MV2-E015`). Um später weiter zu squashen, squashe erneut ab dem Checkpoint: `squash <app> 0023_squash..0030_x`.
-  Der neue Checkpoint ersetzt die Dateien, die der alte ersetzt hat.
+  Der neue Checkpoint ersetzt die Dateien, die der alte ersetzt hat. Ein Squash ab dem Adopt-Checkpoint ersetzt auch
+  diese Datei: stelle jede Engine-v1-Datenbank um, bevor du `--prune` ausführst.
 - Der Checkpoint ist nach der Nummer von `<to>` benannt: `0023_squash.json`.
 - Eine Datenbank, die jede ersetzte Datei ausgeführt hat, zeichnet den Checkpoint ohne SQL auf; Rollback und `check --drift` behandeln ihn
   so, als säße er dort, wo die letzte ersetzte Datei lief, sodass `down` und `down --to <checkpoint>` wie bei einer frischen Installation funktionieren.

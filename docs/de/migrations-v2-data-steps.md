@@ -127,9 +127,10 @@ nichts. Es lehnt ab:
 
 - einen Namen außerhalb von `tables`, und eine Anweisung, die (nach `UPDATE`, `INTO` oder `DELETE FROM`) eine Tabelle beschreibt, die
   `write` nicht hat;
-- mehr als eine Anweisung, und `PRAGMA`;
-- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE` und jedes `SET` außer PostgreSQLs `SET LOCAL`
-  (es würde die Einheit überdauern, oder unter MySQL sie committen);
+- mehr als eine Anweisung, und `PRAGMA` (außer SQLites `PRAGMA defer_foreign_keys`);
+- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE` und jedes `SET`, das die Einheit überdauern oder sie unter
+  MySQL committen würde. Was mit der Einheit endet, läuft: PostgreSQLs `SET LOCAL`, `SET CONSTRAINTS` und
+  `SET TRANSACTION`, MySQL-Benutzervariablen (`SET @x`) und temporäre Tabellen;
 - unter MySQL eine Anweisung, die wie DDL beginnt (`CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `GRANT`, ...),
   weil MySQL sie von selbst committet. Schreibe sie als `raw_sql`-Operation mit `"tx": "autocommit"` und einer Probe.
 
@@ -224,7 +225,9 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 
 - `undo.insert(table, key_column, key)`: Der Rollback löscht diese Zeile.
 - `undo.update(table, key_column, key, column, old, new)`: Der Rollback setzt den alten Wert zurück, es sei denn, der Wert ist
-  nicht mehr `new` (jemand hat ihn inzwischen bearbeitet); dann wird die Zeile übersprungen.
+  nicht mehr `new` (jemand hat ihn inzwischen bearbeitet); dann wird die Zeile übersprungen. Werte werden so verglichen,
+  wie die Spalte sie speichert, bei jedem Typ: ein `Decimal` mit anderer Skala (MySQL, SQLite) oder eine auf
+  Mikrosekunden gekürzte Zeit gilt weiter als `new`.
 - `undo.delete(table, key_column, &row)`: Übergib die Zeile, die du vor dem Löschen gelesen hast; der Rollback fügt sie wieder ein, es sei denn,
   eine Zeile mit diesem Schlüssel ist schon wieder da.
 
@@ -255,18 +258,19 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 #[tokio::test]
 async fn down_restores_what_up_changed() {
     let Ok(url) = std::env::var("DATABASE_URL") else { return };
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
-    let step = rustango::migrate::v2::testing::at(&pool, &dir, "customers", "split_full_name_v1")
+    let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await
         .unwrap();
     step.assert_prefix_down().await.unwrap();
 }
 ```
 
-`testing::at` baut die Tabellen so, wie sie unmittelbar vor dem Schritt sind, in der **leeren** Datenbank, die `DATABASE_URL`
-nennt, und bindet dann den registrierten Schritt. Nutze für jeden solchen Test eine frische leere Datenbank: Ein zweiter auf derselben
-Datenbank schlägt fehl, weil er die Tabellen erneut anlegt.
+`testing::at_url` legt auf dem Server von `DATABASE_URL` eine eigene Wegwerf-Datenbank für den Test an (unter SQLite
+eine temporäre Datei; der Login braucht `CREATE DATABASE`), baut die Tabellen so, wie sie unmittelbar vor dem Schritt
+sind, auch nach einem Squash, und bindet den registrierten Schritt. Die Datenbank verschwindet mit dem Testende, daher
+teilen sich mehrere Tests eine URL, auch parallel. `testing::at(&pool, ...)` macht dasselbe auf einem übergebenen Pool,
+der eine leere Datenbank sein muss.
 
 | Methode | Was sie tut |
 |---|---|

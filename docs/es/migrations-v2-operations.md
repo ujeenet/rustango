@@ -90,9 +90,10 @@ primeras columnas sean las de la FK (`MV2-E012`). Revertir borra la tabla con su
 {"op": "rename_table", "v": 1, "from": "coupon", "to": "discount"}
 ```
 
-`make` nunca escribe esta operación: para un modelo cuyo nombre de tabla cambió escribe `create_table` y `drop_table`, lo que
-pierde las filas. Busca un `DROP TABLE` en `apply --plan` y escribe tú `rename_table`. Las FK que apuntan a la
-tabla la siguen. En PostgreSQL se renombra la secuencia propia; la restricción de clave primaria conserva su nombre antiguo.
+Cuando una tabla se va y llega otra con una columna en común, `make` se niega hasta que digas qué es: `make --rename
+coupon:discount` escribe esta operación y conserva las filas, `--no-rename` escribe `drop_table` y `create_table`. Las FK
+que apuntan a la tabla la siguen. En PostgreSQL se renombra la secuencia propia; las restricciones de clave primaria,
+unique, check y FK conservan sus nombres antiguos, y `make` también los conserva.
 
 ### alter_table_comment
 
@@ -257,11 +258,12 @@ compuesta no está habilitado.
 | `tx` | `"autocommit"` ejecuta la sentencia fuera de la transacción de la migración. |
 | `probe` | Obligatorio con `tx: "autocommit"`. Ver abajo. |
 
-Cada operación es una sentencia: un `;` dentro de comillas, comentarios y cuerpos `$$` no cuenta. Un cuerpo `BEGIN ... END` (un
-trigger de SQLite, un trigger de MySQL de varias sentencias) cuenta como varias sentencias y se rechaza. `PRAGMA` nunca está
-permitido. En una transacción se rechazan `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` y `USE` (el `SET LOCAL` de PostgreSQL
-está permitido y dura solo esa operación), y en MySQL también todo lo que MySQL confirma por sí mismo (`CREATE`, `ALTER`,
-`DROP`, ...): márcalas `autocommit`. El SQL de un archivo de tenant no puede nombrar otro esquema (`MV2-E031`).
+Cada operación es una sentencia: un `;` dentro de comillas, comentarios, cuerpos `$$` y el cuerpo `BEGIN ... END` de un
+trigger (SQLite, MySQL) no cuenta. `PRAGMA` se rechaza, salvo `PRAGMA defer_foreign_keys` de SQLite en una transacción.
+En una transacción se rechazan `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` y `USE`; lo que termina con la unidad está
+permitido: `SET LOCAL`, `SET CONSTRAINTS` y `SET TRANSACTION` de PostgreSQL, variables de usuario de MySQL (`SET @x`) y
+tablas temporales. En MySQL se rechaza todo lo demás que MySQL confirma por sí mismo (`CREATE`, `ALTER`, `DROP`, ...):
+márcalas `autocommit`. El SQL de un archivo de tenant no puede nombrar otro esquema (`MV2-E031`).
 
 **Qué significa una sonda.** Una sentencia autocommit confirma por sí sola, así que una ejecución que muere en ese momento deja la
 base de datos en un estado desconocido. En la siguiente ejecución el motor pregunta a la sonda si el efecto de la sentencia está presente:

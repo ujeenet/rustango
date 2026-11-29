@@ -22,7 +22,8 @@ manage dbmigrate down 3      # the last three
 ```
 
 N counts applied migrations in the order the ledger recorded them, across all apps, not file order. A squash
-checkpoint recorded over files that already ran does not count as a step of its own.
+checkpoint recorded over files that already ran does not count as a step of its own, nor does an adopt
+checkpoint: `down` takes other apps' files on either side of it, and stops there only when nothing else is left.
 
 ## Go back to a named migration
 
@@ -33,6 +34,8 @@ manage dbmigrate down --to 0004_rename
 `--to <id>` keeps `<id>` applied and rolls back what descends from it: later files of the same app (through
 `parents`) and files of any app that `depends_on` them. Files of unrelated apps that ran after it stay. The id
 must be applied here, or the command stops with "is not applied here". `down 3` and `--to` together are refused.
+Write `<app>:<id>` (`catalog:0004_rename`) when several apps have that id: a bare id they share is refused, naming
+each `<app>:<id>`.
 
 ## Go back to zero
 
