@@ -537,3 +537,38 @@ async fn prune_stays_in_the_checkpoint_folder() {
     assert!(!blog.join("0001_initial.json").exists());
     assert!(!blog.join("0002_x.json").exists());
 }
+
+/// A bare id two apps have is refused for `apply` and `down --to` even when
+/// the ledger holds one of them only.
+#[tokio::test]
+async fn an_id_two_apps_have_is_refused_by_the_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    for app in ["aa", "bb"] {
+        let folder = tmp.path().join(app).join("migrations");
+        std::fs::create_dir_all(&folder).unwrap();
+        let create = json!({"op": "create_table", "v": 1, "table": {"name": format!("{app}_t"),
+            "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+            "nullable": false}]}});
+        let f = json!({"engine": 2, "format": 1, "id": "0001_x", "app": app, "parents": [],
+            "target": "tenant", "operations": [create]});
+        std::fs::write(folder.join("0001_x.json"), f.to_string()).unwrap();
+    }
+    let pool = sqlite(tmp.path()).await;
+    cli(&pool, &dir, &["dbmigrate", "apply", "aa:0001_x"])
+        .await
+        .unwrap();
+    for args in [
+        &["dbmigrate", "apply", "0001_x"][..],
+        &["dbmigrate", "down", "--to", "0001_x"],
+    ] {
+        let e = cli(&pool, &dir, args).await.unwrap_err().to_string();
+        assert!(
+            e.contains("aa:0001_x") && e.contains("bb:0001_x"),
+            "{args:?}: {e}"
+        );
+    }
+    let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
+    assert_eq!(out, "[X] aa:0001_x\n[ ] bb:0001_x\n");
+}

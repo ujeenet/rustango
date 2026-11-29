@@ -303,7 +303,7 @@ fn make_data_rust_writes_the_op_the_stub_and_the_mod_line() {
     let stub = std::fs::read_to_string(tmp.path().join("src/data_steps/fill_rank.rs")).unwrap();
     assert!(stub.contains("#[rustango::data_step(app = \"project\", id = \"fill_rank_v1\")]"));
     assert!(stub.contains("impl FillRank"), "{stub}");
-    assert!(stub.contains("testing::at"), "{stub}");
+    assert!(stub.contains("testing::at_url"), "{stub}");
     let mods = std::fs::read_to_string(tmp.path().join("src/data_steps/mod.rs")).unwrap();
     assert_eq!(mods, "pub mod fill_rank;\n");
     super::super::load::load_project(&dir).unwrap();
@@ -612,4 +612,105 @@ fn a_junction_to_another_apps_table() {
             .unwrap_or_else(|e| panic!("{e}"))
             .unwrap();
     }
+}
+
+/// `models` with `mk_book` renamed to `mk_volume` and `mk_author` to `mk_writer`.
+fn renamed_models() -> SchemaSnapshot {
+    let mut m = models(json!({"min": 0, "max": 9}));
+    m.tables[0].name = "mk_writer".into();
+    m.tables[1].name = "mk_volume".into();
+    m.tables[1].fields[1].fk.as_mut().unwrap().to = "mk_writer".into();
+    m
+}
+
+/// A table that goes while one with its columns comes is a rename
+/// question, never a silent drop of its rows.
+#[test]
+fn a_renamed_table_needs_rename_or_no_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    let m = renamed_models();
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Rename, "{e}");
+    assert!(e.msg.contains("--rename mk_author:mk_writer"), "{e}");
+    let mut o = opts();
+    o.table_renames = vec![("mk_nope".into(), "mk_writer".into())];
+    assert_eq!(make(&dir, &dir, &m, &o).unwrap_err().code, Code::Rename);
+    let dry = MakeOptions {
+        no_rename: true,
+        dry_run: true,
+        ..opts()
+    };
+    let made = make(&dir, &dir, &m, &dry).unwrap().unwrap();
+    assert!(
+        made.lines.iter().any(|l| l == "- drop_table mk_book"),
+        "{:?}",
+        made.lines
+    );
+    o.table_renames = vec![
+        ("mk_author".into(), "mk_writer".into()),
+        ("mk_book".into(), "mk_volume".into()),
+    ];
+    let made = make(&dir, &dir, &m, &o)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["rename_table", "rename_table"]);
+    // The chain keeps the names the tables were created with.
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// After a hand-written `rename_table`, the pkey, unique, check and FK keep
+/// their first names: the models match, with no internal error.
+#[test]
+fn a_hand_written_rename_table_matches_the_models() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let first = make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    let parent = first.path.file_stem().unwrap().to_str().unwrap().to_owned();
+    std::fs::write(
+        dir.join("0002_rename.json"),
+        serde_json::to_string_pretty(&json!({"engine": 2, "format": 1, "id": "0002_rename",
+            "app": "project", "target": "tenant", "parents": [parent], "operations": [
+            {"op": "rename_table", "v": 1, "from": "mk_author", "to": "mk_writer"},
+            {"op": "rename_table", "v": 1, "from": "mk_book", "to": "mk_volume"}]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let m = renamed_models();
+    assert!(make(&dir, &dir, &m, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .is_none());
+}
+
+/// Plain `make` diffs the project app only: a table another app's chain
+/// owns stays that app's, so `check` passes on a two-app project.
+#[test]
+fn plain_make_leaves_another_apps_tables_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tags = tmp.path().join("tags/migrations");
+    let tag = |extra: Vec<Value>| -> SchemaSnapshot {
+        let mut tables = vec![json!({"name": "mk_tag", "model": "MkTag", "fields": [id()]})];
+        tables.extend(extra);
+        serde_json::from_value(json!({"tables": tables})).unwrap()
+    };
+    make(&dir, &tags, &tag(vec![]), &opts()).unwrap().unwrap();
+    let all = tag(vec![
+        json!({"name": "mk_post", "model": "MkPost", "fields": [id()]}),
+    ]);
+    let made = make(&dir, &dir, &all, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["create_table"]);
+    assert!(
+        made.lines.iter().all(|l| !l.contains("mk_tag")),
+        "{:?}",
+        made.lines
+    );
+    assert!(make(&dir, &dir, &all, &opts()).unwrap().is_none());
 }

@@ -2417,6 +2417,25 @@ impl CommitV1 {
     }
 }
 
+/// Runs this backend's unit-scoped statement through `ctx.raw`.
+#[crate::data_step(app = "steps", id = "scoped_v1")]
+impl ScopedV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        ctx.raw(unit_scoped(ctx.dialect().kind()), Vec::new(), None)
+            .await?;
+        Ok(batch.done())
+    }
+}
+
+/// A statement whose effect ends with its unit, per backend.
+fn unit_scoped(kind: crate::sql::DialectKind) -> &'static str {
+    match kind {
+        crate::sql::DialectKind::Postgres => "SET CONSTRAINTS ALL DEFERRED",
+        crate::sql::DialectKind::Mysql => "SET @rgo_scoped = 7",
+        _ => "PRAGMA defer_foreign_keys = ON",
+    }
+}
+
 /// Writes, then runs DDL MySQL commits on its own.
 #[crate::data_step(app = "steps", id = "truncate_v1")]
 impl TruncateV1 {
@@ -2508,6 +2527,33 @@ async fn st_project(pool: &Pool, ops: Value) -> (tempfile::TempDir, PathBuf) {
     }
     put(&dir, "0002_step", &vs("0002_step", &["0001_users"], ops));
     (root, dir)
+}
+
+/// Unit-scoped statements run in `raw_sql` and `ctx.raw`; MySQL's user
+/// variable does not reach the pool's connections.
+async fn unit_scoped_statements_run(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let sql = unit_scoped(pool.dialect().kind());
+    let raw = json!({"op": "raw_sql", "v": 1, "id": "scoped_sql", "up": {"any": sql},
+        "state": []});
+    let (_root, dir) = st_project(
+        pool,
+        json!([raw, rust_op("scoped_v1", json!({"noop": "test"}))]),
+    )
+    .await;
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    if b == B::My {
+        for _ in 0..4 {
+            let r: Vec<(Option<i64>,)> =
+                crate::sql::raw_query_pool("SELECT @rgo_scoped", Vec::new(), pool)
+                    .await
+                    .unwrap();
+            assert_eq!(r[0].0, None, "a unit's session state reached the pool");
+        }
+    }
 }
 
 /// A Rust step applies, rolls back by its `down`, and re-applies; its
@@ -2731,6 +2777,45 @@ async fn the_testing_helper_runs_a_step(b: B) {
     );
 }
 
+/// The testing helper after the step's app is squashed (the step follows
+/// the checkpoint), and two tests on one URL at once, each on its own
+/// scratch database.
+async fn the_testing_helper_after_a_squash_and_in_parallel(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_users",
+        &vs("0001_users", &[], json!([st_users()])),
+    );
+    put(
+        &dir,
+        "0002_step",
+        &vs(
+            "0002_step",
+            &["0001_users"],
+            json!([rust_op("greet_v1", json!("rust"))]),
+        ),
+    );
+    super::super::squash::squash(&dir, &dir, "steps", "0001_users", "0001_users").unwrap();
+    let (a, b2) = tokio::join!(
+        super::super::testing::at_url(&db.url, &dir, "steps", "greet_v1"),
+        super::super::testing::at_url(&db.url, &dir, "steps", "greet_v1"),
+    );
+    for t in [a, b2] {
+        let t = t.unwrap_or_else(|e| panic!("{b:?}: {e}"));
+        raw_execute_pool(
+            t.pool(),
+            "INSERT INTO st_user (name) VALUES ('a')",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        t.assert_prefix_down().await.unwrap();
+    }
+}
+
 #[cfg(feature = "sqlite")]
 static LOCK_PROBE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 #[cfg(feature = "sqlite")]
@@ -2898,6 +2983,97 @@ impl RetagV1 {
         let gone = t.query().filter_eq("id", V::I64(4)).fetch(ctx).await?;
         ctx.undo()?.delete("ud_t", "id", &gone[0]).await?;
         t.query().filter_eq("id", V::I64(4)).delete(ctx).await?;
+        Ok(batch.done())
+    }
+}
+
+/// The typed cells of [`UndoTypesV1`], one per type a step writes:
+/// `(column, ty, a, b)`. `b` holds what a backend stores differently:
+/// trailing zeros, nanoseconds, key order.
+fn undo_type_cells() -> Vec<(
+    &'static str,
+    &'static str,
+    crate::core::SqlValue,
+    crate::core::SqlValue,
+)> {
+    use crate::core::SqlValue as V;
+    let dec = |s: &str| V::Decimal(s.parse().unwrap());
+    let ts = |n: u32| {
+        V::DateTime(
+            chrono::NaiveDate::from_ymd_opt(2026, 1, 2)
+                .unwrap()
+                .and_hms_nano_opt(3, 4, 5, n)
+                .unwrap()
+                .and_utc(),
+        )
+    };
+    let tm = |n: u32| V::Time(chrono::NaiveTime::from_hms_nano_opt(6, 7, 8, n).unwrap());
+    let day = |d: u32| V::Date(chrono::NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
+    vec![
+        ("c_i16", "i16", V::I16(-3), V::I16(4)),
+        ("c_i32", "i32", V::I32(-30), V::I32(40)),
+        ("c_i64", "i64", V::I64(-300), V::I64(400)),
+        ("c_f32", "f32", V::F32(1.1), V::F32(2.2)),
+        ("c_f64", "f64", V::F64(0.1), V::F64(0.3)),
+        ("c_bool", "bool", V::Bool(false), V::Bool(true)),
+        (
+            "c_str",
+            "string",
+            V::String("a".into()),
+            V::String("b \u{e9}".into()),
+        ),
+        ("c_ts", "datetime", ts(5_000), ts(123_456_789)),
+        ("c_date", "date", day(1), day(2)),
+        ("c_time", "time", tm(7_000), tm(987_654_321)),
+        (
+            "c_uuid",
+            "uuid",
+            V::Uuid(uuid::Uuid::from_u128(1)),
+            V::Uuid(uuid::Uuid::from_u128(2)),
+        ),
+        (
+            "c_json",
+            "json",
+            V::Json(json!({"z": 1, "a": [1, 2]})),
+            V::Json(json!({"b": {"y": 1, "x": 2}, "a": 1})),
+        ),
+        ("c_dec", "decimal", dec("7.10"), dec("1030.03")),
+        ("c_dec2", "decimal", dec("2"), dec("100.50")),
+        (
+            "c_bin",
+            "binary",
+            V::Binary(vec![0, 1]),
+            V::Binary(vec![0, 255, 16]),
+        ),
+    ]
+}
+
+/// Inserts row 1 (NULLs) and rows 2 and 3 (`a`), then sets rows 1 and 2
+/// to `b` per cell, capturing undo for each change.
+#[crate::data_step(app = "steps", id = "undo_types_v1")]
+impl UndoTypesV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        use crate::core::SqlValue as V;
+        let t = ctx.table("ut_t")?;
+        let cells = undo_type_cells();
+        t.insert(ctx, &[("id", V::I64(1))]).await?;
+        for id in [2_i64, 3] {
+            let mut row = vec![("id", V::I64(id))];
+            row.extend(cells.iter().map(|(c, _, a, _)| (*c, a.clone())));
+            t.insert(ctx, &row).await?;
+        }
+        for (id, old) in [(1_i64, None), (2, Some(()))] {
+            for (c, _, a, b) in &cells {
+                t.query()
+                    .filter_eq("id", V::I64(id))
+                    .update(ctx, &[(*c, b.clone())])
+                    .await?;
+                let was = old.map_or(V::Null, |()| a.clone());
+                ctx.undo()?
+                    .update("ut_t", "id", V::I64(id), c, was, b.clone())
+                    .await?;
+            }
+        }
         Ok(batch.done())
     }
 }
@@ -3603,6 +3779,80 @@ async fn a_waiter_exits_when_the_holders_heartbeat_is_stale(b: B) {
         }
         holder.await.unwrap();
     }
+}
+
+/// SQLite: a hung holder (paused, say) that keeps the write lock and a
+/// stale heartbeat stops a boot waiter: a held write lock alone is no
+/// sign of life.
+async fn a_hung_sqlite_holder_with_the_write_lock_stops_the_waiter(b: B) {
+    #[cfg(feature = "sqlite")]
+    if b == B::Lite {
+        hung_sqlite_holder(b).await;
+    }
+    #[cfg(not(feature = "sqlite"))]
+    let _ = b;
+}
+
+#[cfg(feature = "sqlite")]
+async fn hung_sqlite_holder(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    let crashing = Options {
+        crash: Some(Crash::BeforeUnit(1)),
+        ..Options::default()
+    };
+    migrate(pool, &dir, &crashing).await.expect_err("crashed");
+    raw_execute_pool(
+        pool,
+        &format!(
+            "UPDATE {} SET state = 'running', heartbeat_at = '2000-01-01 00:00:00' \
+             WHERE id = '0002_bio'",
+            Ledger::default_names().table
+        ),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let (go_tx, go) = tokio::sync::oneshot::channel::<()>();
+    let hpool = Pool::connect(&db.url).await.unwrap();
+    let url = db.url.clone();
+    let holder = tokio::spawn(async move {
+        crate::migrate::with_migrate_lock_held_v2(
+            &hpool,
+            &crate::migrate::LockScope::Session,
+            || async move {
+                use crate::sql::sqlx::Connection as _;
+                let mut unit = crate::sql::sqlx::SqliteConnection::connect(&url)
+                    .await
+                    .unwrap();
+                crate::sql::sqlx::query("BEGIN IMMEDIATE")
+                    .execute(&mut unit)
+                    .await
+                    .unwrap();
+                held_tx.send(()).unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(30), go).await;
+                drop(unit);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        hpool.close().await;
+    });
+    held.await.unwrap();
+    let waiting = Options {
+        stale_after: Some(Duration::from_secs(2)),
+        ..Options::default()
+    };
+    let r = tokio::time::timeout(Duration::from_secs(20), migrate(pool, &dir, &waiting)).await;
+    let _ = go_tx.send(());
+    holder.await.unwrap();
+    let e = r
+        .expect("the waiter must not wait forever")
+        .expect_err("gave up");
+    assert!(e.to_string().contains("looks hung"), "{e}");
 }
 
 /// The lock's own connection is killed mid-move: another runner takes the
@@ -4387,6 +4637,156 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     assert_eq!(left, 0);
 }
 
+/// Two apps, each with a `0001_x`; `aa` also has a contract `0002_y`.
+fn two_apps_sharing_an_id() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let table = |name: &str| {
+        json!({"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                       {"column": "note", "ty": "string", "max_length": 20, "nullable": true}]}})
+    };
+    let file = |app: &str, id: &str, parents: &[&str], ops: Value| {
+        let mut f = v2(id, parents, ops);
+        f["app"] = json!(app);
+        f
+    };
+    for app in ["aa", "bb"] {
+        let folder = root.path().join(app).join("migrations");
+        put(
+            &folder,
+            "0001_x",
+            &file(app, "0001_x", &[], json!([table(&format!("{app}_t"))])),
+        );
+    }
+    let mut drop = file(
+        "aa",
+        "0002_y",
+        &["0001_x"],
+        json!([{"op": "drop_column", "v": 1,
+        "table": "aa_t", "column": "note",
+        "was": {"column": "note", "ty": "string", "max_length": 20, "nullable": true}}]),
+    );
+    drop["phase"] = json!("contract");
+    put(&root.path().join("aa/migrations"), "0002_y", &drop);
+    std::fs::create_dir_all(&dir).unwrap();
+    (root, dir)
+}
+
+/// `apply <app>:<id>` runs that file and its ancestors only: never another
+/// app's files that sort before it, contract drops included.
+async fn apply_one_app_runs_its_ancestors_only(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = two_apps_sharing_an_id();
+    let one = Options {
+        up_to: Some("bb:0001_x".into()),
+        ..opts()
+    };
+    let rep = migrate(pool, &dir, &one).await.unwrap();
+    assert_eq!(rep.applied, ["0001_x"]);
+    assert_eq!(columns(pool, "bb_t").await, ["id", "note"]);
+    assert!(
+        columns(pool, "aa_t").await.is_empty(),
+        "another app's file ran"
+    );
+    // `aa:0001_x` next: its contract child stays pending.
+    let aa = Options {
+        up_to: Some("aa:0001_x".into()),
+        ..opts()
+    };
+    migrate(pool, &dir, &aa).await.unwrap();
+    assert_eq!(columns(pool, "aa_t").await, ["id", "note"]);
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied, ["0002_y"]);
+    assert_eq!(columns(pool, "aa_t").await, ["id"]);
+}
+
+/// A bare id two apps have is refused for `apply` and `down --to`, naming
+/// both; `<app>:<id>` picks one.
+async fn an_id_two_apps_share_is_refused(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = two_apps_sharing_an_id();
+    let bare = Options {
+        up_to: Some("0001_x".into()),
+        ..opts()
+    };
+    let e = migrate(pool, &dir, &bare).await.expect_err("ambiguous");
+    assert!(
+        e.to_string().contains("aa:0001_x") && e.to_string().contains("bb:0001_x"),
+        "{e}"
+    );
+    assert!(columns(pool, "aa_t").await.is_empty() && columns(pool, "bb_t").await.is_empty());
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let e = downgrade_to(pool, &dir, "0001_x", &opts())
+        .await
+        .expect_err("ambiguous");
+    assert!(
+        e.to_string().contains("aa:0001_x") && e.to_string().contains("bb:0001_x"),
+        "{e}"
+    );
+    let loss = Options {
+        accept_data_loss: true,
+        ..opts()
+    };
+    let rep = downgrade_to(pool, &dir, "aa:0001_x", &loss).await.unwrap();
+    assert_eq!(rep.rolled_back, ["0002_y"]);
+}
+
+/// Undo restores every column type: a value the backend reads back in
+/// another form (scale, nanoseconds, key order) still counts as unedited.
+async fn undo_restores_every_column_type(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let cells = undo_type_cells();
+    let mut fields =
+        vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
+    for (c, ty, _, _) in &cells {
+        let mut f = json!({"column": c, "ty": ty, "nullable": true});
+        if *ty == "string" {
+            f["max_length"] = json!(20);
+        }
+        fields.push(f);
+    }
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "ut_t",
+        "scope": "tenant", "fields": fields}});
+    put(&dir, "0001_ut", &vs("0001_ut", &[], json!([create])));
+    let step = json!({"op": "data_rust", "v": 1, "id": "undo_types_v1",
+        "tables": {"write": ["ut_t"]}, "undo": true, "down": {"noop": "undo restores it"}});
+    put(
+        &dir,
+        "0002_types",
+        &vs("0002_types", &["0001_ut"], json!([step])),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(
+        downgrade(pool, &dir, 1, &opts()).await.unwrap().rolled_back,
+        ["0002_types"]
+    );
+    let mut wrong = Vec::new();
+    for (c, _, _, _) in &cells {
+        let nulls = count(
+            pool,
+            &format!("SELECT COUNT(*) FROM ut_t WHERE id = 1 AND {c} IS NULL"),
+        )
+        .await;
+        let same = count(
+            pool,
+            &format!(
+                "SELECT COUNT(*) FROM ut_t r2, ut_t r3 WHERE r2.id = 2 AND r3.id = 3 AND r2.{c} = r3.{c}"
+            ),
+        )
+        .await;
+        if (nulls, same) != (1, 1) {
+            wrong.push(format!("{c} (row 1 NULL: {nulls}, row 2 old: {same})"));
+        }
+    }
+    assert!(wrong.is_empty(), "{b:?}: not restored: {wrong:?}");
+}
+
 /// A drop whose data an earlier op of the same migration `restores`
 /// rolls back without --accept-data-loss: the re-added column is filled by
 /// that op's down (7.5). Without `restores` it is a blocker.
@@ -4946,10 +5346,12 @@ per_backend!(
     a_dropped_run_frees_the_lock,
     a_rust_step_runs_both_ways,
     rust_step_guards,
+    unit_scoped_statements_run,
     a_panicking_step_is_resumable,
     a_missing_rust_step_runs_nothing,
     a_changed_step_is_warned_or_refused,
     the_testing_helper_runs_a_step,
+    the_testing_helper_after_a_squash_and_in_parallel,
     example_d_unit_kills,
     example_d_mid_batch_kills,
     example_d_lost_acks,
@@ -4963,6 +5365,7 @@ per_backend!(
     a_cut_off_validate_runs_again,
     any_other_partial_is_refused_and_the_ledger_untouched,
     a_waiter_exits_when_the_holders_heartbeat_is_stale,
+    a_hung_sqlite_holder_with_the_write_lock_stops_the_waiter,
     a_killed_lock_backend_stops_the_run_by_fencing,
     a_lost_lock_stops_its_holder,
     a_gone_thread_of_another_login_is_gone,
@@ -4975,6 +5378,9 @@ per_backend!(
     example_d_rolls_back_from_mid_batch,
     unknown_rows_from_a_newer_binary,
     undo_skips_edited_rows_and_keeps_app_rows,
+    undo_restores_every_column_type,
+    apply_one_app_runs_its_ancestors_only,
+    an_id_two_apps_share_is_refused,
     a_verified_restore_rolls_back_a_drop,
     a_failed_mysql_reverse_ddl_resumes_by_probe,
     apply_rollback_cycles_leave_nothing_stale,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use super::format::{decode, File};
-use super::render::{golden, render_file, Unit, UnitKind};
+use super::render::{golden, render_file, strip_comments, Unit, UnitKind};
 use super::replay::Ctx;
 use super::state::{Backend, State, Target};
 use super::{Code, LoadError};
@@ -822,6 +822,85 @@ fn an_empty_state_probe_is_no_probe() {
     for b in Backend::ALL {
         expect_err(&s0, &ops, b, Code::Probe);
     }
+}
+
+/// Statements whose effect ends with the transactional unit pass; those
+/// that commit it or outlive it stay refused.
+#[test]
+fn unit_scoped_statements_pass_in_a_transactional_unit() {
+    let s0 = state_of(&json!([s3_t(
+        json!([col("a", "i32", json!({}))]),
+        json!({})
+    )]));
+    let raw =
+        |sql: &str| json!([{"op": "raw_sql", "v": 1, "id": "x", "up": {"any": sql}, "state": []}]);
+    let ok = [
+        (Backend::Postgres, "SET CONSTRAINTS ALL DEFERRED"),
+        (
+            Backend::Postgres,
+            "set transaction isolation level serializable",
+        ),
+        (Backend::Sqlite, "PRAGMA defer_foreign_keys = ON"),
+        (Backend::Sqlite, "pragma main.defer_foreign_keys=1"),
+        (Backend::Mysql, "SET @x = 1"),
+        (Backend::Mysql, "SET @a := (SELECT 1), @b = 'x,y'"),
+        (Backend::Mysql, "CREATE TEMPORARY TABLE tmp_x (n INT)"),
+        (Backend::Mysql, "DROP TEMPORARY TABLE tmp_x"),
+    ];
+    for (b, sql) in ok {
+        render(&s0, &raw(sql), b).unwrap_or_else(|e| panic!("{b:?} `{sql}`: {e}"));
+    }
+    let refused = [
+        (
+            Backend::Postgres,
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+        ),
+        (Backend::Sqlite, "PRAGMA foreign_keys = OFF"),
+        (Backend::Mysql, "SET @@session.sql_mode = ''"),
+        (Backend::Mysql, "SET @x = 1, autocommit = 0"),
+        (Backend::Mysql, "CREATE TABLE tmp_x (n INT)"),
+        (Backend::Postgres, "SET @x = 1"),
+    ];
+    for (b, sql) in refused {
+        expect_err(&s0, &raw(sql), b, Code::Raw);
+    }
+    // In its own autocommit unit the pragma would do nothing: still refused.
+    let auto = json!([{"op": "raw_sql", "v": 1, "id": "x", "tx": "autocommit",
+        "probe": {"idempotent": true}, "up": {"any": "PRAGMA defer_foreign_keys = ON"},
+        "state": []}]);
+    expect_err(&s0, &auto, Backend::Sqlite, Code::Raw);
+}
+
+/// A trigger's `BEGIN ... END` body is part of its one statement; a second
+/// statement after it still counts.
+#[test]
+fn a_trigger_body_is_one_statement() {
+    let lite = "CREATE TRIGGER stock_nonneg BEFORE UPDATE ON s3_t FOR EACH ROW WHEN NEW.a < 0 \
+                BEGIN SELECT RAISE(ABORT, 'negative; stock'); SELECT CASE WHEN 1 THEN 2 END; END";
+    let my = "CREATE DEFINER = `u`@`%` TRIGGER stock_nonneg BEFORE UPDATE ON s3_t FOR EACH ROW \
+              BEGIN IF NEW.a < 0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x'; END IF; \
+              CASE WHEN NEW.a = 1 THEN SET NEW.a = 2; ELSE BEGIN END; END CASE; END";
+    assert_eq!(strip_comments(lite, false).1, 1);
+    assert_eq!(strip_comments(my, true).1, 1);
+    assert_eq!(
+        strip_comments(&format!("{lite}; DROP TABLE s3_t"), false).1,
+        2
+    );
+    assert_eq!(strip_comments(&format!("{my}; DROP TABLE s3_t"), true).1, 2);
+    // Outside a trigger, `BEGIN` is a statement of its own.
+    assert_eq!(
+        strip_comments("BEGIN; UPDATE s3_t SET a = 1; END", false).1,
+        3
+    );
+    let s0 = state_of(&json!([s3_t(
+        json!([col("a", "i32", json!({}))]),
+        json!({})
+    )]));
+    let op = json!([{"op": "raw_sql", "v": 1, "id": "x", "up": {"sqlite": lite}, "state": []}]);
+    render(&s0, &op, Backend::Sqlite).unwrap_or_else(|e| panic!("{e}"));
+    let op = json!([{"op": "raw_sql", "v": 1, "id": "x", "up": {"mysql": my},
+        "tx": "autocommit", "probe": {"idempotent": true}, "state": []}]);
+    render(&s0, &op, Backend::Mysql).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// Comments do not hide a statement, and one op is one statement (review fix 9).

@@ -174,8 +174,8 @@ fn pg_only(ty: &str) -> bool {
 }
 
 /// Session and transaction statements: refused in a transactional unit.
-/// Any `SET` is (PG's `SET LOCAL` aside): it outlives the unit, or on MySQL
-/// (`SET autocommit`) commits it.
+/// Any `SET` is (but [`ends_with_unit`]'s): it outlives the unit, or on
+/// MySQL (`SET autocommit`) commits it.
 const SESSION_STMTS: &[&str] = &[
     "BEGIN",
     "COMMIT",
@@ -220,19 +220,88 @@ pub(super) fn raw_statement_checks(s: &str, b: Backend, autocommit: bool) -> Res
     }
     let head = first_words(&code, 2);
     let starts = |p: &str| head == p || head.starts_with(&format!("{p} "));
-    if starts("PRAGMA") {
+    let safe = !autocommit && ends_with_unit(&code, b);
+    if starts("PRAGMA") && !safe {
         return Err("`PRAGMA` is not allowed in raw_sql".into());
     }
-    let set_local = b == Backend::Postgres && starts("SET LOCAL");
-    if !autocommit && !set_local && SESSION_STMTS.iter().any(|p| starts(p.trim_end())) {
+    if !autocommit && !safe && SESSION_STMTS.iter().any(|p| starts(p.trim_end())) {
         return Err(format!("`{s}` is not allowed in a transactional unit"));
     }
-    if !autocommit && b == Backend::Mysql && MYSQL_DDL.iter().any(|p| starts(p)) {
+    if !autocommit && !safe && b == Backend::Mysql && MYSQL_DDL.iter().any(|p| starts(p)) {
         return Err(format!(
             "MySQL commits `{s}` on its own: mark the op `tx: \"autocommit\"` with a probe"
         ));
     }
     Ok(())
+}
+
+/// A statement whose effect ends with its transactional unit: PG's `SET
+/// LOCAL`, `SET CONSTRAINTS` and `SET TRANSACTION`, SQLite's
+/// `defer_foreign_keys` pragma (off again at COMMIT), and MySQL user
+/// variables and temporary tables, session state that goes with the unit's
+/// connection, which a MySQL transactional unit closes. `code` has no comments.
+fn ends_with_unit(code: &str, b: Backend) -> bool {
+    let head = first_words(code, 2);
+    let starts = |p: &str| head == p || head.starts_with(&format!("{p} "));
+    match b {
+        Backend::Postgres => {
+            starts("SET LOCAL") || starts("SET CONSTRAINTS") || starts("SET TRANSACTION")
+        }
+        Backend::Sqlite => {
+            let rest: String = code
+                .trim()
+                .get(6..)
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            starts("PRAGMA")
+                && rest
+                    .strip_prefix("main.")
+                    .unwrap_or(&rest)
+                    .starts_with("defer_foreign_keys")
+        }
+        Backend::Mysql => {
+            starts("CREATE TEMPORARY")
+                || starts("DROP TEMPORARY")
+                || (starts("SET") && user_variables_only(code.trim()[3..].trim()))
+        }
+    }
+}
+
+/// Every assignment of a MySQL `SET` list is to a user variable (`@x`, not
+/// a system one, `@@x`). Commas inside parens and strings do not split.
+fn user_variables_only(list: &str) -> bool {
+    let mut parts = vec![String::new()];
+    let (mut depth, mut quote) = (0_i32, None::<char>);
+    let mut chars = list.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                parts.last_mut().expect("one").push(c);
+                if let Some(n) = chars.next() {
+                    parts.last_mut().expect("one").push(n);
+                }
+                continue;
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                parts.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        parts.last_mut().expect("one").push(c);
+    }
+    parts.iter().all(|p| {
+        let p = p.trim();
+        p.starts_with('@') && !p.starts_with("@@")
+    })
 }
 
 /// The `$tag$` opening a PG dollar-quoted string at `i`, if one does.
@@ -243,16 +312,72 @@ fn dollar_tag(b: &[char], i: usize) -> Option<Vec<char>> {
 
 /// `sql` without comments, and the number of statements in it (a `;`
 /// outside strings and quoted names ends one). `#` starts a comment on
-/// MySQL only; elsewhere it is an operator.
+/// MySQL only; elsewhere it is an operator. A `;` inside the `BEGIN ...
+/// END` body of a `CREATE TRIGGER` (or a MySQL routine or event) belongs
+/// to it, as one inside a PG `$$` body does.
 pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
     let b: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
     let mut stmts = 0;
     let mut tail = false;
     let mut i = 0;
+    // The statement's first word, whether it creates a body that holds
+    // `;`, and how deep in that body (`BEGIN`/`CASE` open, `END` closes).
+    let mut first: Option<String> = None;
+    let mut compound = false;
+    let mut depth = 0_usize;
     while i < b.len() {
         let c = b[i];
         match c {
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                let end = (i..b.len())
+                    .find(|&j| !(b[j].is_ascii_alphanumeric() || b[j] == '_' || b[j] == '$'))
+                    .unwrap_or(b.len());
+                let word: String = b[i..end].iter().collect::<String>().to_ascii_uppercase();
+                let head = first.get_or_insert_with(|| word.clone()).clone();
+                let body_kind = match word.as_str() {
+                    "TRIGGER" => true,
+                    "PROCEDURE" | "FUNCTION" | "EVENT" => mysql,
+                    _ => false,
+                };
+                if head == "CREATE" && depth == 0 && body_kind {
+                    compound = true;
+                }
+                let mut end = end;
+                match word.as_str() {
+                    "BEGIN" if compound => depth += 1,
+                    "CASE" if depth > 0 => depth += 1,
+                    "END" if depth > 0 => {
+                        // `END IF` / `END LOOP` close what never opened a
+                        // level; `END CASE` closes its `CASE`. One token.
+                        let from = (end..b.len())
+                            .find(|&j| !b[j].is_whitespace())
+                            .unwrap_or(b.len());
+                        let to = (from..b.len())
+                            .find(|&j| !b[j].is_ascii_alphabetic())
+                            .unwrap_or(b.len());
+                        let next: String =
+                            b[from..to].iter().collect::<String>().to_ascii_uppercase();
+                        let unopened = matches!(next.as_str(), "IF" | "LOOP" | "WHILE" | "REPEAT");
+                        if unopened || next == "CASE" {
+                            end = to;
+                        }
+                        if !unopened {
+                            depth -= 1;
+                        }
+                    }
+                    _ => {}
+                }
+                out.extend(&b[i..end]);
+                i = end;
+                tail = true;
+                continue;
+            }
+            ';' if depth > 0 => {
+                out.push(c);
+                i += 1;
+                continue;
+            }
             '-' if b.get(i + 1) == Some(&'-') => {
                 while i < b.len() && b[i] != '\n' {
                     i += 1;
@@ -315,6 +440,8 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
                     stmts += 1;
                 }
                 tail = false;
+                first = None;
+                compound = false;
                 out.push(c);
                 i += 1;
                 continue;

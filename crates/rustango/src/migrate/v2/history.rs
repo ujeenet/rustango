@@ -119,10 +119,14 @@ impl<'r> History<'r> {
     }
 
     /// The position of `target` (`<app>:<id>` or `<id>`).
-    pub(crate) fn position(&self, target: &str) -> Option<usize> {
-        self.rows
-            .iter()
-            .position(|r| super::run::names(target, &r.app, &r.id))
+    ///
+    /// # Errors
+    /// An `<id>` several apps have.
+    pub(crate) fn position(&self, target: &str) -> Result<Option<usize>, LoadError> {
+        super::run::named_at(
+            target,
+            self.rows.iter().map(|r| (r.app.as_str(), r.id.as_str())),
+        )
     }
 
     /// State after the rows before position `p`. A marker adds nothing: the
@@ -143,14 +147,27 @@ impl<'r> History<'r> {
         Ok(state)
     }
 
+    /// Whether position `p` counts as a step: not a marker, and not a switch
+    /// point, which floors its own app only, wherever its row sits.
+    fn is_step(&self, p: usize) -> bool {
+        !self.marker[p] && self.bodies[p].base.is_none()
+    }
+
     /// The last `n` steps, newest first: markers do not count, and come
-    /// along with the rows they cover.
+    /// along with the rows they cover. Past every step, the newest switch
+    /// point comes along so the plan names that floor.
     pub(crate) fn last_steps(&self, n: usize) -> Vec<usize> {
         let mut chosen: Vec<usize> = (0..self.len())
             .rev()
-            .filter(|&p| !self.marker[p])
+            .filter(|&p| self.is_step(p))
             .take(n)
             .collect();
+        if chosen.len() < n {
+            let floor = (0..self.len())
+                .rev()
+                .find(|&p| !self.marker[p] && !self.is_step(p));
+            chosen.extend(floor);
+        }
         let markers: BTreeSet<usize> = chosen
             .iter()
             .flat_map(|&p| self.covered_by[p].iter().copied())
@@ -196,7 +213,8 @@ impl<'r> History<'r> {
         let gone = self.last_steps(steps);
         let first = gone.last().copied().unwrap_or(self.len());
         (0..first)
-            .next_back()
+            .rev()
+            .find(|&p| self.bodies[p].base.is_none())
             .map(|p| format!("{}:{}", self.rows[p].app, self.rows[p].id))
     }
 
@@ -207,24 +225,29 @@ impl<'r> History<'r> {
         let after = match head {
             None => 0,
             Some(h) => match self.position(h) {
-                Some(p) => p + 1,
-                None => return 0,
+                Ok(Some(p)) => p + 1,
+                _ => return 0,
             },
         };
-        (after..self.len()).filter(|&p| !self.marker[p]).count()
+        (after..self.len()).filter(|&p| self.is_step(p)).count()
     }
 
     /// The steps `down --to <target>` rolls back, its descendants, newest
     /// last: `None` when it is not applied.
-    pub(crate) fn after(&self, target: &str) -> Option<Vec<String>> {
-        let pos = self.position(target)?;
-        Some(
+    ///
+    /// # Errors
+    /// An `<id>` several apps have.
+    pub(crate) fn after(&self, target: &str) -> Result<Option<Vec<String>>, LoadError> {
+        let Some(pos) = self.position(target)? else {
+            return Ok(None);
+        };
+        Ok(Some(
             self.descendants(pos)
                 .into_iter()
                 .filter(|&p| !self.marker[p])
                 .map(|p| format!("{}:{}", self.rows[p].app, self.rows[p].id))
                 .collect(),
-        )
+        ))
     }
 }
 
@@ -265,6 +288,52 @@ mod tests {
         )
     }
 
+    /// A switch point that sorted after another app's first file on a
+    /// fresh database floors its own app only: `down 1` takes that file.
+    #[test]
+    fn a_switch_point_is_not_a_step() {
+        let mut aaa = mig("0001_a", &[]);
+        aaa.app = "aaa".into();
+        aaa.applied_body = aaa.applied_body.replace("\"project\"", "\"aaa\"");
+        let adopt = row(
+            "0003_adopt",
+            json!({"engine": 2, "format": 1, "kind": "checkpoint", "id": "0003_adopt",
+                   "app": "project", "target": "tenant", "parents": [],
+                   "base": {"legacy": "0002_x", "state_sha256": "00"}, "state": {},
+                   "operations": []}),
+        );
+        let rows = [aaa, adopt];
+        let h = History::read(rows.iter().collect()).unwrap();
+        assert_eq!(h.last_steps(1), [0]);
+        assert_eq!(h.last_steps(2), [1, 0], "past every step: the floor");
+        #[cfg(feature = "tenancy")]
+        {
+            assert_eq!(h.head_after(1), None);
+            assert_eq!(h.steps_to(None), 1, "a rerun takes the same file");
+        }
+    }
+
+    /// `--to <id>` an id two apps share is refused, naming both; `<app>:<id>`
+    /// picks one.
+    #[test]
+    fn an_id_two_apps_share_is_ambiguous() {
+        let mut other = mig("0001_a", &[]);
+        other.app = "orders".into();
+        other.applied_body = other.applied_body.replace("\"project\"", "\"orders\"");
+        let rows = [mig("0001_a", &[]), other];
+        let h = History::read(rows.iter().collect()).unwrap();
+        let e = h.after("0001_a").unwrap_err();
+        assert!(
+            e.msg.contains("project:0001_a") && e.msg.contains("orders:0001_a"),
+            "{e}"
+        );
+        assert_eq!(
+            h.after("orders:0001_a").unwrap().unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(h.position("orders:0001_a").unwrap(), Some(1));
+    }
+
     /// A checkpoint recorded last over the rows it replaces plans as if it
     /// ran in their place: never a step, `--to` it rolls back what follows.
     #[test]
@@ -285,7 +354,7 @@ mod tests {
             "the marker goes with what it covers"
         );
         assert_eq!(h.descendants(2), [3]);
-        assert_eq!(h.after("0002_squash").unwrap(), ["project:0003_c"]);
+        assert_eq!(h.after("0002_squash").unwrap().unwrap(), ["project:0003_c"]);
         #[cfg(feature = "tenancy")]
         {
             assert_eq!(h.head_after(1).as_deref(), Some("project:0002_squash"));

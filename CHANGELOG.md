@@ -181,6 +181,19 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - Tenancy `manage prune` runs tenant prunables on the tenants, not the registry, and takes `--tenant` or `--registry`.
 - Tenancy `sso-deactivate-idle` reads `--help` and `--tenant` and refuses unknown arguments.
 - The tenancy `manage` dispatcher uses far less stack in debug builds; a fleet `dbmigrate` no longer overflows a 2 MiB thread.
+- Engine v2 `make` no longer drops a renamed table with its rows: a table that goes while one with a shared column comes is refused until `--rename old:new` (writes `rename_table`) or `--no-rename`.
+- Engine v2 undo restores every column type: a Decimal, time or JSON value that reads back in another form (MySQL scale, SQLite trailing zeros, sub-microseconds) is no longer skipped, and a Binary capture no longer fails.
+- Engine v2 `make` after a `rename_table` keeps the table's pkey, unique, check and FK names instead of failing with an internal error.
+- Engine v2 `apply <id>` runs that file and its ancestors only, never another app's files that sort before it.
+- Engine v2 `apply <id>` and `down --to <id>` refuse an id several apps have, naming each `<app>:<id>`.
+- Engine v2 `make --rebase` moves a branch that does not commute: its alters take their `from` from the new parent.
+- On a fresh database, an engine v2 file of another app that ran before the adopt checkpoint rolls back with `down`, single database and fleet.
+- Engine v2 `squash` from the adopt checkpoint replaces it instead of failing with two leaves.
+- With a second app, engine v2 `make` and `check` leave that app's tables to its own folder, and `check` compares each app with its models.
+- On SQLite a boot waiter stops on a hung migrate holder that keeps the write lock: the holder beats in a file its long unit cannot block.
+- Engine v2 `raw_sql` and `ctx.raw` run statements that end with the unit: PG `SET CONSTRAINTS`/`SET TRANSACTION`, SQLite `PRAGMA defer_foreign_keys`, MySQL user variables and temporary tables.
+- Engine v2 counts a trigger's `BEGIN ... END` body (SQLite, MySQL) as part of its one statement.
+- The test `make --data-rust` writes runs after its app is squashed, and on a scratch database of its own, so several share one `DATABASE_URL`; a whole-table batch's `size()` fits an `i64` LIMIT.
 
 ## [0.70.0] — 2026-11-22
 

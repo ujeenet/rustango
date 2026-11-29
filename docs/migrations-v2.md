@@ -19,7 +19,7 @@ More pages on engine v2:
 | Verb | What it does |
 |---|---|
 | `make [name]` | Writes the next file from your models. Contract ops (drops, renames, NOT NULL on an existing column) go in a second `phase: contract` file. |
-| `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, stops after it. `--plan` prints the SQL and runs nothing. |
+| `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. |
 | `down [N]` / `down --to <id>` | Rolls back the last N files, or the descendants of `<id>`. Planned in full before anything runs; `--plan` prints that plan and runs nothing. |
 | `status` | Lists applied, pending and partial files. |
 | `check` | Checks files, defaults and data steps; online it also warns about long moves and a contract file shipped with its expand file (`MV2-W012`). |
@@ -29,12 +29,15 @@ More pages on engine v2:
 | `squash <app> <from>..<to>` | Replaces an app's chain from its root with one checkpoint. |
 | `squash --prune <checkpoint>` | Deletes the replaced files once every database (every tenant, under tenancy) ran the checkpoint. |
 
+An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that several apps have is refused, naming each `<app>:<id>`.
+
 ## Flags
 
 | Flag | Verb | Meaning |
 |---|---|---|
 | `--app <app>` | `make`, `squash --prune` | Work in that app's folder. |
 | `--rename t.old:new` / `--no-rename` | `make` | A drop and an add of one type: keep the data, or drop and add. |
+| `--rename old_table:new_table` | `make` | A table that goes while one with a shared column comes: `rename_table` keeps the rows (the table keeps its constraint names). Without it, or `--no-rename`, `make` refuses. |
 | `--fill t.c=<sql>` | `make` | Value written into existing rows by a new NOT NULL column. A `--fill` for a column that already exists is refused. |
 | `--no-split` | `make` | Keep contract ops in the one file. |
 | `--merge` | `make` | Write a merge file over two leaves. Branches that do not commute are refused (`MV2-E033`). |
@@ -63,7 +66,9 @@ A flag a verb does not know is refused; nothing runs.
 SIGTERM or Ctrl-C during `apply` (or an engine v2 boot) finishes the unit in flight, records the migration as
 `stopped`, and exits non-zero; the next run resumes. A booting replica waits on the migrate lock as long as the
 holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when it is older than
-`[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` applies to engine v1 only.
+`[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` applies to engine v1 only. On SQLite
+a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
+removed when the run ends); the waiter reads that one.
 
 ## Targets
 
@@ -181,7 +186,8 @@ current leaf), then run `check`.
 
 - `squash <app> <from>..<to>` starts at the app's root (the adopt checkpoint or the first file); another `from` is
   refused (`MV2-E015`). To squash further later, squash again from the checkpoint: `squash <app> 0023_squash..0030_x`.
-  The new checkpoint replaces the files the old one did.
+  The new checkpoint replaces the files the old one did. A squash from the adopt checkpoint replaces that file too:
+  switch every engine v1 database before you prune it.
 - The checkpoint is named after `<to>`'s number: `0023_squash.json`.
 - A database that ran every replaced file records the checkpoint with no SQL; rollback and `check --drift` treat it
   as sitting where the last replaced file ran, so `down` and `down --to <checkpoint>` work as on a fresh install.

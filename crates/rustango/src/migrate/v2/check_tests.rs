@@ -151,9 +151,14 @@ async fn models_ahead_of_the_chain_is_a_finding() {
              "primary_key": false}]}]}))
     .and_then(serde_json::from_value)
     .unwrap();
-    let found = check(&dir, &[Backend::Postgres], Some(&models), None)
-        .await
-        .unwrap();
+    let found = check(
+        &dir,
+        &[Backend::Postgres],
+        Some(&[(dir.clone(), models)]),
+        None,
+    )
+    .await
+    .unwrap();
     let errs = errors(&found);
     assert_eq!(errs.len(), 1, "{found:#?}");
     assert!(

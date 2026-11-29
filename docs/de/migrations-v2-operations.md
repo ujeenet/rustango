@@ -90,9 +90,10 @@ erste Spalten die Spalten des FK sind (`MV2-E012`). Das Zurückrollen droppt die
 {"op": "rename_table", "v": 1, "from": "coupon", "to": "discount"}
 ```
 
-`make` schreibt diese Operation nie: Für ein Modell, dessen Tabellenname sich geändert hat, schreibt es `create_table` und `drop_table`, was
-die Zeilen verliert. Suche in `apply --plan` nach einem `DROP TABLE` und schreibe `rename_table` selbst. FKs, die auf die
-Tabelle zeigen, folgen ihr. Unter PostgreSQL wird die zugehörige Sequenz umbenannt; die Primärschlüssel-Constraint behält ihren alten Namen.
+Geht eine Tabelle, während eine mit einer gemeinsamen Spalte kommt, lehnt `make` ab, bis du sagst, was gemeint ist:
+`make --rename coupon:discount` schreibt diese Operation und behält die Zeilen, `--no-rename` schreibt `drop_table` und
+`create_table`. FKs, die auf die Tabelle zeigen, folgen ihr. Unter PostgreSQL wird die zugehörige Sequenz umbenannt;
+Primärschlüssel-, Unique-, Check- und FK-Constraints behalten ihre alten Namen, und `make` behält sie ebenfalls.
 
 ### alter_table_comment
 
@@ -257,11 +258,12 @@ zusammengesetzten FK ist nicht aktiviert.
 | `tx` | `"autocommit"` führt die Anweisung außerhalb der Transaktion der Migration aus. |
 | `probe` | Pflicht mit `tx: "autocommit"`. Siehe unten. |
 
-Jede Operation ist eine Anweisung: Ein `;` in Anführungszeichen, Kommentaren und `$$`-Rümpfen zählt nicht. Ein `BEGIN ... END`-Rumpf (ein
-SQLite-Trigger, ein MySQL-Trigger mit mehreren Anweisungen) zählt als mehrere Anweisungen und wird abgelehnt. `PRAGMA` ist nie
-erlaubt. In einer Transaktion werden `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` und `USE` abgelehnt (PostgreSQLs `SET LOCAL`
-ist erlaubt und gilt nur für diese Operation), und unter MySQL ebenso alles, was MySQL von selbst committet (`CREATE`, `ALTER`,
-`DROP`, ...): Markiere diese als `autocommit`. Das SQL einer Tenant-Datei darf kein anderes Schema nennen (`MV2-E031`).
+Jede Operation ist eine Anweisung: Ein `;` in Anführungszeichen, Kommentaren, `$$`-Rümpfen und im `BEGIN ... END`-Rumpf
+eines Triggers (SQLite, MySQL) zählt nicht. `PRAGMA` wird abgelehnt, außer SQLites `PRAGMA defer_foreign_keys` in einer
+Transaktion. In einer Transaktion werden `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` und `USE` abgelehnt; was mit der Einheit
+endet, ist erlaubt: PostgreSQLs `SET LOCAL`, `SET CONSTRAINTS` und `SET TRANSACTION`, MySQL-Benutzervariablen (`SET @x`)
+und temporäre Tabellen. Unter MySQL wird alles andere, was MySQL von selbst committet (`CREATE`, `ALTER`, `DROP`, ...),
+abgelehnt: Markiere diese als `autocommit`. Das SQL einer Tenant-Datei darf kein anderes Schema nennen (`MV2-E031`).
 
 **Was eine Probe bedeutet.** Eine Autocommit-Anweisung committet von selbst, ein Lauf, der in diesem Moment stirbt, hinterlässt die
 Datenbank also in einem unbekannten Zustand. Beim nächsten Lauf fragt die Engine die Probe, ob die Wirkung der Anweisung vorhanden ist:

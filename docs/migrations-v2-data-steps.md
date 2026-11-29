@@ -127,9 +127,10 @@ nothing. It refuses:
 
 - a name outside `tables`, and a statement that writes (after `UPDATE`, `INTO` or `DELETE FROM`) a table that
   `write` lacks;
-- more than one statement, and `PRAGMA`;
-- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE`, and any `SET` except PostgreSQL's `SET LOCAL`
-  (it would outlive the unit, or on MySQL commit it);
+- more than one statement, and `PRAGMA` (but SQLite's `PRAGMA defer_foreign_keys`);
+- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE`, and any `SET` that would outlive the unit or on MySQL
+  commit it. What ends with the unit runs: PostgreSQL's `SET LOCAL`, `SET CONSTRAINTS` and `SET TRANSACTION`,
+  MySQL user variables (`SET @x`) and temporary tables;
 - on MySQL, a statement that starts like DDL (`CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `GRANT`, ...),
   because MySQL commits it on its own. Write that as a `raw_sql` op with `"tx": "autocommit"` and a probe.
 
@@ -224,7 +225,9 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 
 - `undo.insert(table, key_column, key)`: rollback deletes that row.
 - `undo.update(table, key_column, key, column, old, new)`: rollback sets the old value back, unless the value is
-  no longer `new` (someone edited it since), in which case the row is skipped.
+  no longer `new` (someone edited it since), in which case the row is skipped. Values compare as the column stores
+  them, on every type: a `Decimal` read back with another scale (MySQL, SQLite) or a time cut to microseconds is
+  still `new`.
 - `undo.delete(table, key_column, &row)`: pass the row you read before deleting; rollback inserts it again, unless
   a row with that key is back already.
 
@@ -255,18 +258,18 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 #[tokio::test]
 async fn down_restores_what_up_changed() {
     let Ok(url) = std::env::var("DATABASE_URL") else { return };
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
-    let step = rustango::migrate::v2::testing::at(&pool, &dir, "customers", "split_full_name_v1")
+    let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await
         .unwrap();
     step.assert_prefix_down().await.unwrap();
 }
 ```
 
-`testing::at` builds the tables as they are just before the step, on the **empty** database `DATABASE_URL`
-names, then binds the registered step. Use a fresh empty database for each such test: a second one on the same
-database fails when it creates the tables again.
+`testing::at_url` makes a scratch database of the test's own on `DATABASE_URL`'s server (a temporary file for
+SQLite; the login needs `CREATE DATABASE`), builds the tables as they are just before the step, also after a
+squash, and binds the registered step. The database goes when the test ends, so several tests share one URL, in
+parallel too. `testing::at(&pool, ...)` does the same on a pool you give it, which must be an empty database.
 
 | Method | What it does |
 |---|---|

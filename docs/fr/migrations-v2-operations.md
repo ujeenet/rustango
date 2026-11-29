@@ -90,9 +90,10 @@ premières colonnes sont celles de la FK (`MV2-E012`). L'annulation supprime la 
 {"op": "rename_table", "v": 1, "from": "coupon", "to": "discount"}
 ```
 
-`make` n'écrit jamais cette opération : pour un modèle dont le nom de table a changé, il écrit `create_table` et `drop_table`, ce qui
-perd les lignes. Cherchez un `DROP TABLE` dans `apply --plan` et écrivez `rename_table` vous-même. Les FK qui pointent vers la
-table la suivent. Sur PostgreSQL, la séquence associée est renommée ; la contrainte de clé primaire garde son ancien nom.
+Quand une table part et qu'une autre partageant une colonne arrive, `make` refuse tant que vous ne dites pas laquelle
+des deux : `make --rename coupon:discount` écrit cette opération et garde les lignes, `--no-rename` écrit `drop_table` et
+`create_table`. Les FK qui pointent vers la table la suivent. Sur PostgreSQL, la séquence associée est renommée ; les
+contraintes de clé primaire, unique, check et FK gardent leurs anciens noms, et `make` les garde aussi.
 
 ### alter_table_comment
 
@@ -257,11 +258,12 @@ composite n'est pas activée.
 | `tx` | `"autocommit"` exécute l'instruction hors de la transaction de la migration. |
 | `probe` | Obligatoire avec `tx: "autocommit"`. Voir plus bas. |
 
-Chaque opération est une instruction : un `;` dans des guillemets, des commentaires et des corps `$$` ne compte pas. Un corps `BEGIN ... END` (un
-trigger SQLite, un trigger MySQL à plusieurs instructions) compte pour plusieurs instructions et est refusé. `PRAGMA` n'est jamais
-autorisé. Dans une transaction, `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` et `USE` sont refusés (le `SET LOCAL` de PostgreSQL
-est permis et ne dure que pour cette opération), et sur MySQL aussi tout ce que MySQL valide de lui-même (`CREATE`, `ALTER`,
-`DROP`, ...) : marquez-les `autocommit`. Le SQL d'un fichier de tenant ne peut pas nommer un autre schéma (`MV2-E031`).
+Chaque opération est une instruction : un `;` dans des guillemets, des commentaires, des corps `$$` et le corps
+`BEGIN ... END` d'un trigger (SQLite, MySQL) ne compte pas. `PRAGMA` est refusé, sauf le `PRAGMA defer_foreign_keys` de
+SQLite dans une transaction. Dans une transaction, `BEGIN`, `COMMIT`, `ROLLBACK`, `SET` et `USE` sont refusés ; ce qui
+se termine avec l'unité est permis : `SET LOCAL`, `SET CONSTRAINTS` et `SET TRANSACTION` de PostgreSQL, variables
+utilisateur MySQL (`SET @x`) et tables temporaires. Sur MySQL, tout le reste que MySQL valide de lui-même (`CREATE`,
+`ALTER`, `DROP`, ...) est refusé : marquez-les `autocommit`. Le SQL d'un fichier de tenant ne peut pas nommer un autre schéma (`MV2-E031`).
 
 **Ce que signifie une sonde.** Une instruction autocommit valide d'elle-même, donc une exécution qui meurt à ce moment laisse la
 base dans un état inconnu. À l'exécution suivante, le moteur demande à la sonde si l'effet de l'instruction est présent :

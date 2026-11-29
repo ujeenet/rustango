@@ -2824,44 +2824,38 @@ async fn sqlite_lock_options(
     ))
 }
 
-/// Whether another connection holds `pool`'s SQLite write lock now. SQLite
-/// has one writer: a migration unit in flight holds it for its whole run, so
-/// the holder's heartbeat waits behind it. `false` off SQLite or in memory.
-pub(crate) async fn sqlite_write_locked(pool: &crate::sql::Pool) -> bool {
+/// SQLite: the file next to the database a migrate run touches every beat.
+/// Its unit holds SQLite's one write lock for its whole run, so the ledger
+/// beat waits behind it; this beat never does. `None` off SQLite or in memory.
+pub(crate) async fn sqlite_beat_file(pool: &crate::sql::Pool) -> Option<std::path::PathBuf> {
     #[cfg(feature = "sqlite")]
     #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
     if let crate::sql::Pool::Sqlite(sq) = pool {
-        use sqlx::{ConnectOptions as _, Connection as _};
         let file: Option<String> =
             sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
                 .fetch_one(sq)
                 .await
                 .ok();
-        let Some(file) = file.filter(|f| !f.is_empty()) else {
-            return false;
-        };
-        let opts = (*sq.connect_options())
-            .clone()
-            .filename(file)
-            .busy_timeout(std::time::Duration::ZERO);
-        let Ok(mut conn) = opts.connect().await else {
-            return false;
-        };
-        let busy = match sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await {
-            Ok(_) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
-                false
-            }
-            Err(e) => e
-                .as_database_error()
-                .and_then(|d| d.code()?.parse::<i32>().ok())
-                .is_some_and(|c| c & 0xff == 5),
-        };
-        let _ = conn.close().await;
-        return busy;
+        return file
+            .filter(|f| !f.is_empty())
+            .map(|f| std::path::PathBuf::from(format!("{f}-rgo-beat")));
     }
     let _ = pool;
-    false
+    None
+}
+
+/// Write the beat: now, in milliseconds since the epoch.
+pub(crate) fn sqlite_beat(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(path, chrono::Utc::now().timestamp_millis().to_string())
+}
+
+/// How old the last beat in `path` is; `None` when there is none.
+pub(crate) fn sqlite_beat_age(path: &std::path::Path) -> Option<std::time::Duration> {
+    let ms: i64 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    let age = chrono::Utc::now().timestamp_millis().saturating_sub(ms);
+    Some(std::time::Duration::from_millis(
+        u64::try_from(age).unwrap_or(0),
+    ))
 }
 
 /// The migrate lock's own connection, outside the pool, so a pool of one

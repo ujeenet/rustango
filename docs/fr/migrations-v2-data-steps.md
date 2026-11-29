@@ -127,9 +127,10 @@ rien. Il refuse :
 
 - un nom hors de `tables`, et une instruction qui écrit (après `UPDATE`, `INTO` ou `DELETE FROM`) une table que
   `write` n'a pas ;
-- plus d'une instruction, et `PRAGMA` ;
-- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE`, et tout `SET` sauf le `SET LOCAL` de PostgreSQL
-  (il survivrait à l'unité, ou sur MySQL la validerait) ;
+- plus d'une instruction, et `PRAGMA` (sauf le `PRAGMA defer_foreign_keys` de SQLite) ;
+- `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, `USE`, et tout `SET` qui survivrait à l'unité ou sur MySQL la
+  validerait. Ce qui se termine avec l'unité s'exécute : `SET LOCAL`, `SET CONSTRAINTS` et `SET TRANSACTION` de
+  PostgreSQL, variables utilisateur MySQL (`SET @x`) et tables temporaires ;
 - sur MySQL, une instruction qui commence comme du DDL (`CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `GRANT`, ...),
   car MySQL la valide de lui-même. Écrivez-la comme une opération `raw_sql` avec `"tx": "autocommit"` et une sonde.
 
@@ -224,7 +225,9 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 
 - `undo.insert(table, key_column, key)` : l'annulation supprime cette ligne.
 - `undo.update(table, key_column, key, column, old, new)` : l'annulation remet l'ancienne valeur, sauf si la valeur n'est
-  plus `new` (quelqu'un l'a modifiée depuis) ; dans ce cas la ligne est ignorée.
+  plus `new` (quelqu'un l'a modifiée depuis) ; dans ce cas la ligne est ignorée. Les valeurs se comparent telles que la
+  colonne les stocke, pour chaque type : un `Decimal` relu avec une autre échelle (MySQL, SQLite) ou une heure coupée à la
+  microseconde reste `new`.
 - `undo.delete(table, key_column, &row)` : passez la ligne lue avant la suppression ; l'annulation la réinsère, sauf si
   une ligne portant cette clé est déjà revenue.
 
@@ -255,18 +258,18 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 #[tokio::test]
 async fn down_restores_what_up_changed() {
     let Ok(url) = std::env::var("DATABASE_URL") else { return };
-    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
-    let step = rustango::migrate::v2::testing::at(&pool, &dir, "customers", "split_full_name_v1")
+    let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await
         .unwrap();
     step.assert_prefix_down().await.unwrap();
 }
 ```
 
-`testing::at` construit les tables telles qu'elles sont juste avant l'étape, sur la base **vide** que nomme `DATABASE_URL`,
-puis lie l'étape enregistrée. Utilisez une base vide neuve pour chaque test de ce genre : un second test sur la même
-base échoue en recréant les tables.
+`testing::at_url` crée une base propre au test sur le serveur de `DATABASE_URL` (un fichier temporaire pour SQLite ; le
+login doit pouvoir faire `CREATE DATABASE`), construit les tables telles qu'elles sont juste avant l'étape, aussi après un
+squash, et lie l'étape enregistrée. La base disparaît à la fin du test, donc plusieurs tests partagent une URL, en
+parallèle aussi. `testing::at(&pool, ...)` fait de même sur un pool que vous donnez, qui doit être une base vide.
 
 | Méthode | Ce qu'elle fait |
 |---|---|

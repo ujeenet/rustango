@@ -19,7 +19,7 @@ Más páginas sobre el motor v2:
 | Verbo | Qué hace |
 |---|---|
 | `make [name]` | Escribe el siguiente archivo a partir de tus modelos. Las operaciones de contract (drops, renombrados, NOT NULL en una columna existente) van a un segundo archivo con `phase: contract`. |
-| `apply [<id>]` | Aplica los archivos pendientes y reanuda una ejecución interrumpida. Con un id, se detiene después de él. `--plan` imprime el SQL y no ejecuta nada. |
+| `apply [<id>]` | Aplica los archivos pendientes y reanuda una ejecución interrumpida. Con un id, aplica solo ese archivo y sus ancestros (padres, `depends_on`). `--plan` imprime el SQL y no ejecuta nada. |
 | `down [N]` / `down --to <id>` | Revierte los últimos N archivos, o los descendientes de `<id>`. Se planifica por completo antes de ejecutar nada; `--plan` imprime ese plan y no ejecuta nada. |
 | `status` | Lista los archivos aplicados, pendientes y parciales. |
 | `check` | Revisa archivos, valores por defecto y pasos de datos; en línea también avisa de movimientos largos y de un archivo contract enviado junto con su archivo expand (`MV2-W012`). |
@@ -29,12 +29,15 @@ Más páginas sobre el motor v2:
 | `squash <app> <from>..<to>` | Reemplaza la cadena de una app desde su raíz por un checkpoint. |
 | `squash --prune <checkpoint>` | Borra los archivos reemplazados cuando todas las bases de datos (todos los tenants, con tenancy) ejecutaron el checkpoint. |
 
+Un `<id>` es `<app>:<id>` (`orders:0002_fields`) o un id solo. Un id solo que tienen varias apps se rechaza, nombrando cada `<app>:<id>`.
+
 ## Flags
 
 | Flag | Verbo | Significado |
 |---|---|---|
 | `--app <app>` | `make`, `squash --prune` | Trabajar en la carpeta de esa app. |
 | `--rename t.old:new` / `--no-rename` | `make` | Un drop y un add del mismo tipo: conservar los datos, o borrar y añadir. |
+| `--rename old_table:new_table` | `make` | Una tabla se va y llega otra con una columna en común: `rename_table` conserva las filas (la tabla conserva los nombres de sus restricciones). Sin él, o con `--no-rename`, `make` se niega. |
 | `--fill t.c=<sql>` | `make` | Valor que una nueva columna NOT NULL escribe en las filas existentes. Un `--fill` para una columna que ya existe se rechaza. |
 | `--no-split` | `make` | Dejar las operaciones contract en un solo archivo. |
 | `--merge` | `make` | Escribe un archivo de fusión sobre dos leaves. Las ramas que no conmutan se rechazan (`MV2-E033`). |
@@ -63,7 +66,8 @@ Un flag que un verbo no conoce se rechaza; no se ejecuta nada.
 SIGTERM o Ctrl-C durante `apply` (o un arranque con el motor v2) termina la unidad en curso, registra la migración como
 `stopped` y sale con código distinto de cero; la siguiente ejecución reanuda. Una réplica que arranca espera el bloqueo de migración mientras
 el latido del titular sea reciente (se renueva cada 30 s) y sale con código distinto de cero solo cuando es más antiguo que
-`[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` solo se aplica al motor v1.
+`[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` solo se aplica al motor v1. En SQLite una unidad larga tiene el único bloqueo de escritura, así que el poseedor también
+late en un archivo junto a la base de datos (`<archivo de la base>-rgo-beat`, se borra al acabar la ejecución); quien espera lee ese.
 
 ## Targets
 
@@ -181,7 +185,8 @@ leaf actual) y ejecuta `check`.
 
 - `squash <app> <from>..<to>` empieza en la raíz de la app (el checkpoint de adopt o el primer archivo); otro `from` se
   rechaza (`MV2-E015`). Para hacer squash más adelante, hazlo otra vez desde el checkpoint: `squash <app> 0023_squash..0030_x`.
-  El nuevo checkpoint reemplaza los archivos que reemplazaba el anterior.
+  El nuevo checkpoint reemplaza los archivos que reemplazaba el anterior. Un squash desde el checkpoint de adopt
+  reemplaza también ese archivo: cambia todas las bases de datos del motor v1 antes de hacer prune.
 - El checkpoint lleva el número de `<to>`: `0023_squash.json`.
 - Una base de datos que ejecutó todos los archivos reemplazados registra el checkpoint sin SQL; la reversión y `check --drift` lo tratan
   como si estuviera donde se ejecutó el último archivo reemplazado, así que `down` y `down --to <checkpoint>` funcionan como en una instalación nueva.
