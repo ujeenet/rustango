@@ -113,6 +113,17 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A squash checkpoint refused over a table no ledger owns writes nothing.
 - A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
 - A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
+- `CreateView` and `UpdateView` keep superuser-only fields locked for other users, as the admin does.
+- `CreateView` and `UpdateView` read a renamed field by its name only, so a validator sees the value that is written.
+- A `ListView` custom action checks each selected row against the "change" hook and the action's own hook.
+- A hard delete in the admin, a ViewSet or a template view is refused when it would cascade into rows the user may not delete.
+- The admin and tenant login forms need an `Origin` over TLS, as the CSRF layer does.
+- An SSO email link also removes the earlier registrant's passkeys.
+- Audit rows written outside the admin (ORM, ViewSet, cascade) mask secret columns as the admin does, `Cast<EncryptedString>` included.
+- Signing in as another user on a session no longer keeps the previous user's session data.
+- A right TOTP code on an account page clears only the failures wrong codes made, never failed password guesses.
+- An engine v2 schema unit on SQLite takes the write lock at `BEGIN`, so a concurrent heartbeat no longer fails it with "database is locked".
+- `has_all_perms_pool` with an empty codename list grants nothing.
 - A fast fresh install's resume records only its own files with no SQL; files rolled back or added later run their SQL.
 - The generic admin and ViewSets no longer write a tenant's slug, storage mode, backend, schema name or database URL, nor create a tenant.
 - The tenant admin and ViewSets no longer write a media row's disk or storage key, and media deletes skip keys the manager did not generate.

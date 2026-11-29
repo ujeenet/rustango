@@ -454,6 +454,7 @@ mod second_factor {
     pub(super) async fn submit(
         State(state): State<AppState>,
         ip: crate::login_throttle::ClientIp,
+        uri: axum::http::Uri,
         extensions: axum::http::Extensions,
         headers: HeaderMap,
         axum::Form(form): axum::Form<CodeInput>,
@@ -462,7 +463,7 @@ mod second_factor {
         let Some(secret) = state.config.session_secret.as_ref() else {
             return login_error(&state, "disabled");
         };
-        if !crate::forms::csrf::verify_form_token(&headers, form.csrf_token.as_deref()) {
+        if !crate::forms::csrf::verify_form_token_at(&uri, &headers, form.csrf_token.as_deref()) {
             return crate::admin::login_view::sso_totp_response(
                 &state,
                 &extensions,

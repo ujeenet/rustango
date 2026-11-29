@@ -1992,6 +1992,20 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         created_at: Auto::default(),
     };
     key.insert(pool).await.unwrap();
+    #[cfg(feature = "passkey")]
+    {
+        rustango::passkey::ensure_table(pool).await.unwrap();
+        let mut cred = rustango::passkey::WebauthnCredential {
+            id: Auto::default(),
+            user_id: id,
+            credential_id: format!("cred-{t}"),
+            public_key: vec![1, 2, 3],
+            sign_count: 0,
+            label: "squatter".into(),
+            created_at: chrono::Utc::now(),
+        };
+        cred.insert(pool).await.unwrap();
+    }
     // A later cut-off (a logout racing the link) is never moved earlier.
     let later = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 3600, 0).unwrap();
     User::objects()
@@ -2011,6 +2025,16 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .await
         .unwrap()
         .is_empty());
+    #[cfg(feature = "passkey")]
+    assert!(
+        rustango::passkey::WebauthnCredential::objects()
+            .filter("user_id", id)
+            .fetch(pool)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the earlier registrant's passkey survived the link"
+    );
     assert_ne!(after.password_hash, hash);
     assert!(!rustango::tenancy::password::verify("squatter-pass", &after.password_hash).unwrap());
     assert!(after.sessions_revoked_at.is_some());

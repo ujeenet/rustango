@@ -301,7 +301,8 @@ impl SessionStore {
     }
 
     /// Store `session` under a new id bound to `user`, so it shows in
-    /// [`Self::sessions_of`] and dies with [`Self::revoke_all`].
+    /// [`Self::sessions_of`] and dies with [`Self::revoke_all`]. A session
+    /// bound to another user is not carried over: `user` starts empty.
     ///
     /// # Errors
     /// A cache or serialization error.
@@ -316,7 +317,11 @@ impl SessionStore {
         session: &Session,
     ) -> Result<(String, Session), SessionError> {
         let at = chrono::Utc::now();
-        let mut session = session.clone();
+        // A session bound to someone else carries nothing over to `user`.
+        let mut session = match session.user() {
+            Some(prev) if prev != user => Session::default(),
+            _ => session.clone(),
+        };
         let gen = self.generation(user).await?.gen;
         session.set(
             AUTH_KEY,

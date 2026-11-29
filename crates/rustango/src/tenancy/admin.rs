@@ -609,7 +609,7 @@ where
                         &pools.registry_pool(),
                         routes,
                         cookie_path,
-                        &parts.extensions,
+                        (&parts.uri, &parts.extensions),
                         parts.headers,
                         body,
                     )
@@ -1220,7 +1220,7 @@ async fn login_submit(
     registry_pool: &crate::sql::Pool,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
-    extensions: &axum::http::Extensions,
+    (uri, extensions): (&axum::http::Uri, &axum::http::Extensions),
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -1250,7 +1250,7 @@ async fn login_submit(
     // makes "the victim is now inside the attacker's account" possible.
     #[cfg(feature = "csrf")]
     if !crate::forms::csrf::verify_form_token_under_layer(
-        &headers,
+        (uri, &headers),
         extensions,
         form.csrf.as_deref(),
     ) {

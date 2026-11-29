@@ -720,12 +720,14 @@ mod store {
 
     /// What an email link takes from the account it attaches to, so whoever
     /// registered the email before its owner loses it: the password, every
-    /// session, API keys and user-owned agent keys. Tenant users have no
-    /// second-factor devices. Prepared outside the transaction: the hash is
-    /// slow, and a missing table must not abort it.
+    /// session, passkeys, API keys and user-owned agent keys. Prepared
+    /// outside the transaction: the hash is slow, and a missing table must
+    /// not abort it.
     pub(crate) struct Lock {
         hash: String,
         api_keys: bool,
+        #[cfg(feature = "passkey")]
+        passkeys: bool,
         #[cfg(feature = "mcp")]
         agents: bool,
     }
@@ -734,6 +736,7 @@ mod store {
     #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
     pub(crate) struct Revoked {
         pub(crate) api_keys: u64,
+        pub(crate) passkeys: u64,
         pub(crate) agent_keys: u64,
     }
 
@@ -747,6 +750,8 @@ mod store {
             Ok(Self {
                 hash: unusable_hash().await?,
                 api_keys: here("rustango_api_keys").await?,
+                #[cfg(feature = "passkey")]
+                passkeys: here(crate::passkey::WebauthnCredential::SCHEMA.table).await?,
                 #[cfg(feature = "mcp")]
                 agents: here("rustango_agents").await?,
             })
@@ -783,6 +788,14 @@ mod store {
                     .compile_delete()
                     .map_err(bad)?;
                 revoked.api_keys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
+            }
+            #[cfg(feature = "passkey")]
+            if self.passkeys {
+                let q = crate::passkey::WebauthnCredential::objects()
+                    .filter("user_id", user_id)
+                    .compile_delete()
+                    .map_err(bad)?;
+                revoked.passkeys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
             }
             #[cfg(feature = "mcp")]
             if self.agents {

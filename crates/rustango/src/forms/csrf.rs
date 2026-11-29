@@ -312,11 +312,12 @@ fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
 }
 
 fn origin_allowed(req: &Request<Body>, trusted: &[String]) -> bool {
-    origin_allowed_in(
-        req.headers(),
-        req.uri().scheme_str() == Some("https"),
-        trusted,
-    )
+    origin_allowed_in(req.headers(), uri_is_https(req.uri()), trusted)
+}
+
+/// Whether the request target names `https` (HTTP/2, or an absolute URI).
+fn uri_is_https(uri: &axum::http::Uri) -> bool {
+    uri.scheme_str() == Some("https")
 }
 
 fn origin_allowed_in(
@@ -1024,6 +1025,8 @@ fn ensure_token_for(
 /// Validate a server-rendered form POST. Returns `true` iff the Origin
 /// is the request's own Host (no trusted list; #1695) and
 /// [`CSRF_COOKIE`] matches `submitted` (the `_csrf` field) in constant time.
+/// The request's scheme is unknown here, so a POST without an Origin is
+/// refused, as the layer refuses one over TLS.
 ///
 /// For handlers that render their own form and seed the token via
 /// [`ensure_token`] + [`csrf_input_html`] (so the GET response sets the
@@ -1032,26 +1035,46 @@ fn ensure_token_for(
 /// token in the handler would set two conflicting cookies.
 #[must_use]
 pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str>) -> bool {
-    verify_form_token_named(headers, CSRF_COOKIE, submitted)
+    verify_form_token_named((None, headers), CSRF_COOKIE, submitted)
 }
 
-/// [`verify_form_token`] against the cookie of the CSRF layer on this
+/// [`verify_form_token`] with the request target: an Origin-less POST is
+/// refused over TLS only, as the layer does.
+#[cfg(all(feature = "admin-sso", feature = "totp"))]
+pub(crate) fn verify_form_token_at(
+    uri: &axum::http::Uri,
+    headers: &axum::http::HeaderMap,
+    submitted: Option<&str>,
+) -> bool {
+    verify_form_token_named((Some(uri), headers), CSRF_COOKIE, submitted)
+}
+
+/// [`verify_form_token_at`] against the cookie of the CSRF layer on this
 /// request, so it checks the cookie [`ensure_token_under_layer`] set (#2160).
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
-    headers: &axum::http::HeaderMap,
+    (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
     extensions: &axum::http::Extensions,
     submitted: Option<&str>,
 ) -> bool {
-    verify_form_token_named(headers, &CsrfCookieSpec::active(extensions).name, submitted)
+    let name = CsrfCookieSpec::active(extensions).name;
+    verify_form_token_named((Some(uri), headers), &name, submitted)
 }
 
+/// `uri` is `None` when the scheme is unknown: then an Origin is required.
 fn verify_form_token_named(
-    headers: &axum::http::HeaderMap,
+    (uri, headers): (Option<&axum::http::Uri>, &axum::http::HeaderMap),
     cookie_name: &str,
     submitted: Option<&str>,
 ) -> bool {
-    if !origin_allowed_in(headers, false, &[]) {
+    let origin_ok = match uri {
+        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), &[]),
+        None => {
+            headers.contains_key(axum::http::header::ORIGIN)
+                && origin_allowed_in(headers, false, &[])
+        }
+    };
+    if !origin_ok {
         return false;
     }
     tokens_match(
@@ -1576,6 +1599,7 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
+        same_origin(&mut headers);
         // Cookie present + form token equal → ok.
         assert!(verify_form_token(&headers, Some("tok-abc123")));
         // Mismatch → reject.
@@ -1583,8 +1607,17 @@ mod tests {
         // Missing form token → reject.
         assert!(!verify_form_token(&headers, None));
         // Missing cookie entirely → reject.
-        let empty = axum::http::HeaderMap::new();
+        let mut empty = axum::http::HeaderMap::new();
+        same_origin(&mut empty);
         assert!(!verify_form_token(&empty, Some("tok-abc123")));
+    }
+
+    fn same_origin(h: &mut axum::http::HeaderMap) {
+        h.insert(axum::http::header::HOST, "app.example.com".parse().unwrap());
+        h.insert(
+            axum::http::header::ORIGIN,
+            "http://app.example.com".parse().unwrap(),
+        );
     }
 
     /// #1693 — an empty cookie with an empty token is refused on
@@ -1597,6 +1630,7 @@ mod tests {
             axum::http::header::COOKIE,
             format!("{CSRF_COOKIE}=").parse().unwrap(),
         );
+        same_origin(&mut headers);
         let mut passed = Vec::new();
         if verify_form_token(&headers, Some("")) {
             passed.push("verify_form_token");
@@ -1682,7 +1716,7 @@ mod tests {
         assert!(!with(Some("http://t02.example.com"), None));
         assert!(!with(Some("null"), None));
         assert!(with(Some("http://t01.example.com"), None));
-        assert!(with(None, None), "plain http without Origin keeps working");
+        assert!(!with(None, None), "scheme unknown: Origin is required");
         assert!(!with(None, Some("https")), "over TLS, Origin is required");
     }
 
