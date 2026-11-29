@@ -3785,9 +3785,16 @@ async fn a_waiter_exits_when_the_holders_heartbeat_is_stale(b: B) {
 /// stale heartbeat stops a boot waiter: a held write lock alone is no
 /// sign of life.
 async fn a_hung_sqlite_holder_with_the_write_lock_stops_the_waiter(b: B) {
-    if b != B::Lite {
-        return;
+    #[cfg(feature = "sqlite")]
+    if b == B::Lite {
+        hung_sqlite_holder(b).await;
     }
+    #[cfg(not(feature = "sqlite"))]
+    let _ = b;
+}
+
+#[cfg(feature = "sqlite")]
+async fn hung_sqlite_holder(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let (_root, dir) = project();
