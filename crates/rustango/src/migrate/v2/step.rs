@@ -44,7 +44,8 @@ impl Batch {
         Self {
             lo: None,
             hi: None,
-            size: u64::MAX,
+            // Fits an `i64` LIMIT: a step may pass `size() as i64` on.
+            size: i64::MAX.unsigned_abs(),
         }
     }
 
@@ -1429,6 +1430,13 @@ impl HistQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A whole-table batch's size passes on as an `i64` LIMIT unchanged.
+    #[test]
+    fn a_whole_batch_size_fits_a_limit() {
+        let n = Batch::whole().size();
+        assert!(i64::try_from(n).is_ok_and(|l| l > 1_000_000_000), "{n}");
+    }
 
     #[test]
     fn a_duplicate_key_names_both_types() {

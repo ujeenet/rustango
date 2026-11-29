@@ -193,7 +193,7 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - On SQLite a boot waiter stops on a hung migrate holder that keeps the write lock: the holder beats in a file its long unit cannot block.
 - Engine v2 `raw_sql` and `ctx.raw` run statements that end with the unit: PG `SET CONSTRAINTS`/`SET TRANSACTION`, SQLite `PRAGMA defer_foreign_keys`, MySQL user variables and temporary tables.
 - Engine v2 counts a trigger's `BEGIN ... END` body (SQLite, MySQL) as part of its one statement.
-- The test `make --data-rust` writes runs after its app is squashed, and on a scratch database of its own, so several share one `DATABASE_URL`.
+- The test `make --data-rust` writes runs after its app is squashed, and on a scratch database of its own, so several share one `DATABASE_URL`; a whole-table batch's `size()` fits an `i64` LIMIT.
 
 ## [0.70.0] — 2026-11-22
 
