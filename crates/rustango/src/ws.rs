@@ -13,8 +13,8 @@
 //!   instead of being dropped, so it can resync.
 //! - **Shutdown**: a stopping server sends Close 1001 (going away).
 //!
-//! [`WsHub::upgrade`] refuses a handshake whose `Origin` is neither the
-//! request's own host nor in [`WsHub::trusted_origins`], the rule the CSRF
+//! [`WsHub::upgrade`](crate::ws::WsHub::upgrade) refuses a handshake whose `Origin` is neither the
+//! request's own host nor in [`WsHub::trusted_origins`](crate::ws::WsHub::trusted_origins), the rule the CSRF
 //! layer applies to a POST, because the CSRF layer skips a GET and a page
 //! on any site could otherwise open a socket with the visitor's cookies.
 //! A bare `on_upgrade` has no such check; authenticate the user too.
