@@ -1,0 +1,224 @@
+# Migrations-Engine v2: `manage dbmigrate`
+
+Projekte auf Engine v2 führen jeden Migrationsbefehl über `manage dbmigrate <verb>` aus.
+Ein Projekt wechselt einmal mit `adopt`; danach lehnen die Verben von Engine v1 es ab.
+
+Engine v2 läuft auf PostgreSQL, SQLite und MySQL 8.0.16+. MariaDB wird nicht unterstützt: Jedes Verb, auch
+`adopt`, lehnt einen MariaDB-Server ab, bevor es etwas schreibt. Ein MariaDB-Projekt bleibt bei Engine v1
+(`manage migrate`, `makemigrations`).
+
+Weitere Seiten zu Engine v2:
+
+- [Alle Operationen](migrations-v2-operations.md): jede Operation, die eine Datei enthalten kann, mit Feldern und einem Beispiel.
+- [Rust-Datenschritte](migrations-v2-data-steps.md): `#[data_step]`, Batches, Undo, Wiederaufnahme und Tests.
+- [Eine von Hand angelegte Tabelle](migrations-v2-adopt.md): `adopt_table` und `adopt_column`, der Ersatz für `--fake`.
+- [Zurückrollen](migrations-v2-rollback.md): `down N`, `down --to`, zurück auf null, `--cascade`.
+
+## Verben
+
+| Verb | Was es tut |
+|---|---|
+| `make [name]` | Schreibt die nächste Datei aus deinen Modellen. Contract-Operationen (Drops, Umbenennungen, NOT NULL auf einer bestehenden Spalte) landen in einer zweiten Datei mit `phase: contract`. |
+| `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID hält es danach an. `--plan` gibt das SQL aus und führt nichts aus. |
+| `down [N]` / `down --to <id>` | Rollt die letzten N Dateien zurück, oder die Nachfahren von `<id>`. Wird vollständig geplant, bevor etwas läuft; `--plan` gibt diesen Plan aus und führt nichts aus. |
+| `status` | Listet angewendete, ausstehende und teilweise angewendete Dateien. |
+| `check` | Prüft Dateien, Defaults und Datenschritte; online warnt es auch vor langen Verschiebungen und vor einer Contract-Datei, die zusammen mit ihrer Expand-Datei ausgeliefert wird (`MV2-W012`). |
+| `check --drift` | Vergleicht die Datenbank mit dem Zustand ihrer angewendeten Dateien. |
+| `sql <id>` | Gibt das SQL aus, das eine Datei auf dem Backend dieser Datenbank ausführt (unter Tenancy auf jedem verwendeten Backend); `--dialect pg\|mysql\|sqlite\|all` wählt andere. |
+| `adopt` | Stellt ein Engine-v1-Projekt um: ein Checkpoint pro App und Target, danach verschwinden die v1-Dateien. |
+| `squash <app> <from>..<to>` | Ersetzt die Kette einer App ab ihrer Wurzel durch einen Checkpoint. |
+| `squash --prune <checkpoint>` | Löscht die ersetzten Dateien, sobald jede Datenbank (unter Tenancy jeder Tenant) den Checkpoint ausgeführt hat. |
+
+## Flags
+
+| Flag | Verb | Bedeutung |
+|---|---|---|
+| `--app <app>` | `make`, `squash --prune` | Im Ordner dieser App arbeiten. |
+| `--rename t.old:new` / `--no-rename` | `make` | Ein Drop und ein Add desselben Typs: Daten behalten, oder droppen und neu anlegen. |
+| `--fill t.c=<sql>` | `make` | Wert, den eine neue NOT-NULL-Spalte in bestehende Zeilen schreibt. Ein `--fill` für eine Spalte, die schon existiert, wird abgelehnt. |
+| `--no-split` | `make` | Contract-Operationen in derselben Datei lassen. |
+| `--merge` | `make` | Schreibt eine Merge-Datei über zwei Leaves. Zweige, die nicht kommutieren, werden abgelehnt (`MV2-E033`). |
+| `--rebase <id> [--force]` | `make` | Verschiebt ein Leaf auf das andere. Abgelehnt, sobald eine Datenbank es ausgeführt hat oder ein Remote-Branch es hat. |
+| `--data-rust <name> [--tables a,b] [--write a,b]` | `make` | Schreibt eine `data_rust`-Operation, ihren Schritt-Stub und einen Test. `--tables` ist die Leseliste, `--write` die Schreibliste. Siehe [Rust-Datenschritte](migrations-v2-data-steps.md). |
+| `--check` | `make` | Schlägt fehl, wenn die Modelle Änderungen haben, die keine Datei enthält. |
+| `--backends pg,mysql,sqlite` | `make`, `check` | Die Backends, auf denen das Projekt läuft; jeder Default muss auf allen derselbe String sein. Standard: das verbundene. |
+| `--plan` / `--dry-run` | `apply`, `down` | Ausgeben, was laufen würde; nichts schreiben. |
+| `--allow-rollback` | `apply` | Erlaubt, dass `apply <earlier id>` zurückrollt. |
+| `--resume-forward` | `apply` | Führt eine halb zurückgerollte Datei wieder vorwärts. |
+| `--accept-drift <reason>` | `apply` | Zeichnet einen Adopt-Checkpoint über einer Datenbank auf, die von ihm abweicht. |
+| `--accept-step-change <step id> --reason <why>` | `apply` | Setzt einen teilweise ausgeführten oder fehlgeschlagenen `data_rust`-Schritt fort, dessen Code sich geändert hat. |
+| `--accept-archive-size` | `apply` | Erlaubt einem Drop mit `"restore": "archive"`, mehr als 256 MiB zu archivieren. |
+| `--accept-failover <reason>` | `apply` | Setzt nach einem MySQL-Failover fort, ohne die aufgezeichnete DDL-Session zu beenden. |
+| `--accept-data-loss` | `down` | Erlaubt einen Rollback, der gedroppte Tabellen oder Spalten leer neu anlegt. |
+| `--cascade` | `down --to` | Rollt auch Abhängige in anderen Apps zurück. |
+| `--max-duration <secs>` | `apply` | Hält nach dieser Zeit zwischen Batches an; der nächste Lauf setzt fort. |
+| `--offline` | `check` | Überspringt die Prüfungen, die eine Datenbank brauchen. |
+| `--assume-all-applied` | `squash --prune` | Löscht, ohne die Datenbanken zu prüfen. |
+| `--database <alias>` | `apply`, `down`, `status` | Arbeitet auf der `database`-Kette dieser konfigurierten Datenbank. |
+| `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (Tenancy) | Was zurückgerollt wird; eines ist Pflicht. Tenants werden vor der Registry zurückgerollt. |
+| `--abandon-fleet-run` | `apply`, `down` (Tenancy) | Ersetzt einen unfertigen Fleet-Lauf, statt abzulehnen. |
+
+Ein Flag, das ein Verb nicht kennt, wird abgelehnt; es läuft nichts.
+
+SIGTERM oder Strg-C während `apply` (oder eines Engine-v2-Boots) beendet die laufende Einheit, vermerkt die Migration
+als `stopped` und beendet mit einem Wert ungleich null; der nächste Lauf setzt fort. Ein startendes Replikat wartet auf
+das Migrate-Lock, solange der Heartbeat des Halters frisch ist (alle 30 s erneuert), und beendet sich nur dann mit einem
+Wert ungleich null, wenn er älter ist als `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs`
+gilt nur für Engine v1.
+
+## Targets
+
+Das `target` einer Datei bestimmt, wo sie läuft. `tenant` läuft auf der einzelnen Datenbank oder auf jedem Tenant; `registry` läuft
+einmal auf der Tenancy-Registry. `every_database` läuft einmal pro physischer Datenbank, vor der Tenant-Kette: die einzelne oder
+die Registry-Datenbank und jede Tenant-Datenbank im Datenbankmodus (Tenants im Schemamodus teilen die der Registry). Nutze es für
+Erweiterungen, die ein Tenant im Datenbankmodus braucht. `database` läuft einmal auf der konfigurierten Datenbank, die `"database"` nennt:
+registriere sie vor dem Migrieren mit `rustango::databases::register`; die Dateien einer App nennen eine Datenbank.
+
+## Unter Tenancy
+
+Starte `dbmigrate` über die Tenancy-CLI (`Cli::tenancy()`). Dort arbeiten `apply`, `down`, `status`, `check --drift` und `sql`
+pro Datenbank: erst die Registry, dann jeder Tenant (auch inaktive). Die Engine-v1-Verben
+(`migrate`, `migrate-tenants`, `migrate-registry`, `downgrade`) lehnen ein v2-Projekt ab und nennen das `dbmigrate`-Verb.
+
+- `apply` führt die Registry-Kette einmal aus, dann die jedes Tenants, unter einem Fleet-Lock. Flags: `--max-failures N`,
+  `--fail-fast`, `--parallel K`, `--canary a,b`, `--active-only`, `--phase expand`, `--allow-mixed-heads`,
+  `--abandon-fleet-run`, `--plan`. Contract-Dateien laufen erst, wenn jeder Tenant seinen Expand-Head erreicht hat.
+- `down` braucht `--registry`, `--tenant <slug>` oder `--all-tenants`. Mit Tenants und `--registry` zusammen werden die Tenants
+  zuerst zurückgerollt; der erste Fehler stoppt den Lauf, die Registry wird also nie weiter zurückgerollt als ein Tenant.
+- `down N` zählt N im eigenen Ledger jeder Datenbank, einmal beim Start des Laufs gelesen. Schlägt er mittendrin fehl, führe
+  denselben Befehl erneut aus: Er hält bei denselben Zielen an, sodass bereits zurückgerollte Tenants keine weitere Datei verlieren.
+  Ein anderes `down N` wird abgelehnt, bis dieser Lauf fertig ist; `--to <id>` oder `--abandon-fleet-run` ersetzt ihn, und
+  `apply` verwirft ihn.
+- Das Zurückrollen eines `create_table` droppt die Tabelle samt Zeilen; `--accept-data-loss` schützt nur das leere Neuanlegen einer
+  gedroppten Tabelle oder Spalte.
+- `status` und `check --drift` listen die Registry, dann jeden Tenant.
+- Ein fehlgeschlagener Tenant wird mit seinem Fehler aufgelistet. Jede Ablehnung (ein unfertiger Lauf eines anderen Plans, ein Blocker in
+  irgendeinem Tenant, ein unbekanntes `--canary`) kommt vor jedem Schreiben; `[migrate] fleet_canaries` beim Boot warnt vor einem unbekannten Slug und überspringt ihn. Canaries laufen zuerst, in der angegebenen Reihenfolge.
+- SIGTERM oder Strg-C während `apply`: Jeder Tenant beendet seine laufende Einheit, kein weiterer Tenant startet, und der
+  Befehl beendet mit einem Wert ungleich null. Der nächste Lauf setzt fort.
+- Tenants im Datenbankmodus werden über kurzlebige Verbindungen erreicht, nie über die Tenant-Pools der App: etwa drei
+  pro Tenant gleichzeitig, die Spitze folgt also `--parallel`.
+
+Die Registry hält eine Zeile pro Fleet-Lauf in `__rustango_fleet_runs__` (Richtung, Zustand, Heartbeat; `down`-Läufe
+speichern auch ihre Ziele) und eine Zeile pro Tenant in `__rustango_tenant_migrations__` (Zustand, Head, Fehlerklasse).
+Frage sie ab, um den Fortschritt eines Laufs zu sehen; der Fehlertext selbst steht nur in der Befehlsausgabe und im Log.
+
+### Boot unter Tenancy
+
+Der Boot führt die Registry-Kette aus, dann die Fleet, mit `[migrate] fleet_parallel` Tenants gleichzeitig (standardmäßig 1; erhöhe
+den Wert, damit ein langer Rollout in dein Deploy-Timeout passt). Ein anderes Replikat, das währenddessen startet, wartet auf das Fleet-Lock, solange
+der Heartbeat des Laufs frisch ist (alle 30 s erneuert); es beendet sich nur dann mit einem Wert ungleich null, wenn der Heartbeat älter ist als
+`[migrate] boot_stale_after_secs` (120 s). `[server] migrate_lock_timeout_secs` gilt hier nicht. Ein SIGTERM
+während der Boot-Fleet stoppt sie wie oben, und der Server beendet sich, ohne `/ready` zu öffnen.
+
+Ein Tenant, der beim Boot fehlgeschlagen ist, antwortet auf jede Anfrage, die seine Datenbank öffnet, mit 503 Wartung (ein Handler, der
+die Tenant-Datenbank nie berührt, antwortet weiterhin), bis ein Lauf ihn anwendet. Ein Server parkt nur die Tenants, die
+bei seinem eigenen Boot fehlgeschlagen sind: Einer, der in einem späteren CLI-Lauf fehlschlägt, wird auf einem laufenden Server nicht geparkt.
+
+### Rechte
+
+- Der Login, der die Fleet auf der Registry (Postgres) ausführt, braucht `CREATE` auf der Datenbank, `CREATE` auf dem Schema
+  `public` (PG 15+) und `CREATEROLE`, solange Schema-Tenant-Rollen aktiv sind; der Datenbankbesitzer führt
+  einmal `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC` aus.
+- Setze `RUSTANGO_TENANT_MIGRATOR=user:password`, um Tenants im Datenbankmodus mit einem eigenen Login zu migrieren; der Tenant-Login
+  kann dann das Ledger nicht schreiben. Unter Postgres besitzt der Migrator jedes Objekt der Tenant-Datenbank, und der
+  Tenant-Login behält nur Zeilen, auch in später hinzugefügten Tabellen. Der Tenant-Login darf seine Datenbank nicht besitzen: Mache den
+  Migrator zum Besitzer (`ALTER DATABASE <db> OWNER TO <migrator>`) oder laufe als Superuser, sonst wird der Tenant mit diesem Hinweis abgelehnt.
+  Um Objekte zu übernehmen, die der Login angelegt hat, braucht der Migrator seine Rechte (`GRANT <login> TO <migrator>`).
+  Unter MySQL braucht der Migrator `SELECT` auf dem Schema `mysql` und `GRANT OPTION`.
+
+## Einzelne Datenbank: erst Expand, dann Contract
+
+`apply` auf einer einzelnen Datenbank hat kein `--phase`. Rolle zuerst die Expand-Datei mit `apply <expand id>` aus, und führe dann `apply`
+erneut aus (alle Dateien), sobald der Code nicht mehr braucht, was die Contract-Datei droppt. `apply <id>` lehnt eine ID ab, die keine Datei
+hat; es läuft nichts.
+
+## Eine Datei von Hand schreiben
+
+`make` schreibt Schema-Operationen. Schreibe Daten- und Raw-SQL-Operationen von Hand in eine neue Datei (die nächste Nummer, `parents` auf das
+aktuelle Leaf gesetzt) und führe dann `check` aus.
+
+```json
+{"engine": 2, "format": 1, "id": "0012_fill_slug", "app": "project", "target": "tenant",
+ "parents": ["0011_add_slug"],
+ "operations": [
+  {"op": "data_sql", "v": 1, "id": "fill_slug_v1",
+   "tables": {"read": ["post"], "write": ["post.slug"]},
+   "up": {"any": "UPDATE {{t:post}} SET {{c:slug}} = {{c:title}} WHERE {{c:slug}} IS NULL"},
+   "down": {"any": "UPDATE {{t:post}} SET {{c:slug}} = NULL"},
+   "batch": {"table": "post", "key": "id", "size": 1000}},
+  {"op": "raw_sql", "v": 1, "id": "post_title_trgm",
+   "up": {"postgres": "CREATE INDEX post_title_trgm ON post USING gin (title gin_trgm_ops)"},
+   "down": {"postgres": "DROP INDEX post_title_trgm"},
+   "state": [{"op": "add_index", "v": 1, "table": "post", "name": "post_title_trgm",
+              "columns": ["title"], "method": "gin", "skipped_on": ["mysql", "sqlite"]}]}
+ ]}
+```
+
+- `data_sql`: `up` und `down` ordnen ein Backend (`postgres`, `mysql`, `sqlite`) oder `any` einer Anweisung zu. Schreibe
+  `{{t:table}}` und `{{c:column}}` für Namen (pro Backend gequotet, gegen `tables` geprüft) und `{{?}}` für einen
+  Wert aus `binds`. `down` ist SQL, `{"noop": "<why>"}` oder `{"irreversible": "<why>"}`. `on_fresh: "skip"` lässt
+  den Schritt bei einer frischen Installation weg.
+- `batch: {table, key, size}` führt den Schritt in Batches von `size` Zeilen über den eindeutigen `key` aus, jeder Batch eine eigene
+  Transaktion; die Anweisung muss `{{batch_range}}` dort verwenden, wo der Schlüsselbereich hingehört. Ein abgebrochener Lauf setzt mitten in der Verschiebung fort.
+- `raw_sql`: eine Anweisung pro Backend; ein Backend ohne Eintrag führt nichts aus. `state` listet die Schema-Operationen, die das SQL
+  ausführt, damit Replay und Drift davon wissen; der Rollback führt `down` aus und kehrt `state` um. MySQL-DDL und alles
+  mit `"tx": "autocommit"` braucht `"probe": "state"` (oder ein Probe-SQL), damit ein abgebrochener Lauf fortsetzen kann.
+- `skipped_on: [backend]` an einem Index (oder einer Erweiterung) sagt, dass dieses Backend ihn nicht hat: Render, Probe und Drift
+  überspringen ihn dort. `make` schreibt es für einen partiellen, `INCLUDE`- oder Nicht-btree-Index auf den Backends, die keinen bauen können.
+
+## Rollback-Mauern
+
+- Das Droppen einer NOT-NULL-Spalte ohne Default lässt sich nicht zurückrollen, auch nicht mit `--accept-data-loss`: Die Spalte
+  kann nicht leer zurückkommen. Gib dem Drop `"restore": "archive"`: Der Vorwärtslauf kopiert die Werte in eine Archivtabelle,
+  und der Rollback fügt die Spalte wieder hinzu und füllt sie neu.
+- `drop_table` und andere `drop_column`s lassen sich nur mit `--accept-data-loss` (leer) zurückrollen, oder mit einer Datenoperation,
+  die `restores` deklariert und die Werte zurückschreibt.
+- Der Rollback prüft die Zeilen, bevor er etwas ausführt: NULLs, wo NOT NULL zurückkommt, Duplikate für einen Unique-Index
+  (auch einen partiellen), Waisen für einen FK, zu lange oder außerhalb des Bereichs liegende Werte für einen schmaleren Typ und verletzte Checks.
+  Jeder Blocker wird ausgegeben, mit der Abfrage, die die Zeilen findet.
+
+## Squash
+
+- `squash <app> <from>..<to>` beginnt an der Wurzel der App (der Adopt-Checkpoint oder die erste Datei); ein anderes `from` wird
+  abgelehnt (`MV2-E015`). Um später weiter zu squashen, squashe erneut ab dem Checkpoint: `squash <app> 0023_squash..0030_x`.
+  Der neue Checkpoint ersetzt die Dateien, die der alte ersetzt hat.
+- Der Checkpoint ist nach der Nummer von `<to>` benannt: `0023_squash.json`.
+- Eine Datenbank, die jede ersetzte Datei ausgeführt hat, zeichnet den Checkpoint ohne SQL auf; Rollback und `check --drift` behandeln ihn
+  so, als säße er dort, wo die letzte ersetzte Datei lief, sodass `down` und `down --to <checkpoint>` wie bei einer frischen Installation funktionieren.
+  Solange die ersetzten Dateien auf der Platte liegen, nutzt ein Rollback unterhalb des Checkpoints sie; nach `--prune` hält er dort an.
+- Eine Datenbank, die nur einen Teil der ersetzten Dateien ausgeführt hat, führt den Rest aus den auf der Platte behaltenen Dateien aus und zeichnet dann den
+  Checkpoint auf. Nach `--prune` wird sie abgelehnt: Migriere sie mit dem letzten Release deiner App vor dem Squash (es
+  führt sie einzeln aus) und deploye dann dieses.
+- `irreversible_below` wird gesetzt, wenn eine ersetzte Operation nicht zurückgerollt werden konnte (oder ein älterer Checkpoint ersetzt wurde):
+  Der Rollback hält am Checkpoint an.
+
+## Viele-zu-viele-Felder
+
+Eine Viele-zu-viele-Verknüpfungstabelle ist in v2-Dateien eine gewöhnliche Tabelle: `make` schreibt `create_table` (zwei NOT-NULL-Spalten, typisiert
+wie der Primärschlüssel jedes Endes, beide zusammen der Primärschlüssel, je ein `CASCADE`-FK) und `drop_table`.
+
+## Portable Defaults
+
+Der `default` einer Spalte ist SQL-Text, auf jedem Backend unverändert geschrieben. Für einen Wert, den jedes Backend anders schreibt,
+nutze stattdessen `portable_default`: `now`, `true`, `false`, `empty_object` oder `empty_array`. `make` schreibt es, wenn ein
+Modell-Default auf einen davon abgebildet wird.
+
+## Framework-Tabellen
+
+Die Systemkette des Frameworks besitzt jede `rustango_*`-Tabelle. Eine Projektdatei darf eine mit `extern_table` deklarieren
+und ihre Zeilen schreiben, aber eine Datei, die eine anlegt, ändert, droppt oder umbenennt, wird abgelehnt (`MV2-E034`).
+`adopt_table` übernimmt eine bestehende Tabelle: Es prüft die vollständige Definition und führt kein DDL aus, oder legt die Tabelle in einer frischen Datenbank an. Siehe [eine von Hand angelegte Tabelle](migrations-v2-adopt.md).
+`adopt_column` übernimmt auf dieselbe Weise eine einzelne Spalte, und seine `indexes`-Liste übernimmt Indizes darauf: Jeder wird geprüft, wenn vorhanden, und angelegt, wenn er fehlt.
+Die System-Apps laufen vor deinem Projekt, auf ihrem eigenen Ledger `__rustango_system_v2`.
+
+## Wechsel von Engine v1
+
+1. Bringe jede Datenbank mit `manage migrate` auf 0.71.0 auf den Engine-v1-Head. Es repariert auch Framework-FKs, die
+   ältere Releases ohne ihr `ON DELETE CASCADE` angelegt haben.
+2. Führe einmal `manage dbmigrate adopt` aus und committe das Ergebnis.
+3. Führe `manage dbmigrate apply` auf jeder Datenbank aus (unter Tenancy einmal: Es deckt die Registry und jeden Tenant ab).
+
+Der Wechsel ist einseitig: Der v2-Rollback hält am Adopt-Checkpoint an. Eine Datenbank hinter dem v1-Head wird abgelehnt, bevor
+etwas geschrieben wird; migriere sie mit `manage migrate` ab dem Commit vor `adopt` und wende dann erneut an. Nach
+`adopt` bleiben der Ordner `system/migrations` und die v1-Ledger-Tabelle, wie sie waren; Engine v2 liest sie nicht.

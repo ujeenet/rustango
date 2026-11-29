@@ -131,6 +131,9 @@ pub struct Gadget {
 > Auch Nullen am Ende gehen verloren: `12.50` wird als `12.5` gelesen, `100.00` als `100`.
 > Für breitere Werte PostgreSQL oder MySQL nutzen. Verwende `rust_decimal::Decimal` für Geld,
 > niemals `f64`.
+>
+> Ein `Decimal`-Feld braucht `rust_decimal` in deiner eigenen `Cargo.toml`
+> (`rust_decimal = "1"`): rustango exportiert es nicht erneut.
 
 ### Nur-PostgreSQL-Typen
 
@@ -262,16 +265,22 @@ Schlage Zeilen nach mit
 
 ## Beziehungen
 
-Ein Fremdschlüssel ist eine `_id`-Spalte plus ein optionaler typisierter Accessor:
+Eine Fremdschlüsselspalte heißt wie ihr Feld, es wird kein Suffix angehängt. Ein einfaches
+`author_id: i64` ergibt die Spalte `author_id`; ein typisiertes
+`author: ForeignKey<Author>` ergibt die Spalte `author`:
 
 ```rust
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
 
-// Typed FK — lazy-loads the parent on demand:
+// Typed FK — lazy-loads the parent on demand. The column is `author`:
 pub author: ForeignKey<Author>,
 ```
+
+Verwende den Spaltennamen überall, wo du Spalten nennst, zum Beispiel
+`unique_together = "author, slug"` für das typisierte Feld. Setze `column = "author_id"`
+am Feld, wenn du das Suffix willst.
 
 `ForeignKey<T>` setzt seinen Schlüsseltyp standardmäßig auf `i64`; wenn der PK des
 Elternobjekts einen anderen Typ hat, benenne ihn: `ForeignKey<User, String>`.
