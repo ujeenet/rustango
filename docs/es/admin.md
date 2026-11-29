@@ -235,6 +235,10 @@ Las columnas FK tienen tres modos de edición:
 - **`autocomplete_fields`** — un autocompletado Ajax que consulta los `search_fields` del
   modelo objetivo mediante `GET /<prefix>/<target>/__autocomplete?q=…`.
 
+Los campos muchos-a-muchos no se pueden editar en el admin. El formulario no tiene entrada
+para una relación `m2m(...)`, así que guardar deja intactas sus filas de unión. Cámbialas en
+código con el accesor de la relación, por ejemplo `product.tags_m2m().set(...)`.
+
 ### Campos precompletados y de solo lectura
 
 `prepopulated_fields = "slug:title"` emite JS del lado del cliente que sluggifica el

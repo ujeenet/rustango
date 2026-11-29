@@ -128,6 +128,9 @@ pub struct Gadget {
 > (`12345678901234567.89`) is rounded on write, with no error. It also drops trailing
 > zeros: `12.50` reads back as `12.5`, `100.00` as `100`. Use PostgreSQL or MySQL
 > for wider values. Use `rust_decimal::Decimal` for money, never `f64`.
+>
+> A `Decimal` field needs `rust_decimal` in your own `Cargo.toml`
+> (`rust_decimal = "1"`): rustango does not re-export it.
 
 ### PostgreSQL-only types
 
@@ -257,16 +260,22 @@ Look rows up with `.where_(LineItem::invoice_id.eq(..)).where_(LineItem::line_no
 
 ## Relationships
 
-A foreign key is an `_id` column plus an optional typed accessor:
+A foreign key column is named after its field, with no suffix added. A plain
+`author_id: i64` field gives the column `author_id`; a typed
+`author: ForeignKey<Author>` gives the column `author`:
 
 ```rust
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
 
-// Typed FK — lazy-loads the parent on demand:
+// Typed FK — lazy-loads the parent on demand. The column is `author`:
 pub author: ForeignKey<Author>,
 ```
+
+Use the column name wherever you name columns, for example
+`unique_together = "author, slug"` for the typed field. Set `column = "author_id"`
+on the field if you want the suffix.
 
 `ForeignKey<T>` defaults its key type to `i64`; if the parent's PK is a
 different type, name it: `ForeignKey<User, String>`. One-to-one uses
