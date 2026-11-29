@@ -1376,10 +1376,12 @@ fn backoff(tries: u32) -> std::time::Duration {
 
 /// A schema unit's transaction. SQLite checks `DROP`/`RENAME COLUMN` against
 /// the connection's cached schema, never re-read: a schema read reloads it.
+/// The write lock comes first: a deferred tx that read cannot upgrade past
+/// another writer's commit, and busy_timeout does not retry that.
 async fn schema_tx(
     conn: &mut crate::sql::PoolConn,
 ) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
-    let mut tx = conn.begin().await?;
+    let mut tx = conn.begin_write().await?;
     if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
         raw_execute_tx(&mut tx, crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new()).await?;
     }

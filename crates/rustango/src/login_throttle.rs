@@ -977,13 +977,14 @@ impl LoginAttempt {
     }
 
     /// Report a second-factor code check. Only a wrong, non-empty code
-    /// counts; a right one clears the failures only when it completes a
-    /// sign-in. `None` (no check made) gives the tokens back.
+    /// counts; a right one at sign-in clears every failure, on an account
+    /// page only those wrong codes made. `None` gives the tokens back.
     #[cfg(feature = "totp")]
-    pub(crate) async fn settle_code(self, ok: Option<bool>, code: &str, step: CodeStep) {
+    pub(crate) async fn settle_code(mut self, ok: Option<bool>, code: &str, step: CodeStep) {
         match (ok, code.is_empty(), step) {
             (Some(true), _, CodeStep::SignIn) => self.succeeded().await,
-            (Some(false), false, _) => self.failed().await,
+            (Some(true), _, CodeStep::Account) => detached(self.held().code_right()).await,
+            (Some(false), false, _) => detached(self.held().code_failed()).await,
             _ => self.prompted().await,
         }
     }
@@ -1163,6 +1164,26 @@ impl Held {
         for (key, slot) in self.locks.drain(..) {
             lockout.reserved_failed(&key, slot).await;
         }
+    }
+
+    /// A wrong second-factor code: a failure a later right code clears.
+    #[cfg(feature = "totp")]
+    async fn code_failed(mut self) {
+        let lockout = self.buckets.lockout();
+        for (key, slot) in self.locks.drain(..) {
+            lockout.reserved_code_failed(&key, slot).await;
+        }
+    }
+
+    /// A right code on an account page: clear what wrong codes counted,
+    /// keep password failures, give the tokens back.
+    #[cfg(feature = "totp")]
+    async fn code_right(mut self) {
+        let lockout = self.buckets.lockout();
+        for (key, slot) in self.locks.drain(..) {
+            lockout.reserved_code_succeeded(&key, slot).await;
+        }
+        self.give_back().await;
     }
 
     /// Count the attempt against the account before the password check.
@@ -1472,6 +1493,38 @@ mod tests {
             let r = t.begin(&s, &stranger, &user).await;
             assert_eq!(r.is_err(), locks, "{step:?}");
         }
+    }
+
+    /// A right account-page code clears the failures wrong codes made, and
+    /// only those: password failures still lock.
+    #[cfg(feature = "totp")]
+    #[tokio::test]
+    async fn a_right_account_code_clears_only_code_failures() {
+        let t = LoginThrottle::new(LoginLimits {
+            ip_limit: 1000,
+            ..LoginLimits::default()
+        });
+        let s = LoginScope::App("t-code-clear".into());
+        let from = ip("10.65.0.1");
+        let max = crate::account_lockout::DEFAULT_MAX_ATTEMPTS;
+        for _ in 1..max {
+            let a = t.begin(&s, &from, "codes").await.unwrap();
+            a.settle_code(Some(false), "000000", CodeStep::Account)
+                .await;
+        }
+        let a = t.begin(&s, &from, "codes").await.unwrap();
+        a.settle_code(Some(true), "123456", CodeStep::Account).await;
+        for _ in 1..max {
+            t.begin(&s, &from, "codes").await.unwrap().failed().await;
+        }
+        let stranger = ip("10.65.1.1");
+        let open = t.begin(&s, &stranger, "codes").await;
+        open.expect("codes not cleared").prompted().await;
+        t.begin(&s, &from, "codes").await.unwrap().failed().await;
+        assert!(
+            t.begin(&s, &stranger, "codes").await.is_err(),
+            "password failures cleared"
+        );
     }
 
     /// An app login locks the account after the allowed failures; an

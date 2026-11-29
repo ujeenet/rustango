@@ -7295,3 +7295,32 @@ async fn a_squash_over_an_existing_table_is_refused_before_any_write(b: B) {
     );
     untouched(&db.pool, b).await;
 }
+
+/// A schema unit takes SQLite's write lock at `BEGIN`: its schema read must
+/// not let another writer commit first, which fails the DDL at once with
+/// "database is locked" (a deferred tx cannot upgrade past that commit).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_sqlite_schema_unit_holds_the_write_lock_from_begin() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", dir.path().join("lock.db").display());
+    let pool = Pool::connect(&url).await.unwrap();
+    raw_execute_pool(&pool, "CREATE TABLE beat (n INTEGER)", Vec::new())
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let mut tx = super::schema_tx(&mut conn).await.unwrap();
+    let writer = tokio::spawn({
+        let pool = pool.clone();
+        async move { raw_execute_pool(&pool, "INSERT INTO beat VALUES (1)", Vec::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    raw_execute_tx(&mut tx, "CREATE TABLE made (n INTEGER)", Vec::new())
+        .await
+        .expect("the schema unit lost its write to a concurrent writer");
+    tx.commit().await.unwrap();
+    writer
+        .await
+        .unwrap()
+        .expect("the other writer waits, then writes");
+}

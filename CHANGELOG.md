@@ -121,7 +121,8 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - An SSO email link also removes the earlier registrant's passkeys.
 - Audit rows written outside the admin (ORM, ViewSet, cascade) mask secret columns as the admin does, `Cast<EncryptedString>` included.
 - Signing in as another user on a session no longer keeps the previous user's session data.
-- A right TOTP code on an account page no longer clears the account's failed password guesses.
+- A right TOTP code on an account page clears only the failures wrong codes made, never failed password guesses.
+- An engine v2 schema unit on SQLite takes the write lock at `BEGIN`, so a concurrent heartbeat no longer fails it with "database is locked".
 - `has_all_perms_pool` with an empty codename list grants nothing.
 
 ## [0.70.0] — 2026-11-22
