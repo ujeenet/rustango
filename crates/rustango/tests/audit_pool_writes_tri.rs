@@ -75,16 +75,52 @@ pub struct Book {
     pub title: String,
 }
 
+/// Audits a secret column.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "audit_secret_acct",
+    app = "audit1675",
+    audit(track = "name, api_token")
+)]
+#[allow(dead_code)]
+pub struct Acct {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+    #[rustango(max_length = 64)]
+    pub api_token: String,
+}
+
+/// Audits a sealed column.
+#[cfg(feature = "casts")]
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "audit_secret_sealed", app = "audit1675", audit(track = "ssn"))]
+#[allow(dead_code)]
+pub struct Sealed {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub ssn: rustango::casts::Cast<rustango::casts::EncryptedString>,
+}
+
 const TABLE: &str = "audit1675_note";
 
 /// Fresh table, and no audit rows left for it by an earlier run.
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Acct>(pool).await;
+    #[cfg(feature = "casts")]
+    rustango::testkit::matrix::fresh_table::<Sealed>(pool).await;
     rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
     rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
     rustango::testkit::matrix::fresh_table::<Book>(pool).await;
     audit::ensure_table_pool(pool).await.expect("audit table");
+    for t in ["audit_secret_acct", "audit_secret_sealed"] {
+        AuditLog::delete_where("entity_table", t, pool)
+            .await
+            .expect("clear audit rows");
+    }
     AuditLog::delete_where("entity_table", TABLE, pool)
         .await
         .expect("clear audit rows");
@@ -949,9 +985,60 @@ async fn audited_save_of_a_missing_row_is_not_found(pool: &Pool) {
     assert_eq!(audit_rows(pool).await, 2);
 }
 
+/// A secret column is masked in every audit row the ORM writes: create,
+/// update and delete store a marker, never the value.
+async fn secret_fields_are_masked_in_the_log(pool: &Pool) {
+    std::env::set_var("RUSTANGO_SECRET_KEY", "audit-secret-mask-test-key");
+    let mut acct = Acct {
+        id: Auto::default(),
+        name: "a".into(),
+        api_token: "tok-plain-1".into(),
+    };
+    acct.insert(pool).await.expect("insert");
+    acct.api_token = "tok-plain-2".into();
+    acct.name = "b".into();
+    acct.save(pool).await.expect("save");
+    acct.delete(pool).await.expect("delete");
+    let rows: Vec<AuditLog> = AuditLog::objects()
+        .filter("entity_table", "audit_secret_acct")
+        .fetch(pool)
+        .await
+        .expect("audit rows");
+    assert!(rows.len() >= 3, "{rows:?}");
+    for r in &rows {
+        let text = r.changes.to_string();
+        assert!(!text.contains("plain"), "{}: {text}", r.operation);
+    }
+    let created = rows
+        .iter()
+        .find(|r| r.operation == "create")
+        .expect("create row");
+    assert_eq!(created.changes["api_token"], "[set]");
+    let updated = rows
+        .iter()
+        .find(|r| r.operation == "update")
+        .expect("update row");
+    assert_eq!(updated.changes["api_token"]["after"], "[changed]");
+    #[cfg(feature = "casts")]
+    {
+        let mut sealed = Sealed {
+            id: Auto::default(),
+            ssn: rustango::casts::Cast::new("ssn-plain".to_owned()),
+        };
+        sealed.insert(pool).await.expect("insert sealed");
+        let rows: Vec<AuditLog> = AuditLog::objects()
+            .filter("entity_table", "audit_secret_sealed")
+            .fetch(pool)
+            .await
+            .expect("audit rows");
+        assert_eq!(rows[0].changes["ssn"], "[set]", "{:?}", rows[0].changes);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        secret_fields_are_masked_in_the_log,
         emit_and_truncate_roll_back_with_the_callers_block,
         audited_writes_join_an_atomic_block,
         audited_save_of_a_missing_row_is_not_found,

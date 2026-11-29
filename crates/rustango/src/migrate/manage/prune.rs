@@ -7,17 +7,17 @@ use super::*;
 // =====================================================================
 
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct PruneArgs {
+pub(crate) struct PruneArgs {
     /// `--model <table>` (repeatable) — restrict to listed tables.
-    only: Vec<String>,
+    pub(crate) only: Vec<String>,
     /// `--except <table>` (repeatable) — skip listed tables.
-    except: Vec<String>,
+    pub(crate) except: Vec<String>,
     /// `--pretend` — count matching rows but skip the actual DELETE.
-    pretend: bool,
-    help: bool,
+    pub(crate) pretend: bool,
+    pub(crate) help: bool,
 }
 
-pub(super) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateError> {
+pub(crate) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateError> {
     let mut out = PruneArgs::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -146,8 +146,18 @@ pub(super) async fn prune_cmd<W: Write>(
         only: parsed.only,
         except: parsed.except,
     };
-    if parsed.pretend {
-        let reports = crate::prunable::prune_pretend(pool, &opts)
+    run_prune(pool, &opts, parsed.pretend, w).await
+}
+
+/// Prune (or with `pretend` count) what `opts` selects on `pool`, and report it.
+pub(crate) async fn run_prune<W: Write>(
+    pool: &Pool,
+    opts: &crate::prunable::PruneOptions,
+    pretend: bool,
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    if pretend {
+        let reports = crate::prunable::prune_pretend(pool, opts)
             .await
             .map_err(|e| MigrateError::Validation(format!("prune --pretend: {e}")))?;
         if reports.is_empty() {
@@ -159,7 +169,7 @@ pub(super) async fn prune_cmd<W: Write>(
             }
         }
     } else {
-        let reports = crate::prunable::prune_all(pool, &opts)
+        let reports = crate::prunable::prune_all(pool, opts)
             .await
             .map_err(|e| MigrateError::Validation(format!("prune: {e}")))?;
         if reports.is_empty() {

@@ -110,7 +110,8 @@ pub struct FieldSchema {
     /// `editable`. `true`, the default, shows the field
     /// in admin and form renderers. `false` drops it from the admin
     /// change form completely, though detail and list views still
-    /// show the value. Set it with `#[rustango(editable = false)]`.
+    /// show the value; no generic form, admin or ViewSet write sets it.
+    /// Set it with `#[rustango(editable = false)]`.
     ///
     /// This differs from the model-level `admin.readonly_fields`,
     /// which renders the input but disables it.
@@ -419,10 +420,12 @@ impl FieldSchema {
     }
 
     /// Whether a form or request body may set this column in `kind`
-    /// (#1725). A natural PK is input on insert, never on update.
+    /// (#1725). A natural PK is input on insert, never on update; an
+    /// `editable = false` field never is.
     #[must_use]
     pub fn accepts_input(&self, kind: WriteKind) -> bool {
-        !self.auto
+        self.editable
+            && !self.auto
             && self.generated_as.is_none()
             && !(self.primary_key && kind == WriteKind::Update)
     }

@@ -70,7 +70,6 @@ pub(crate) const ENGINE_V1_VERBS: &[&str] = &[
     "sqlmigrate",
     "forget-pending",
     "add-data-op",
-    "check",
 ];
 
 /// Refuse an engine v2 project for the engine v1 `verb`, naming the
@@ -91,7 +90,6 @@ pub(crate) fn require_v1_for(
                 "showmigrations" | "status" => " status",
                 "makemigrations" => " make",
                 "sqlmigrate" => " sql",
-                "check" => " check",
                 _ => "",
             };
             MigrateError::EngineV2 {
@@ -111,7 +109,6 @@ pub(crate) const TENANCY_ENGINE_V1_VERBS: &[&str] = &[
     "migrate-tenants",
     "migrate-registry",
     "downgrade",
-    "check",
     "forget-pending",
     "showmigrations",
     "status",

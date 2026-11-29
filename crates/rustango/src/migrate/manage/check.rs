@@ -381,8 +381,23 @@ where
         info.push("database reachable".into());
     }
 
-    // Pending migrations
-    let dirs = check_dirs(dir, matches!(ledgers, Ledgers::Tenancy { .. }));
+    // Pending migrations: engine v1 only; a v2 project's are `dbmigrate check`'s.
+    let v2 = match crate::migrate::ProjectEngine::of_project(dir)? {
+        crate::migrate::ProjectEngine::V1 => false,
+        crate::migrate::ProjectEngine::V2 { .. } => true,
+        mixed => return mixed.require_v1(),
+    };
+    if v2 {
+        info.push(format!(
+            "engine v2 project: run `{} check` for its migrations",
+            crate::migrate::DBMIGRATE
+        ));
+    }
+    let dirs = if v2 {
+        Vec::new()
+    } else {
+        check_dirs(dir, matches!(ledgers, Ledgers::Tenancy { .. }))
+    };
     if !dirs.is_empty() {
         let mut files = Vec::with_capacity(dirs.len());
         for (app, d) in dirs {

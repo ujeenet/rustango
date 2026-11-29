@@ -171,6 +171,15 @@ impl Cache for ScopedCache {
         self.inner.touch(&self.k(key), ttl).await
     }
 
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        self.inner.replace(&self.k(key), value, ttl).await
+    }
+
     /// The returned map uses the caller's **unprefixed** keys. The
     /// prefix must not leak back out.
     async fn get_many(

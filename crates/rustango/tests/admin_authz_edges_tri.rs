@@ -65,6 +65,27 @@ pub struct Key {
 
 rustango::register_admin_superuser_fields!(Key, Add, [owner_id]);
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_shelf", admin(actions = "delete_selected"))]
+#[allow(dead_code)]
+pub struct Shelf {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+}
+
+/// Goes with its shelf.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_book")]
+#[allow(dead_code)]
+pub struct Book {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aae_shelf", on = "id", on_delete = "cascade")]
+    pub shelf_id: i64,
+}
+
 rustango::register_admin_inline!(
     parent = "aae_order",
     child = "aae_line",
@@ -79,6 +100,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<Order>(pool).await;
     fresh_table::<Line>(pool).await;
     fresh_table::<Key>(pool).await;
+    drop_table(pool, "aae_book").await;
+    fresh_table::<Shelf>(pool).await;
+    fresh_table::<Book>(pool).await;
 }
 
 async fn send(app: axum::Router, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
@@ -237,9 +261,62 @@ async fn viewset_create_with_a_locked_required_field_is_forbidden(pool: &Pool) {
     assert!(keys.is_empty(), "a forbidden create wrote a row");
 }
 
+async fn shelf(pool: &Pool, books: usize) -> i64 {
+    let mut s = Shelf {
+        id: Auto::default(),
+        name: "s".into(),
+    };
+    s.insert(pool).await.expect("shelf");
+    let id = *s.id.get().expect("pk");
+    for _ in 0..books {
+        let mut b = Book {
+            id: Auto::default(),
+            shelf_id: id,
+        };
+        b.insert(pool).await.expect("book");
+    }
+    id
+}
+
+/// Without `{child}.delete` a delete that would cascade into child rows is a
+/// 403, single or bulk; with it, or with no child rows, the delete runs.
+async fn cascade_into_child_rows_needs_the_child_delete_perm(pool: &Pool) {
+    let full = shelf(pool, 2).await;
+    let empty = shelf(pool, 0).await;
+    let with = |extra: &[&str]| {
+        let mut p = perms(&["aae_shelf.view", "aae_shelf.change", "aae_shelf.delete"]);
+        p.extend(perms(extra));
+        admin(pool).with_user_perms(p).build()
+    };
+    let bulk = |id: i64| format!("action=delete_selected&_selected={id}");
+    let (status, body) = send(with(&[]), "POST", &format!("/aae_shelf/{full}/delete"), "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(with(&[]), "POST", "/aae_shelf/__action", &bulk(full)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let books = Book::objects().fetch(pool).await.expect("books");
+    assert_eq!(books.len(), 2, "a refused delete cascaded");
+    let (status, body) = send(with(&[]), "POST", &format!("/aae_shelf/{empty}/delete"), "").await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let (status, body) = send(
+        with(&["aae_book.delete"]),
+        "POST",
+        "/aae_shelf/__action",
+        &bulk(full),
+    )
+    .await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert!(Shelf::objects()
+        .fetch(pool)
+        .await
+        .expect("shelves")
+        .is_empty());
+    assert!(Book::objects().fetch(pool).await.expect("books").is_empty());
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        cascade_into_child_rows_needs_the_child_delete_perm,
         extension_session_locks_superuser_fields,
         inline_add_defaults_a_locked_flag,
         hidden_child_is_not_rendered_or_written,

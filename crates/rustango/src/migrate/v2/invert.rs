@@ -62,6 +62,7 @@ pub(crate) fn create_op(t: &TableState, at: &str) -> Result<Op, LoadError> {
             scope: t.scope,
             fields,
             comment: t.comment.clone(),
+            pg_names: Some((t.pg_pkey.clone(), t.pg_sequence.clone())),
         },
         indexes: t.indexes.clone(),
         checks: t.checks.clone(),

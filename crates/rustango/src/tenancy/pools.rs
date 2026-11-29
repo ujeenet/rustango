@@ -1583,6 +1583,12 @@ where
     pub async fn scoped_pool_dyn(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         // Every request path comes here: a tenant behind its code answers 503.
         self.refuse_maintenance(&org.slug).await?;
+        self.tenant_pool_dyn(org).await
+    }
+
+    /// [`Self::scoped_pool_dyn`] without the maintenance gate, which is for
+    /// requests: an operator still reaches a parked tenant.
+    async fn tenant_pool_dyn(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         let mode = org.storage_mode;
         match mode {
             StorageMode::Schema => {
@@ -1618,8 +1624,9 @@ where
 
     /// The tenant's pool for manage verbs: [`Self::scoped_pool_dyn`], but a
     /// SQLite file is opened with `mode=rw`, which never creates it (#2393,
-    /// #2569), and a schema tenant logs in as the registry, not its role, so
-    /// verbs can change its tables. `true` when the pool is this call's own, to close.
+    /// #2569), a schema tenant logs in as the registry, not its role, so
+    /// verbs can change its tables, and a tenant in maintenance is reached.
+    /// `true` when the pool is this call's own, to close.
     pub(crate) async fn operator_pool_dyn(
         &self,
         org: &Org,
@@ -1641,7 +1648,7 @@ where
                 return Ok((pool, true));
             }
         }
-        Ok((self.scoped_pool_dyn(org).await?, false))
+        Ok((self.tenant_pool_dyn(org).await?, false))
     }
 
     /// A pool on `org`'s tables for DDL at runtime, such as
@@ -1653,6 +1660,8 @@ where
     /// # Errors
     /// As [`Self::scoped_pool_dyn`].
     pub async fn ddl_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+        // Runtime app code: a parked tenant stays refused.
+        self.refuse_maintenance(&org.slug).await?;
         Ok(self.operator_pool_dyn(org).await?.0)
     }
 
@@ -1771,8 +1780,9 @@ impl TenantPools<sqlx::Postgres> {
     /// options, separate from [`Self::scoped_pool`]'s, so one busy
     /// tenant can block neither the others nor its own `t.pool()`.
     /// With `max_cached_scoped_pools = 0` and tenant roles off it is a
-    /// registry connection with `SET search_path`, reset on release; with
-    /// roles on, boot refuses that cap (a login per request).
+    /// registry connection with `SET search_path`, reset with `DISCARD ALL`
+    /// on release (session `SET`s made after connect go too); with roles
+    /// on, boot refuses that cap (a login per request).
     /// For database mode it comes from the tenant's second pool, apart
     /// from the one `t.pool()` uses, for the same reason.
     ///
@@ -2795,33 +2805,41 @@ impl<DB: Database> Drop for TenantConn<DB> {
 /// be reused.
 #[cfg(feature = "postgres")]
 fn reset_pg_search_path(
-    mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(async move {
-        match sqlx::query("RESET search_path").execute(&mut *conn).await {
-            Ok(_) => drop(conn),
-            Err(error) => {
-                tracing::warn!(
-                    target: "rustango::tenancy::pools",
-                    %error,
-                    "could not reset search_path on release; closing the connection \
-                     rather than returning it to its pool",
-                );
-                let _ = conn.close().await;
-            }
-        }
-    })
+    Box::pin(reset_or_close(conn, "RESET search_path"))
 }
 
-/// [`reset_pg_search_path`] for a registry connection a tenant borrowed:
-/// also drops the statements it prepared in the tenant's schema.
+/// Run `reset` on a released connection; close it when that fails.
+#[cfg(feature = "postgres")]
+async fn reset_or_close(mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>, reset: &'static str) {
+    match sqlx::query(reset).execute(&mut *conn).await {
+        Ok(_) => drop(conn),
+        Err(error) => {
+            tracing::warn!(
+                target: "rustango::tenancy::pools",
+                %error,
+                reset,
+                "could not reset a connection on release; closing it rather than \
+                 returning it to its pool",
+            );
+            let _ = conn.close().await;
+        }
+    }
+}
+
+/// The reset of a registry connection a tenant borrowed: it goes back to the
+/// shared pool, so nothing of the tenant's session may stay. `DISCARD ALL`
+/// drops temp tables, `SET`s and `SET ROLE`, advisory locks and prepared
+/// statements in the one round trip `RESET search_path` took.
 #[cfg(feature = "postgres")]
 fn reset_pg_registry_conn(
     mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
+        // sqlx's own cache must forget the statements `DISCARD ALL` drops.
         match sqlx::Connection::clear_cached_statements(&mut *conn).await {
-            Ok(()) => reset_pg_search_path(conn).await,
+            Ok(()) => reset_or_close(conn, "DISCARD ALL").await,
             Err(error) => {
                 tracing::warn!(
                     target: "rustango::tenancy::pools",

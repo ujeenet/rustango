@@ -1258,6 +1258,16 @@ impl Dialect for MySql {
     }
 }
 
+/// `1` while this session holds the lock `acquire_session_lock_sql` takes
+/// for the prefix bound at `?`.
+#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+pub(crate) fn session_lock_held_sql() -> String {
+    format!(
+        "SELECT IS_USED_LOCK({}) = CONNECTION_ID()",
+        my_db_lock_name("?")
+    )
+}
+
 /// Bound prefix + SHA1 of the current database: 57 chars, under MySQL's 64-char lock-name cap.
 fn my_db_lock_name(prefix: impl std::fmt::Display) -> String {
     format!("CONCAT({prefix}, SHA1(COALESCE(DATABASE(), '')))")

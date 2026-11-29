@@ -125,6 +125,43 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - `bulk_update` checks max length, choices, validators and ranges like every other write.
 - A serializer's `validate()` runs the model's named validators and refuses `""` on a non-blank `choices` field.
 - A RETURNING `bulk_insert` in an `atomic` block on SQLite refuses to run after the block was rolled back.
+- `CreateView` and `UpdateView` keep superuser-only fields locked for other users, as the admin does.
+- `CreateView` and `UpdateView` read a renamed field by its name only, so a validator sees the value that is written.
+- A `ListView` custom action checks each selected row against the "change" hook and the action's own hook.
+- A hard delete in the admin, a ViewSet or a template view is refused when it would cascade into rows the user may not delete.
+- The admin and tenant login forms need an `Origin` over TLS, as the CSRF layer does.
+- An SSO email link also removes the earlier registrant's passkeys.
+- Audit rows written outside the admin (ORM, ViewSet, cascade) mask secret columns as the admin does, `Cast<EncryptedString>` included.
+- Signing in as another user on a session no longer keeps the previous user's session data.
+- A right TOTP code on an account page clears only the failures wrong codes made, never failed password guesses.
+- An engine v2 schema unit on SQLite takes the write lock at `BEGIN`, so a concurrent heartbeat no longer fails it with "database is locked".
+- `has_all_perms_pool` with an empty codename list grants nothing.
+- A fast fresh install's resume records only its own files with no SQL; files rolled back or added later run their SQL.
+- The generic admin and ViewSets no longer write a tenant's slug, storage mode, backend, schema name or database URL, nor create a tenant.
+- The tenant admin and ViewSets no longer write a media row's disk or storage key, and media deletes skip keys the manager did not generate.
+- `manage check --deploy` runs its audit on an engine v2 project.
+- Boot no longer fails when `[migrate] fleet_canaries` names no tenant (a fresh registry or a deleted tenant); it warns.
+- `dbmigrate check` keeps one state per configured database.
+- `cargo rustango new --backend mariadb` runs a MariaDB dev server and says the project stays on engine v1.
+- A MySQL tenant login with database writes through a wildcard database grant or a role is refused like a direct grant.
+- The migrate and fleet locks no longer idle out on MySQL, and a run that loses its lock stops.
+- MySQL resume treats a vanished thread of another login as gone when the migrator holds `PROCESS`.
+- Engine v2 refusals name `manage dbmigrate down`, not `downgrade`.
+- A request that writes its session no longer brings it back after a concurrent logout.
+- "Sign out other devices" keeps the current session valid while it runs.
+- A user's session revocation state no longer expires or gets evicted from the cache.
+- Rolling back a `drop_table` of a renamed table on Postgres restores the pkey and sequence names state keeps.
+- A SQLite rebuild that leaves rows pointing at no parent row (an `add_fk` over orphans) is refused, as on Postgres and MySQL.
+- `ctx.raw` in a Rust data step refuses statements that would end or outlive the unit's transaction.
+- `migrate --squash` never writes its file under a name it replaces.
+- Tenancy `makemigrations` drops the table of a removed registry model and refuses a registry table rename that would lose its rows.
+- On SQLite a booting replica no longer gives up on a migrate holder whose long unit blocks its heartbeat.
+- Purging a schema tenant with tenant roles off no longer needs `CREATEROLE`.
+- Purging a tenant in maintenance deletes its media objects.
+- A registry connection a schema tenant borrowed goes back with none of the tenant's session state.
+- Tenancy `manage prune` runs tenant prunables on the tenants, not the registry, and takes `--tenant` or `--registry`.
+- Tenancy `sso-deactivate-idle` reads `--help` and `--tenant` and refuses unknown arguments.
+- The tenancy `manage` dispatcher uses far less stack in debug builds; a fleet `dbmigrate` no longer overflows a 2 MiB thread.
 
 ## [0.70.0] — 2026-11-22
 

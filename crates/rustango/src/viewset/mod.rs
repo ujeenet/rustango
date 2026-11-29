@@ -1674,6 +1674,8 @@ impl ViewSet {
             .scalar_fields()
             .filter(|f| f.primary_key || exposed.iter().any(|e| e.name == f.name))
             .filter(|f| serializer.map_or(true, |w| w.contains(&f.name)))
+            // `editable = false`: server-owned, never request input.
+            .filter(|f| f.editable)
             // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
             .filter(|f| self.schema.soft_delete_column != Some(f.column))
             .collect()
@@ -1762,19 +1764,40 @@ impl ViewSetState {
         if codenames.is_empty() {
             return PermOutcome::Allow;
         }
-        let caller = match &conn.scope {
-            Scope::Static => crate::access::Caller::on_fixed(parts),
-            #[cfg(feature = "tenancy")]
-            Scope::Tenant(org) => crate::access::Caller::on_tenant(parts, org),
-            #[cfg(feature = "tenancy")]
-            Scope::Unknown => Err(PermOutcome::Forbidden),
-        };
-        match caller {
+        match Self::caller(parts, conn) {
             Ok(caller) => {
                 crate::access::check_codenames(codenames, caller.as_ref(), &conn.pool).await
             }
             Err(refused) => refused,
         }
+    }
+
+    /// The signed-in caller codenames are read for, on this connection's scope.
+    fn caller(
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> Result<Option<crate::access::Caller>, PermOutcome> {
+        match &conn.scope {
+            Scope::Static => crate::access::Caller::on_fixed(parts),
+            #[cfg(feature = "tenancy")]
+            Scope::Tenant(org) => crate::access::Caller::on_tenant(parts, org),
+            #[cfg(feature = "tenancy")]
+            Scope::Unknown => Err(PermOutcome::Forbidden),
+        }
+    }
+
+    /// The tables a hard delete cascades into whose `delete` codename the
+    /// caller lacks; none when destroy names no codenames.
+    async fn cascade_denied(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> Result<Vec<&'static str>, PermOutcome> {
+        if self.vs.perms.destroy.is_empty() {
+            return Ok(Vec::new());
+        }
+        let caller = Self::caller(parts, conn)?;
+        crate::access::lacking_cascade_delete(self.vs.schema, caller.as_ref(), &conn.pool).await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -2434,28 +2457,31 @@ async fn enter(
     let mut acq = state.connect(scope, &parts).await?;
     match state.check_perm(codenames, &parts, &mut acq).await {
         PermOutcome::Allow => {}
+        refused => return Err(perm_refusal(refused, &parts)),
+    }
+    Ok((parts, body, acq))
+}
+
+/// A refused permission check's answer.
+fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Response {
+    match refused {
         // 401 means "authenticate", 403 means "you may not". A token
         // client treats 401 as its cue to refresh, so answering 403
         // to an anonymous request silently logs the member out.
-        PermOutcome::Unauthenticated => {
-            return Err(crate::bearer::challenge(
-                json_error(StatusCode::UNAUTHORIZED, "authentication required"),
-                crate::bearer::Sent::of(&parts.headers),
-            ))
-        }
-        PermOutcome::Forbidden => {
-            return Err(json_error(StatusCode::FORBIDDEN, "permission denied"))
-        }
-        PermOutcome::Unavailable(e) => {
-            return Err(crate::api_errors::ApiError::logged(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "viewset permission check",
-                e,
-            )
-            .into_response())
+        PermOutcome::Unauthenticated => crate::bearer::challenge(
+            json_error(StatusCode::UNAUTHORIZED, "authentication required"),
+            crate::bearer::Sent::of(&parts.headers),
+        ),
+        PermOutcome::Unavailable(e) => crate::api_errors::ApiError::logged(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "viewset permission check",
+            e,
+        )
+        .into_response(),
+        PermOutcome::Allow | PermOutcome::Forbidden => {
+            json_error(StatusCode::FORBIDDEN, "permission denied")
         }
     }
-    Ok((parts, body, acq))
 }
 
 /// Log once per table that a principal with no tenant met a tenant route:
@@ -4733,6 +4759,14 @@ async fn handle_destroy(
     // The row, locked in the delete's transaction: the hooks judge the row
     // the write removes. Before either path, as a soft delete is a delete.
     let schema = state.vs.schema;
+    // Read before the transaction holds a connection.
+    let denied = match schema.soft_delete_column {
+        Some(_) => Vec::new(),
+        None => match state.cascade_denied(&parts, &acq).await {
+            Ok(d) => d,
+            Err(refused) => return perm_refusal(refused, &parts),
+        },
+    };
     let mut tx = match crate::sql::write_tx(&acq.pool).await {
         Ok(tx) => tx,
         Err(e) => return json_server_error("viewset::destroy::begin", &e),
@@ -4760,6 +4794,24 @@ async fn handle_destroy(
         query.where_clause = narrow(query.where_clause, scope.clone());
         query
     });
+    if stamp.is_none() {
+        let at = (&parts, state.vs.hooks);
+        let refusal = crate::object_permissions::cascade::cascade_refusal(
+            &mut tx,
+            at,
+            schema,
+            row.clone(),
+            &denied,
+        );
+        match refusal.await {
+            Ok(None) => {}
+            Ok(Some(table)) => {
+                let msg = crate::object_permissions::cascade::refusal_message(table);
+                return json_error(StatusCode::FORBIDDEN, &msg);
+            }
+            Err(e) => return json_server_error("viewset::destroy::cascade", &e),
+        }
+    }
     let deleted = crate::audit::remove_rows_tx(&mut tx, schema, (row, by_pk), stamp.as_ref()).await;
     let deleted = match deleted {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n).map_err(Into::into),
