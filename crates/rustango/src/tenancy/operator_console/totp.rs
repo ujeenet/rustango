@@ -21,6 +21,7 @@ use super::{
     urlencoding_lite, ConsoleState,
 };
 use crate::admin::totp_store::Stored;
+use crate::login_throttle::CodeStep;
 use crate::session::PendingSecondFactor as Pending;
 use crate::tenancy::{auth, operator_totp};
 use crate::totp::TotpSecret;
@@ -267,15 +268,6 @@ async fn audit(state: &ConsoleState, op: &auth::Operator, verb: &str, step: &str
     .await;
 }
 
-/// Settle the login gate after a code check: only a wrong, non-empty code counts.
-async fn settle(attempt: crate::login_throttle::LoginAttempt, ok: bool, code: &str) {
-    match (ok, code.is_empty()) {
-        (true, _) => attempt.succeeded().await,
-        (false, false) => attempt.failed().await,
-        (false, true) => attempt.prompted().await,
-    }
-}
-
 // ----------------------------- /login/totp
 
 #[derive(Deserialize)]
@@ -397,7 +389,9 @@ pub(super) async fn code_submit(
         }
     };
     let meta = meta_from_parts(&extensions, &headers, Some("/login/totp"));
-    settle(attempt, accepted, code).await;
+    attempt
+        .settle_code(Some(accepted), code, CodeStep::SignIn)
+        .await;
     if !accepted {
         if !code.is_empty() {
             audit(&state, &op, "totp_failed", "login").await;
@@ -520,7 +514,7 @@ pub(super) async fn account_confirm(
         && operator_totp::confirm(&state.registry, oid, &pending, code)
             .await
             .unwrap_or(false);
-    settle(attempt, ok, code).await;
+    attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
             audit(&state, &op, "totp_failed", "enroll").await;
@@ -576,7 +570,7 @@ pub(super) async fn account_disable(
         && operator_totp::redeem(&state.registry, oid, &device, code)
             .await
             .unwrap_or(false);
-    settle(attempt, ok, code).await;
+    attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
             audit(&state, &op, "totp_failed", "disable").await;

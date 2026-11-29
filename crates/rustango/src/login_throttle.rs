@@ -975,6 +975,30 @@ impl LoginAttempt {
     pub async fn prompted(mut self) {
         detached(self.held().release()).await;
     }
+
+    /// Report a second-factor code check. Only a wrong, non-empty code
+    /// counts; a right one clears the failures only when it completes a
+    /// sign-in. `None` (no check made) gives the tokens back.
+    #[cfg(feature = "totp")]
+    pub(crate) async fn settle_code(self, ok: Option<bool>, code: &str, step: CodeStep) {
+        match (ok, code.is_empty(), step) {
+            (Some(true), _, CodeStep::SignIn) => self.succeeded().await,
+            (Some(false), false, _) => self.failed().await,
+            _ => self.prompted().await,
+        }
+    }
+}
+
+/// Where a second-factor code is checked. A signed-in session holder may
+/// set the factor on an account page, so a code there proves no password.
+#[cfg(feature = "totp")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeStep {
+    /// The code that completes a sign-in.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    SignIn,
+    /// An account page: enroll, re-enroll or turn the device off.
+    Account,
 }
 
 /// Run a report through [`crate::sql::outside_atomic`]: on its own task, so
@@ -1420,6 +1444,34 @@ mod tests {
 
     fn ip(s: &str) -> ClientIp {
         ClientIp(Some(s.to_owned()))
+    }
+
+    /// A right code on an account page gives its slot back and keeps the
+    /// password failures; a right code at sign-in clears them.
+    #[cfg(feature = "totp")]
+    #[tokio::test]
+    async fn only_a_sign_in_code_clears_password_failures() {
+        let t = LoginThrottle::new(LoginLimits {
+            ip_limit: 1000,
+            ..LoginLimits::default()
+        });
+        let s = LoginScope::App("t-code-step".into());
+        for (n, (step, locks)) in [(CodeStep::Account, true), (CodeStep::SignIn, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let user = format!("code-victim-{n}");
+            let from = ip(&format!("10.63.{n}.1"));
+            for _ in 1..crate::account_lockout::DEFAULT_MAX_ATTEMPTS {
+                t.begin(&s, &from, &user).await.unwrap().failed().await;
+            }
+            let a = t.begin(&s, &from, &user).await.unwrap();
+            a.settle_code(Some(true), "123456", step).await;
+            t.begin(&s, &from, &user).await.unwrap().failed().await;
+            let stranger = ip(&format!("10.64.{n}.1"));
+            let r = t.begin(&s, &stranger, &user).await;
+            assert_eq!(r.is_err(), locks, "{step:?}");
+        }
     }
 
     /// An app login locks the account after the allowed failures; an

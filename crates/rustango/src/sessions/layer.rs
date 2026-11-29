@@ -361,7 +361,8 @@ impl CurrentSession {
     }
 
     /// Bind the session to `user` under a new id, so an id fixed before login
-    /// is worthless. Keeps the data; drops the CSRF token so a new one is minted.
+    /// is worthless. Keeps the data unless another user held the session;
+    /// drops the CSRF token so a new one is minted.
     ///
     /// # Errors
     /// A cache or serialization error.
@@ -520,6 +521,12 @@ mod tests {
                 ),
             )
             .route(
+                "/login-u2",
+                post(
+                    |s: CurrentSession| async move { s.login("u2").await.map(|()| "in").unwrap() },
+                ),
+            )
+            .route(
                 "/logout",
                 post(|s: CurrentSession| async move { s.logout().await.map(|()| "out").unwrap() }),
             )
@@ -632,6 +639,29 @@ mod tests {
         assert_eq!(
             send(&app, "GET", "/get", Some(&after)).await.0,
             "Some(1) Some(\"u1\")"
+        );
+    }
+
+    /// Another user signing in on a session keeps none of the first user's
+    /// data; the same user signing in again keeps it.
+    #[tokio::test]
+    async fn login_as_another_user_starts_clean() {
+        let app = app(store());
+        let (_, set) = send(&app, "POST", "/login", None).await;
+        let first = sid(&set.unwrap());
+        send(&app, "GET", "/set", Some(&first)).await;
+        let (_, set) = send(&app, "POST", "/login", Some(&first)).await;
+        let again = sid(&set.unwrap());
+        assert_eq!(
+            send(&app, "GET", "/get", Some(&again)).await.0,
+            "Some(1) Some(\"u1\")"
+        );
+        let (_, set) = send(&app, "POST", "/login-u2", Some(&again)).await;
+        let other = sid(&set.unwrap());
+        assert_eq!(
+            send(&app, "GET", "/get", Some(&other)).await.0,
+            "None Some(\"u2\")",
+            "u1's session data moved to u2"
         );
     }
 

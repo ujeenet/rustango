@@ -3126,6 +3126,10 @@ pub(crate) async fn delete_submit(
         }
         let by_pk = DeleteQuery::by_pk(model, pk_field.column, pk_value).where_clause;
         let query = DeleteQuery::new(model, scope.constrain(by_pk));
+        if let Err(e) = refuse_cascade(&state, &parts, &mut tx, &query).await {
+            rollback_quietly(tx, model.table).await;
+            return Err(e);
+        }
         crate::sql::delete_tx(&mut tx, &query).await
     };
     let affected = match written {
@@ -3163,6 +3167,30 @@ pub(crate) async fn delete_submit(
     })
     .await;
     Ok(Redirect::to(&list_url).into_response())
+}
+
+/// A 403 naming the table when `query`, a hard delete, would cascade into
+/// rows this user may not delete: no `{child}.delete`, or a child row its
+/// scopes or hooks keep from them.
+async fn refuse_cascade(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    tx: &mut crate::sql::PoolTx<'_>,
+    query: &DeleteQuery,
+) -> Result<(), AdminError> {
+    use crate::object_permissions::{cascade, Hooks};
+    let denied: Vec<&'static str> = cascade::cascade_tables(query.model)
+        .into_iter()
+        .filter(|t| !state.can_delete(t))
+        .collect();
+    let rows = query.where_clause.clone();
+    match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
+        Some(table) => Err(AdminError::Forbidden {
+            table: table.to_owned(),
+            action: "delete",
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The SSO links a hard delete of `model`'s users takes with it (soft delete keeps them).
@@ -3499,6 +3527,16 @@ pub(crate) async fn action_submit(
             return Err(e.into());
         }
     }
+    if matches!(builtin, BuiltinWrite::HardDelete) {
+        for chunk in pk_values.chunks(BULK_WRITE_CHUNK) {
+            let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(chunk.to_vec()));
+            let query = DeleteQuery::new(model, scope.constrain(WhereExpr::Predicate(keys)));
+            if let Err(e) = refuse_cascade(&state, &parts, &mut tx, &query).await {
+                rollback_quietly(tx, model.table).await;
+                return Err(e);
+            }
+        }
+    }
     if let Err(e) = builtin
         .run(&mut tx, (model, pk_field), &scope, &pk_values)
         .await
@@ -3557,23 +3595,12 @@ pub(super) fn admitted_rows(
     judged: impl IntoIterator<Item = (serde_json::Value, crate::object_permissions::Verdict)>,
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<serde_json::Value>, AdminError> {
-    use crate::object_permissions::{Hooks, Verdict};
-    let mut admitted = Vec::new();
-    for (row, verdict) in judged {
-        let refused = verdict == Verdict::Refused
-            || named.is_some_and(|a| !Hooks::All.allows(model.table, a, parts, Some(&row)));
-        match verdict {
-            Verdict::Hidden => {}
-            _ if refused => {
-                return Err(AdminError::Forbidden {
-                    table: model.table.to_owned(),
-                    action: perm,
-                })
-            }
-            _ => admitted.push(row),
-        }
-    }
-    Ok(admitted)
+    crate::object_permissions::Hooks::All
+        .admit_rows(model.table, parts, judged, named)
+        .map_err(|_| AdminError::Forbidden {
+            table: model.table.to_owned(),
+            action: perm,
+        })
 }
 
 /// A refused last-active-operator write: a 400; a driver error stays one.

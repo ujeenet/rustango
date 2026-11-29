@@ -198,6 +198,13 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - Under tenancy, `Cli::seed` and `Cli::before_serve` on an engine v2 project run after the boot fleet migrated the registry and tenants, before `/ready` opens.
 - A tenant rolled back with `dbmigrate down --tenant` is recorded `rolled_back` in the registry cache and stays in maintenance until a run applies it.
 - `ContentType` now declares its `(app_label, model_name)` unique index, so on engine v1 the next `migrate` writes a system step that adds it (an index already there is kept), and `ContentType::upsert` targets that pair instead of the primary key.
+- A hard delete whose `ON DELETE CASCADE` reaches child rows is refused (403 naming the child table) unless the user may delete those rows too: `{child}.delete` in an admin with per-user perms, or on a ViewSet or template view gated by codenames; on every surface each child row must pass the child's scopes and "view" and "delete" hooks. Deleting a user with roles or API keys now needs `rustango_user_roles.delete` / `rustango_api_keys.delete` for a non-superuser.
+- `CreateView` and `UpdateView` leave out `register_admin_superuser_fields!` fields for anyone but a superuser; a `ListView` custom action is refused (403) when a selected row fails the "change" hook or a hook named after the action.
+- `CreateView` and `UpdateView` read a field with `#[rustango(column = ...)]` by its field name only; a POST key naming the column is ignored.
+- Every audit row now stores `[set]` / `[changed]` for a secret column (`FieldSchema::is_credential`, sealed casts included) instead of its value; code reading old values from `changes` gets the marker.
+- `permissions::has_all_perms_pool` returns `false` for an empty codename list (it returned `true` for any user).
+- `forms::csrf::verify_form_token` cannot see the request scheme, so it now refuses a POST without an `Origin` header.
+- `CurrentSession::login` and `SessionStore::login` start an empty session when the session belonged to another user.
 
 ## 0.70.0
 

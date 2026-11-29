@@ -263,6 +263,29 @@ impl PendingEntry {
         })
     }
 
+    /// `changes` as the log stores them: each secret column of the audited
+    /// model ([`FieldSchema::is_credential`](crate::core::FieldSchema::is_credential))
+    /// masked, whichever path built the entry.
+    fn logged_changes(&self) -> Value {
+        let Some(model) = crate::core::ModelEntry::for_table(self.entity_table) else {
+            return self.changes.clone();
+        };
+        let mut changes = self.changes.clone();
+        let Value::Object(map) = &mut changes else {
+            return changes;
+        };
+        for (key, value) in map.iter_mut() {
+            let secret = model
+                .schema
+                .scalar_fields()
+                .any(|f| (f.name == key || f.column == key) && f.is_credential());
+            if secret {
+                *value = mask_change(value);
+            }
+        }
+        changes
+    }
+
     /// Replace `column`'s recorded value, only if the column is tracked.
     pub fn set_tracked(&mut self, column: &str, value: Value) {
         if let Some(slot) = self.changes.get_mut(column) {
@@ -316,7 +339,7 @@ where
     .bind(&entry.entity_pk)
     .bind(entry.operation.as_str())
     .bind(source_token(&entry.source, via))
-    .bind(&entry.changes)
+    .bind(entry.logged_changes())
     .bind(chrono::Utc::now())
     .execute(executor)
     .await?;
@@ -361,7 +384,7 @@ fn audit_insert_stmt(
                 SqlValue::String(e.entity_pk.clone()),
                 SqlValue::String(e.operation.as_str().to_owned()),
                 SqlValue::String(source_token(&e.source, via)),
-                SqlValue::Json(e.changes.clone()),
+                SqlValue::Json(e.logged_changes()),
                 // Stamped per row, as `emit_one` does.
                 SqlValue::DateTime(chrono::Utc::now()),
             ]
@@ -371,6 +394,38 @@ fn audit_insert_stmt(
     dialect
         .compile_bulk_insert_cow(std::borrow::Cow::Owned(query))
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))
+}
+
+/// Stands in for a set secret in the audit log.
+pub(crate) const SECRET_SET: &str = "[set]";
+/// Stands in for a secret a write changed.
+pub(crate) const SECRET_CHANGED: &str = "[changed]";
+
+/// A secret value as the log stores it: a marker when set. A marker is kept.
+pub(crate) fn mask_secret(value: &Value) -> Value {
+    match value {
+        Value::Null => Value::Null,
+        Value::String(s) if s == SECRET_SET || s == SECRET_CHANGED => value.clone(),
+        _ => Value::String(SECRET_SET.to_owned()),
+    }
+}
+
+/// A secret column's entry in `changes`: a snapshot value, or a
+/// `{before, after}` diff whose new value reads as changed.
+fn mask_change(value: &Value) -> Value {
+    let diff = value
+        .as_object()
+        .filter(|m| m.len() == 2 && m.contains_key("before") && m.contains_key("after"));
+    let Some(diff) = diff else {
+        return mask_secret(value);
+    };
+    let before = mask_secret(&diff["before"]);
+    let after = match (&diff["before"], &diff["after"]) {
+        (_, Value::Null) => Value::Null,
+        (Value::Null, after) => mask_secret(after),
+        _ => Value::String(SECRET_CHANGED.to_owned()),
+    };
+    serde_json::json!({ "before": before, "after": after })
 }
 
 /// Build a `{ "field": { "before": <v>, "after": <v> } }` JSON object from
@@ -615,7 +670,7 @@ where
     .bind(&entry.entity_pk)
     .bind(entry.operation.as_str())
     .bind(source_token(&entry.source, via))
-    .bind(sqlx::types::Json(&entry.changes))
+    .bind(sqlx::types::Json(entry.logged_changes()))
     .bind(chrono::Utc::now())
     .execute(executor)
     .await?;
@@ -644,7 +699,7 @@ where
     .bind(&entry.entity_pk)
     .bind(entry.operation.as_str())
     .bind(source_token(&entry.source, via))
-    .bind(sqlx::types::Json(&entry.changes))
+    .bind(sqlx::types::Json(entry.logged_changes()))
     .bind(crate::sql::encode_datetime(chrono::Utc::now()))
     .execute(executor)
     .await?;

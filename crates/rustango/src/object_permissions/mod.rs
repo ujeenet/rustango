@@ -44,6 +44,7 @@
 //! `"view"`; a custom view can call [`is_allowed`](crate::object_permissions::is_allowed) with a name of its own.
 
 mod actor;
+pub(crate) mod cascade;
 mod scope;
 
 #[cfg(feature = "tenancy")]
@@ -171,6 +172,36 @@ impl Hooks {
             .any(|a| self.any(table, a))
     }
 
+    /// Whether a bulk write judged by `perm`, and by the action's own hook
+    /// `named` when it has one, needs the rows.
+    #[cfg(feature = "template_views")]
+    pub(crate) fn judges_bulk(self, table: &str, (perm, named): (&str, Option<&str>)) -> bool {
+        self.judges(table, Some(perm)) || named.is_some_and(|a| self.any(table, a))
+    }
+
+    /// The judged rows a bulk write may change: hidden ones drop out, and one
+    /// that `perm`'s hook (its verdict) or the action's own `named` refuses
+    /// refuses all.
+    pub(crate) fn admit_rows(
+        self,
+        table: &str,
+        parts: &Parts,
+        judged: impl IntoIterator<Item = (Value, Verdict)>,
+        named: Option<&str>,
+    ) -> Result<Vec<Value>, Refused> {
+        let mut admitted = Vec::new();
+        for (row, verdict) in judged {
+            let refused = verdict == Verdict::Refused
+                || named.is_some_and(|a| !self.allows(table, a, parts, Some(&row)));
+            match verdict {
+                Verdict::Hidden => {}
+                _ if refused => return Err(Refused),
+                _ => admitted.push(row),
+            }
+        }
+        Ok(admitted)
+    }
+
     /// The "view" hook, then `action`'s, on a stored `row`.
     pub(crate) fn judge(
         self,
@@ -266,6 +297,10 @@ impl Hooks {
         Ok(row.is_some_and(|row| self.judge(model.table, parts, &row, action) == Verdict::Allowed))
     }
 }
+
+/// A hook refused one of the rows a write would change: a 403.
+#[derive(Debug)]
+pub(crate) struct Refused;
 
 /// What the hooks decide for one stored row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
