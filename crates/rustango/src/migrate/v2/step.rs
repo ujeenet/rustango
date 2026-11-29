@@ -487,19 +487,26 @@ impl<'t> StepCtx<'t> {
 }
 
 /// `v` as `f` stores it, as canonical JSON: two equal values read back
-/// alike whatever Rust type wrote them.
+/// alike whatever Rust type wrote them, on every backend (a decimal's
+/// scale, sub-microsecond time). Binary is hex, as fixtures read it.
 fn canonical(v: &SqlValue, f: &'static FieldSchema) -> Result<String, HistError> {
+    use chrono::SubsecRound as _;
     let bad = |why: String| HistError::BadCell {
         column: f.column,
         why,
     };
-    let j = v
-        .clone()
-        .into_json()
-        .ok_or_else(|| bad("not representable as JSON".into()))?;
-    let typed = crate::migrate::manage::fixtures::json_to_sql_value(&j, f).map_err(bad)?;
-    Ok(typed
-        .into_json()
+    let json = |v: SqlValue| match v {
+        SqlValue::Binary(b) => Some(serde_json::Value::String(crate::hex::hex_encode(&b))),
+        other => other.into_json(),
+    };
+    let j = json(v.clone()).ok_or_else(|| bad("not representable as JSON".into()))?;
+    let typed = match crate::migrate::manage::fixtures::json_to_sql_value(&j, f).map_err(bad)? {
+        SqlValue::Decimal(d) => SqlValue::Decimal(d.normalize()),
+        SqlValue::DateTime(d) => SqlValue::DateTime(d.trunc_subsecs(6)),
+        SqlValue::Time(t) => SqlValue::Time(t.trunc_subsecs(6)),
+        other => other,
+    };
+    Ok(json(typed)
         .ok_or_else(|| bad("not representable as JSON".into()))?
         .to_string())
 }

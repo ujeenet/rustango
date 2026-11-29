@@ -950,16 +950,61 @@ fn kept_rest<'p>(
     Ok(Some(out))
 }
 
+/// `apply <id>`: its file and that file's ancestors in `order` (parents and
+/// `depends_on`); `None` with no target, or a target in another chain.
+fn up_to_files(
+    project: &Project,
+    order: &[usize],
+    target: Option<&str>,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let t = target?;
+    let key = |i: usize| {
+        (
+            project.files[i].file.app.as_str(),
+            project.files[i].file.id.as_str(),
+        )
+    };
+    let at = order.iter().copied().find(|&i| {
+        let (a, id) = key(i);
+        names(t, a, id)
+    })?;
+    let by_key: HashMap<(&str, &str), usize> = order.iter().map(|&i| (key(i), i)).collect();
+    let mut out = std::collections::BTreeSet::new();
+    let mut todo = vec![at];
+    while let Some(i) = todo.pop() {
+        if !out.insert(i) {
+            continue;
+        }
+        let f = &project.files[i].file;
+        let refs = f
+            .parents
+            .iter()
+            .map(|p| (f.app.as_str(), p.as_str()))
+            .chain(f.depends_on.iter().map(|(a, d)| (a.as_str(), d.as_str())));
+        for (a, id) in refs {
+            // A replaced parent stands for its squash checkpoint.
+            let id = project
+                .replaced
+                .get(&(a.to_owned(), id.to_owned()))
+                .map_or(id, String::as_str);
+            if let Some(&j) = by_key.get(&(a, id)) {
+                todo.push(j);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// `apply <id>` names a file of this project: a typo never runs everything.
 fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunError> {
     let Some(t) = opts.up_to.as_deref() else {
         return Ok(());
     };
-    if project
+    let ids = project
         .files
         .iter()
-        .any(|f| names(t, &f.file.app, &f.file.id))
-    {
+        .map(|f| (f.file.app.as_str(), f.file.id.as_str()));
+    if named_at(t, ids)?.is_some() {
         return Ok(());
     }
     let why = match project.replaced.iter().find(|((a, i), _)| names(t, a, i)) {
@@ -1148,6 +1193,36 @@ pub(crate) fn names(target: &str, app: &str, id: &str) -> bool {
     }
 }
 
+/// The index of the one `(app, id)` in `ids` that `target` names. A bare
+/// `<id>` several apps have is refused: it never picks one silently.
+///
+/// # Errors
+/// [`Code::Graph`] naming each `<app>:<id>` it could mean.
+pub(crate) fn named_at<'a>(
+    target: &str,
+    ids: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<Option<usize>, LoadError> {
+    let hits: Vec<(usize, String)> = ids
+        .enumerate()
+        .filter(|(_, (a, i))| names(target, a, i))
+        .map(|(n, (a, i))| (n, format!("{a}:{i}")))
+        .collect();
+    let mut apps: Vec<&str> = hits.iter().map(|(_, k)| k.as_str()).collect();
+    apps.sort_unstable();
+    apps.dedup();
+    if apps.len() > 1 {
+        return Err(LoadError::new(
+            Code::Graph,
+            target,
+            format!(
+                "`{target}` names a migration in several apps ({}); write `<app>:<id>`",
+                apps.join(", ")
+            ),
+        ));
+    }
+    Ok(hits.first().map(|(n, _)| *n))
+}
+
 /// For an applied `target`, the rows `down --to <target>` rolls back (its
 /// descendants, newest last); `None` when it is not applied.
 ///
@@ -1159,7 +1234,7 @@ pub(crate) async fn applied_after(
     target: &str,
 ) -> Result<Option<Vec<String>>, RunError> {
     let rows = Ledger::of(opts).rows(pool).await?;
-    Ok(History::read(rows.iter().collect())?.after(target))
+    Ok(History::read(rows.iter().collect())?.after(target)?)
 }
 
 /// Whether a data op among `earlier` (with a real down) declares that it
@@ -1612,7 +1687,29 @@ async fn heartbeats(
     if let Err(e) = ledger.touch(pool).await {
         tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
     }
-    beat_every(every, || ledger.touch(pool)).await
+    let Some(file) = crate::migrate::runner::sqlite_beat_file(pool).await else {
+        return beat_every(every, || ledger.touch(pool)).await;
+    };
+    // SQLite: a beat outside the database, which a long unit cannot block.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = Gone(file);
+    let path = &file.0;
+    let beat = move || async move {
+        crate::migrate::runner::sqlite_beat(path)
+            .map_err(|e| MigrateError::Validation(format!("heartbeat file: {e}")))
+    };
+    if let Err(e) = beat().await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    tokio::select! {
+        never = beat_every(every, || ledger.touch(pool)) => never,
+        never = beat_every(every, beat) => never,
+    }
 }
 
 /// Why a run that a shutdown signal caught waiting for the lock ran nothing.
@@ -1716,9 +1813,13 @@ async fn stale_holder(
     let probe = || async {
         // The ledger may not exist yet: keep waiting.
         let (app, id, age) = ledger.stale_running(pool, stale).await.ok().flatten()?;
-        // On SQLite the holder's own unit blocks its beat: a held write lock
-        // is a holder at work, not a hung one.
-        if crate::migrate::runner::sqlite_write_locked(pool).await {
+        // On SQLite the holder's own unit blocks its ledger beat: its beat
+        // file says whether it is alive. A hung holder stops beating.
+        let file = crate::migrate::runner::sqlite_beat_file(pool).await;
+        if file
+            .and_then(|f| crate::migrate::runner::sqlite_beat_age(&f))
+            .is_some_and(|a| a < stale)
+        {
             return None;
         }
         Some((format!("`{app}:{id}`"), age))
@@ -1950,11 +2051,17 @@ impl Runner<'_> {
         // from the kept files first, then records its marker (item 30).
         let mut steps: Vec<(Option<usize>, &Loaded)> = Vec::new();
         let mut partial: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let wanted = up_to_files(project, &order, self.opts.up_to.as_deref());
         for &i in &order {
             let f = &project.files[i];
             if let Some(rest) = kept_rest(project, f, &rows)? {
                 steps.extend(rest.into_iter().map(|k| (None, k)));
                 partial.insert(i);
+            } else if wanted.as_ref().is_some_and(|w| !w.contains(&i))
+                && !rows.contains_key(&(f.file.app.clone(), f.file.id.clone()))
+            {
+                // `apply <id>` runs its ancestors only, never another app's files.
+                continue;
             }
             steps.push((Some(i), f));
         }
@@ -3484,6 +3591,11 @@ impl Runner<'_> {
     /// The statements and the fenced position update in one transaction.
     async fn tx_unit(&self, k: (&str, &str), u: &Unit, n: i64) -> Result<(), RunError> {
         let mut conn = self.pool.acquire().await?;
+        // MySQL session state a raw statement sets (`SET @x`, a temporary
+        // table) ends with the unit: its connection does not go back.
+        if self.b == Backend::Mysql {
+            conn.close_on_drop();
+        }
         let mut tx = schema_tx(&mut conn).await?;
         for s in &u.sql {
             raw_execute_tx(&mut tx, s, Vec::new()).await?;
@@ -3770,7 +3882,7 @@ impl Runner<'_> {
         let chosen: Vec<usize> = match back {
             Back::Steps(n) => hist.last_steps(n.saturating_sub(resuming)),
             Back::To(to) => {
-                let pos = hist.position(to).ok_or_else(|| {
+                let pos = hist.position(to)?.ok_or_else(|| {
                     refused(Code::State, to, format!("`{to}` is not applied here"))
                 })?;
                 let set = hist.descendants(pos);

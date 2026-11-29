@@ -322,13 +322,19 @@ fn make<W: Write>(
         fills.insert(k.to_owned(), v.to_owned());
     }
     let mut renames = Vec::new();
+    let mut table_renames = Vec::new();
     for r in values(args, "--rename") {
-        let parsed = r.split_once('.').and_then(|(t, rest)| {
-            rest.split_once(':')
-                .map(|(from, to)| (t.to_owned(), from.to_owned(), to.to_owned()))
-        });
-        renames
-            .push(parsed.ok_or_else(|| usage(format!("`--rename {r}`: write `table.old:new`")))?);
+        let bad = || {
+            usage(format!(
+                "`--rename {r}`: write `table.old:new` or `old_table:new_table`"
+            ))
+        };
+        let (left, to) = r.split_once(':').ok_or_else(bad)?;
+        match left.split_once('.') {
+            Some((t, from)) => renames.push((t.to_owned(), from.to_owned(), to.to_owned())),
+            None if !to.contains('.') => table_renames.push((left.to_owned(), to.to_owned())),
+            None => return Err(bad()),
+        }
     }
     let opts = super::make::MakeOptions {
         backends: backends(args, pool)?,
@@ -336,6 +342,7 @@ fn make<W: Write>(
         fills,
         dry_run: args.iter().any(|a| a == "--check"),
         renames,
+        table_renames,
         no_rename: args.iter().any(|a| a == "--no-rename"),
         no_split: args.iter().any(|a| a == "--no-split"),
         tenancy: tenancy || args.iter().any(|a| a == "--tenancy"),
@@ -503,7 +510,7 @@ const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
 const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
     verb: "dbmigrate make",
     usage: "dbmigrate make [name] [--app <app>] [--backends a,b] [--fill table.column=<sql>] \
-            [--rename table.old:new | --no-rename] [--no-split] [--tenancy] [--check] | \
+            [--rename table.old:new | --rename old_table:new_table | --no-rename] [--no-split] [--tenancy] [--check] | \
             --merge | --rebase <id> [--force] | --data-rust <name> [--tables a,b] [--write a,b]",
     switches: &[
         "--check",
@@ -879,7 +886,28 @@ async fn check<W: Write>(
         return drift(pool, dir, args, w).await;
     }
     crate::migrate::make::check_models()?;
-    let models = crate::migrate::snapshot::SchemaSnapshot::from_registry();
+    // The project app, then each app with files of its own.
+    let project = super::load::load_project(dir).map_err(load)?;
+    let root = crate::migrate::file::project_root_of(dir);
+    let apps: std::collections::BTreeSet<&str> = project
+        .files
+        .iter()
+        .map(|f| f.file.app.as_str())
+        .filter(|a| *a != "project")
+        .collect();
+    let mut models = vec![(
+        dir.to_path_buf(),
+        crate::migrate::snapshot::SchemaSnapshot::from_registry(),
+    )];
+    for app in apps {
+        let folder = root.join(app).join("migrations");
+        if folder.is_dir() {
+            models.push((
+                folder,
+                crate::migrate::snapshot::SchemaSnapshot::from_registry_for_app(app),
+            ));
+        }
+    }
     let online = (!args.iter().any(|a| a == "--offline")).then_some(pool);
     let found = super::check::check(dir, &backends(args, pool)?, Some(&models), online)
         .await

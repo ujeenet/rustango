@@ -16,6 +16,106 @@ pub struct StepTest {
     scope: Scope,
     up: StepFn,
     down: Option<StepFn>,
+    /// The scratch database [`at_url`] made; dropped with the test.
+    #[allow(dead_code)] // Held for its `Drop`.
+    scratch: Option<Scratch>,
+}
+
+/// A database of one test's own, removed on drop.
+struct Scratch {
+    /// Server: the admin URL and the drop statement. SQLite: the file.
+    server: Option<(String, String)>,
+    file: Option<std::path::PathBuf>,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(f) = self.file.take() {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", f.display()));
+            }
+        }
+        let Some((admin_url, sql)) = self.server.take() else {
+            return;
+        };
+        // Own thread and runtime: this may run inside the test's runtime.
+        let _ = std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async {
+                if let Ok(admin) = Pool::connect(&admin_url).await {
+                    let _ = crate::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                    admin.close().await;
+                }
+            });
+        })
+        .join();
+    }
+}
+
+/// [`at`] on a scratch database of its own, made on `url`'s server (a
+/// temporary file for SQLite) and removed when the test ends: tests share
+/// one URL, in parallel too.
+///
+/// # Errors
+/// As [`at`]; the server refuses `CREATE DATABASE`.
+pub async fn at_url(url: &str, dir: &Path, app: &str, step_id: &str) -> Result<StepTest, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let slug = format!("rgo-step-{}-{nanos}-{n}", std::process::id());
+    let (pool, scratch) = if url.starts_with("sqlite:") {
+        let file = std::env::temp_dir().join(format!("{slug}.db"));
+        let pool = Pool::connect(&format!("sqlite:{}?mode=rwc", file.display()))
+            .await
+            .map_err(|e| e.to_string())?;
+        (
+            pool,
+            Scratch {
+                server: None,
+                file: Some(file),
+            },
+        )
+    } else {
+        let name = crate::sql::server::DatabaseName::new(slug).map_err(|e| e.to_string())?;
+        let admin = Pool::connect(url).await.map_err(|e| e.to_string())?;
+        let d = admin.dialect();
+        let create = d
+            .create_database_sql(&name, None)
+            .ok_or("this backend has no databases")?;
+        let drop = d
+            .force_drop_database_sql(&name)
+            .or_else(|| d.drop_database_sql(&name))
+            .ok_or("this backend has no databases")?;
+        crate::sql::raw_execute_pool(&admin, &create, Vec::new())
+            .await
+            .map_err(|e| format!("{create}: {e}"))?;
+        admin.close().await;
+        let scratch = Scratch {
+            server: Some((url.to_owned(), drop)),
+            file: None,
+        };
+        let (main, query) = url
+            .split_once('?')
+            .map_or((url, None), |(m, q)| (m, Some(q)));
+        let (scheme, rest) = main.split_once("://").ok_or("a URL with `://`")?;
+        let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+        let query = query.map_or(String::new(), |q| format!("?{q}"));
+        let own = format!("{scheme}://{authority}/{}{query}", name.as_str());
+        (
+            Pool::connect(&own).await.map_err(|e| e.to_string())?,
+            scratch,
+        )
+    };
+    let mut t = at(&pool, dir, app, step_id).await?;
+    t.scratch = Some(scratch);
+    Ok(t)
 }
 
 /// Build the tables of the project around `dir` as they are just before
@@ -40,12 +140,19 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
     'files: for i in order {
         let f = &project.files[i];
         if f.file.app == app {
+            // A squash checkpoint brings its state whole; its kept ops run after it.
+            if f.file.kind == super::format::Kind::Checkpoint {
+                apply_file(&mut state, &f.file, &f.at, &ctx).map_err(|e| e.to_string())?;
+            }
             for (n, env) in f.file.operations.iter().enumerate() {
                 if let Op::DataRust { id, tables, .. } = &env.op {
                     if id == step_id {
                         found = Some(tables.clone());
                         break 'files;
                     }
+                }
+                if f.file.kind == super::format::Kind::Checkpoint {
+                    continue;
                 }
                 let at = format!("{}#/operations/{n}", f.at);
                 apply(&mut state, &env.op, &at, &ctx, &[]).map_err(|e| e.to_string())?;
@@ -86,6 +193,7 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
         scope,
         up: step.up,
         down: step.down,
+        scratch: None,
     })
 }
 

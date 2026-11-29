@@ -161,19 +161,80 @@ pub(crate) fn rebase(
     body["id"] = Value::String(new_id.clone());
     body["parents"] = serde_json::json!([onto.file.id]);
     let path = folder.join(format!("{new_id}.json"));
-    write(&path, &body)?;
     // The original steps aside (not loaded), and goes only once the moved
     // project loads and replays: a bad rebase never loses the file.
     let old = mine.path.clone();
     let aside = old.with_extension("json.rebase");
     std::fs::rename(&old, &aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
-    if let Err(e) = super::load::load_project(dir).and_then(|p| super::load::replay(&p)) {
+    let moved = super::load::load_project(dir)
+        .and_then(|p| super::load::replay(&p))
+        .and_then(|r| {
+            let state = r.states.get(&mine.file.target).cloned().unwrap_or_default();
+            rebase_ops(&mut body, state, mine.file.target, &mine.at);
+            write(&path, &body)?;
+            super::load::load_project(dir).and_then(|p| super::load::replay(&p))
+        });
+    if let Err(e) = moved {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::rename(&aside, &old);
-        return Err(e);
+        return Err(err(
+            e.code,
+            e.at,
+            format!(
+                "{}; `{id}` does not replay on top of `{}`: delete it and run `manage dbmigrate \
+                 make` again to write the change from there",
+                e.msg, onto.file.id
+            ),
+        ));
     }
     std::fs::remove_file(&aside).map_err(|e| err(Code::Io, &mine.at, e.to_string()))?;
     Ok(path)
+}
+
+/// Take each `from` of the moved ops from `state`, the new parent's: an
+/// alter the other branch made already drops out (4.5).
+fn rebase_ops(body: &mut Value, mut state: super::state::State, target: Target, at: &str) {
+    let ctx = super::replay::Ctx {
+        target,
+        registry: None,
+    };
+    let Some(ops) = body["operations"].as_array_mut() else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut live = true;
+    for (i, mut o) in std::mem::take(ops).into_iter().enumerate() {
+        let table = state.tables.get(o["table"].as_str().unwrap_or_default());
+        match (live, o["op"].as_str(), table) {
+            (true, Some("alter_column"), Some(t)) => {
+                if let (Some(c), Some(ch)) = (
+                    t.column(o["column"].as_str().unwrap_or_default()),
+                    o["changes"].as_object_mut(),
+                ) {
+                    for (k, from) in super::make::alterable(c) {
+                        if let Some(change) = ch.get_mut(k) {
+                            change["from"] = from;
+                        }
+                    }
+                    ch.retain(|_, c| c["from"] != c["to"]);
+                    if ch.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            (true, Some("alter_table_comment"), Some(t)) => {
+                o["from"] = serde_json::json!(t.comment);
+            }
+            _ => {}
+        }
+        // Past an op that does not replay, the rest stays as written.
+        live = live
+            && super::make::decode_one(&o, &format!("{at}#/operations/{i}"))
+                .and_then(|op| super::replay::apply(&mut state, &op, at, &ctx, &[]))
+                .is_ok();
+        kept.push(o);
+    }
+    *ops = kept;
 }
 
 /// Whether git knows `path` on a remote branch; `false` without git.
@@ -201,6 +262,49 @@ mod tests {
             "table": {"name": table, "scope": "tenant", "fields": [
                 {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
         write(&dir.join(format!("{id}.json")), &body).unwrap();
+    }
+
+    fn put_alter(dir: &Path, id: &str, parents: &[&str], from: u32, to: u32) {
+        let body = json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            "target": "tenant", "parents": parents, "operations": [{"op": "alter_column",
+            "v": 1, "table": "t", "column": "color",
+            "changes": {"max_length": {"from": from, "to": to}}}]});
+        write(&dir.join(format!("{id}.json")), &body).unwrap();
+    }
+
+    /// Branches that alter one column do not commute: merge refuses and
+    /// rebase moves one on top, its `from` taken from the new parent.
+    #[test]
+    fn rebase_moves_a_branch_that_does_not_commute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+            "target": "tenant", "parents": [], "operations": [{"op": "create_table", "v": 1,
+            "table": {"name": "t", "scope": "tenant", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                {"column": "color", "ty": "string", "max_length": 30, "nullable": true}]}}]});
+        write(&dir.join("0001_t.json"), &body).unwrap();
+        put_alter(&dir, "0002_color40", &["0001_t"], 30, 40);
+        put_alter(&dir, "0002_color50", &["0001_t"], 30, 50);
+        assert_eq!(merge(&dir, &dir).unwrap_err().code, Code::Conflict);
+        let moved = rebase(&dir, &dir, "0002_color50", false, false, false)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&moved).unwrap()).unwrap();
+        assert_eq!(v["parents"], json!(["0002_color40"]));
+        assert_eq!(
+            v["operations"][0]["changes"]["max_length"],
+            json!({"from": 40, "to": 50})
+        );
+        let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+            .unwrap()
+            .states
+            .remove(&Target::Tenant)
+            .unwrap();
+        assert_eq!(
+            state.tables["t"].column("color").unwrap().max_length,
+            Some(50)
+        );
     }
 
     /// After a squash the leaves are the loader's: the checkpoint and the

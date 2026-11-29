@@ -173,6 +173,10 @@ pub(crate) fn squash(
             if l.file.kind == Kind::Checkpoint {
                 // Only real files are replaced: an older squash stands in
                 // for its own, which a database may have run one by one.
+                // An adopt checkpoint is a real file: it has its own row.
+                if l.file.base.is_some() {
+                    replaces.push(l.file.id.clone());
+                }
                 replaces.extend(l.file.replaces.iter().cloned());
                 // Its state comes in whole; its kept data ops stay kept,
                 // under the same rule as the range's own.
@@ -495,4 +499,34 @@ pub(crate) fn needs_replaced(c: &super::format::File, applied: &HashSet<String>)
     !applied.contains(&c.id)
         && c.replaces.iter().any(|r| applied.contains(r))
         && !c.replaces.iter().all(|r| applied.contains(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A squash from the adopt checkpoint replaces it too: one root, so
+    /// the project loads with one leaf.
+    #[test]
+    fn a_squash_from_the_adopt_checkpoint_replaces_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let adopt = json!({"engine": 2, "format": 1, "kind": "checkpoint", "id": "0003_adopt",
+            "app": "project", "target": "tenant", "parents": [],
+            "base": {"legacy": "0002_x", "state_sha256": "00"}, "state": {}, "operations": []});
+        let next = json!({"engine": 2, "format": 1, "id": "0004_changes", "app": "project",
+            "target": "tenant", "parents": ["0003_adopt"], "operations": [{"op": "create_table",
+            "v": 1, "table": {"name": "sq_t", "scope": "tenant", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+        for (id, body) in [("0003_adopt", adopt), ("0004_changes", next)] {
+            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+        }
+        let path = squash(&dir, &dir, "project", "0003_adopt", "0004_changes")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(v["replaces"], json!(["0003_adopt", "0004_changes"]));
+        let p = load_project(&dir).unwrap();
+        assert_eq!(p.files.len(), 1, "only the squash is in the graph");
+    }
 }

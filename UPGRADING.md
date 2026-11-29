@@ -223,6 +223,12 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - Tenancy `sso-deactivate-idle` refuses unknown arguments; `--tenant <slug>` limits it to one tenant.
 - `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
 - An engine v2 SQLite rebuild refuses rows it leaves pointing at no parent row, and `ctx.raw` in a Rust data step refuses `COMMIT`, `SET`, `PRAGMA` and, on MySQL, DDL.
+- Engine v2 `make` refuses a table that goes while one with a shared column comes: pass `--rename old_table:new_table` to keep the rows, or `--no-rename` to drop and create.
+- Engine v2 `apply <id>` applies that file and its ancestors only; run `apply` again for the rest. A bare id several apps have is refused for `apply` and `down --to`: write `<app>:<id>`.
+- Engine v2 `down N` does not count an adopt checkpoint as a step: it rolls back other apps' files below it and stops there only when nothing else is left.
+- A squash from the adopt checkpoint replaces it: switch every engine v1 database before `squash --prune`.
+- Engine v2 MySQL transactional units run on a connection closed after the unit.
+- `make --data-rust` stubs call the new `testing::at_url(&url, ...)`, which builds each test on a scratch database (needs `CREATE DATABASE` on servers); `testing::at(&pool, ...)` still takes an empty database.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
 

@@ -37,6 +37,8 @@ pub(crate) struct MakeOptions {
     pub(crate) dry_run: bool,
     /// `--rename table.old:new`: `(table, old, new)`.
     pub(crate) renames: Vec<(String, String, String)>,
+    /// `--rename old:new` (no dot): `(old table, new table)`.
+    pub(crate) table_renames: Vec<(String, String)>,
     /// `--no-rename`: a drop and an add of one type are what they say.
     pub(crate) no_rename: bool,
     /// `--tenancy`: tenant models live apart from registry models, so an FK
@@ -162,10 +164,23 @@ pub(crate) fn make(
             known.tables.entry(k.clone()).or_insert_with(|| t.clone());
         }
     }
-    let new = keep_skips(&old, state_of(models, &known, &backends, &at)?);
-    refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
+    let mut new = state_of(models, &known, &backends, &at)?;
     let others = other_apps(&project, &app);
-    let plan = diff(&old, &owned, new, &others, opts, &at)?;
+    // Another app's models are diffed into its own folder (`make --app`).
+    let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
+    new.tables.retain(|t, _| {
+        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
+        !others.contains_key(t) && !label.is_some_and(|l| l != app && apps.contains(l))
+    });
+    refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
+    // The differ starts from the chain with the table renames done.
+    let (renamed, owned_now, rename_ops) = table_renames(&old, &owned, &new, opts, &at)?;
+    let new = keep_names(&renamed, &owned_now, keep_skips(&renamed, new));
+    let mut plan = diff(&renamed, &owned_now, new, &others, opts, &at)?;
+    for (o, line) in rename_ops.into_iter().rev() {
+        plan.ops.insert(0, o);
+        plan.lines.insert(0, line);
+    }
     if plan.ops.is_empty() {
         return Ok(None);
     }
@@ -294,7 +309,7 @@ pub(crate) fn make(
 }
 
 /// One op of a file being written, decoded on its own.
-fn decode_one(v: &Value, at: &str) -> Result<Op, LoadError> {
+pub(crate) fn decode_one(v: &Value, at: &str) -> Result<Op, LoadError> {
     let f = super::format::decode(
         &json!({"engine": 2, "format": 1, "id": "0001_x", "app": "x", "target": "tenant",
                 "operations": [v]}),
@@ -389,13 +404,12 @@ impl {camel} {{
 
 #[cfg(test)]
 mod tests {{
-    /// Point `DATABASE_URL` at an empty test database.
+    /// Runs on a scratch database of its own on `DATABASE_URL`'s server.
     #[tokio::test]
     async fn down_restores_what_up_changed() {{
         let Ok(url) = std::env::var("DATABASE_URL") else {{ return }};
-        let pool = rustango::sql::Pool::connect(&url).await.unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("{migrations}");
-        let step = rustango::migrate::v2::testing::at(&pool, &dir, "{app}", "{step}")
+        let step = rustango::migrate::v2::testing::at_url(&url, &dir, "{app}", "{step}")
             .await
             .unwrap();
         step.assert_prefix_down().await.unwrap();
@@ -574,6 +588,154 @@ fn refuse_unused_fills(
         }
     }
     Ok(())
+}
+
+/// The chain with each table rename done, the tables the app then owns, and
+/// the `rename_table` ops. A table that goes while one sharing a non-key
+/// column comes is refused unless `--rename` or `--no-rename` says which.
+fn table_renames(
+    old: &State,
+    owned: &BTreeSet<String>,
+    new: &StateDoc,
+    opts: &MakeOptions,
+    at: &str,
+) -> Result<(State, BTreeSet<String>, Vec<(Value, String)>), LoadError> {
+    let mut state = old.clone();
+    let mut owned = owned.clone();
+    let mut ops = Vec::new();
+    let ctx = Ctx {
+        target: Target::Tenant,
+        registry: None,
+    };
+    for (from, to) in &opts.table_renames {
+        let gone = owned.contains(from) && !new.tables.contains_key(from);
+        if !gone || !new.tables.contains_key(to) || owned.contains(to) {
+            return Err(err(
+                Code::Rename,
+                at,
+                format!(
+                    "`--rename {from}:{to}`: `{from}` must be in the chain and `{to}` only in \
+                     the models"
+                ),
+            ));
+        }
+        let o = Op::RenameTable {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        super::replay::apply(&mut state, &o, at, &ctx, &[])?;
+        owned.remove(from);
+        owned.insert(to.clone());
+        ops.push((
+            op("rename_table", json!({"from": from, "to": to})),
+            format!("-> rename_table {from} -> {to}"),
+        ));
+    }
+    if !opts.no_rename {
+        let gone = owned
+            .iter()
+            .filter(|n| !new.tables.contains_key(*n))
+            .filter_map(|n| state.tables.get(n.as_str()));
+        for g in gone {
+            let came = new.tables.values().filter(|t| !owned.contains(&t.name));
+            for c in came {
+                let shared: Vec<&str> = g
+                    .columns
+                    .iter()
+                    .filter(|o| !o.primary_key)
+                    .filter(|o| c.column(&o.column).is_some_and(|n| n.ty == o.ty))
+                    .map(|o| o.column.as_str())
+                    .collect();
+                if !shared.is_empty() {
+                    return Err(err(
+                        Code::Rename,
+                        at,
+                        format!(
+                            "`{}` goes and `{}` comes, both with `{}`. A rename keeps the rows: \
+                             give `--rename {}:{}`, or `--no-rename` to drop one and create \
+                             the other",
+                            g.name,
+                            c.name,
+                            shared.join("`, `"),
+                            g.name,
+                            c.name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok((state, owned, ops))
+}
+
+/// A table the chain has keeps the chain's pkey and sequence names, and
+/// the names of an index, check or FK that differs only by the table
+/// prefix: a renamed table keeps the names it was created with.
+fn keep_names(old: &State, owned: &BTreeSet<String>, mut new: StateDoc) -> StateDoc {
+    // `new` is `<table><sfx>` and `was` ends with that `_...` suffix.
+    let same_but_table = |table: &str, new: &str, was: &str| {
+        new.strip_prefix(table)
+            .is_some_and(|sfx| sfx.starts_with('_') && was.ends_with(sfx))
+    };
+    for t in new.tables.values_mut() {
+        let Some(was) = owned
+            .contains(&t.name)
+            .then(|| old.tables.get(t.name.as_str()))
+            .flatten()
+        else {
+            continue;
+        };
+        if t.pg_pkey.is_some() && was.pg_pkey.is_some() {
+            t.pg_pkey.clone_from(&was.pg_pkey);
+        }
+        if t.pg_sequence.is_some() && was.pg_sequence.is_some() {
+            t.pg_sequence.clone_from(&was.pg_sequence);
+        }
+        let name = t.name.clone();
+        let fresh = |n: &str, names: &[&str]| !names.contains(&n);
+        let ix_names: Vec<String> = t.indexes.iter().map(|i| i.name.clone()).collect();
+        let ix_names: Vec<&str> = ix_names.iter().map(String::as_str).collect();
+        for ix in &mut t.indexes {
+            if let Some(o) = was.indexes.iter().find(|o| {
+                fresh(&o.name, &ix_names)
+                    && same_but_table(&name, &ix.name, &o.name)
+                    && IndexDef {
+                        name: ix.name.clone(),
+                        ..(*o).clone()
+                    }
+                    .normalised()
+                        == ix.normalised()
+            }) {
+                ix.name.clone_from(&o.name);
+            }
+        }
+        let ck_names: Vec<String> = t.checks.iter().map(|c| c.name.clone()).collect();
+        let ck_names: Vec<&str> = ck_names.iter().map(String::as_str).collect();
+        for ck in &mut t.checks {
+            if let Some(o) = was.checks.iter().find(|o| {
+                fresh(&o.name, &ck_names)
+                    && same_but_table(&name, &ck.name, &o.name)
+                    && o.body == ck.body
+            }) {
+                ck.name.clone_from(&o.name);
+            }
+        }
+        let fk_names: Vec<String> = t.fks.iter().map(|f| f.name.clone()).collect();
+        let fk_names: Vec<&str> = fk_names.iter().map(String::as_str).collect();
+        for fk in &mut t.fks {
+            if let Some(o) = was.fks.iter().find(|o| {
+                fresh(&o.name, &fk_names)
+                    && same_but_table(&name, &fk.name, &o.name)
+                    && FkDef {
+                        name: fk.name.clone(),
+                        ..(*o).clone()
+                    } == *fk
+            }) {
+                fk.name.clone_from(&o.name);
+            }
+        }
+    }
+    new
 }
 
 /// An index the chain already has, but for `skipped_on`, keeps the
@@ -1408,31 +1570,29 @@ fn diff(
 
 fn changes(o: &ColumnDef, c: &ColumnDef) -> Value {
     let mut m = serde_json::Map::new();
-    let mut put = |k: &str, from: Value, to: Value| {
+    for ((k, from), (_, to)) in alterable(o).into_iter().zip(alterable(c)) {
         if from != to {
             m.insert(k.into(), json!({"from": from, "to": to}));
         }
-    };
-    put("ty", json!(o.ty), json!(c.ty));
-    put("nullable", json!(o.nullable), json!(c.nullable));
-    put("default", json!(o.default), json!(c.default));
-    put(
-        "portable_default",
-        json!(o.portable_default),
-        json!(c.portable_default),
-    );
-    put("max_length", json!(o.max_length), json!(c.max_length));
-    put("comment", json!(o.comment), json!(c.comment));
-    put(
-        "case_insensitive",
-        json!(o.case_insensitive),
-        json!(c.case_insensitive),
-    );
-    put("primary_key", json!(o.primary_key), json!(c.primary_key));
-    put("auto", json!(o.auto), json!(c.auto));
-    put("generated_as", json!(o.generated_as), json!(c.generated_as));
-    put("sealed", json!(o.sealed), json!(c.sealed));
+    }
     Value::Object(m)
+}
+
+/// The keys of `alter_column`'s `changes`, with `c`'s value of each.
+pub(crate) fn alterable(c: &ColumnDef) -> [(&'static str, Value); 11] {
+    [
+        ("ty", json!(c.ty)),
+        ("nullable", json!(c.nullable)),
+        ("default", json!(c.default)),
+        ("portable_default", json!(c.portable_default)),
+        ("max_length", json!(c.max_length)),
+        ("comment", json!(c.comment)),
+        ("case_insensitive", json!(c.case_insensitive)),
+        ("primary_key", json!(c.primary_key)),
+        ("auto", json!(c.auto)),
+        ("generated_as", json!(c.generated_as)),
+        ("sealed", json!(c.sealed)),
+    ]
 }
 
 /// `create_<t>` for one new table, `initial` for a first file, else `changes`.

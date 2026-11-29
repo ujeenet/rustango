@@ -35,9 +35,9 @@ impl std::fmt::Display for Finding {
 
 const DOCS: &str = "see the defaults table in the migrations docs";
 
-/// Check the v2 project around `dir` for `backends`. `models` adds the
-/// "models match the chain" check; `pool` adds the defaults probe on the
-/// connected backend.
+/// Check the v2 project around `dir` for `backends`. `models` (each app
+/// folder with its models) adds the "models match the chain" check; `pool`
+/// adds the defaults probe on the connected backend.
 ///
 /// # Errors
 /// The first load, replay or render error.
@@ -45,7 +45,7 @@ const DOCS: &str = "see the defaults table in the migrations docs";
 pub(crate) async fn check(
     dir: &Path,
     backends: &[Backend],
-    models: Option<&SchemaSnapshot>,
+    models: Option<&[(std::path::PathBuf, SchemaSnapshot)]>,
     pool: Option<&Pool>,
 ) -> Result<Vec<Finding>, LoadError> {
     let project = super::load::load_project(dir)?;
@@ -194,18 +194,25 @@ pub(crate) async fn check(
     out.extend(step_findings(&project, dir, pool).await?);
     out.extend(batch_findings(&project, pool).await?);
     out.extend(contract_findings(&project, pool).await?);
-    if let Some(models) = models {
+    for (folder, models) in models.unwrap_or_default() {
         let opts = super::make::MakeOptions {
             backends: backends.to_vec(),
             dry_run: true,
             ..super::make::MakeOptions::default()
         };
-        if let Some(made) = super::make::make(dir, dir, models, &opts)? {
+        if let Some(made) = super::make::make(dir, folder, models, &opts)? {
+            let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
+            let flag = if app == "project" {
+                String::new()
+            } else {
+                format!(" --app {app}")
+            };
             out.push(Finding {
                 severity: Severity::Error,
-                at: dir.display().to_string(),
+                at: folder.display().to_string(),
                 msg: format!(
-                    "the models have changes no migration has ({}): run `manage dbmigrate make`",
+                    "the models have changes no migration has ({}): run `manage dbmigrate \
+                     make{flag}`",
                     made.lines.join("; ")
                 ),
             });
