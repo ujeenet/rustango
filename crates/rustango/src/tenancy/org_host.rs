@@ -930,11 +930,6 @@ pub(crate) fn routing_written(table: &str) {
     }
 }
 
-/// Why a generic admin or REST write cannot add a tenant.
-#[cfg(feature = "admin")]
-const NEW_TENANT_REFUSED: &str = "a tenant is created with the operator console or \
-     `manage create-tenant`, which provision it; this form only edits one";
-
 /// What the generic admin's write of a `rustango_orgs` or
 /// `rustango_org_hosts` row claims, so it cannot take another tenant's
 /// host, path prefix or link port.
@@ -944,6 +939,8 @@ pub(crate) enum AdminClaims {
     Nothing,
     /// An edited tenant's new values, claimed before its UPDATE.
     OrgBefore(Vec<ClaimKey>),
+    /// A new tenant's values, claimed once its INSERT gave it an id.
+    OrgAfter(Vec<ClaimKey>),
     /// An extra host: its written row is the lock; checked after the write.
     HostAfter(String),
 }
@@ -951,23 +948,11 @@ pub(crate) enum AdminClaims {
 #[cfg(feature = "admin")]
 impl AdminClaims {
     /// Validate and normalize `values` as the console does, and say what
-    /// to claim. `before` is the stored row on an edit; `None` is a create.
+    /// to claim. `before` is the stored row on an edit.
     ///
     /// # Errors
-    /// The validator's message, for the form; a new tenant always (only
-    /// the console and `create-tenant` provision one).
+    /// The validator's message, for the form.
     pub(crate) fn of(
-        table: &str,
-        values: &mut [(&'static str, crate::core::SqlValue)],
-        before: Option<&serde_json::Value>,
-    ) -> Result<Self, String> {
-        if before.is_none() && table == <super::Org as crate::core::Model>::SCHEMA.table {
-            return Err(NEW_TENANT_REFUSED.to_owned());
-        }
-        Self::claims(table, values, before)
-    }
-
-    fn claims(
         table: &str,
         values: &mut [(&'static str, crate::core::SqlValue)],
         before: Option<&serde_json::Value>,
@@ -1026,10 +1011,10 @@ impl AdminClaims {
                     keys.push(key);
                 }
             }
-            return Ok(if keys.is_empty() {
-                Self::Nothing
-            } else {
-                Self::OrgBefore(keys)
+            return Ok(match (keys.is_empty(), before.is_some()) {
+                (true, _) => Self::Nothing,
+                (false, true) => Self::OrgBefore(keys),
+                (false, false) => Self::OrgAfter(keys),
             });
         }
         if table == <OrgHost as crate::core::Model>::SCHEMA.table {
@@ -1066,7 +1051,10 @@ impl AdminClaims {
         table: &str,
         values: &mut [(&'static str, crate::core::SqlValue)],
     ) -> Result<Self, String> {
-        Self::claims(table, values, None)
+        Ok(match Self::of(table, values, None)? {
+            Self::OrgAfter(keys) => Self::OrgBefore(keys),
+            other => other,
+        })
     }
 
     /// Claim all of it in `tx`, already open and written: no retry, and on
@@ -1153,6 +1141,7 @@ impl AdminClaims {
             return Ok(());
         };
         match self {
+            Self::OrgAfter(keys) => claim_routing_tx(tx, keys, id).await,
             Self::HostAfter(h) => {
                 let key = ClaimKey::Host(h.clone());
                 if held_elsewhere(tx, &key, Some(id), None).await? {
