@@ -483,7 +483,7 @@ pub use row_to_json::row_to_json_my;
 pub use row_to_json::row_to_json_sqlite;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use row_to_json::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use row_to_json::{select_rows_as_json_with, CellDecode, OnBadCell};
 

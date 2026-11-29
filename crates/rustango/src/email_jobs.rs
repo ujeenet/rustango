@@ -175,7 +175,8 @@ fn mixed_db_mailers(db: DbQueue, queue_id: usize, mailer: &BoxedMailer) -> bool 
     false
 }
 
-/// Queue an email and return at once; a worker delivers it.
+/// Queue an email and return at once; a worker delivers it. A `Message-ID`
+/// is added once here unless the email has one, so retries reuse it.
 ///
 /// # Errors
 /// [`JobError::Fatal`] when [`Email::validate`] rejects the message;
@@ -185,11 +186,29 @@ pub async fn dispatch_email<Q: JobQueue>(queue: &Q, email: &Email) -> Result<(),
     email
         .validate()
         .map_err(|e| JobError::Fatal(format!("email: {e}")))?;
-    queue
-        .dispatch(&EmailJob {
-            email: email.clone(),
-        })
-        .await
+    // Fixed here so a retry after a timeout the relay already accepted
+    // carries the same id, and the receiver can drop the copy.
+    let mut email = email.clone();
+    if !email
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("message-id"))
+    {
+        email
+            .headers
+            .push(("Message-ID".into(), new_message_id(email.from.as_deref())));
+    }
+    queue.dispatch(&EmailJob { email }).await
+}
+
+/// `<uuid@domain>`, the domain taken from the `from` address.
+fn new_message_id(from: Option<&str>) -> String {
+    let domain = from
+        .and_then(|f| f.rsplit_once('@'))
+        .map(|(_, d)| d.trim().trim_end_matches('>').trim())
+        .filter(|d| !d.is_empty() && !d.contains(char::is_whitespace))
+        .unwrap_or("rustango.invalid");
+    format!("<{}@{domain}>", uuid::Uuid::now_v7())
 }
 
 /// Clear the mailer registry between tests.
@@ -246,6 +265,51 @@ mod tests {
         assert_eq!(sent[0].subject, "Hi");
         assert_eq!(sent[0].to, vec!["alice@x.com"]);
 
+        q.shutdown().await;
+    }
+
+    /// The id is fixed at dispatch, so every retry of the job sends it.
+    #[tokio::test]
+    async fn dispatch_fixes_a_message_id() {
+        let _g = lock().lock().await;
+        reset_mailer_registry();
+        let mailer = StdArc::new(InMemoryMailer::new());
+        let q = InMemoryJobQueue::with_workers(1);
+        register_email_job(&q, EmailJobConfig::new(mailer.clone())).await;
+        q.start().await;
+        let own = email().header("message-id", "<mine@x.com>");
+        dispatch_email(&q, &email()).await.unwrap();
+        dispatch_email(&q, &email()).await.unwrap();
+        dispatch_email(&q, &own).await.unwrap();
+        for _ in 0..50 {
+            if mailer.count() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let ids: Vec<String> = mailer
+            .sent()
+            .iter()
+            .map(|m| {
+                let ids: Vec<_> = m
+                    .headers
+                    .iter()
+                    .filter(|(n, _)| n.eq_ignore_ascii_case("message-id"))
+                    .collect();
+                assert_eq!(ids.len(), 1, "{:?}", m.headers);
+                ids[0].1.clone()
+            })
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&"<mine@x.com>".to_owned()), "{ids:?}");
+        let made: Vec<_> = ids
+            .iter()
+            .filter(|i| i.ends_with("@x.com>") && *i != "<mine@x.com>")
+            .collect();
+        assert_eq!(made.len(), 2, "{ids:?}");
+        assert_ne!(made[0], made[1]);
+        assert!(new_message_id(Some("A B <a@c.org>")).ends_with("@c.org>"));
+        assert!(new_message_id(None).ends_with("@rustango.invalid>"));
         q.shutdown().await;
     }
 

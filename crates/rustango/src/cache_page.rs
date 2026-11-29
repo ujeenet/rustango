@@ -53,6 +53,9 @@
 //!   the cache, since its response probably depends on the caller.
 //!   Only [`CachePageLayer::cache_authenticated`] changes that, and
 //!   only for a route you know is public.
+//! - **Outer layers' state.** A locale layer outside this one puts the
+//!   chosen language in the key. A page whose session gets a cookie from a
+//!   session layer outside this one (a rendered CSRF token) is not stored.
 //! - **The response's own `Vary` is honoured.** A response whose
 //!   `Vary` is `*` or names a request header outside the key (such as
 //!   `Accept-Encoding` from compression) is not cached; add that header
@@ -611,7 +614,17 @@ where
             }
 
             // Miss: run the inner service, then store the response.
+            // A session layer outside this one adds its cookie after we return.
+            #[cfg(feature = "sessions")]
+            let session = req
+                .extensions()
+                .get::<crate::sessions::CurrentSession>()
+                .cloned();
             let resp = inner.call(req).await?;
+            #[cfg(feature = "sessions")]
+            let session_cookie_due = session.is_some_and(|s| s.will_set_cookie());
+            #[cfg(not(feature = "sessions"))]
+            let session_cookie_due = false;
             // Cache only 200 OK, and never something per-user or
             // opted out:
             //   - `Set-Cookie`: the response mints a cookie, so it is
@@ -621,7 +634,8 @@ where
             //     handler said no. This is a shared cache, so
             //     `private` counts.
             let status = resp.status();
-            let sets_cookie = resp.headers().contains_key(axum::http::header::SET_COOKIE);
+            let sets_cookie =
+                session_cookie_due || resp.headers().contains_key(axum::http::header::SET_COOKIE);
             let cache_control_opt_out = resp
                 .headers()
                 .get_all(axum::http::header::CACHE_CONTROL)
@@ -835,10 +849,15 @@ fn compute_cache_key(
     generation: u64,
 ) -> Option<String> {
     let (host, uri) = request_page(req);
-    let values = vary_on
+    let mut values = vary_on
         .iter()
         .map(|name| Some((name.as_str(), vary_value(req.headers(), name)?)))
         .collect::<Option<Vec<_>>>()?;
+    // A locale layer outside this one picked a language the page may render in.
+    // `#` cannot start a header name, so no `vary_on` entry collides with it.
+    if let Some(locale) = crate::i18n::middleware::ActiveLocale::from_extensions(req.extensions()) {
+        values.push(("#locale", locale.0));
+    }
     Some(build_key(
         prefix,
         req.method().as_str(),

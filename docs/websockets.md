@@ -137,7 +137,7 @@ handling; `ws_handler` runs one connection until the client disconnects.
 
 ```rust
 use std::time::Duration;
-use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
+use axum::{extract::{State, WebSocketUpgrade}, http::HeaderMap, response::Response, routing::get, Router};
 use rustango::{shutdown::Shutdown, sse::EventBus, ws::WsHub};
 use serde::{Serialize, Deserialize};
 
@@ -150,10 +150,11 @@ let hub = WsHub::new(bus).keepalive(Duration::from_secs(20));
 async fn ws_route(
     ws: WebSocketUpgrade,
     shutdown: Shutdown,
+    headers: HeaderMap,
     State(hub): State<WsHub<Tick>>,
 ) -> Response {
-    // Caps the frame reader at `max_message_bytes` before buffering.
-    hub.upgrade(ws, shutdown)
+    // Refuses a foreign `Origin`; caps the frame reader at `max_message_bytes`.
+    hub.upgrade(ws, shutdown, &headers)
 }
 
 let app = Router::new()
@@ -177,6 +178,10 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 | `.on_message(fn(&str) -> Option<String>)` | none | handle client→server text; return `Some(reply)` to echo **to that client only** (call `hub.broadcast(..)` for fan-out) |
 | `.max_message_bytes(n)` | 1 MiB | close the connection if a client message exceeds this |
 | `.max_connections(n)` | none | open sockets at most; past it `upgrade` answers 503 |
+| `.trusted_origins([..])` | none | origins besides the request's own host that may open a socket |
+
+Every open socket also holds one of the server's `RUSTANGO_MAX_CONNECTIONS`
+slots until it closes.
 
 **Slow consumers** don't get silently dropped: a lagging client is told it
 missed `n` messages so it can resync or carry on: it gets the text frame
@@ -265,6 +270,13 @@ bus.publish(&user.id, &notification).await?;      // any process
   process (it is `Clone`), not one per request.
 
 ## Auth & tenancy
+
+A browser sends cookies on a cross-origin WebSocket handshake and the CSRF
+layer skips a GET, so `WsHub::upgrade` checks `Origin` itself: it must be the
+request's own host or in `.trusted_origins(..)` (same syntax as
+`csrf_trusted_origins`, `https://*.example.com` included), else `403`. A client
+that sends no `Origin` (not a browser) is let through. A hand-written
+`on_upgrade` has no check: do the same there.
 
 The SSE/WS routes are ordinary axum routes — layer your usual auth on them
 (session, [JWT](auth-jwt-api.md), [API key](auth-api-keys.md)) exactly as you

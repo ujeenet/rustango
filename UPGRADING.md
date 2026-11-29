@@ -198,6 +198,12 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - Under tenancy, `Cli::seed` and `Cli::before_serve` on an engine v2 project run after the boot fleet migrated the registry and tenants, before `/ready` opens.
 - A tenant rolled back with `dbmigrate down --tenant` is recorded `rolled_back` in the registry cache and stays in maintenance until a run applies it.
 - `ContentType` now declares its `(app_label, model_name)` unique index, so on engine v1 the next `migrate` writes a system step that adds it (an index already there is kept), and `ContentType::upsert` targets that pair instead of the primary key.
+- `WsHub::upgrade(ws, shutdown)` is now `upgrade(ws, shutdown, &headers)` (add an `axum::http::HeaderMap` extractor) and answers `403` to a handshake whose `Origin` is neither the request's host nor in `WsHub::trusted_origins([..])`. A hand-written `on_upgrade` has no check. Open WebSockets now count against `RUSTANGO_MAX_CONNECTIONS`.
+- A ViewSet filter backend that reads a key shaped like a lookup on a `filter_fields` field (`price__min`) must declare it with `ViewSet::filter_backend_params(&["price__min"])`; any other unknown lookup is a `400` even with a backend mounted.
+- `EtagLayer` no longer answers `304` to a response that sets a cookie. `cache_page` adds the outer `LocaleMiddleware`'s language to its key and skips storing a page when an outer `SessionLayer` is about to set a session cookie, so pages that render a session CSRF token are no longer shared.
+- `dispatch_email` adds a `Message-ID` header to a queued email that has none.
+- `upsert_pool` stores a translation's locale normalized (`pt-br`) and removes other spellings of it; the editor and `refresh_overrides_pool` fold the spellings of one locale into one, the newest row winning.
+- The admin `__autocomplete` endpoint takes `?from=<table>.<field>` to return the column that FK stores; a `from` that is not an FK to the target is a `400`.
 
 ## 0.70.0
 

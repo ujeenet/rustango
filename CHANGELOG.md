@@ -113,6 +113,22 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A squash checkpoint refused over a table no ledger owns writes nothing.
 - A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
 - A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
+- `#[rustango::main]` names a bad `.env` line by number in its boot warning and never quotes it.
+- `WsHub::upgrade` refuses a cross-origin handshake (`403`) unless the `Origin` is the request's host or in `WsHub::trusted_origins`; an open WebSocket holds a `RUSTANGO_MAX_CONNECTIONS` slot until it closes; `keepalive(Duration::MAX)` no longer panics the socket.
+- `EtagLayer` answers a response that sets a cookie with the full `200`, so a CSRF or session cookie is not lost to a `304`.
+- `cache_page` keys a page by the language an outer `LocaleMiddleware` picked, and does not store a page whose session an outer `SessionLayer` is about to set a cookie for.
+- `manage check --deploy` warns on `RUSTANGO_DISCLOSE_ERRORS` and `RUSTANGO_TEMPLATE_DEBUG`.
+- ViewSet OpenAPI marks `count` and `last_page` nullable under `count(false)`, lists the list `400` whenever a deep page, search or view hook can cause one, and documents the key-only body a write returns to a caller without the retrieve permission.
+- A ViewSet with a filter backend answers `400` for a typo'd lookup on a filter field; a backend's own keys are declared with `filter_backend_params`.
+- Admin inline add rows ignore an untouched choices select, range or colour input instead of inserting a row.
+- Admin `autocomplete_fields` fill an FK that stores a column other than the key with that column.
+- `dispatch_email` fixes a `Message-ID` once, so a retried job sends the same id.
+- MCP `resources/list` pages skill resources in id order.
+- `loaddata` reloads rows that point at each other through nullable self-FKs (`prev`/`next`).
+- Template views built without `admin` refuse an FK to a soft-deleted or scoped-out row.
+- `manage make:test` works in a project built with `test-client` and no `admin`.
+- Accept-Language and translation lookup drop one subtag at a time (`zh-Hant-TW` finds `zh-Hant`); translation rows store the locale normalized, so `pt-BR` and `pt-br` are one locale in the editor.
+- `save_uploads` with `randomize_filename(false)` puts back a file it replaced when the request is refused.
 
 ## [0.70.0] — 2026-11-22
 

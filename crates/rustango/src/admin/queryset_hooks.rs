@@ -102,7 +102,7 @@ pub(crate) async fn hidden_fk_target(
     writes: &[LinkedWrite<'_>],
 ) -> Result<Option<(usize, &'static crate::core::FieldSchema)>, crate::sql::ExecError> {
     use crate::admin::object_permissions::{has_hook, is_allowed};
-    use crate::viewset::fk_target::{first_hidden_in, FkTarget, FkWrite};
+    use crate::fk_target::{first_hidden_in, FkTarget, FkWrite};
     let targets: Vec<FkTarget> = owner
         .scalar_fields()
         .filter(|f| {

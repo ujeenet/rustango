@@ -106,11 +106,10 @@
 //!     .router("/api/posts", pool.clone())
 //! ```
 
-pub(crate) mod fk_target;
 #[cfg(feature = "openapi")]
 mod openapi;
 
-use fk_target::FkTarget;
+use crate::fk_target::{self, narrow, FkTarget};
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -738,6 +737,8 @@ pub struct ViewSet {
     /// Each contributes extra `WHERE` predicates, ANDed with the
     /// built-in filters.
     filter_backends: Vec<std::sync::Arc<dyn ViewSetFilter>>,
+    /// Query keys on a filter field that a backend reads: not a lookup typo.
+    backend_params: Vec<String>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
     /// When set, list / retrieve / create responses render each row
@@ -803,6 +804,7 @@ impl ViewSet {
             openapi_query: false,
             pagination: PaginationStyle::PageNumber,
             filter_backends: Vec::new(),
+            backend_params: Vec::new(),
             throttle: ViewSetThrottle::default(),
             serializer: None,
             max_page_size: 100,
@@ -983,6 +985,16 @@ impl ViewSet {
     #[must_use]
     pub fn filter_backend(mut self, backend: impl ViewSetFilter) -> Self {
         self.filter_backends.push(std::sync::Arc::new(backend));
+        self
+    }
+
+    /// Query keys a filter backend reads that look like a lookup on a
+    /// `filter_fields` field (`price__min`). Any other unknown lookup there
+    /// is a `400`, so a typo is never a silently dropped filter.
+    #[must_use]
+    pub fn filter_backend_params(mut self, keys: &[&str]) -> Self {
+        self.backend_params
+            .extend(keys.iter().map(|k| (*k).to_owned()));
         self
     }
 
@@ -2373,17 +2385,6 @@ fn pk_in(
     })
 }
 
-/// `expr` narrowed by `extra`. An empty `extra` returns `expr`
-/// unchanged, so a ViewSet with no backends builds the same SQL.
-fn narrow(expr: WhereExpr, extra: Vec<WhereExpr>) -> WhereExpr {
-    if extra.is_empty() {
-        return expr;
-    }
-    let mut all = vec![expr];
-    all.extend(extra);
-    WhereExpr::And(all)
-}
-
 use crate::access::Outcome as PermOutcome;
 
 /// The preamble every REST handler runs. Splits the request into
@@ -2847,8 +2848,10 @@ async fn run_list(
                 filters.push(predicate);
             }
             Ok(None) => {}
-            // A backend may own keys like `price__min` (#2264).
-            Err(FilterError::UnknownLookup) if !state.vs.filter_backends.is_empty() => {
+            // A backend may own keys like `price__min` (#2264), if declared.
+            Err(FilterError::UnknownLookup)
+                if state.vs.backend_params.iter().any(|k| k == param_key) =>
+            {
                 tracing::debug!(target: "rustango::viewset", param = %param_key, "lookup left to filter backends");
             }
             Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.message(param_key)),

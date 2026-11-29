@@ -18,6 +18,10 @@ pub(crate) struct DeployAuditEnv {
     pub bind: Option<String>,
     /// An admin was built without session auth (#1627).
     pub ungated_admin: bool,
+    /// `RUSTANGO_DISCLOSE_ERRORS` is on: 5xx bodies carry driver errors and SQL.
+    pub disclose_errors: bool,
+    /// `RUSTANGO_TEMPLATE_DEBUG` is on: anyone gets the template debug page.
+    pub template_debug: bool,
 }
 
 /// The apex the deploy audit checks; only a tenancy Cli has one.
@@ -48,6 +52,9 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
             ApexDomain::SingleTenant
         },
         bind: std::env::var("RUSTANGO_BIND").ok(),
+        disclose_errors: crate::error::disclose_server_errors(),
+        template_debug: std::env::var("RUSTANGO_TEMPLATE_DEBUG")
+            .is_ok_and(|raw| crate::env::parse_flag(&raw) == Some(true)),
         #[cfg(feature = "admin")]
         ungated_admin: crate::admin::ungated_admin_built(),
         #[cfg(not(feature = "admin"))]
@@ -97,6 +104,20 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
             "[admin] the admin router has no authentication — anyone can read and write \
              every model. Call `admin::Builder::with_session_auth(secret)`, or gate the \
              route yourself."
+                .into(),
+        );
+    }
+    if env.disclose_errors {
+        out.warnings.push(
+            "RUSTANGO_DISCLOSE_ERRORS is on — 5xx responses carry driver errors and SQL text. \
+             Unset it in deployed env."
+                .into(),
+        );
+    }
+    if env.template_debug {
+        out.warnings.push(
+            "RUSTANGO_TEMPLATE_DEBUG is on — template errors serve a debug page to anyone. \
+             Unset it in deployed env."
                 .into(),
         );
     }

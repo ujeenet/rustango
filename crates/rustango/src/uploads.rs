@@ -149,7 +149,8 @@ pub struct SavedUpload {
 /// [`SavedUpload`] per file. Fields without a `filename` are skipped.
 ///
 /// The first error stops the loop and deletes the files already saved,
-/// so a refused request leaves nothing behind (#1905).
+/// so a refused request leaves nothing behind (#1905). With
+/// `randomize_filename` off, a file the request replaced is restored.
 ///
 /// # Errors
 /// See [`UploadError`].
@@ -159,10 +160,16 @@ pub async fn save_uploads(
     storage: &BoxedStorage,
 ) -> Result<Vec<SavedUpload>, UploadError> {
     let mut out: Vec<SavedUpload> = Vec::new();
-    let result = save_each(mp, cfg, storage, &mut out).await;
+    let mut priors: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let result = save_each(mp, cfg, storage, &mut out, &mut priors).await;
     if result.is_err() {
+        // A fixed name may have replaced a file from before the request: put it back.
         for saved in &out {
-            let _ = storage.delete(&saved.key).await;
+            let prior = priors.iter().find(|(k, _)| *k == saved.key);
+            let _ = match prior {
+                Some((key, Some(old))) => storage.save(key, old).await,
+                _ => storage.delete(&saved.key).await,
+            };
         }
     }
     result.map(|()| out)
@@ -173,6 +180,7 @@ async fn save_each(
     cfg: &UploadConfig,
     storage: &BoxedStorage,
     out: &mut Vec<SavedUpload>,
+    priors: &mut Vec<(String, Option<Vec<u8>>)>,
 ) -> Result<(), UploadError> {
     let mut skipped = 0;
     while let Some(mut field) = mp.next_field().await? {
@@ -225,6 +233,15 @@ async fn save_each(
         let key = format!("{}{key_filename}", cfg.prefix);
 
         let size = bytes.len();
+        // Only a fixed name can land on an existing file; a first write per key counts.
+        if !cfg.randomize_filename && !priors.iter().any(|(k, _)| *k == key) {
+            let old = if storage.exists(&key).await? {
+                Some(storage.load(&key).await?)
+            } else {
+                None
+            };
+            priors.push((key.clone(), old));
+        }
         storage.save(&key, &bytes).await?;
         out.push(SavedUpload {
             key,
@@ -481,6 +498,57 @@ mod tests {
         .unwrap()
         .to_owned();
         assert!(body_str.contains("file too large"), "got: {body_str}");
+    }
+
+    /// With fixed names, a refused request restores the file it replaced.
+    #[tokio::test]
+    async fn a_refused_request_restores_a_replaced_fixed_name_file() {
+        use crate::storage::InMemoryStorage;
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::Arc as StdArc;
+        use tower::ServiceExt;
+
+        let storage: BoxedStorage = StdArc::new(InMemoryStorage::new());
+        storage.save("avatars/me.png", b"old").await.unwrap();
+        let for_handler = storage.clone();
+        let app = Router::new().route(
+            "/upload",
+            post(move |mp: Multipart| {
+                let storage = for_handler.clone();
+                async move {
+                    let cfg = UploadConfig::new("avatars/")
+                        .randomize_filename(false)
+                        .max_bytes(8);
+                    match save_uploads(mp, &cfg, &storage).await {
+                        Ok(_) => axum::http::StatusCode::OK,
+                        Err(_) => axum::http::StatusCode::BAD_REQUEST,
+                    }
+                }
+            }),
+        );
+        let part = |name: &str, payload: &str| {
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{name}\"\r\n\
+                 Content-Type: application/octet-stream\r\n\r\n{payload}\r\n"
+            )
+        };
+        let body = format!(
+            "{}{}--b--\r\n",
+            part("me.png", "new"),
+            part("big.png", &"x".repeat(100))
+        );
+        let req = Request::builder()
+            .method("POST")
+            .uri("/upload")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(app.oneshot(req).await.unwrap().status(), 400);
+        assert_eq!(storage.load("avatars/me.png").await.unwrap(), b"old");
+        assert!(!storage.exists("avatars/big.png").await.unwrap());
     }
 
     /// An oversize body must error and write nothing. We cannot see the

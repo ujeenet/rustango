@@ -257,6 +257,58 @@ async fn a_database_error_rolls_the_save_back(pool: &Pool) {
     assert_eq!(rows, seed);
 }
 
+/// `pt-BR` and `pt-br` are one locale: one editor column, the newest row wins,
+/// an edit or a delete reaches every spelling.
+async fn locale_spellings_are_one_locale(pool: &Pool) {
+    use rustango::i18n::db::{all_pool, delete_override, Translation};
+    use rustango::i18n::{Locale, Translator};
+    use rustango::sql::Auto;
+    // A seeded file row, then an operator's `pt-BR` row added in the admin form.
+    apply_edits(pool, &[edit("pt-br", "greet", "Oi")], "seed")
+        .await
+        .expect("seed");
+    let row = |value: &str| Translation {
+        id: Auto::Unset,
+        locale: "pt-BR".to_owned(),
+        key: "greet".to_owned(),
+        value: value.to_owned(),
+        updated_by: String::new(),
+        created_at: Auto::Unset,
+        updated_at: Auto::Unset,
+    };
+    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+        .await
+        .expect("legacy row");
+    assert_eq!(
+        editor_rows(pool).await.expect("rows"),
+        [edit("pt-br", "greet", "Olá")],
+        "one column, the newest row"
+    );
+    let t = Translator::new(Locale::new("en"));
+    rustango::i18n::db::refresh_overrides_pool(&t, pool)
+        .await
+        .expect("refresh");
+    assert_eq!(t.gettext("pt-BR", "greet"), "Olá");
+    // An edit lands on the one row.
+    apply_edits(pool, &[edit("pt-br", "greet", "Tchau")], "bob")
+        .await
+        .expect("edit");
+    let rows = all_pool(pool).await.expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].locale.as_str(), rows[0].value.as_str()),
+        ("pt-br", "Tchau")
+    );
+    // A delete reaches a leftover spelling too.
+    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+        .await
+        .expect("legacy row");
+    delete_override(pool, "pt-br", "greet")
+        .await
+        .expect("delete");
+    assert!(all_pool(pool).await.expect("rows").is_empty());
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -269,5 +321,6 @@ tri_dialect_test! {
         a_failed_save_writes_nothing,
         a_cleared_cell_entered_again_is_kept,
         a_database_error_rolls_the_save_back,
+        locale_spellings_are_one_locale,
     ],
 }

@@ -319,6 +319,16 @@ fn origin_allowed(req: &Request<Body>, trusted: &[String]) -> bool {
     )
 }
 
+/// [`origin_allowed_in`] for a GET handshake (WebSocket): browsers always send
+/// `Origin` there, so none means a non-browser client, which no cookie rides on.
+#[cfg(feature = "websocket")]
+pub(crate) fn handshake_origin_allowed(
+    headers: &axum::http::HeaderMap,
+    trusted: &[String],
+) -> bool {
+    !headers.contains_key(axum::http::header::ORIGIN) || origin_allowed_in(headers, false, trusted)
+}
+
 fn origin_allowed_in(
     headers: &axum::http::HeaderMap,
     uri_is_https: bool,

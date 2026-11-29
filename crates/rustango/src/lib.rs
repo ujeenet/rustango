@@ -529,6 +529,10 @@ pub mod soft_delete;
 #[cfg(feature = "admin")]
 pub mod admin;
 
+/// A write may only point an FK at a row the writer can see.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(crate) mod fk_target;
+
 /// Per-row permission hooks and queryset scopes, run by the admin and ViewSets.
 #[cfg(feature = "admin")]
 pub mod object_permissions;
@@ -1478,19 +1482,54 @@ pub mod __private_runtime {
                 return None;
             }
         };
-        let iter = dotenvy::from_read_iter(std::io::Cursor::new(text));
+        match lookup_in(&text, key) {
+            Ok(found) => found,
+            Err(note) => {
+                eprintln!("rustango: ignoring {key} in .env: {note}");
+                None
+            }
+        }
+    }
+
+    /// First `key` in `text`. The error names the bad line by number: dotenvy's own
+    /// message quotes the line, which may hold a password.
+    fn lookup_in(text: &str, key: &str) -> Result<Option<String>, String> {
         let mut found = None;
-        for item in iter {
+        for item in dotenvy::from_read_iter(std::io::Cursor::new(text)) {
             match item {
                 Ok((k, value)) if k == key && found.is_none() => found = Some(value),
                 Ok(_) => {}
-                Err(e) => {
-                    eprintln!("rustango: ignoring {key} in .env: {e}");
-                    return None;
+                Err(dotenvy::Error::LineParse(line, _)) => {
+                    let at = text
+                        .find(&line)
+                        .map_or(0, |i| text[..i].matches('\n').count());
+                    return Err(format!("cannot parse line {}", at + 1));
                 }
+                Err(_) => return Err("cannot read the file".to_owned()),
             }
         }
-        found
+        Ok(found)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// A bad line is reported by number, never quoted.
+        #[test]
+        fn a_bad_env_line_is_named_by_number_not_quoted() {
+            let text =
+                "A=1\nSMTP_PASSWORD=two words\nDATABASE_URL='postgres://u:hunter2@h/db\nB=2\n";
+            let note = super::lookup_in(text, "B").unwrap_err();
+            assert_eq!(note, "cannot parse line 2");
+            let note = super::lookup_in("A=1\nTOKEN='hunter2\nB=2\n", "B").unwrap_err();
+            assert!(
+                !note.contains("hunter2") && note.contains("line 2"),
+                "{note}"
+            );
+            assert_eq!(
+                super::lookup_in("A=1\nB=2\n", "B"),
+                Ok(Some("2".to_owned()))
+            );
+        }
     }
 }
 

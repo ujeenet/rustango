@@ -561,7 +561,7 @@ pub async fn select_one_row_as_json(
 }
 
 /// [`select_rows_as_json`] inside an open transaction.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) async fn select_rows_as_json_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &SelectQuery,
@@ -571,7 +571,7 @@ pub(crate) async fn select_rows_as_json_tx(
 }
 
 /// [`select_one_row_as_json`] inside an open transaction.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) async fn select_one_row_as_json_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &SelectQuery,

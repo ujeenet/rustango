@@ -38,7 +38,7 @@
 //! until they call [`crate::i18n::db::refresh_overrides_pool`].
 
 #[cfg(feature = "admin")]
-use crate::i18n::db::{all_pool, delete_key_pool, delete_override, upsert_pool, Translation};
+use crate::i18n::db::{all_pool, delete_key_pool, delete_override, upsert_pool};
 // Only the `admin`-gated functions below take a pool, so the import follows
 // the same gate — it was unconditional and warned in every admin-less build.
 #[cfg(feature = "admin")]
@@ -424,11 +424,7 @@ pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, crate::s
 pub async fn editor_rows(
     pool: &Pool,
 ) -> Result<Vec<(String, String, String)>, crate::sql::ExecError> {
-    let rows: Vec<Translation> = all_pool(pool).await?;
-    Ok(rows
-        .into_iter()
-        .map(|t| (t.locale, t.key, t.value))
-        .collect())
+    Ok(crate::i18n::db::effective_rows(all_pool(pool).await?))
 }
 
 // ---- admin custom-view registration (GET grid + POST save) ----------

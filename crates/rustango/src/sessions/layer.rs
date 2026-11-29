@@ -421,6 +421,13 @@ impl CurrentSession {
         self.lock().session.get(CSRF_KEY)
     }
 
+    /// The layer will answer this request with a session `Set-Cookie`.
+    #[cfg(feature = "cache-page")]
+    pub(crate) fn will_set_cookie(&self) -> bool {
+        let st = self.lock();
+        st.ended || st.rotate || st.issued || st.session.is_dirty()
+    }
+
     /// Save what changed; the `Set-Cookie` value to send, if any.
     async fn finish(
         &self,

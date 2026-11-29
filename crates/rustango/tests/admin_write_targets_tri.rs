@@ -97,6 +97,29 @@ pub struct Tag {
     pub name: String,
 }
 
+/// An FK that stores a column other than the pk.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wt_shop", display = "name")]
+#[allow(dead_code)]
+pub struct Shop {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(unique, max_length = 16)]
+    pub code: String,
+    #[rustango(max_length = 32)]
+    pub name: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wt_visit", admin(autocomplete_fields = "shop"))]
+#[allow(dead_code)]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 16, fk = "wt_shop", on = "code")]
+    pub shop: String,
+}
+
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "wt_note")]
 #[allow(dead_code)]
@@ -115,6 +138,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<Sprint>(pool).await;
     fresh_table::<Task>(pool).await;
     fresh_table::<Tag>(pool).await;
+    drop_table(pool, "wt_visit").await;
+    fresh_table::<Shop>(pool).await;
+    fresh_table::<Visit>(pool).await;
     fresh_table::<Note>(pool).await;
     rustango::audit::ensure_table_pool(pool)
         .await
@@ -366,6 +392,38 @@ async fn autocomplete_reads_renamed_columns(pool: &Pool) {
     );
 }
 
+/// An FK on `code` gets the target's code from autocomplete, not its pk; a
+/// `from` that is no FK to the target is refused.
+async fn autocomplete_offers_the_fk_column(pool: &Pool) {
+    let mut shop = Shop {
+        id: Auto::default(),
+        code: "ab-7".into(),
+        name: "Corner".into(),
+    };
+    shop.insert(pool).await.expect("insert shop");
+    let get = |uri: &str| send(pool, Request::builder().uri(uri.to_owned()), String::new());
+    let r = get("/wt_shop/__autocomplete?from=wt_visit.shop&q=").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(
+        v["results"],
+        serde_json::json!([{ "id": "ab-7", "text": "Corner" }]),
+        "{}",
+        r.body
+    );
+    for from in ["wt_visit.id", "wt_shop.code", "nope", "wt_visit.nope"] {
+        let r = get(&format!("/wt_shop/__autocomplete?from={from}&q=")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{from}: {}", r.body);
+    }
+    // The form's widget names the field it fills.
+    let r = get("/wt_visit/new").await;
+    assert!(
+        r.body.contains("__autocomplete?from=wt_visit.shop"),
+        "{}",
+        r.body
+    );
+}
+
 async fn note_entries(pool: &Pool, pk: &str) -> Vec<String> {
     rustango::audit::fetch_for_entity_pool(pool, "wt_note", pk)
         .await
@@ -438,6 +496,7 @@ tri_dialect_test! {
         inline_refuses_hidden_fk_targets,
         inline_fk_checks_read_each_target_once,
         autocomplete_reads_renamed_columns,
+        autocomplete_offers_the_fk_column,
         audit_files_the_canonical_key,
         blocked_delete_is_a_page_for_a_browser,
     ],
