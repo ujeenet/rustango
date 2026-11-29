@@ -2017,6 +2017,105 @@ async fn an_invalid_index_left_by_a_drop_is_dropped_again(b: B) {
     );
 }
 
+/// A rolled-back drop of a renamed table gets back the pkey and sequence
+/// names state keeps, not the ones PG picks for the new name.
+async fn a_rolled_back_drop_keeps_its_pg_names(b: B) {
+    if b != B::Pg {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "pn_customer",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false}]}});
+    put(&dir, "0001_c", &v2("0001_c", &[], json!([create])));
+    let rename = json!({"op": "rename_table", "v": 1, "from": "pn_customer", "to": "pn_client"});
+    put(&dir, "0002_r", &v2("0002_r", &["0001_c"], json!([rename])));
+    // `was` is the table as state holds it after the rename.
+    let p = super::super::load::load_project(&dir).unwrap();
+    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let was = serde_json::to_value(state.tables["pn_client"].as_ref()).unwrap();
+    let drop = json!({"op": "drop_table", "v": 1, "table": "pn_client", "was": was});
+    put(&dir, "0003_d", &v2("0003_d", &["0002_r"], json!([drop])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let lossy = Options {
+        accept_data_loss: true,
+        ..Options::default()
+    };
+    downgrade(pool, &dir, 1, &lossy).await.unwrap();
+    std::fs::remove_file(dir.join("0003_d.json")).unwrap();
+    let p = super::super::load::load_project(&dir).unwrap();
+    let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
+    let want = &state.tables["pn_client"];
+    let pkey: Vec<(String,)> = crate::sql::raw_query_pool(
+        "SELECT conname::text FROM pg_constraint \
+         WHERE conrelid = 'pn_client'::regclass AND contype = 'p'",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(Some(pkey[0].0.as_str()), want.pg_pkey.as_deref());
+    let seq: Vec<(String,)> = crate::sql::raw_query_pool(
+        "SELECT pg_get_serial_sequence('pn_client', 'id')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        seq[0].0.rsplit('.').next(),
+        want.pg_sequence.as_deref(),
+        "sequence"
+    );
+    // The next unit's exact probe of the table passes.
+    let rename = json!({"op": "rename_table", "v": 1, "from": "pn_client", "to": "pn_buyer"});
+    put(&dir, "0004_r", &v2("0004_r", &["0002_r"], json!([rename])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+}
+
+/// An FK added over rows that point at nothing is refused on every backend;
+/// on SQLite the rebuild's `foreign_key_check` refuses it.
+async fn an_fk_over_orphan_rows_is_refused(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let parent = json!({"op": "create_table", "v": 1, "table": {"name": "fo_parent",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}});
+    let child = json!({"op": "create_table", "v": 1, "table": {"name": "fo_child",
+        "scope": "tenant", "fields": [
+        {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+        {"column": "parent_id", "ty": "i64", "nullable": true}]},
+        "indexes": [{"name": "fo_child_parent_idx", "columns": ["parent_id"]}]});
+    put(&dir, "0001_t", &v2("0001_t", &[], json!([parent, child])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    for sql in [
+        "INSERT INTO fo_parent (id) VALUES (1)",
+        "INSERT INTO fo_child (id, parent_id) VALUES (1, 1)",
+        "INSERT INTO fo_child (id, parent_id) VALUES (2, 99)",
+    ] {
+        raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+    }
+    let fk = json!({"op": "add_fk", "v": 1, "table": "fo_child", "column": "parent_id",
+        "fk": {"to": "fo_parent", "on": "id", "name": "fo_child_parent_fk"}});
+    put(&dir, "0002_fk", &v2("0002_fk", &["0001_t"], json!([fk])));
+    let err = migrate(pool, &dir, &opts()).await.err();
+    assert!(err.is_some(), "{b:?}: an FK over an orphan row applied");
+    if b == B::Lite {
+        let msg = err.unwrap().to_string();
+        assert!(msg.contains("FOREIGN KEY points at no row"), "{msg}");
+    }
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM fo_child").await, 2);
+    raw_execute_pool(pool, "DELETE FROM fo_child WHERE id = 2", Vec::new())
+        .await
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+}
+
 /// Drift tells a unique index from a unique constraint (review fix 8).
 async fn drift_sees_a_constraint_kind(b: B) {
     if b == B::My {
@@ -2307,6 +2406,29 @@ impl SwallowV1 {
     }
 }
 
+/// Writes, then ends the unit's transaction through `ctx.raw`.
+#[crate::data_step(app = "steps", id = "commit_v1")]
+impl CommitV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        t.query().update(ctx, &[("greeting", "x".into())]).await?;
+        ctx.raw("COMMIT", Vec::new(), None).await?;
+        Ok(batch.done())
+    }
+}
+
+/// Writes, then runs DDL MySQL commits on its own.
+#[crate::data_step(app = "steps", id = "truncate_v1")]
+impl TruncateV1 {
+    async fn up(ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
+        let t = ctx.table("st_user")?;
+        t.query().update(ctx, &[("greeting", "x".into())]).await?;
+        ctx.raw("TRUNCATE TABLE {{t:st_user}}", Vec::new(), None)
+            .await?;
+        Ok(batch.done())
+    }
+}
+
 /// Reaches for the app's default pool inside the step.
 #[crate::data_step(app = "steps", id = "escape_v1")]
 impl EscapeV1 {
@@ -2427,7 +2549,12 @@ async fn rust_step_guards(b: B) {
         ("swallow_v1", "rolled back"),
         ("escape_v1", "databases::default()"),
         ("outside_v1", "not in the op's `tables`"),
+        ("commit_v1", "not allowed in a transactional unit"),
+        ("truncate_v1", "MySQL commits"),
     ] {
+        if id == "truncate_v1" && b != B::My {
+            continue;
+        }
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         // A registered default pool, so only the guard can refuse it.
@@ -3538,6 +3665,133 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
         30
     );
     assert_eq!(batch_events(&db.pool, "0002_mark").await, 30);
+}
+
+/// The lock's session never idles out on MySQL (`wait_timeout`), and a
+/// lock lost mid-run stops its holder at once, with no second run needed.
+async fn a_lost_lock_stops_its_holder(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let ids: Vec<i64> = (1..=60).collect();
+    let (_root, dir) = ed_project(&db.pool, &ids).await;
+    let mut slow = batched_sql(1);
+    slow["batch"]["sleep_ms"] = json!(150);
+    put(
+        &dir,
+        "0002_mark",
+        &vs("0002_mark", &["0001_user"], json!([slow])),
+    );
+    let a_pool = Pool::connect(&db.url).await.unwrap();
+    let da = dir.clone();
+    let a = tokio::spawn(async move { migrate(&a_pool, &da, &Options::default()).await });
+    while batch_events(&db.pool, "0002_mark").await < 3 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if b == B::Pg {
+        raw_execute_pool(
+            &db.pool,
+            "SELECT pg_terminate_backend(pid) FROM pg_locks \
+             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    } else {
+        let holder: Vec<(i64, String)> = crate::sql::raw_query_pool(
+            "SELECT CAST(t.PROCESSLIST_ID AS SIGNED), CAST(v.VARIABLE_VALUE AS CHAR) \
+             FROM performance_schema.metadata_locks m \
+             JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID \
+             JOIN performance_schema.variables_by_thread v ON v.THREAD_ID = t.THREAD_ID \
+             WHERE m.OBJECT_TYPE = 'USER LEVEL LOCK' AND m.LOCK_STATUS = 'GRANTED' \
+             AND v.VARIABLE_NAME = 'wait_timeout'",
+            Vec::new(),
+            &db.pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(holder.len(), 1, "{holder:?}");
+        assert!(
+            holder[0].1.parse::<u64>().unwrap() >= 86_400,
+            "the lock session can idle out: {holder:?}"
+        );
+        raw_execute_pool(&db.pool, &format!("KILL {}", holder[0].0), Vec::new())
+            .await
+            .unwrap();
+    }
+    let e = a.await.unwrap().expect_err("a lost lock stops the run");
+    assert!(e.to_string().contains("lock lost"), "{e}");
+    assert!(
+        batch_events(&db.pool, "0002_mark").await < 60,
+        "ran on unlocked"
+    );
+}
+
+/// A gone thread of another login is gone to a login that sees every
+/// thread (PROCESS): no rights refusal, so resume is not stuck.
+async fn a_gone_thread_of_another_login_is_gone(b: B) {
+    if b != B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let (server_uuid, server_started): (String, i64) = crate::sql::raw_query_pool(
+        "SELECT @@server_uuid, CAST(UNIX_TIMESTAMP() - VARIABLE_VALUE AS SIGNED) \
+         FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'",
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap()
+    .remove(0);
+    let gone = super::super::session::Session::Mysql {
+        id: 4_000_000_000,
+        server_uuid,
+        server_started,
+        user: "some_old_tenant_login".to_owned(),
+        statement: "ALTER TABLE t ADD COLUMN c INT".to_owned(),
+    };
+    let r = super::super::session::reap(&db.pool, &gone, Duration::from_secs(1), false).await;
+    assert!(
+        matches!(r, Ok(super::super::session::Reaped::Gone)),
+        "{r:?}"
+    );
+}
+
+/// A cut-off reverse unit refuses `--resume-forward` naming the v2 verb
+/// that settles it.
+async fn a_cut_reverse_unit_names_dbmigrate_down(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_author",
+        &v2("0001_author", &[], json!([author()])),
+    );
+    put(
+        &dir,
+        "0002_ix",
+        &v2("0002_ix", &["0001_author"], raw_index()),
+    );
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let cut = Options {
+        crash: Some(Crash::AfterStart(0)),
+        ..opts()
+    };
+    downgrade(pool, &dir, 1, &cut).await.expect_err("cut off");
+    let again = Options {
+        resume_forward: true,
+        ..opts()
+    };
+    let e = migrate(pool, &dir, &again).await.expect_err("refused");
+    let msg = e.to_string();
+    assert!(msg.contains("`manage dbmigrate down`"), "{b:?}: {msg}");
+    assert!(!msg.contains("`downgrade`"), "{b:?}: {msg}");
 }
 
 /// Session settings of the pool's connections, one line each.
@@ -4686,6 +4940,8 @@ per_backend!(
     custom_ledgers_keep_their_names,
     an_invalid_index_left_by_a_drop_is_dropped_again,
     drift_sees_a_constraint_kind,
+    a_rolled_back_drop_keeps_its_pg_names,
+    an_fk_over_orphan_rows_is_refused,
     drift_sees_an_fk_on_update,
     a_dropped_run_frees_the_lock,
     a_rust_step_runs_both_ways,
@@ -4708,6 +4964,9 @@ per_backend!(
     any_other_partial_is_refused_and_the_ledger_untouched,
     a_waiter_exits_when_the_holders_heartbeat_is_stale,
     a_killed_lock_backend_stops_the_run_by_fencing,
+    a_lost_lock_stops_its_holder,
+    a_gone_thread_of_another_login_is_gone,
+    a_cut_reverse_unit_names_dbmigrate_down,
     pool_session_state_is_unchanged_after_migrate,
     a_long_move_warns_w011,
     the_heartbeat_ticks_during_a_long_unit,
@@ -4757,6 +5016,8 @@ per_backend!(
     a_case_insensitive_rollback_probes_folded_duplicates,
     a_squash_with_a_cross_app_fk_installs_fresh,
     a_cut_off_fast_fresh_install_finishes,
+    a_rolled_back_fast_fresh_install_applies_with_sql,
+    a_new_file_before_a_fast_fresh_tip_runs_its_sql,
     a_boot_waiter_waits_while_a_dead_row_is_taken_over,
     a_lock_waiter_stops_on_a_shutdown,
     a_rebuild_keeps_triggers_and_views,
@@ -4774,14 +5035,16 @@ per_backend!(
 #[crate::data_step(app = "aslow", id = "sleep_v1")]
 impl SleepV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        tokio::time::sleep(Duration::from_millis(3000)).await;
+        // Well past the waiter's staleness plus its confirm window.
+        tokio::time::sleep(Duration::from_millis(5000)).await;
         Ok(batch.done())
     }
 }
 
 /// A killed run left `0002_bio` running with an old heartbeat; the next
 /// holder works on another app first. A booting waiter keeps waiting: the
-/// holder keeps the dead row's heartbeat fresh from the lock on (6.11).
+/// holder keeps the dead row's heartbeat fresh from the lock on (6.11), and
+/// on SQLite its long unit, which blocks the beat, holds the write lock.
 async fn a_boot_waiter_waits_while_a_dead_row_is_taken_over(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
@@ -7262,6 +7525,85 @@ async fn a_cut_off_fast_fresh_install_finishes(b: B) {
     assert_eq!(rep.applied, ["0001_a", "0002_b", "0003_c"], "{b:?}");
     assert!(rows(pool).await.iter().all(|r| r.1 == RowState::Applied));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A finished fast fresh install rolled back part way: the next apply runs
+/// the files' SQL again, the old event records nothing.
+async fn a_rolled_back_fast_fresh_install_applies_with_sql(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_a",
+        &v2("0001_a", &[], json!([hb_table("fr_a", None)])),
+    );
+    put(
+        &dir,
+        "0002_b",
+        &v2("0002_b", &["0001_a"], json!([hb_table("fr_b", None)])),
+    );
+    put(
+        &dir,
+        "0003_c",
+        &v2("0003_c", &["0002_b"], json!([hb_table("fr_c", None)])),
+    );
+    let fast = Options {
+        fast_fresh: true,
+        ..opts()
+    };
+    migrate(pool, &dir, &fast).await.unwrap();
+    downgrade_to(pool, &dir, "project:0001_a", &opts())
+        .await
+        .unwrap();
+    assert!(columns(pool, "fr_b").await.is_empty(), "{b:?}");
+    migrate(pool, &dir, &fast)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(columns(pool, "fr_b").await, ["id"], "{b:?}");
+    assert_eq!(columns(pool, "fr_c").await, ["id"], "{b:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A new file sorting inside an old fast fresh install's range is not one
+/// of its files: it runs its SQL.
+async fn a_new_file_before_a_fast_fresh_tip_runs_its_sql(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let blog = root.path().join("blog/migrations");
+    put(
+        &blog,
+        "0001_a",
+        &in_app("blog", "0001_a", &[], json!([hb_table("fn_a", None)])),
+    );
+    put(
+        &dir,
+        "0001_p",
+        &v2("0001_p", &[], json!([hb_table("fn_p", None)])),
+    );
+    let fast = Options {
+        fast_fresh: true,
+        ..opts()
+    };
+    migrate(pool, &dir, &fast).await.unwrap();
+    put(
+        &blog,
+        "0002_b",
+        &in_app(
+            "blog",
+            "0002_b",
+            &["0001_a"],
+            json!([hb_table("fn_b", None)]),
+        ),
+    );
+    let rep = migrate(pool, &dir, &fast)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_b"], "{b:?}");
+    assert_eq!(columns(pool, "fn_b").await, ["id"], "{b:?}");
 }
 
 /// A squash checkpoint installing fresh over a table no ledger owns is

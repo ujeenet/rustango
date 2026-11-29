@@ -2542,6 +2542,55 @@ where
     hold_lock_session(pool, scope, Box::pin(LOCK_HELD.scope((), body))).await
 }
 
+/// How often a held lock's session is checked while its run goes on.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+const LOCK_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The refusal of a run whose lock went while it ran.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn lock_lost() -> MigrateError {
+    MigrateError::Validation(
+        "lock lost: the migrate lock's session ended mid-run, so another run may start; \
+         this run stopped"
+            .into(),
+    )
+}
+
+/// `body`, stopped once `held` says `conn` no longer holds the lock.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn while_held<C, F, R>(
+    conn: &mut C,
+    body: std::pin::Pin<Box<F>>,
+    held: impl for<'c> Fn(&'c mut C) -> TryLock<'c>,
+) -> Result<R, MigrateError>
+where
+    F: std::future::Future<Output = Result<R, MigrateError>>,
+{
+    let watch = async {
+        loop {
+            tokio::time::sleep(LOCK_CHECK_EVERY).await;
+            if !matches!(held(conn).await, Ok(true)) {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        r = body => r,
+        () = watch => Err(lock_lost()),
+    }
+}
+
+/// A run's result once its lock was released: a lock not held at the end
+/// was lost on the way, so even a success is not trusted.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn after_release<R>(result: Result<R, MigrateError>, released: bool) -> Result<R, MigrateError> {
+    match result {
+        Ok(_) if !released => Err(lock_lost()),
+        other => other,
+    }
+}
+
 /// Take `scope`'s lock on its own session, run `body`, release.
 async fn hold_lock_session<F, R>(
     pool: &crate::sql::Pool,
@@ -2578,11 +2627,24 @@ where
                     })
                 })
                 .await?;
-            let result = body.await;
-            // Best-effort: PG releases on session close, and the session closes.
-            let _ = sqlx::query(&release).bind(key).execute(held.conn()).await;
+            // Boxed, like `body`: these futures sit in every migrate's stack.
+            let result = Box::pin(while_held(held.conn(), body, |conn| {
+                Box::pin(async move {
+                    sqlx::query_scalar::<_, bool>("SELECT TRUE")
+                        .fetch_one(&mut *conn)
+                        .await
+                })
+            }))
+            .await;
+            // A failed release means the session, and so the lock, went mid-run.
+            let released = Box::pin(
+                sqlx::query_scalar::<_, bool>(&release)
+                    .bind(key)
+                    .fetch_one(held.conn()),
+            )
+            .await;
             held.close().await;
-            result
+            after_release(result, released.ok() == Some(true))
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -2606,10 +2668,31 @@ where
                     })
                 })
                 .await?;
-            let result = body.await;
-            let _ = sqlx::query(&release).bind(name).execute(held.conn()).await;
+            // A server `wait_timeout` would end the idle session and free the lock.
+            Box::pin(sqlx::query("SET SESSION wait_timeout = 31536000").execute(held.conn()))
+                .await?;
+            let check = crate::sql::mysql::session_lock_held_sql();
+            // Boxed, like `body`: these futures sit in every migrate's stack.
+            let result = Box::pin(while_held(held.conn(), body, |conn| {
+                let sql = check.clone();
+                Box::pin(async move {
+                    let held: Option<i64> = sqlx::query_scalar(&sql)
+                        .bind(name)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                    Ok(held == Some(1))
+                })
+            }))
+            .await;
+            // 1: released; 0 or NULL: another session had it, or nobody.
+            let released: Result<Option<i64>, _> = Box::pin(
+                sqlx::query_scalar(&release)
+                    .bind(name)
+                    .fetch_one(held.conn()),
+            )
+            .await;
             held.close().await;
-            result
+            after_release(result, matches!(released, Ok(Some(1))))
         }
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(sq) => {
@@ -2739,6 +2822,46 @@ async fn sqlite_lock_options(
             .create_if_missing(true)
             .busy_timeout(std::time::Duration::ZERO),
     ))
+}
+
+/// Whether another connection holds `pool`'s SQLite write lock now. SQLite
+/// has one writer: a migration unit in flight holds it for its whole run, so
+/// the holder's heartbeat waits behind it. `false` off SQLite or in memory.
+pub(crate) async fn sqlite_write_locked(pool: &crate::sql::Pool) -> bool {
+    #[cfg(feature = "sqlite")]
+    #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
+    if let crate::sql::Pool::Sqlite(sq) = pool {
+        use sqlx::{ConnectOptions as _, Connection as _};
+        let file: Option<String> =
+            sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
+                .fetch_one(sq)
+                .await
+                .ok();
+        let Some(file) = file.filter(|f| !f.is_empty()) else {
+            return false;
+        };
+        let opts = (*sq.connect_options())
+            .clone()
+            .filename(file)
+            .busy_timeout(std::time::Duration::ZERO);
+        let Ok(mut conn) = opts.connect().await else {
+            return false;
+        };
+        let busy = match sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await {
+            Ok(_) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
+                false
+            }
+            Err(e) => e
+                .as_database_error()
+                .and_then(|d| d.code()?.parse::<i32>().ok())
+                .is_some_and(|c| c & 0xff == 5),
+        };
+        let _ = conn.close().await;
+        return busy;
+    }
+    let _ = pool;
+    false
 }
 
 /// The migrate lock's own connection, outside the pool, so a pool of one

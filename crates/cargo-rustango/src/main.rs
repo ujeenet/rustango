@@ -106,7 +106,7 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("  -t, --template <name>    project template (default: fullstack)");
-    println!("  -b, --backend <name>     postgres | sqlite | mysql (default: postgres)");
+    println!("  -b, --backend <name>     postgres | sqlite | mysql | mariadb (default: postgres)");
     println!("  -F, --features <list>    extra rustango features, comma-separated");
     println!("  -i, --interactive        pick from numbered menus instead");
     println!("      --rustango-path <d>  depend on a local rustango checkout");
@@ -216,6 +216,8 @@ pub enum Backend {
     Postgres,
     Sqlite,
     Mysql,
+    /// The `mysql` driver against a MariaDB dev server; engine v1 only.
+    Mariadb,
 }
 
 impl Backend {
@@ -226,9 +228,10 @@ impl Backend {
         match s {
             "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
             "sqlite" | "sqlite3" => Ok(Self::Sqlite),
-            "mysql" | "mariadb" => Ok(Self::Mysql),
+            "mysql" => Ok(Self::Mysql),
+            "mariadb" => Ok(Self::Mariadb),
             other => Err(format!(
-                "unknown backend `{other}` — must be `postgres`, `sqlite`, or `mysql`"
+                "unknown backend `{other}` — must be `postgres`, `sqlite`, `mysql` or `mariadb`"
             )),
         }
     }
@@ -238,7 +241,15 @@ impl Backend {
         match self {
             Self::Postgres => "postgres",
             Self::Sqlite => "sqlite",
-            Self::Mysql => "mysql",
+            Self::Mysql | Self::Mariadb => "mysql",
+        }
+    }
+
+    /// The name the README and `new` print.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mariadb => "mariadb",
+            other => other.feature(),
         }
     }
 
@@ -246,7 +257,9 @@ impl Backend {
     pub fn host_url(self, name: &str) -> String {
         match self {
             Self::Postgres => format!("postgres://rustango:rustango@localhost:5432/{name}_dev"),
-            Self::Mysql => format!("mysql://rustango:rustango@localhost:3306/{name}_dev"),
+            Self::Mysql | Self::Mariadb => {
+                format!("mysql://rustango:rustango@localhost:3306/{name}_dev")
+            }
             Self::Sqlite => self.compose_url(name),
         }
     }
@@ -257,6 +270,7 @@ impl Backend {
         match self {
             Self::Postgres => format!("postgres://rustango:rustango@postgres:5432/{name}_dev"),
             Self::Mysql => format!("mysql://rustango:rustango@mysql:3306/{name}_dev"),
+            Self::Mariadb => format!("mysql://rustango:rustango@mariadb:3306/{name}_dev"),
             Self::Sqlite => format!("sqlite://./{name}_dev.db?mode=rwc"),
         }
     }
@@ -266,6 +280,7 @@ impl Backend {
         match self {
             Self::Postgres => Some("postgres"),
             Self::Mysql => Some("mysql"),
+            Self::Mariadb => Some("mariadb"),
             Self::Sqlite => None,
         }
     }
@@ -562,7 +577,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         "scaffolding `{}` (template: {}, backend: {}) at {}",
         parsed.name,
         parsed.template.name(),
-        parsed.backend.feature(),
+        parsed.backend.label(),
         root.display()
     );
 
@@ -1946,6 +1961,27 @@ mod tests {
         // #1742: the stock `_ai_ci` default ignores case.
         assert!(my.contains("--collation-server=utf8mb4_0900_as_cs"), "{my}");
         assert!(my.contains("depends_on:"), "{my}");
+    }
+
+    /// `--backend mariadb` runs MariaDB in dev, not MySQL 8, and the README
+    /// says the project stays on engine v1.
+    #[test]
+    fn mariadb_gets_its_own_dev_stack() {
+        let b = Backend::parse("mariadb").unwrap();
+        assert_eq!(b.feature(), "mysql");
+        let compose = templates::docker_compose("app", b);
+        assert!(compose.contains("image: mariadb:11.4"), "{compose}");
+        assert!(compose.contains("utf8mb4_uca1400_as_cs"), "{compose}");
+        assert!(
+            !compose.contains("mysql:8") && !compose.contains("0900"),
+            "{compose}"
+        );
+        assert!(b.compose_url("app").contains("@mariadb:3306/"));
+        for template in [Template::Api, Template::Fullstack, Template::Tenant] {
+            let readme = templates::readme("app", template, b);
+            assert!(readme.contains("backend `mariadb`"), "{readme}");
+            assert!(readme.contains("engine v1"), "{readme}");
+        }
     }
 
     /// `.env.example` defaults must work out-of-box for `docker

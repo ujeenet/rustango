@@ -1991,22 +1991,18 @@ async fn orgs_list(
 // `database_url` masking, and calling [`TenantPools::invalidate`] when
 // `database_url` changes so the next request rebuilds the pool.
 
-/// `Org` fields that are display-only on the edit form.
+/// `Org` fields that are display-only on the edit form, besides the
+/// `editable = false` placement fields (see [`locked_org_field`]).
 ///
-/// `logo_path` and `favicon_path` come from the upload sub-form
-/// instead. `backend_kind` is locked because switching backends would
-/// leave the tenant's data on the old driver; use the
-/// `migrate-tenant-storage` verb for that.
-const LOCKED_ORG_FIELDS: &[&str] = &[
-    "id",
-    "slug",
-    "storage_mode",
-    "backend_kind",
-    "schema_name",
-    "created_at",
-    "logo_path",
-    "favicon_path",
-];
+/// `logo_path` and `favicon_path` come from the upload sub-form instead.
+const CONSOLE_LOCKED_ORG_FIELDS: &[&str] = &["id", "created_at", "logo_path", "favicon_path"];
+
+/// Display-only on the edit form: the model's `editable = false` fields
+/// (slug, storage and backend move with `migrate-tenant-storage`), but
+/// `database_url`, which this form vets.
+fn locked_org_field(f: &crate::core::FieldSchema) -> bool {
+    CONSOLE_LOCKED_ORG_FIELDS.contains(&f.name) || (!f.editable && f.name != DATABASE_URL_FIELD)
+}
 
 /// `database_url` is editable but special: empty submit means "keep
 /// current", and we never render the existing value into the input.
@@ -2064,7 +2060,7 @@ async fn org_edit_form(
     let mut locked_rows: Vec<serde_json::Value> = Vec::new();
     for field in super::Org::SCHEMA.scalar_fields() {
         let prefill = render::render_value_for_input_json(&row_json, field);
-        if LOCKED_ORG_FIELDS.contains(&field.name) {
+        if locked_org_field(field) {
             locked_rows.push(serde_json::json!({
                 "name": field.name,
                 "label": field.display_label(),
@@ -2194,7 +2190,11 @@ async fn org_edit_submit(
     if !database_url_supplied {
         form.remove(DATABASE_URL_FIELD);
     }
-    let mut skip: Vec<&str> = LOCKED_ORG_FIELDS.to_vec();
+    let mut skip: Vec<&str> = super::Org::SCHEMA
+        .scalar_fields()
+        .filter(|f| locked_org_field(f))
+        .map(|f| f.name)
+        .collect();
     if !database_url_supplied {
         skip.push(DATABASE_URL_FIELD);
     }

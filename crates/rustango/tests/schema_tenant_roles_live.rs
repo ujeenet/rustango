@@ -356,6 +356,23 @@ async fn a_registry_login_without_createrole_is_refused() {
     env.run(&off_weak, &["list-tenants"])
         .await
         .expect("roles off");
+    // Roles off and no role to drop: purge needs no CREATEROLE.
+    for sql in [
+        format!("GRANT ALL ON ALL TABLES IN SCHEMA public TO {login}"),
+        format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {login}"),
+        format!("ALTER SCHEMA eps OWNER TO {login}"),
+    ] {
+        sqlx::query(&sql).execute(&env.raw).await.unwrap();
+    }
+    env.run(&off_weak, &["purge-tenant", "eps", "--confirm", "eps"])
+        .await
+        .expect("purge without CREATEROLE");
+    let left = Org::objects()
+        .where_(Org::slug.eq("eps"))
+        .fetch_on(&env.raw)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "the org row stayed");
     weak.close().await;
     for sql in [
         format!("DROP OWNED BY {login}"),
@@ -363,9 +380,6 @@ async fn a_registry_login_without_createrole_is_refused() {
     ] {
         sqlx::query(&sql).execute(&env.raw).await.unwrap();
     }
-    env.run(&off, &["purge-tenant", "eps", "--confirm", "eps"])
-        .await
-        .expect("purge");
 }
 
 /// The SQLSTATE of each statement on a fresh tenant connection.

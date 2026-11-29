@@ -532,6 +532,23 @@ pub(crate) fn replay_with(
     project: &Project,
     mut each: impl FnMut(Target, usize, &State),
 ) -> Result<BTreeMap<Target, State>, LoadError> {
+    walk_chains(project, |target, i, state, ctx| {
+        let f = &project.files[i];
+        apply_file(state, &f.file, &f.at, ctx)?;
+        each(target, i, state);
+        Ok(())
+    })
+}
+
+/// Walk each target's chain in canonical order, registry first, with one
+/// state per configured database: `step` moves `state` over file `i`.
+///
+/// # Errors
+/// The first error `step` returns.
+pub(crate) fn walk_chains(
+    project: &Project,
+    mut step: impl FnMut(Target, usize, &mut State, &Ctx<'_>) -> Result<(), LoadError>,
+) -> Result<BTreeMap<Target, State>, LoadError> {
     let mut states: BTreeMap<Target, State> = BTreeMap::new();
     for (&target, idx) in &project.order {
         // Each configured database has a state of its own.
@@ -543,8 +560,7 @@ pub(crate) fn replay_with(
             };
             let f = &project.files[i];
             let state = by_db.entry(f.file.database.as_deref()).or_default();
-            apply_file(state, &f.file, &f.at, &ctx)?;
-            each(target, i, state);
+            step(target, i, state, &ctx)?;
         }
         if let Some((_, state)) = by_db.pop_last() {
             states.insert(target, state);

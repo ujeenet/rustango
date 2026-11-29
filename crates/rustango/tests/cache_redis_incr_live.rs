@@ -223,6 +223,17 @@ async fn touch_extends_only_live_keys() {
     assert!(redis.touch("forever", None).await.unwrap());
 }
 
+/// `replace` is `SET … XX`: it never recreates a missing key.
+#[tokio::test]
+async fn replace_writes_only_live_keys() {
+    let _g = live_lock().lock().await;
+    let Some(redis) = cache().await else {
+        return;
+    };
+    redis.clear().await.expect("start from an empty db");
+    cache_incr_parity::assert_replace_rules(&redis, "redis").await;
+}
+
 /// A huge TTL is clamped, so `PX` / `PEXPIRE` never get an invalid expire time.
 #[tokio::test]
 async fn a_max_ttl_is_accepted() {

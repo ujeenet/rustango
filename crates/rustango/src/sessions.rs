@@ -73,6 +73,30 @@ struct AuthMark {
     at: chrono::DateTime<chrono::Utc>,
 }
 
+/// A user's revocation state. Sessions of an older generation are dead,
+/// except `keep`, the one the last `revoke_all` spared.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Generation {
+    gen: i64,
+    #[serde(default)]
+    keep: Option<String>,
+}
+
+impl Generation {
+    /// The stored record; a bare integer is the older format.
+    fn parse(raw: &str) -> Self {
+        serde_json::from_str(raw)
+            .ok()
+            .or_else(|| raw.parse().ok().map(|gen| Self { gen, keep: None }))
+            .unwrap_or_default()
+    }
+
+    /// `true` when session `id`, carrying `mark`, is still live.
+    fn admits(&self, id: &str, mark: &AuthMark) -> bool {
+        mark.gen == self.gen || self.keep.as_deref() == Some(id)
+    }
+}
+
 /// One live session of a user, as [`SessionStore::sessions_of`] lists it.
 /// `key` names it for [`SessionStore::revoke`]; it is not the session id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -244,6 +268,14 @@ impl SessionStore {
     /// A cache error. A value that fails to parse gives `Ok(None)`
     /// instead, so a stored-format change does not 500 every request.
     pub async fn load(&self, id: &str) -> Result<Option<Session>, SessionError> {
+        Ok(self.load_live(id).await?.map(|(s, _)| s))
+    }
+
+    /// [`Self::load`], plus the generation of its user when it is logged in.
+    async fn load_live(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Session, Option<Generation>)>, SessionError> {
         // The user index and generation keys share the area; never load them.
         if id.contains(':') {
             return Ok(None);
@@ -255,14 +287,17 @@ impl SessionStore {
             Ok(s) => s,
             Err(_) => return Ok(None),
         };
+        let mut gen = None;
         if let Some(mark) = session.get::<AuthMark>(AUTH_KEY) {
-            if mark.gen != self.generation(&mark.user).await? {
+            let g = self.generation(&mark.user).await?;
+            if !g.admits(id, &mark) {
                 return Ok(None);
             }
+            gen = Some(g);
         }
         // A freshly loaded session is clean until something changes it.
         session.dirty = false;
-        Ok(Some(session))
+        Ok(Some((session, gen)))
     }
 
     /// Store `session` under a new id bound to `user`, so it shows in
@@ -287,7 +322,7 @@ impl SessionStore {
             Some(prev) if prev != user => Session::default(),
             _ => session.clone(),
         };
-        let gen = self.generation(user).await?;
+        let gen = self.generation(user).await?.gen;
         session.set(
             AUTH_KEY,
             AuthMark {
@@ -310,29 +345,54 @@ impl SessionStore {
     }
 
     /// Before a request writes `session` back under `id`: take the stored
-    /// login mark (a `revoke_all` that kept it moved its generation), or
-    /// `false` when the stored session has ended, so it is never revived.
+    /// login mark at the current generation (a session `revoke_all` kept moves
+    /// up, so a new id carries it), or `false` when the session has ended.
     pub(crate) async fn refresh_mark(
         &self,
         id: &str,
         session: &mut Session,
     ) -> Result<bool, SessionError> {
-        let Some(stored) = self.load(id).await? else {
+        let Some((stored, gen)) = self.load_live(id).await? else {
             return Ok(false);
         };
-        if let Some(mark) = stored.data.get(AUTH_KEY) {
-            session.data.insert(AUTH_KEY.to_owned(), mark.clone());
+        if let Some(mut mark) = stored.get::<AuthMark>(AUTH_KEY) {
+            if let Some(g) = gen {
+                mark.gen = g.gen;
+            }
+            let mark = serde_json::to_value(mark)
+                .map_err(|e| SessionError::Serialization(e.to_string()))?;
+            session.data.insert(AUTH_KEY.to_owned(), mark);
         }
         Ok(true)
     }
 
+    /// Write `session` back under `id` only while it is live; `false` when it
+    /// ended meanwhile (a logout), so a late write never revives it.
+    pub(crate) async fn save_live(
+        &self,
+        id: &str,
+        session: &Session,
+    ) -> Result<bool, SessionError> {
+        let json = serde_json::to_string(session)
+            .map_err(|e| SessionError::Serialization(e.to_string()))?;
+        Ok(self
+            .cache
+            .replace(&self.cache_key(id), &json, Some(*self.ttl))
+            .await?)
+    }
+
     /// Move `session` from `old` to a new id; a user's listing follows it.
+    /// `None` when `old` ended meanwhile: the new id is dropped again.
     pub(crate) async fn reissue(
         &self,
         old: &str,
         session: &Session,
-    ) -> Result<String, SessionError> {
+    ) -> Result<Option<String>, SessionError> {
         let id = self.save(session).await?;
+        if !self.cache.exists(&self.cache_key(old)).await? {
+            self.destroy(&id).await?;
+            return Ok(None);
+        }
         self.destroy(old).await?;
         if let Some(user) = session.user() {
             let mut index = self.read_index(&user).await?;
@@ -341,7 +401,7 @@ impl SessionStore {
                 self.write_index(&user, &index).await?;
             }
         }
-        Ok(id)
+        Ok(Some(id))
     }
 
     pub(crate) fn ttl_value(&self) -> Duration {
@@ -383,7 +443,8 @@ impl SessionStore {
 
     /// End every session of `user`, listed or not, except `keep` (a session
     /// id, such as the current one). Bumps the user's generation, so a
-    /// session the index missed fails to load too.
+    /// session the index missed fails to load too. The kept session is never
+    /// rewritten: the generation names it, so it stays live throughout.
     ///
     /// # Errors
     /// A cache or serialization error.
@@ -392,42 +453,41 @@ impl SessionStore {
             Some(id) => self
                 .load(id)
                 .await?
-                .filter(|s| s.user().as_deref() == Some(user)),
+                .and_then(|s| s.get::<AuthMark>(AUTH_KEY))
+                .filter(|m| m.user == user)
+                .map(|m| IndexEntry {
+                    id: id.to_owned(),
+                    at: m.at,
+                }),
             None => None,
         };
-        let gen = self
-            .cache
-            .incr(&self.user_key("gen", user), 1, None)
+        let next = Generation {
+            gen: self.generation(user).await?.gen.saturating_add(1),
+            keep: kept.as_ref().map(|e| e.id.clone()),
+        };
+        let json =
+            serde_json::to_string(&next).map_err(|e| SessionError::Serialization(e.to_string()))?;
+        // Never expires or is evicted: a lost generation revives missed sessions.
+        self.cache
+            .set_forever(&self.user_key("gen", user), &json)
             .await?;
         for entry in self.read_index(user).await? {
             if Some(entry.id.as_str()) != keep {
                 self.destroy(&entry.id).await?;
             }
         }
-        let mut left = Vec::new();
-        if let (Some(id), Some(mut session)) = (keep, kept) {
-            if let Some(mut mark) = session.get::<AuthMark>(AUTH_KEY) {
-                mark.gen = gen;
-                let at = mark.at;
-                session.set(AUTH_KEY, mark);
-                self.save_with_id(id, &session).await?;
-                left.push(IndexEntry {
-                    id: id.to_owned(),
-                    at,
-                });
-            }
-        }
+        let left: Vec<IndexEntry> = kept.into_iter().collect();
         self.write_index(user, &left).await
     }
 
     /// The user's revocation generation; 0 until the first `revoke_all`.
-    async fn generation(&self, user: &str) -> Result<i64, SessionError> {
+    async fn generation(&self, user: &str) -> Result<Generation, SessionError> {
         Ok(self
             .cache
             .get(&self.user_key("gen", user))
             .await?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0))
+            .map(|v| Generation::parse(&v))
+            .unwrap_or_default())
     }
 
     async fn read_index(&self, user: &str) -> Result<Vec<IndexEntry>, SessionError> {
@@ -451,12 +511,12 @@ impl SessionStore {
         Ok(index
             .into_iter()
             .zip(&keys)
-            .filter(|(_, key)| {
+            .filter(|(e, key)| {
                 found
                     .get(*key)
                     .and_then(|raw| serde_json::from_str::<Session>(raw).ok())
                     .and_then(|s| s.get::<AuthMark>(AUTH_KEY))
-                    .is_some_and(|m| m.user == user && m.gen == gen)
+                    .is_some_and(|m| m.user == user && gen.admits(&e.id, &m))
             })
             .map(|(e, _)| e)
             .collect())
@@ -822,6 +882,104 @@ mod tests {
         assert!(store.load(&keep).await.unwrap().is_some());
         assert_eq!(store.sessions_of("u").await.unwrap().len(), 1);
         // A later login is live again.
+        let next = store.login("u", &Session::new()).await.unwrap();
+        assert!(store.load(&next).await.unwrap().is_some());
+    }
+
+    /// A generation outlives the cache's default TTL: later logins stay in,
+    /// a session the revoke missed stays out.
+    #[tokio::test]
+    async fn the_revoke_generation_never_expires() {
+        let cache: BoxedCache =
+            StdArc::new(InMemoryCache::with_default_ttl(Duration::from_millis(30)));
+        let store = SessionStore::new(cache);
+        let missed = store.login("u", &Session::new()).await.unwrap();
+        store
+            .cache
+            .delete(&store.user_key("user", "u"))
+            .await
+            .unwrap();
+        store.revoke_all("u", None).await.unwrap();
+        let next = store.login("u", &Session::new()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(store.load(&next).await.unwrap().is_some(), "logged out");
+        assert!(store.load(&missed).await.unwrap().is_none(), "revived");
+    }
+
+    /// Checks the kept session at every delete `revoke_all` makes.
+    struct ProbeOnDelete {
+        inner: BoxedCache,
+        probe: std::sync::OnceLock<(SessionStore, String)>,
+        lost: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for ProbeOnDelete {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+            self.inner.get(key).await
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.inner.set(k, v, t).await
+        }
+        async fn set_forever(&self, k: &str, v: &str) -> Result<(), CacheError> {
+            self.inner.set_forever(k, v).await
+        }
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.inner.touch(k, t).await
+        }
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
+            if let Some((store, kept)) = self.probe.get() {
+                if store.load(kept).await.ok().flatten().is_none() {
+                    self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            self.inner.delete(key).await
+        }
+        async fn exists(&self, key: &str) -> Result<bool, CacheError> {
+            self.inner.exists(key).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.inner.clear().await
+        }
+    }
+
+    /// The kept session loads at every step of `revoke_all`, not only at the end.
+    #[tokio::test]
+    async fn the_kept_session_stays_live_during_revoke_all() {
+        let inner: BoxedCache = StdArc::new(InMemoryCache::new());
+        let probe = StdArc::new(ProbeOnDelete {
+            inner: inner.clone(),
+            probe: std::sync::OnceLock::new(),
+            lost: std::sync::atomic::AtomicBool::new(false),
+        });
+        let store = SessionStore::new(probe.clone());
+        let keep = store.login("u", &Session::new()).await.unwrap();
+        let other = store.login("u", &Session::new()).await.unwrap();
+        let _ = probe.probe.set((SessionStore::new(inner), keep.clone()));
+        store.revoke_all("u", Some(&keep)).await.unwrap();
+        assert!(
+            !probe.lost.load(std::sync::atomic::Ordering::SeqCst),
+            "kept session failed to load mid-call"
+        );
+        assert!(store.load(&keep).await.unwrap().is_some());
+        assert!(store.load(&other).await.unwrap().is_none());
+        // A later revoke without it ends it.
+        store.revoke_all("u", None).await.unwrap();
+        assert!(store.load(&keep).await.unwrap().is_none());
+    }
+
+    /// A counter written before the record format still revokes.
+    #[tokio::test]
+    async fn a_bare_counter_generation_still_counts() {
+        let store = store();
+        let s = store.login("u", &Session::new()).await.unwrap();
+        store
+            .cache
+            .set(&store.user_key("gen", "u"), "3", None)
+            .await
+            .unwrap();
+        assert!(store.load(&s).await.unwrap().is_none());
+        store.revoke_all("u", None).await.unwrap();
         let next = store.login("u", &Session::new()).await.unwrap();
         assert!(store.load(&next).await.unwrap().is_some());
     }

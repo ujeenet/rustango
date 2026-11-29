@@ -84,7 +84,7 @@ work per database: the registry first, then every tenant (inactive ones included
   dropped table or column empty.
 - `status` and `check --drift` list the registry, then each tenant.
 - A failed tenant is listed with its error. Every refusal (another plan's unfinished run, a blocker in any tenant,
-  an unknown `--canary`) comes before any write. Canaries run first, in the order given.
+  an unknown `--canary`) comes before any write; boot's `[migrate] fleet_canaries` warns about an unknown slug and skips it. Canaries run first, in the order given.
 - SIGTERM or Ctrl-C during `apply`: each tenant finishes its unit in flight, no other tenant starts, and the
   command exits non-zero. The next run resumes.
 - Database-mode tenants are reached through short-lived connections, never the app's tenant pools: about three

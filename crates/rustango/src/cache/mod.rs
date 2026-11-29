@@ -239,6 +239,24 @@ pub trait Cache: Send + Sync + 'static {
     /// not bring back a key deleted concurrently, so no `get` then `set`.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError>;
 
+    /// Store `value` only if `key` is live; `true` when it wrote. Unlike
+    /// `set`, it never brings back a key deleted concurrently.
+    ///
+    /// The default is `exists` then `set`, which can race; the built-in
+    /// backends do it in one atomic step. Wrapping caches must forward it.
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        if !self.exists(key).await? {
+            return Ok(false);
+        }
+        self.set(key, value, ttl).await?;
+        Ok(true)
+    }
+
     /// Fetch many keys at once. Missing and expired keys are left out
     /// of the map. The order is not defined.
     ///
@@ -880,6 +898,34 @@ impl InMemoryCache {
         self.evict_locked(&mut store, key);
     }
 
+    /// `touch` (`value` None) or `replace`: rewrite a live entry under the
+    /// write lock, so a racing `delete` is never undone.
+    async fn rewrite_live(&self, key: &str, value: Option<&[u8]>, ttl: Option<Duration>) -> bool {
+        let expires_at = self.resolve_ttl(ttl);
+        let mut store = self.inner.write().await;
+        if !store.map.get(key).is_some_and(|e| !e.is_expired()) {
+            return false;
+        }
+        let Some(mut e) = store.take(key) else {
+            return false;
+        };
+        e.expires_at = expires_at;
+        e.last_used.store(self.next_tick(), Ordering::Relaxed);
+        match value {
+            Some(v) => {
+                e.value = bytes::Bytes::copy_from_slice(v);
+                e.size = key.len() + v.len();
+                // A `set`-like write is never pinned.
+                e.pinned = false;
+            }
+            // An expiring entry is no longer `set_forever`: move it to the evictable budget.
+            None => e.pinned &= expires_at.is_none(),
+        }
+        store.put(key.to_owned(), e);
+        self.evict_locked(&mut store, key);
+        true
+    }
+
     /// Warn once that `set_forever` is past the pinned caps; the entry is stored evictable.
     fn warn_pinned_full(&self) {
         if !self.pinned_full_warned.swap(true, Ordering::Relaxed) {
@@ -1040,21 +1086,17 @@ impl Cache for InMemoryCache {
 
     /// Under the write lock, so a racing `delete` is never undone (#2300).
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
-        let expires_at = self.resolve_ttl(ttl);
-        let mut store = self.inner.write().await;
-        if !store.map.get(key).is_some_and(|e| !e.is_expired()) {
-            return Ok(false);
-        }
-        let Some(mut e) = store.take(key) else {
-            return Ok(false);
-        };
-        e.expires_at = expires_at;
-        e.last_used.store(self.next_tick(), Ordering::Relaxed);
-        // An expiring entry is no longer `set_forever`: move it to the evictable budget.
-        e.pinned &= expires_at.is_none();
-        store.put(key.to_owned(), e);
-        self.evict_locked(&mut store, key);
-        Ok(true)
+        Ok(self.rewrite_live(key, None, ttl).await)
+    }
+
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        check_text(value)?;
+        Ok(self.rewrite_live(key, Some(value.as_bytes()), ttl).await)
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
@@ -1628,13 +1670,19 @@ impl FileCache {
         Ok(new)
     }
 
-    fn touch_entry(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
+    /// `touch` (`value` None) or `replace`: rewrite a live entry under the stripe lock.
+    fn rewrite_entry(
+        &self,
+        key: &str,
+        value: Option<&[u8]>,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
         let path = self.key_path(key);
         let _lock = self.lock_entry(&path)?;
-        let Entry::Live(value, _) = Self::read_entry(&path)? else {
+        let Entry::Live(old, _) = Self::read_entry(&path)? else {
             return Ok(false);
         };
-        let tmp = self.write_tmp(&Self::encode(key, &value, ttl))?;
+        let tmp = self.write_tmp(&Self::encode(key, value.unwrap_or(&old), ttl))?;
         Self::put(&tmp, &path).map(|()| true)
     }
 
@@ -1805,7 +1853,21 @@ impl Cache for FileCache {
     /// Rewrite a live entry with the new expiry, under the stripe lock.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         let key = key.to_owned();
-        self.blocking(move |c| c.touch_entry(&key, ttl)).await
+        self.blocking(move |c| c.rewrite_entry(&key, None, ttl))
+            .await
+    }
+
+    /// Write a live entry only, under the stripe lock.
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        check_text(value)?;
+        let (key, value) = (key.to_owned(), value.as_bytes().to_vec());
+        self.blocking(move |c| c.rewrite_entry(&key, Some(&value), ttl))
+            .await
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {

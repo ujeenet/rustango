@@ -219,3 +219,31 @@ async fn a_batched_op_warns_w010_unless_allowed() {
     let found = check(&dir, &[Backend::Postgres], None, None).await.unwrap();
     assert_eq!(w010(&found), 0, "{found:#?}");
 }
+
+/// Two configured databases each creating `events`: one state per
+/// database, as apply keeps them, so check passes.
+#[tokio::test]
+async fn the_same_table_in_two_databases_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (app, db) in [("analytics", "one"), ("audit", "two")] {
+        let d = tmp.path().join(app).join("migrations");
+        std::fs::create_dir_all(&d).unwrap();
+        let file = json!({"engine": 2, "format": 1, "id": "0001_events", "app": app,
+            "parents": [], "target": "database", "database": db, "operations": [
+            {"op": "create_table", "v": 1, "table": {"name": "events", "scope": "database",
+             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                        {"column": "kind", "ty": "string", "max_length": 20, "nullable": true}]}},
+            {"op": "alter_column", "v": 1, "table": "events", "column": "kind",
+             "changes": {"default": {"from": null, "to": "'x'"}}}]});
+        std::fs::write(d.join("0001_events.json"), file.to_string()).unwrap();
+    }
+    let found = check(&dir, &[Backend::Sqlite], None, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        found.iter().all(|f| f.severity != Severity::Error),
+        "{found:?}"
+    );
+}

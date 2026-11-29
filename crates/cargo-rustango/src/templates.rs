@@ -342,6 +342,33 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
 
 "#
         ),
+        // MySQL's `utf8mb4_0900_as_cs` is missing on most MariaDB versions.
+        Backend::Mariadb => format!(
+            r#"  mariadb:
+    image: mariadb:11.4
+    # Case-sensitive like PostgreSQL/SQLite; the stock `_ai_ci` ignores case.
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_uca1400_as_cs
+    environment:
+      MARIADB_ROOT_PASSWORD: rustango
+      MARIADB_DATABASE: {name}_dev
+      MARIADB_USER: rustango
+      MARIADB_PASSWORD: rustango
+    # Without this the data lives in the container's writable layer, so
+    # `docker compose down` deletes your development database and `up`
+    # hands back an empty one, with nothing said either way (#1309).
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    ports:
+      # Loopback only: the password above is public.
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+"#
+        ),
         // A file in the bind mount — nothing to run.
         Backend::Sqlite => String::new(),
     };
@@ -350,6 +377,7 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
     let db_volume = match backend {
         Backend::Postgres => "  postgres-data:\n",
         Backend::Mysql => "  mysql-data:\n",
+        Backend::Mariadb => "  mariadb-data:\n",
         Backend::Sqlite => "",
     };
     let (skip_hint, depends_on) = match backend.service() {
@@ -572,7 +600,14 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
         Template::Fullstack => "fullstack (ORM + auto-admin)",
         Template::Tenant => "tenant (multi-tenancy + operator console)",
     };
-    let backend_label = backend.feature();
+    let backend_label = backend.label();
+    // Engine v2 refuses MariaDB: say so before a dev setup adopts it.
+    let mariadb_note = if backend == Backend::Mariadb {
+        "\nMariaDB projects use migrations engine v1 (`makemigrations`, `migrate`);\n\
+         engine v2 (`manage dbmigrate`) needs MySQL 8.0.16+ and refuses MariaDB.\n"
+    } else {
+        ""
+    };
     let host_block = host_steps(template, backend);
     let (up_line, host_path) = match backend.service() {
         Some(svc) => (
@@ -601,7 +636,7 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
 
 Generated with `cargo rustango new {name}` — template `{template_label}`,
 backend `{backend_label}`.
-
+{mariadb_note}
 ## Run locally — two paths
 
 ### A. All-in-Docker (default; hot-reload via cargo-watch)
@@ -731,6 +766,11 @@ fn tenant_dev_note(backend: Backend) -> String {
         Backend::Mysql => {
             "The compose `rustango` user cannot create users or grant rights:
 save the server as `root` (password `rustango`), host `mysql` (`localhost`
+from the host)."
+        }
+        Backend::Mariadb => {
+            "The compose `rustango` user cannot create users or grant rights:
+save the server as `root` (password `rustango`), host `mariadb` (`localhost`
 from the host)."
         }
         Backend::Sqlite => {
@@ -1385,7 +1425,7 @@ tagline = "dev"
 pub fn config_staging_settings_toml(name: &str, backend: Backend) -> String {
     let staging_url = match backend {
         Backend::Postgres => format!("postgres://staging-host/{name}_staging"),
-        Backend::Mysql => format!("mysql://staging-host/{name}_staging"),
+        Backend::Mysql | Backend::Mariadb => format!("mysql://staging-host/{name}_staging"),
         Backend::Sqlite => format!("sqlite://./{name}_staging.db?mode=rwc"),
     };
     format!(
