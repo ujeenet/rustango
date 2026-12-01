@@ -4,238 +4,153 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Documentation
+## [0.71.0] — 2026-12-01
 
-- Migrations engine v2 guides are published: every operation, Rust data steps, adopting a table made by hand (the replacement for `--fake`), and rolling back, in all four languages. `models.md` now says a `ForeignKey<T>` column is named after its field, a `Decimal` field needs your own `rust_decimal` dependency, and `admin.md` says the admin cannot edit many-to-many fields.
+**A major release.** 0.71.0 brings migrations engine v2 (`manage dbmigrate`) and about 190 fixes across migrations, the ORM, tenancy, auth, the admin and the web layer.
+Engine v1 (`manage migrate`) still works, and new projects start on engine v2.
+Read the breaking changes below and the 0.71.0 part of [UPGRADING.md](UPGRADING.md) before you upgrade.
 
-## [0.71.0] — 2026-11-27
+### Breaking changes
 
-Migrations engine v2 does not support MariaDB (MySQL 8.0.16+ only): every `dbmigrate` verb, `adopt` and `make` included, refuses it before writing a table or a file. MariaDB projects keep using engine v1 (`manage migrate`).
+- Engine v1 verbs and runner APIs refuse a project with engine v2 files (`MigrateError::EngineV2`, `MixedEngine`, `SystemChainV2`) and a database switched to engine v2 (`SwitchedToV2`).
+- `Settings` has a new field, `migrate` (`MigrateSettings`): a `Settings { .. }` literal needs it.
+- `CsrfConfig` has a new public field, `token_api_prefixes`: a `CsrfConfig { .. }` literal needs it.
+- `WsHub::upgrade` takes the request `&HeaderMap` and refuses a cross-origin handshake (403); open WebSockets count against `RUSTANGO_MAX_CONNECTIONS`.
+- `tenancy::manage::write_help` and `migrate::manage::run_pool_free` take the migrations dir.
+- `sum`, `avg`, `min` and `max` on `QuerySet` and `Model` take `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds.
+- `CtFilter` replaces `parent_table` and `ct_table_col` with `ct_app_col`, `ct_name_col`, `app_label` and `model_name`; `subquery::generic_has_exists` and `generic_has_aggregate` take the parent `&'static ModelSchema`.
+- On MySQL, an engine v1 step that changes an FK's `ON DELETE` runs under `LOCK TABLES`: the migrate user needs that privilege.
+- On engine v1 the next `migrate` writes a system step for the new `ContentType` unique index on `(app_label, model_name)`; `ContentType::upsert` targets that pair.
+- `editable = false` fields stay out of ViewSet bodies, `ModelForm`s, template views and admin inlines; `ModelForm::validate` refuses a `.fields([...])` list that names one.
+- `Media.disk` and `Media.storage_key` are `editable = false`; purge and the orphan sweeps delete only keys the media manager generated.
+- A hard delete that cascades into rows the user may not delete is refused (403) in the admin, ViewSets and template views.
+- `CreateView` and `UpdateView` hide superuser-only fields from other users and read a `column = ...` field by its field name only; a `ListView` custom action checks every selected row.
+- Admin and form writes of a `Cast<EncryptedString>` field are sealed; a row an admin wrote in plain text before fails to read.
+- Audit rows store `[set]` or `[changed]` for a secret column instead of its value.
+- `permissions::has_all_perms_pool` returns `false` for an empty codename list.
+- `forms::csrf::verify_form_token` refuses a POST with no `Origin` header.
+- `CurrentSession::login` and `SessionStore::login` start an empty session when the session belonged to another user.
+- A user's session revocation record is stored as JSON: going back to an older release logs out users revoked since.
+- A ViewSet filter backend must declare its lookup-shaped keys with `filter_backend_params`; any other unknown lookup is a 400.
+- On MySQL, `update().set_expr` reads the row's old values and refuses a swap (`a = b, b = a`).
+- On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`.
+- On MySQL, a Decimal reads back normalised (`12.50` is `12.5`); on SQLite, SUM and AVG over a Decimal column are `SqlValue::Decimal`.
+- `aggregate().order_by` refuses an unknown name (`QueryError::UnknownField`); `distinct_on`, `group_by` and window keys resolve a field name before a column name.
+- Translation rows store the locale normalised (`pt-br`); `upsert_pool` removes other spellings of that locale.
+- Tenancy: `create-tenant` without `--mode` on SQLite or MySQL means database mode.
+- Tenancy: `manage prune` runs tenant prunables on the tenants, not the registry; `sso-deactivate-idle` refuses unknown arguments.
+- Tenancy: `purge-tenant --purge-database` also drops a database the operator brought on MySQL and SQLite.
+- Tenancy: with `max_cached_scoped_pools = 0` and schema tenant roles off, a borrowed registry connection is reset with `DISCARD ALL`.
 
-Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume, planned rollback, tenancy fleets, squash and merge, and the framework's system tables on v2. See `docs/migrations-v2.md` and UPGRADING.
+### Highlights: migrations engine v2
+
+Engine v2 runs on PostgreSQL, MySQL 8.0.16+ and SQLite. It refuses MariaDB (`MigrateError::UnsupportedServer`); MariaDB projects stay on engine v1. Guides: `docs/migrations-v2.md` and the pages it links.
+
+- `manage dbmigrate` verbs: `make`, `apply`, `down`, `status`, `check`, `sql`, `adopt`, `squash`. Every verb refuses a flag it does not know.
+- `adopt` switches an engine v1 project in one step: it writes one checkpoint per folder (one per chain under tenancy) and removes the v1 files.
+- `make` writes the next file from the models: it asks about renames (`--rename`, `--no-rename`), puts drops and renames in a `phase: contract` file of their own (`--no-split` keeps one file), and `make --check` fails when the models have changes no file has.
+- Data steps: `data_sql` with checked `{{t:}}` / `{{c:}}` names and typed binds, and Rust steps registered with `#[rustango::data_step(app = "...", id = "...")]`. `make --data-rust <name>` writes the op, a stub and a test; `migrate::v2::testing` runs one step on its own.
+- Batched data steps walk a unique key in batches, one transaction each, and resume where a killed run stopped.
+- Crash resume: a killed run's DDL session is ended, a cut-off unit is probed and finished, and a planned stop (SIGTERM, `--max-duration`) is recorded as `stopped`.
+- Planned rollback: `down` builds the whole plan first, probes the rows (NULLs, duplicates, orphans, longer values) and lists every blocker before it runs anything. `restore: "archive"` keeps a dropped column's values; a Rust step with `"undo": true` records what it changed.
+- Tenancy fleets: one `dbmigrate apply` migrates the registry, then every tenant, with `--parallel`, `--canary`, `--fail-fast`, `--active-only`, `--phase expand` and a fleet run record. A failed tenant answers 503 until a run applies it; the others go on.
+- Squash and merge: `squash <app> <from>..<to>` writes a checkpoint and `--prune` deletes the replaced files once every database ran it; merge files over branches that conflict are refused (`MV2-E033`), and `make --merge` / `make --rebase` resolve two leaves.
+- `adopt_table` and `adopt_column` take over tables and columns made by hand (no more `--fake`); `check --drift` compares a database with its applied migrations.
+- Framework tables migrate in system apps of their own, on the ledger `__rustango_system_v2`; a project file may not create, alter, drop or rename a `rustango_*` table (`MV2-E034`).
+- Boot of an engine v2 project binds first: `/health` answers 200 and `/ready` 503 until the run ends. A replica waits on the lock while the holder's heartbeat is fresh (`[migrate] boot_stale_after_secs`, 120 s).
 
 ### Added
 
-- `cargo rustango new` starts projects on migrations engine v2: `migrations/0001_initial.json` for the starter model, and next steps, README and `startapp` in `dbmigrate` verbs. `--backend mariadb` stays on engine v1.
-- Engine v2 file-level `tx: "none"` and an op's `tx: "own"` run those ops in their own transaction; a file-level `allow` covers every op in the file.
-- Migration files written for engine v2 are recognised: every v1 verb, boot path, and runner refuses them with a clear error instead of a parse failure, and a v1 migrate refuses a database switched to engine v2 (boot warns and serves).
-- `manage dbmigrate` (`make`, `apply`, `down`, `status`, `check`, `sql`, `adopt`) runs projects on migrations engine v2. `make` refuses a drop and an add of one type until `--rename table.old:new` or `--no-rename`; min/max become range checks each backend quotes, and `check` refuses a bare name a configured backend reserves. Boot migrate of a v2 project binds first and answers 503 until the run ends.
-- Engine v2 `data_sql` steps: `{{t:}}`/`{{c:}}` names checked against a `tables` footprint, typed `{{?}}` binds, verified `noop` downs. Every step the plan needs is resolved before the first statement; a step runs on the runner's own connection with lock and statement timeouts, and a failed statement rolls its unit back.
-- Engine v2 `data_rust` steps: `#[rustango::data_step(app, id)]` registers a step; its context reads and writes historical tables (`ctx.table`) within the op's footprint, one statement per call. A changed step is warned; a partial one needs `--accept-step-change`. `manage dbmigrate make --data-rust <name>` writes the op, a stub and a test; `migrate::v2::testing` runs a step on its own.
-- Engine v2 batched data steps: `batch: {table, key, size}` walks one unique column (integer, string or uuid) by keyset, each batch its own transaction with its cursor stored, so a killed run resumes mid-move exactly once. A step's cursor must move up in the database's own key order (its collation). Lock timeouts and deadlocks are retried; `--max-duration` and SIGTERM stop between batches; `check` warns on every batched op (`MV2-W010`) and on large tables (`MV2-W011`).
-- Engine v2 resume after a crash: a killed client's DDL that keeps running on the server (PG `CONCURRENTLY`, a MySQL `ALTER` waiting on a metadata lock) is ended before the probe; an invalid index is dropped and rebuilt and a cut-off `VALIDATE` runs again. A planned stop is recorded as `stopped` and resumes on the next run. PG and SQLite run consecutive schema ops in one transaction. A booting replica gives up when the lock holder's heartbeat is older than `[migrate] boot_stale_after_secs` (120 s). On MySQL a recorded DDL thread is ended only when the server, user and statement prove it is the unit's.
-- Engine v2 rollback: the plan is built from the stored bodies before anything runs, with data probes (NULLs, duplicates, orphans, longer values, broken checks written since are blockers listed with the query that finds them). A partial migration rolls back its work in effect, a batched data step walks back by batch, and a `data_rust` step with `"undo": true` records changes through `ctx.undo()` so rollback restores them, skipping rows edited since. `drop_column` with `restore: "archive"` keeps the values (size-guarded) and puts them back; a data op's `restores` lets a drop roll back without `--accept-data-loss`. `down --to` rolls back the target's descendants, other apps only with `--cascade`; `down` after a cut-off rollback finishes it as its first step, and a rolled-back row leaves the ledger with its progress, undo rows and event in one transaction; `apply <earlier id>` needs `--allow-rollback`. A binary that finds migrations it does not know warns when nothing is pending and refuses otherwise.
-- Engine v2 under tenancy: `manage dbmigrate apply` from the tenancy CLI runs a v2 project's registry chain once, then each tenant's chain with a ledger of its own (schema mode on Postgres, database mode on every backend), under one fleet lock. Every tenant is planned first and one blocker refuses all; a failed tenant is recorded in the registry cache with its error class only and the others go on. `requires: registry:<id>` waits for the registry; `requires: tenants:<id>` refuses while a tenant is unreachable, unreadable or left out by `--active-only`; tenant SQL naming another schema is refused (`MV2-E031`); a tenant model's FK to a registry model is refused at make. The tenant login reads its ledger but cannot write it. At boot a failed tenant answers 503 maintenance and is listed in the operator console; registry failures still stop the boot.
-- Engine v2 `apply --resume-forward` takes a half rolled back migration forward again from where its rollback stopped. After a MySQL restart a recorded DDL session counts as gone; one from another server (a failover) needs `--accept-failover <reason>`, logged as an event.
-- `embed_migrations!` embeds a folder of engine v2 files (a mixed folder fails to compile); `migrate::migrate_embedded_v2` applies it.
-- Engine v2 fleet rollout: `dbmigrate apply` under tenancy takes `--parallel K`, `--canary a,b` (a canary failure stops the fleet), `--fail-fast`, `--active-only` (inactive tenants are migrated by default), `--phase expand` and `--allow-mixed-heads`; boot reads `[migrate] fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only`. Contract files run only once every tenant reached its expand head. Tenants added during a run are migrated before it ends. A tenant's connection is opened per step and closed after, at most `--parallel` at once, and an up-to-date tenant costs one ledger read. Provisioning a tenant on a v2 project runs its v2 chain. A fleet run record in the registry refuses an unfinished run with another plan until `--abandon-fleet-run`.
-- Engine v2 under tenancy: `dbmigrate down` takes `--registry`, `--tenant <slug>` or `--all-tenants` (tenants roll back before the registry); `status`, `check --drift` and `sql` cover the registry and every tenant. The engine v1 verbs (`migrate`, `migrate-tenants`, `migrate-registry`, `downgrade`) refuse a v2 project and name the `dbmigrate` verb to run.
-- `dbmigrate down --plan` prints the rollback plan and runs nothing; `apply` and `down` refuse a flag they do not know.
-- Engine v2 `adopt` switches tenancy folders: one checkpoint for the registry chain and one for the tenant chain. A tenant→registry FK is listed and refused; tenants behind the v1 head block the fleet with the pre-switch message.
-- Engine v2 under tenancy keeps Postgres extensions in an `extensions` schema: a one-time move from `public` (and the database `search_path`), tenant paths that leave out `public` when it holds tables, and a refusal naming the fix when an extension the registry chain declares is missing or off the tenant path.
-- Boot of a v2 tenancy project binds before the fleet runs: `/health` answers 200, `/ready` 503 until it ends.
-- Engine v2 database-mode tenants migrate as `RUSTANGO_TENANT_MIGRATOR` when set; the tenant login keeps read-only access to the ledger, and on MySQL a database-level tenant grant refuses the fleet run with the fix. On Postgres the migrator owns the tenant's objects and the tenant login keeps rows only, as in schema mode.
-- `manage dbmigrate squash <app> <from>..<to>` writes a checkpoint for an app's chain from its root: a database that ran every replaced file records it with no SQL, a fresh one installs its state and runs the kept seeds, a partial one is refused with the missing ids. `squash --prune <checkpoint>` deletes the replaced files (under tenancy, only once no tenant, registry or configured database still needs them, and no tenant is unreachable or unreadable); rollback stops at the checkpoint.
-- Engine v2 merges: a merge file over branches that write what the other reads or writes is refused (`MV2-E033`, both ops named). `make --merge` writes the merge file; `make --rebase <id>` moves a leaf on top of the other one, refused once a database ran it or a remote branch has it (`--force`).
-- `make` puts contract ops (drops, renames, NOT NULL on an existing column) in a `phase: contract` file of their own (`--no-split` keeps one file). `check` warns (`MV2-W012`) when a contract file and its expand file are both pending, and refuses a batched data op next to a contract op unless the file is `offline`.
-- `check --drift` compares the database with the state at its applied migrations, including a hand-set FK `ON UPDATE`.
-- Engine v2 `adopt_column` takes over a column: verified if it exists, added if not; rollback forgets it. An `adopt_table` earlier in the same run accepts a live column that a pending `adopt_column` takes over.
-- Engine v2 `adopt_column` takes an `indexes` list: each index is verified if present and created if not; rollback forgets them. A column already in state is taken over as it is.
-- Engine v2 runs the framework's system apps first, on their own ledger `__rustango_system_v2` in each database; project ledgers never hold them.
-- Engine v2 targets `every_database` (once on the single or registry database and on each database-mode tenant database, before the tenant chain, in that database's ledger) and `database` (`"database": "<alias>"`: once on that configured database). `apply`, `down` and `status` take `--database <alias>`.
-- `ContentType` declares its natural-key unique index (`rustango_content_types_natural_key`); engine v2 verifies or creates it in a system app of its own.
-- Engine v2 typed `portable_default` (`now`, `true`, `false`, `empty_object`, `empty_array`): one file, each backend's own spelling. `make` writes it for model defaults that map to it instead of refusing them.
-- Engine v2 `adopt_table` verifies an existing table's full definition and runs no DDL, or creates the table on a fresh database. `adopt` lists every framework table a v1 chain touched as `extern_table`.
-- Fresh tenants in a fleet run install the latest state in one step and run the fresh seeds, when every seed comes after the last change to its tables.
+- `cargo rustango new` starts projects on engine v2, with `migrations/0001_initial.json` for the starter model and a README in `dbmigrate` verbs. `--backend mariadb` is a backend of its own: a MariaDB dev server, on engine v1. The deploy Dockerfile copies `system/` only on MariaDB.
+- `embed_migrations!` embeds a folder of engine v2 files; `migrate::migrate_embedded_v2` applies it.
+- `[migrate]` settings (`MigrateSettings`): `boot_stale_after_secs`, `fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only`.
+- Engine v2 targets `every_database` and `database` (`--database <alias>` on `apply`, `down` and `status`).
+- Engine v2 database-mode tenants can migrate as a separate login, `RUSTANGO_TENANT_MIGRATOR`.
+- Engine v2 under tenancy on Postgres keeps extensions in an `extensions` schema.
+- `TenancyError::Maintenance` and `TenantRejection::Maintenance`, for a tenant whose engine v2 migration failed.
+- Engine v1 `migrate` repairs framework FKs that releases before 0.61.4 created without their `ON DELETE CASCADE`.
+- `WsHub::trusted_origins`, `ViewSet::filter_backend_params`, `CsrfConfig::token_api_prefix`.
+- The admin `__autocomplete` endpoint takes `?from=<table>.<field>` and returns the column that FK stores.
+- `manage check --deploy` warns on `RUSTANGO_DISCLOSE_ERRORS` and `RUSTANGO_TEMPLATE_DEBUG`.
+- Docs: engine v2 guides for every operation, data steps, adopting a table made by hand, and rollback, in all four languages.
+
+### Changed
+
+- `Cli::with_csrf*()` lets `JwtAuth` login, refresh and logout through without a token when the call has a JSON body or a Bearer header and no cookie but `rustango_csrf`.
+- `EtagLayer` answers a response that sets a cookie with the full 200, never 304. `cache_page` keys a page by the language an outer `LocaleMiddleware` picked and does not store a page whose session cookie is being set.
+- `dispatch_email` adds a `Message-ID` to a queued email that has none, so a retried job sends the same id.
+- The `Org` and `Operator` admin forms show `created_at` read-only; it is set on insert.
+- `migrate_embedded_pool` parses every entry before it takes the lock, so a bad entry no longer creates the ledger.
+- `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
+- `Cache` has a new `replace` method with a default; a cache that wraps another must forward it, since sessions write back through it.
 
 ### Fixed
 
-- Engine v1 verbs on an engine v2 project name the matching v2 verb: `migrate --squash` → `squash`, `--dry-run` → `apply --plan`, `migrate <id>` → `down --to <id>`, `migrate zero` → `down <N>`.
-- The MariaDB refusal points to the commit before `dbmigrate adopt` instead of `manage migrate`; MV2-E008 names `dbmigrate make`.
-- A SQLite rebuild over orphan rows names the FK column and row and says to fix or NULL them, without Rust debug text.
-- Engine v1 log lines no longer show internal function names.
-- An engine v2 `create_table` over a table made by hand is refused before it runs, naming `adopt_table`; an `adopt_table` that differs on a project table says to fix the table, not to run engine v1.
-- Fleet runs: a failed tenant is logged without "continuing" (a failed canary stops the fleet); `down --plan` lists a tenant that would stop the run and still plans the rest; a refused tenant port fails at once with its connect error instead of "pool timed out" after 30 s.
-- A MariaDB tenant database is refused with the clear engine v2 message before the MySQL grant check.
-- On MySQL with `RUSTANGO_TENANT_MIGRATOR`, the tenant login gets row rights on every table the migrator makes (SELECT on the ledger), so a tenant activated after the wide-grant fix can read its tables.
-- A running tenancy server parks a tenant that a CLI run leaves failed or rolled back: it answers 503 until a run applies it.
-- The engine v1 rename hint for a registry table writes the empty file with `--scope registry`, so following it works.
-- `create-tenant` on SQLite and MySQL defaults to database mode and says what it needs.
-- The registry admin's New Org and New Operator forms no longer ask for Created at; it is set on insert.
-- `ModelForm::fields` naming an `editable = false` field fails validation instead of dropping the field.
-- Engine v2 refuses `restore: "data"` at load (it did nothing); `requires` messages name `<app>:<id>` and `dbmigrate apply`.
-- `create-tenant` on an engine v2 project prints the migrations it applied, not "applied 0".
-- `dbmigrate check` warns `MV2-W010` for pending batched files only, not for ones already applied.
-- `dbmigrate make` treats a narrowing `alter_column` (shorter `max_length`, smaller int) as a contract op and warns that values that do not fit fail the migration.
-- Engine v1 and v2 share one SQLite schema reload before each migration transaction, so a pooled connection never drops or renames a column it has not seen.
-- `runserver` on Postgres migrates through the same boot route as the other backends.
-- An engine v1 system step on MySQL skips an index the database already has, as `IF NOT EXISTS` does on Postgres and SQLite.
-- A tenant schema holding only an engine v2 ledger is not taken for a foreign schema.
-- Engine v1 `migrate` adds a system step that re-creates framework FKs (API keys, roles, permissions, media tags) with the `ON DELETE CASCADE` their models declare: releases before 0.61.4 created them without it, and the v2 switch refused those databases. A database that already has it runs no DDL.
-- An engine v2 `apply` refused for a database behind the v1 head writes nothing, so engine v1 can still migrate it.
-- On MySQL an FK whose `ON DELETE` changes is swapped under `LOCK TABLES`, so no write reaches the table while it has no FK.
-- Under tenancy, `dbmigrate apply --plan`, `status`, `check --drift` and `down` never create a missing tenant schema; the plan reports it.
-- A SIGTERM during a fleet run (CLI or boot) stops each tenant after its unit in flight, marks the run `stopped` and exits non-zero, instead of killing the CLI at once or migrating on after the boot server closed.
-- A booting replica, single database or tenancy, waits while the holder's heartbeat is fresh (the fleet's now refreshed every 30 s) instead of giving up after the flat migrate lock timeout.
-- Single-database `dbmigrate apply` stops after the unit in flight on SIGTERM and exits non-zero, instead of dying at once.
-- A refused fleet run (another plan's unfinished run, a tenant blocker) no longer runs the registry chain, the extension move or tenant set-up first.
-- Database-mode tenants no longer keep a cached pool open each during a fleet run: connections are opened per step and follow `--parallel`.
-- A rerun of a fleet `down N` after a failure stops at the targets of the first run instead of rolling back one more file; the failure names `--to`.
-- `dbmigrate apply` prints why a tenant failed and lists skipped tenants; a failed tenant keeps its head in the registry cache; a tenant appears once in the report.
-- With a migrator login, a tenant database owned by the tenant login is refused up front with the fix, instead of failing in `REASSIGN OWNED`.
-- `--canary` refuses an unknown slug and keeps the given order.
-- Two replicas booting together on a fresh Postgres database no longer crash on "tuple concurrently updated" while revoking PUBLIC's rights.
-- Engine v2 rollback after a squash on a database that ran the replaced files: `down N`, `down --to <checkpoint>` and later files roll back as on a fresh install, and `check --drift` works before and after the checkpoint is applied (single database and tenancy).
-- Engine v2 `check --drift` replays what the ledger ran, so it still compares after `squash --prune`, and says "nothing to compare" instead of "No drift." when no migration is applied.
-- Engine v2 rollback probes an integer type narrowing back and a partial unique index coming back before anything runs, and prints every blocker, not the first.
-- An engine v2 `raw_sql` op with `tx: "autocommit"` and `probe: "state"` rolls back.
-- `dbmigrate apply <id>` with an id no file has runs nothing; `apply --plan` no longer prints "Applied".
-- A second `squash` over an earlier checkpoint lists only real files, so a database that ran them one by one records it, and checks the earlier checkpoint's kept data ops; `--prune` deletes the earlier checkpoint too.
-- Online `dbmigrate check` reads a default-only `alter_column` against the column's real type (MySQL refused an integer default as TEXT).
-- `dbmigrate make` writes `skipped_on` for a partial, `INCLUDE` or non-btree index on the backends that cannot build it, and a skip alone is no change, so `make --check` is stable.
-- `dbmigrate make` writes many-to-many junction tables and composite FKs (`add_composite_fk` / `drop_composite_fk`), and `adopt` takes over a v1 project that has them.
-- `make --data-rust` prints a `mod` line that compiles when the steps folder is outside `src/`.
-- `make --rebase` replays the moved project before it removes the original file; a bad rebase keeps it. The two-leaf error names the `make --merge` and `make --rebase` commands.
-- `make --fill` for a column that already exists is refused instead of ignored.
-- A database that ran part of a squashed range is told to migrate with the last release of the app from before the squash.
-- Engine v2 rollback and `check --drift` after a squash work when another app's migration ran between the squashed ones.
-- Engine v2 `apply` after rolling back into a squashed range (replaced files kept) runs the missing files, then records the checkpoint.
-- Engine v2 rollback probes follow later renames back to today's names, run after a reverse data step that writes the column, and report a column whose type no longer fits instead of a driver error.
-- Engine v2 rollback of `case_insensitive: true -> false` probes the unique indexes on the case-folded values first.
-- A `requires` naming a squashed migration (`registry:<app>:<id>` or the bare id) points at that app's checkpoint on that target only.
-- `make --merge` and `make --rebase` work after a squash.
-- A squash of an app with an FK into another app keeps the cross-app `depends_on` and installs on a fresh database.
-- `dbmigrate make` drops removed tables children first, and drops FKs between two removed tables first.
-- `dbmigrate make --app` writes a many-to-many junction to another app's model or a framework table.
-- A fast fresh tenant install cut off once finishes on the next run instead of re-creating its tables.
-- Engine v1 `migrate` on MariaDB runs the `repair_on_delete` system step instead of failing on `Unknown column 'EXPRESSION'`.
-- Engine v2 on SQLite: a pooled connection that cached the schema before another one added a column can drop or rename it.
-- A booting replica keeps waiting while the lock holder takes over a killed run's migration, instead of failing as if the holder hung.
-- A SIGTERM while waiting for the migrate or fleet lock stops the wait at once and exits non-zero.
-- A canary or tenant that fails before its run (unreachable, set-up) stops the fleet or holds back contract files, as one that fails in its run.
-- Each tenant in maintenance has its own recheck timer, so a busy one never keeps a fixed one on 503.
-- `dbmigrate down --tenant` no longer lifts a tenant's maintenance while it is behind the files.
-- `dbmigrate apply --plan` under tenancy honours `--phase expand`, `--active-only` and `--canary`.
-- Engine v2 SQLite rebuilds keep the table's triggers and views naming it, as engine v1.
-- A case-insensitive string column on MySQL no longer shows false drift.
-- `squash --prune` stays in the checkpoint's own folder and gate.
-- `dbmigrate apply <applied id>` rolls back only its descendants, and `--plan --allow-rollback` prints the plan.
-- Tenancy `runserver` runs `seed` and `before_serve` after the boot fleet, not before.
-- A batched data step that deletes the rows it read no longer fails "a batch must advance".
-- Rolling back a partly run batched `data_sql` whose down has no `{{batch_range}}` is refused instead of touching rows the forward never reached.
-- A column dropped with an archive twice gets its own archive each time.
-- Every `dbmigrate` verb refuses an unknown flag.
-- A fleet run no longer re-creates the schema and login role of a tenant purged during the run.
-- An adopt checkpoint with an FK into another app depends on that app's checkpoint, so a fresh database installs it.
-- An adopt refused for drift or for tables no ledger owns writes nothing, so engine v1 can still migrate the database.
-- Merging branches where one adds an FK and the other renames the column it references is refused.
-- Engine v2 refuses at `make`/load what the database would refuse at apply: dropping a unique index an FK references, an FK to a unique key skipped on a backend or in another column order, a nullable primary key, a type change under a generated column.
-- A squash checkpoint refused over a table no ledger owns writes nothing.
-- A tenant behind a `drop_table` of a renamed table is no longer refused with "`was` differs".
-- A MySQL default with a backslash before a non-ASCII char no longer crashes `check`, adopt or drift.
-- `#[rustango::main]` names a bad `.env` line by number in its boot warning and never quotes it.
-- `WsHub::upgrade` refuses a cross-origin handshake (`403`) unless the `Origin` is the request's host or in `WsHub::trusted_origins`; an open WebSocket holds a `RUSTANGO_MAX_CONNECTIONS` slot until it closes; `keepalive(Duration::MAX)` no longer panics the socket.
-- `EtagLayer` answers a response that sets a cookie with the full `200`, so a CSRF or session cookie is not lost to a `304`.
-- `cache_page` keys a page by the language an outer `LocaleMiddleware` picked, and does not store a page whose session an outer `SessionLayer` is about to set a cookie for.
-- `manage check --deploy` warns on `RUSTANGO_DISCLOSE_ERRORS` and `RUSTANGO_TEMPLATE_DEBUG`.
-- ViewSet OpenAPI marks `count` and `last_page` nullable under `count(false)`, lists the list `400` whenever a deep page, search or view hook can cause one, and documents the key-only body a write returns to a caller without the retrieve permission.
-- A ViewSet with a filter backend answers `400` for a typo'd lookup on a filter field; a backend's own keys are declared with `filter_backend_params`.
-- Admin inline add rows ignore an untouched choices select, range or colour input instead of inserting a row.
-- Admin `autocomplete_fields` fill an FK that stores a column other than the key with that column.
-- `dispatch_email` fixes a `Message-ID` once, so a retried job sends the same id.
-- MCP `resources/list` pages skill resources in id order.
-- `loaddata` reloads rows that point at each other through nullable self-FKs (`prev`/`next`).
-- Template views built without `admin` refuse an FK to a soft-deleted or scoped-out row.
-- `manage make:test` works in a project built with `test-client` and no `admin`.
-- Accept-Language and translation lookup drop one subtag at a time (`zh-Hant-TW` finds `zh-Hant`); translation rows store the locale normalized, so `pt-BR` and `pt-br` are one locale in the editor.
-- `save_uploads` with `randomize_filename(false)` puts back a file it replaced when the request is refused.
-- A relation lookup such as `author__name__regex` (also `iregex`, JSON `contains`, array and range ops) builds on every backend instead of failing at fetch.
-- On MySQL `update().set_expr` reads the row's old values like PG and SQLite, ordering assignments to make it so; a swap (`a = b, b = a`) is refused there.
-- `upsert` on a `default_uuid_v7` model writes the row, and a `unique_together` hit reads the stored id back (MySQL refuses that shape before writing).
-- An audited model with a plain PK and an `auto_now` field compiles.
-- A generic M2M `add` on a pivot with no unique key stays a no-op the second time.
+**Migrations (engine v1)**
+
+- The MySQL migrate lock no longer idles out, and a run that loses its lock stops.
+- Tenancy `makemigrations` drops the table of a removed registry model and refuses a registry table rename that would lose its rows.
+- The rename hint for a registry table writes the empty file with `--scope registry`.
+- A SQLite table rebuild over orphan rows names the FK column and row.
+- Log lines no longer show internal function names.
+
+**ORM**
+
+- A relation lookup such as `author__name__regex` (also `iregex`, JSON `contains`, array and range ops) builds on every backend.
+- A lookup after an FK column, such as `category__parent_id__isnull`, works on that column.
+- `upsert` on a `default_uuid_v7` model writes the row, and a `unique_together` hit reads the stored id back.
 - `where_has`, `where_doesnt_have`, `where_has_count`, `annotate_count` and relation sums apply the child's global scopes.
-- Generic-relation subqueries pick the parent's content type by its natural key, so a proxy sharing the table no longer breaks them.
+- Generic-relation subqueries find the content type by its natural key, so a proxy model sharing the table works.
+- A generic M2M `add` on a pivot with no unique key stays a no-op the second time.
 - On MySQL, `distinct_on(..).select_for_update()` keeps its `FOR UPDATE`.
 - `routed()` sends a locking read to the write pool.
 - `bulk_update` checks max length, choices, validators and ranges like every other write.
 - A serializer's `validate()` runs the model's named validators and refuses `""` on a non-blank `choices` field.
-- A RETURNING `bulk_insert` in an `atomic` block on SQLite refuses to run after the block was rolled back.
-- `CreateView` and `UpdateView` keep superuser-only fields locked for other users, as the admin does.
-- `CreateView` and `UpdateView` read a renamed field by its name only, so a validator sees the value that is written.
-- A `ListView` custom action checks each selected row against the "change" hook and the action's own hook.
-- A hard delete in the admin, a ViewSet or a template view is refused when it would cascade into rows the user may not delete.
-- The admin and tenant login forms need an `Origin` over TLS, as the CSRF layer does.
-- An SSO email link also removes the earlier registrant's passkeys.
-- Audit rows written outside the admin (ORM, ViewSet, cascade) mask secret columns as the admin does, `Cast<EncryptedString>` included.
-- Signing in as another user on a session no longer keeps the previous user's session data.
-- A right TOTP code on an account page clears only the failures wrong codes made, never failed password guesses.
-- An engine v2 schema unit on SQLite takes the write lock at `BEGIN`, so a concurrent heartbeat no longer fails it with "database is locked".
-- `has_all_perms_pool` with an empty codename list grants nothing.
-- A fast fresh install's resume records only its own files with no SQL; files rolled back or added later run their SQL.
-- The tenant admin and ViewSets no longer write a media row's disk or storage key, and media deletes skip keys the manager did not generate.
-- `manage check --deploy` runs its audit on an engine v2 project.
-- Boot no longer fails when `[migrate] fleet_canaries` names no tenant (a fresh registry or a deleted tenant); it warns.
-- `dbmigrate check` keeps one state per configured database.
-- `cargo rustango new --backend mariadb` runs a MariaDB dev server and says the project stays on engine v1.
-- A MySQL tenant login with database writes through a wildcard database grant or a role is refused like a direct grant.
-- The migrate and fleet locks no longer idle out on MySQL, and a run that loses its lock stops.
-- MySQL resume treats a vanished thread of another login as gone when the migrator holds `PROCESS`.
-- Engine v2 refusals name `manage dbmigrate down`, not `downgrade`.
+- On SQLite, a RETURNING `bulk_insert` in an `atomic` block refuses to run after the block was rolled back.
+- `sum::<Decimal>` (and `avg`, `min`, `max`) compiles with the `sqlite` feature on.
+- A typed self-FK (`ForeignKey<Self>`) compiles.
+- An audited model with a plain PK and an `auto_now` field compiles.
+- `loaddata` reloads rows that point at each other through nullable self-FKs.
+
+**Tenancy**
+
+- The tenant change-password form posts to `/change-password` again.
+- The registry admin's New Org and New Operator forms no longer ask for Created at.
+- The operator console lists shared SSO providers when one secret no longer opens, and can delete that row.
+- Purging a schema tenant with tenant roles off no longer needs `CREATEROLE`.
+- A registry connection a schema tenant borrowed goes back with none of the tenant's session state.
+- Two replicas booting together on a fresh Postgres database no longer fail with "tuple concurrently updated".
+- `prune --tenant <slug>` refuses an unknown slug; a build without `sso` says `sso-deactivate-idle` needs that feature.
+- The tenancy `manage` dispatcher uses far less stack in debug builds.
+- Docs: under tenancy, build `DatabaseCache` on the registry pool and scope it per tenant; a schema tenant's role cannot create its table.
+
+**Auth and sessions**
+
 - A request that writes its session no longer brings it back after a concurrent logout.
 - "Sign out other devices" keeps the current session valid while it runs.
 - A user's session revocation state no longer expires or gets evicted from the cache.
-- Rolling back a `drop_table` of a renamed table on Postgres restores the pkey and sequence names state keeps.
-- A SQLite rebuild that leaves rows pointing at no parent row (an `add_fk` over orphans) is refused, as on Postgres and MySQL.
-- `ctx.raw` in a Rust data step refuses statements that would end or outlive the unit's transaction.
-- `migrate --squash` never writes its file under a name it replaces.
-- Tenancy `makemigrations` drops the table of a removed registry model and refuses a registry table rename that would lose its rows.
-- On SQLite a booting replica no longer gives up on a migrate holder whose long unit blocks its heartbeat.
-- Purging a schema tenant with tenant roles off no longer needs `CREATEROLE`.
-- Purging a tenant in maintenance deletes its media objects.
-- A registry connection a schema tenant borrowed goes back with none of the tenant's session state.
-- Tenancy `manage prune` runs tenant prunables on the tenants, not the registry, and takes `--tenant` or `--registry`.
-- Tenancy `sso-deactivate-idle` reads `--help` and `--tenant` and refuses unknown arguments.
-- The tenancy `manage` dispatcher uses far less stack in debug builds; a fleet `dbmigrate` no longer overflows a 2 MiB thread.
-- Engine v2 `make` no longer drops a renamed table with its rows: a table that goes while one with a shared column comes is refused until `--rename old:new` (writes `rename_table`) or `--no-rename`.
-- Engine v2 undo restores every column type: a Decimal, time or JSON value that reads back in another form (MySQL scale, SQLite trailing zeros, sub-microseconds) is no longer skipped, and a Binary capture no longer fails.
-- Engine v2 `make` after a `rename_table` keeps the table's pkey, unique, check and FK names instead of failing with an internal error.
-- Engine v2 `apply <id>` runs that file and its ancestors only, never another app's files that sort before it.
-- Engine v2 `apply <id>` and `down --to <id>` refuse an id several apps have, naming each `<app>:<id>`.
-- Engine v2 `make --rebase` moves a branch that does not commute: its alters take their `from` from the new parent.
-- On a fresh database, an engine v2 file of another app that ran before the adopt checkpoint rolls back with `down`, single database and fleet.
-- Engine v2 `squash` from the adopt checkpoint replaces it instead of failing with two leaves.
-- With a second app, engine v2 `make` and `check` leave that app's tables to its own folder, and `check` compares each app with its models.
-- On SQLite a boot waiter stops on a hung migrate holder that keeps the write lock: the holder beats in a file its long unit cannot block.
-- Engine v2 `raw_sql` and `ctx.raw` run statements that end with the unit: PG `SET CONSTRAINTS`/`SET TRANSACTION`, SQLite `PRAGMA defer_foreign_keys`, MySQL user variables and temporary tables.
-- Engine v2 counts a trigger's `BEGIN ... END` body (SQLite, MySQL) as part of its one statement.
-- The test `make --data-rust` writes runs after its app is squashed, and on a scratch database of its own, so several share one `DATABASE_URL`; a whole-table batch's `size()` fits an `i64` LIMIT.
-- The admin, `ModelForm`, `ModelFormFor` and `collect_values` seal a `Cast<EncryptedString>` field as an ORM save does, instead of storing it in plain text.
-- The operator console lists shared SSO providers when one secret no longer opens, marks that row with a next step, and can delete it.
-- Admin inline add rows render no input as `required`, so an untouched row no longer blocks the parent's save.
-- An admin delete refused for a cascade into a table the user may not delete names that table.
-- An admin FK cell on `on = "<column>"` links to the target row by its primary key.
-- The admin adds a translation with "Updated by" left empty.
-- Admin JSON cells wrap, so the audit log list fits the page.
-- Tenancy `startapp --with-bootstrap-migration` refuses an engine v2 project instead of writing engine v1 files into it.
-- A tenancy build without `sso` says `sso-deactivate-idle` needs that feature.
-- Tenancy `prune --tenant <slug>` refuses an unknown slug even when no prunable matches.
-- Purging a SQLite tenant database deletes the lock and beat files migrations made beside it.
-- `dbmigrate make` creates `generic_m2m` pivot tables (the three columns as the key; `to` adds a typed `CASCADE` FK), so owner deletes and `add` work; `auto_create = false` leaves a pivot the project owns.
-- A relation-span lookup after an FK column, such as `category__parent_id__isnull`, is a lookup on that column, not an unknown field.
-- `distinct_on`, `aggregate().group_by` and a window's `partition_by` / `order_by` take field names, as `order_by` and `filter` do; column names still work.
-- `aggregate().order_by` refuses an unknown name at `compile()`; SQLite used to sort by it as a string.
-- MySQL reads a Decimal back without its column's 28 padded zeros, as SQLite does, so values and JSON output no longer show `12.500…0`.
-- SQLite `SUM` / `AVG` over a Decimal column read back as `Decimal`, not `F64`, and `sum::<Decimal>` (`avg`, `min`, `max`) compiles with the sqlite feature on.
-- A typed self-FK `ForeignKey<Self>` (or the model's own name) compiles; it hit a const cycle.
-- On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`, which says why and what to do.
-- `purge-tenant --purge-database` drops a database the operator brought on MySQL and SQLite too, as on Postgres, after the same shared-database refusals.
-- Under tenancy `dbmigrate make` writes registry models to a registry file and tenant models to a tenant file; it used to put registry tables in the tenant chain, so `apply` created them in every tenant and `check` failed right after `adopt`. A table the wrong chain already has is refused with the file named, never dropped.
-- Boot of a v2 tenancy project logs each migration it applied, for the registry and per tenant, as a single-database boot does.
-- The tenant change-password form posts to `/change-password` again; its action was HTML-escaped twice, so a browser posted to `/&`.
-- `Cli::with_csrf()` takes `JwtAuth` login, refresh and logout from a client with a JSON body or a Bearer header and no cookie but `rustango_csrf`; a call with another cookie or a form body still needs the token. `CsrfConfig::token_api_prefix` adds another prefix.
-- In an engine v2 project, `--help` (single-database and tenancy) and the tenancy menu offer the `dbmigrate` verbs instead of the engine v1 verbs that refuse it.
-- A WebSocket message over `max_message_bytes` gets Close 1009 (too big) before the connection closes, instead of a dropped connection (1006).
+- The admin and tenant login forms need an `Origin` over TLS, as the CSRF layer does.
+- An SSO email link also removes the earlier registrant's passkeys.
+- A right TOTP code clears only the failures wrong codes made, never failed password guesses.
+
+**Admin**
+
+- Inline add rows ignore an untouched select, range or colour input, and mark no input `required`, so an untouched row no longer blocks the save.
+- `autocomplete_fields` fill an FK that stores a column other than the key with that column.
+- An FK cell on `on = "<column>"` links to the target row by its primary key.
+- A translation can be added with "Updated by" left empty.
+- JSON cells wrap, so the audit log list fits the page.
+
+**Web and REST**
+
+- A WebSocket message over `max_message_bytes` gets Close 1009 before the connection closes.
+- ViewSet OpenAPI marks `count` and `last_page` nullable under `count(false)`, lists the list 400 when it can happen, and documents the key-only body a write returns to a caller without retrieve permission.
+- Template views built without `admin` refuse an FK to a soft-deleted or scoped-out row.
+- `Accept-Language` and translation lookup drop one subtag at a time (`zh-Hant-TW` finds `zh-Hant`).
+- `save_uploads` with `randomize_filename(false)` puts back a file it replaced when the request is refused.
+- MCP `resources/list` pages skill resources in id order.
+- `manage make:test` works in a project built with `test-client` and no `admin`.
+- `#[rustango::main]` names a bad `.env` line by number and never quotes it.
 
 ## [0.70.0] — 2026-11-22
 
