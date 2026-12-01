@@ -79,6 +79,12 @@ die Registry-Datenbank und jede Tenant-Datenbank im Datenbankmodus (Tenants im S
 Erweiterungen, die ein Tenant im Datenbankmodus braucht. `database` läuft einmal auf der konfigurierten Datenbank, die `"database"` nennt:
 registriere sie vor dem Migrieren mit `rustango::databases::register`; die Dateien einer App nennen eine Datenbank.
 
+Unter Tenancy schreibt `make` Modelle mit `scope = "registry"` in eine `registry`-Datei und die anderen in eine
+`tenant`-Datei. Eine Tabelle wechselt nie zwischen beiden: `make` und `check` lehnen eine Kette ab, die eine Tabelle hat,
+deren Modell jetzt den anderen Scope hat, und nennen die Datei. Hat noch keine Datenbank sie angewendet, lösche die Datei
+und führe `make` erneut aus; sonst schreibe eine Migration, die die Tabelle aus der falschen Kette löscht, nachdem ihre
+Zeilen verschoben sind.
+
 ## Unter Tenancy
 
 Starte `dbmigrate` über die Tenancy-CLI (`Cli::tenancy()`). Dort arbeiten `apply`, `down`, `status`, `check --drift` und `sql`

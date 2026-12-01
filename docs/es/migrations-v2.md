@@ -78,6 +78,11 @@ registro y cada base de datos de tenant en modo base de datos (los tenants en mo
 extensiones que necesita un tenant en modo base de datos. `database` se ejecuta una vez en la base de datos configurada que nombra `"database"`:
 regístrala con `rustango::databases::register` antes de migrar; los archivos de una app nombran una sola base de datos.
 
+Con tenancy, `make` escribe los modelos `scope = "registry"` en un archivo `registry` y los demás en un archivo `tenant`.
+Una tabla nunca pasa de uno a otro: `make` y `check` rechazan una cadena que tiene una tabla cuyo modelo ahora tiene el
+otro scope, y nombran el archivo. Si ninguna base de datos lo aplicó, borra el archivo y vuelve a ejecutar `make`; si no,
+escribe una migración que borre la tabla de la cadena equivocada después de mover sus filas.
+
 ## Con tenancy
 
 Ejecuta `dbmigrate` desde la CLI de tenancy (`Cli::tenancy()`). Allí `apply`, `down`, `status`, `check --drift` y `sql`

@@ -33,6 +33,15 @@ pub(crate) enum Target {
     Database,
 }
 
+impl From<crate::core::ModelScope> for Target {
+    fn from(s: crate::core::ModelScope) -> Self {
+        match s {
+            crate::core::ModelScope::Registry => Self::Registry,
+            crate::core::ModelScope::Tenant => Self::Tenant,
+        }
+    }
+}
+
 impl Target {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {

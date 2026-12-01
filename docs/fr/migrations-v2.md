@@ -78,6 +78,11 @@ registre et chaque base de tenant en mode base (les tenants en mode schéma part
 les extensions dont un tenant en mode base a besoin. `database` s'exécute une fois sur la base configurée que nomme `"database"` :
 enregistrez-la avec `rustango::databases::register` avant de migrer ; les fichiers d'une app nomment une seule base.
 
+Sous tenancy, `make` écrit les modèles `scope = "registry"` dans un fichier `registry` et les autres dans un fichier
+`tenant`. Une table ne passe jamais de l'un à l'autre : `make` et `check` refusent une chaîne qui a une table dont le
+modèle a maintenant l'autre scope, et nomment le fichier. Si aucune base ne l'a appliqué, supprimez le fichier et relancez
+`make` ; sinon écrivez une migration qui supprime la table de la mauvaise chaîne après avoir déplacé ses lignes.
+
 ## Avec tenancy
 
 Lancez `dbmigrate` depuis la CLI de tenancy (`Cli::tenancy()`). Là, `apply`, `down`, `status`, `check --drift` et `sql`

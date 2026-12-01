@@ -247,6 +247,7 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `QuerySet::sum`/`avg`/`min`/`max` and `Model::sum`/`avg`/`min`/`max` take `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds. On SQLite a SUM or AVG over a Decimal column in `fetch_aggregate_dict` is `SqlValue::Decimal`.
 - The MySQL refusal of `upsert` on a `default_uuid_v7` model with a `unique_together` target is now `ExecError::UpsertPkUnreadable`, not `GeneratedPkUnreadable`.
 - `purge-tenant --purge-database` (and the console purge) now drops a MySQL database or deletes a SQLite file the operator brought, after refusing one the registry or another tenant uses. To keep such a database, deactivate the tenant instead of purging it. The URL's login needs the right to drop it.
+- Under tenancy, `dbmigrate make` and `check` refuse a tenant file that creates a registry model's table. If no database applied it, delete the file and run `make` again; otherwise add a tenant migration that drops the table after moving its rows.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
 
