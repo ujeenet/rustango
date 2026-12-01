@@ -4,6 +4,17 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
+
+### Fixed
+
+- A NUL byte in an operator console form (hosts, operators, two-factor, shared SSO, login), the admin login, password and two-factor forms, the MCP token form, or a slug or name in a console, member SSO or media URL is a 400 instead of a Postgres 500.
+- An error with a cause no longer prints the cause twice through `source()` chains (anyhow's `{:#}`): wrappers show the wrapped error, or only their own context.
+- A share lock (`LockMode { share: true, .. }`) keeps `nowait` and `skip_locked` on Postgres, MySQL 8 (as `FOR SHARE`) and MariaDB instead of dropping them.
+- `select_one_row_pool` asks the database for one row instead of reading every match.
+
 ## [0.71.0] — 2026-12-01
 
 **A major release.** 0.71.0 brings migrations engine v2 (`manage dbmigrate`) and about 190 fixes across migrations, the ORM, tenancy, auth, the admin and the web layer.

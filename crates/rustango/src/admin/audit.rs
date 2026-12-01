@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Form, Query};
+use axum::extract::Query;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde_json::Value;
 
@@ -356,7 +356,7 @@ pub(crate) async fn audit_log_view(
 /// entry, so the trail records that it ran.
 pub(crate) async fn audit_cleanup_submit(
     state: AppState,
-    Form(form): Form<HashMap<String, String>>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     if !state.can_clean_audit() {
         return Err(audit_forbidden("delete"));

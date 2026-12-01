@@ -34,6 +34,27 @@
 
 use std::fmt;
 
+/// `e` and each error in its `source()` chain, joined by `: `, as
+/// anyhow's `{:#}` prints it. A wrapper names its cause only through `source()`.
+#[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
+pub(crate) fn display_chain<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> impl fmt::Display + 'a {
+    struct Chain<'a>(&'a (dyn std::error::Error + 'static));
+    impl fmt::Display for Chain<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}", self.0)?;
+            let mut cause = self.0.source();
+            while let Some(e) = cause {
+                write!(f, ": {e}")?;
+                cause = e.source();
+            }
+            Ok(())
+        }
+    }
+    Chain(e)
+}
+
 /// Fixed body text for a 5xx whose real cause must stay private.
 ///
 /// Only the ViewSet and `into_response` use the 5xx helpers, so a
@@ -309,7 +330,8 @@ impl fmt::Display for RustangoError {
             Self::Secrets(e) => write!(f, "secrets: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
             Self::Serde(e) => write!(f, "serde: {e}"),
-            Self::Other(e) => write!(f, "{e}"),
+            // No label of its own: shows the wrapped error, whose causes follow.
+            Self::Other(e) => e.fmt(f),
         }
     }
 }
@@ -350,7 +372,7 @@ impl std::error::Error for RustangoError {
             Self::Secrets(e) => Some(e),
             Self::Io(e) => Some(e),
             Self::Serde(e) => Some(e),
-            Self::Other(e) => Some(&**e),
+            Self::Other(e) => e.source(),
         }
     }
 }
@@ -676,6 +698,76 @@ mod into_response {
 mod tests {
     use super::*;
     use std::error::Error as _;
+
+    /// No error repeats its `source()`'s text, so a chain prints each cause once.
+    fn assert_each_cause_once(e: &(dyn std::error::Error + 'static)) {
+        let mut level: &dyn std::error::Error = e;
+        while let Some(src) = level.source() {
+            let (outer, inner) = (level.to_string(), src.to_string());
+            assert!(
+                !outer.contains(&inner),
+                "`{outer}` repeats its source `{inner}`"
+            );
+            level = src;
+        }
+    }
+
+    #[test]
+    fn a_chain_prints_each_cause_once() {
+        let io = || std::io::Error::new(std::io::ErrorKind::NotFound, "gone away");
+        let json = || serde_json::from_str::<i64>("x").unwrap_err();
+        let exec = || crate::sql::ExecError::Driver(sqlx::Error::RowNotFound);
+        let migrate = crate::migrate::MigrateError::Io(io());
+        assert_eq!(display_chain(&migrate).to_string(), "gone away");
+        assert_each_cause_once(&migrate);
+        assert_each_cause_once(&crate::migrate::MigrateError::Json(json()));
+        let audit = crate::sql::ExecError::AuditWrite {
+            table: "t",
+            source: Box::new(exec()),
+        };
+        assert_each_cause_once(&audit);
+        assert_eq!(
+            display_chain(&audit).to_string(),
+            format!("`t` audit write failed: {}", exec())
+        );
+        assert_each_cause_once(&RustangoError::other_from(io()));
+        #[cfg(feature = "config")]
+        {
+            let cfg = crate::config::ConfigError::Io {
+                path: "config/default.toml".into(),
+                source: io(),
+            };
+            assert_each_cause_once(&cfg);
+            assert!(cfg.to_string().contains("config/default.toml"), "{cfg}");
+        }
+        #[cfg(feature = "template_views")]
+        assert_each_cause_once(&crate::shortcuts::ShortcutError::Database(exec()));
+        #[cfg(feature = "media")]
+        assert_each_cause_once(&crate::media::MediaError::Db(sqlx::Error::RowNotFound));
+        #[cfg(feature = "sessions")]
+        assert_each_cause_once(&crate::sessions::SessionError::Cache(
+            crate::cache::CacheError::Connection("down".into()),
+        ));
+        #[cfg(feature = "tenancy")]
+        {
+            use crate::tenancy::SecretsError;
+            assert_each_cause_once(&crate::tenancy::TenancyError::Secrets(
+                SecretsError::Backend(Box::new(io())),
+            ));
+            assert_each_cause_once(&crate::tenancy::auth_backends::AuthError::Exec(exec()));
+            assert_each_cause_once(&crate::tenancy::branding::BrandError::Storage(
+                crate::storage::StorageError::NotFound("logo".into()),
+            ));
+        }
+        #[cfg(feature = "uploads")]
+        assert_each_cause_once(&crate::uploads::UploadError::Storage(
+            crate::storage::StorageError::NotFound("f".into()),
+        ));
+        #[cfg(feature = "_signing")]
+        assert_each_cause_once(&crate::signing::LoadsError::Sign(
+            crate::signing::SignError::BadSignature,
+        ));
+    }
 
     #[test]
     fn from_io_error_works() {

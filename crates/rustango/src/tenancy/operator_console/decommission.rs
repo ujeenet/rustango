@@ -10,7 +10,7 @@
 //! unrecoverable act.
 
 use axum::body::Body;
-use axum::extract::{Form, Path, State};
+use axum::extract::State;
 use axum::http::{Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::Extension;
@@ -38,7 +38,7 @@ pub(super) struct PurgeForm {
 pub(super) async fn deactivate(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     let Some(pools) = state.pools.clone() else {
         return not_available();
@@ -71,8 +71,8 @@ pub(super) async fn deactivate(
 pub(super) async fn purge(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(slug): Path<String>,
-    Form(form): Form<PurgeForm>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<PurgeForm>,
 ) -> Response<Body> {
     use std::fmt::Write as _;
 
@@ -177,7 +177,7 @@ async fn purge_in_run(
 pub(super) async fn rotate_password(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     let Some(provisioner) = state.provisioner.clone() else {
         return not_available();

@@ -323,7 +323,7 @@ pub fn loads<T: serde::de::DeserializeOwned>(
 pub enum LoadsError {
     /// Verification failed: tampering, wrong salt, or expired. The
     /// inner [`SignError`] gives the exact cause.
-    #[error("loads: {0}")]
+    #[error(transparent)]
     Sign(#[from] SignError),
     /// The payload is not URL-safe base64.
     #[error("loads: base64 decode failed")]

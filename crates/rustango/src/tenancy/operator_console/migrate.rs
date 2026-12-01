@@ -10,7 +10,7 @@
 //! redirect has somewhere to point.
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::Extension;
@@ -31,7 +31,7 @@ pub(super) async fn migrate_all(
 pub(super) async fn migrate_one(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     start(&state, &op, Some(slug)).await
 }

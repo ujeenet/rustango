@@ -1208,7 +1208,8 @@ async fn ensure_schema(
     schema: &str,
     timeout: std::time::Duration,
 ) -> Result<SchemaOrigin, TenancyError> {
-    if super::pools::create_tenant_schema(pg, schema, timeout).await? {
+    let name = super::SchemaName::existing(schema)?;
+    if super::pools::create_tenant_schema(pg, &name, timeout).await? {
         return Ok(SchemaOrigin::Created);
     }
     // Any engine's ledger marks the schema as ours.

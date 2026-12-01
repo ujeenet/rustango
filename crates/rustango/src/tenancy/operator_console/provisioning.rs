@@ -703,7 +703,7 @@ pub(super) async fn test_connection(
 pub(super) async fn test_tenant_connection(
     State(state): State<ConsoleState>,
     Extension(_op): Extension<auth::Operator>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;

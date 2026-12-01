@@ -2178,7 +2178,15 @@ pub async fn select_one_row_pool<T>(
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    Ok(select_rows_pool(pool, query).await?.into_iter().next())
+    // Capped at one row: the database sends no rows the caller drops.
+    let mut one = query.clone();
+    let cap = if one.compound.is_empty() {
+        &mut one.limit
+    } else {
+        &mut one.compound_limit
+    };
+    *cap = Some(cap.map_or(1, |n| n.min(1)));
+    Ok(select_rows_pool(pool, &one).await?.into_iter().next())
 }
 
 /// Aggregates on any backend: runs an `AggregateQuery`

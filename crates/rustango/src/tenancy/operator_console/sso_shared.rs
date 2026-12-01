@@ -6,7 +6,7 @@
 //! login; the tenant one wins on a slug clash.
 
 use axum::body::Body;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, Response, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::Extension;
@@ -434,7 +434,7 @@ pub(super) async fn create(
     Extension(op): Extension<auth::Operator>,
     apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
-    Form(form): Form<SharedSsoForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<SharedSsoForm>,
 ) -> Response<Body> {
     let mut row = new_row(form.slug.trim().to_owned());
     let outcome = async {
@@ -582,7 +582,7 @@ pub(super) async fn edit_submit(
     apex: Option<Extension<LinkApex>>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Form(mut form): Form<SharedSsoForm>,
+    crate::forms::NulFreeForm(mut form): crate::forms::NulFreeForm<SharedSsoForm>,
 ) -> Response<Body> {
     let mut row = match fetch(&state, id).await {
         Ok(Some(r)) => r,
@@ -644,7 +644,7 @@ pub(super) async fn set_email_link(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    Form(form): Form<EmailLinkForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<EmailLinkForm>,
 ) -> Response<Body> {
     use crate::sql::UpdaterPool as _;
     let allow = match form.allow_email_link.as_str() {

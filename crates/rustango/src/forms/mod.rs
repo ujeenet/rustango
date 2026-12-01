@@ -213,23 +213,66 @@ impl From<FormError> for FormErrors {
     }
 }
 
-/// A form body for a model write: `axum::Form`, with a NUL byte in any
-/// value refused as a 400 before it reaches a query (Postgres would 500).
+/// A form body: `axum::Form`, with a NUL byte in any key or value refused
+/// as a 400 before it reaches a query (Postgres would 500).
 #[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) struct NulFreeForm(pub HashMap<String, String>);
+pub(crate) struct NulFreeForm<T = HashMap<String, String>>(pub T);
 
 #[cfg(any(feature = "admin", feature = "template_views"))]
-impl<S: Send + Sync> axum::extract::FromRequest<S> for NulFreeForm {
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S>
+    for NulFreeForm<T>
+{
     type Rejection = axum::response::Response;
 
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        use axum::http::{Method, StatusCode};
         use axum::response::IntoResponse as _;
-        let axum::Form(form) = axum::Form::<HashMap<String, String>>::from_request(req, state)
+        let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
+        let axum::extract::RawForm(bytes) = axum::extract::RawForm::from_request(req, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        crate::list_params::reject_nul_in(form.values())
+        // The raw pairs first: a typed form may drop or coerce a field.
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&bytes)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+        crate::list_params::reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+        // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
+        let status = if is_get {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        serde_urlencoded::from_bytes(&bytes)
+            .map(Self)
+            .map_err(|e| (status, e.to_string()).into_response())
+    }
+}
+
+/// `axum::extract::Path`, with a NUL byte in any segment refused as a 400
+/// before it reaches a query (Postgres would 500).
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) struct NulFreePath<T>(pub T);
+
+#[cfg(any(feature = "admin", feature = "template_views"))]
+impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> axum::extract::FromRequestParts<S>
+    for NulFreePath<T>
+{
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        use axum::response::IntoResponse as _;
+        let raw = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
+        crate::list_params::reject_nul_in(raw.iter().map(|(_, v)| v))
             .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
-        Ok(Self(form))
+        let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
+        Ok(Self(value))
     }
 }
 

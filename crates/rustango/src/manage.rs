@@ -1148,7 +1148,11 @@ impl Cli {
         }
         #[cfg(feature = "config")]
         if let Some(e) = self.boot_settings_error() {
-            return Err(format!("refusing to start on a broken config: {e}").into());
+            return Err(format!(
+                "refusing to start on a broken config: {}",
+                crate::error::display_chain(e)
+            )
+            .into());
         }
         // v0.30.11 — install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver

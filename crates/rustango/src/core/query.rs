@@ -898,8 +898,8 @@ pub struct LockMode {
     pub of: Vec<&'static str>,
     /// PG / MySQL: a shared lock (`FOR SHARE` / `LOCK IN SHARE MODE`)
     /// instead of `FOR UPDATE`. In a repeatable-read transaction it reads
-    /// the latest committed row, not the snapshot. `of` applies on PG only;
-    /// `no_key`, `skip_locked` and `nowait` are ignored.
+    /// the latest committed row, not the snapshot. `skip_locked` and `nowait`
+    /// apply as for `FOR UPDATE`; `of` applies on PG only; `no_key` is ignored.
     pub share: bool,
     /// Do not log the `tracing::warn!` the writer emits when this
     /// `LockMode` reaches a SQLite query. SQLite has no row-level

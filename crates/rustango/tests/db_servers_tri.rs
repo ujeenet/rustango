@@ -771,6 +771,39 @@ async fn a_nul_byte_in_a_console_form_is_400(pool: &Pool) {
     assert!(db_server::get(&env.registry, "nul\0x").await.is_err());
 }
 
+/// A NUL byte in a typed console form, the login form or a path segment
+/// is a 400 before any query runs.
+async fn a_nul_byte_in_a_console_path_or_typed_form_is_400(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    seed_operator(&env).await;
+    let c = Console::boot(&env, true).await;
+    let mut wrong = Vec::new();
+    for (uri, form) in [
+        ("/login", "username=o%00p&password=letmein"),
+        (
+            "/operators",
+            "username=a%00b&password=Long-enough-1&confirm_password=Long-enough-1",
+        ),
+        ("/orgs/acme/hosts/add", "hostname=a%00b.example.com"),
+        ("/orgs/a%00b/hosts/add", "hostname=x.example.com"),
+        ("/db-servers/a%00b/delete", ""),
+    ] {
+        let status = c.post(uri, form).await.status().as_u16();
+        if status != 400 {
+            wrong.push(format!("POST {uri}: {status}"));
+        }
+    }
+    for uri in ["/orgs/a%00b/hosts", "/db-servers/a%00b/edit"] {
+        let (status, _) = c.get(uri).await;
+        if status != 400 {
+            wrong.push(format!("GET {uri}: {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "not refused: {wrong:?}");
+}
+
 /// Without tenant pools the console cannot tell who uses a server, so it
 /// does not delete it.
 async fn a_console_without_pools_does_not_delete(pool: &Pool) {
@@ -1132,6 +1165,7 @@ tri_dialect_test! {
         reseal_covers_operator_totp,
         a_console_post_needs_csrf,
         a_nul_byte_in_a_console_form_is_400,
+        a_nul_byte_in_a_console_path_or_typed_form_is_400,
         a_console_without_pools_does_not_delete,
         the_console_never_shows_the_password,
         the_password_is_sealed_and_never_shown,

@@ -1459,7 +1459,7 @@ fn helper_expr(item: &crate::core::OrderItem) -> Option<&crate::core::Expr> {
 /// a transaction locks the whole database instead.
 ///
 /// `SKIP LOCKED` wins over `NOWAIT` when both are set. They cannot
-/// both appear in one statement.
+/// both appear in one statement. A share lock keeps either one.
 fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
     if b.d.kind() == DialectKind::Sqlite {
         // Warn so someone debugging concurrency against a SQLite
@@ -1501,13 +1501,39 @@ fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
             b.sql.push_str(&list);
         }
     };
+    // `SKIP LOCKED` or `NOWAIT`; one statement takes at most one.
+    let wait = if lock.skip_locked {
+        Some("SKIP LOCKED")
+    } else if lock.nowait {
+        Some("NOWAIT")
+    } else {
+        None
+    };
     if lock.share {
-        if let Some(suffix) = b.d.share_lock_suffix() {
-            b.sql.push_str(suffix);
-        }
-        // MySQL's `LOCK IN SHARE MODE` takes no `OF`.
-        if b.d.kind() == DialectKind::Postgres {
-            of(b);
+        match (b.d.kind(), wait) {
+            // `LOCK IN SHARE MODE NOWAIT` is a syntax error on MySQL 8, which
+            // needs `FOR SHARE`; MariaDB has only the older form.
+            (DialectKind::Mysql, Some(wait)) => {
+                b.sql.push(' ');
+                super::mysql::ByServer {
+                    mysql: &format!("FOR SHARE {wait}"),
+                    mariadb: &format!("LOCK IN SHARE MODE {wait}"),
+                }
+                .write(&mut b.sql);
+            }
+            (kind, _) => {
+                if let Some(suffix) = b.d.share_lock_suffix() {
+                    b.sql.push_str(suffix);
+                }
+                // MySQL's `LOCK IN SHARE MODE` takes no `OF`.
+                if kind == DialectKind::Postgres {
+                    of(b);
+                    if let Some(wait) = wait {
+                        b.sql.push(' ');
+                        b.sql.push_str(wait);
+                    }
+                }
+            }
         }
         return;
     }
@@ -1518,10 +1544,9 @@ fn write_lock_clause(b: &mut Sql<'_>, lock: &crate::core::LockMode) {
         b.sql.push_str("UPDATE");
     }
     of(b);
-    if lock.skip_locked {
-        b.sql.push_str(" SKIP LOCKED");
-    } else if lock.nowait {
-        b.sql.push_str(" NOWAIT");
+    if let Some(wait) = wait {
+        b.sql.push(' ');
+        b.sql.push_str(wait);
     }
 }
 

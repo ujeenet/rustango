@@ -13,9 +13,9 @@ use crate::sql::sqlx;
 pub enum MigrateError {
     #[error(transparent)]
     Driver(#[from] sqlx::Error),
-    #[error("migration file I/O: {0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("migration file JSON: {0}")]
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
     /// A refused request: bad CLI usage, a failed check, or a broken
     /// migration file. The message names which, so it has no prefix.

@@ -47,7 +47,7 @@
 use std::convert::Infallible;
 
 use axum::body::Body;
-use axum::extract::{Extension, FromRequestParts, Path, Query, Request};
+use axum::extract::{Extension, FromRequestParts, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -633,7 +633,7 @@ pub(crate) fn external_base(parts: &Parts) -> Option<String> {
 /// the IdP, seal the flow into the transient flow cookie.
 fn sso_begin<T: Into<TenantScope>>(
     t: T,
-    Path(sso): Path<SsoPath>,
+    crate::forms::NulFreePath(sso): crate::forms::NulFreePath<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl std::future::Future<Output = Response> + Send {
@@ -706,7 +706,7 @@ async fn sso_begin_in(
 /// find-or-provision the member, mint the member session cookie.
 fn sso_callback<T: Into<TenantScope>>(
     t: T,
-    Path(sso): Path<SsoPath>,
+    crate::forms::NulFreePath(sso): crate::forms::NulFreePath<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     Query(params): Query<CallbackParams>,
     req: Request,

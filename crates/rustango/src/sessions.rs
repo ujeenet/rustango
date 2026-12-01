@@ -193,7 +193,7 @@ impl Session {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
-    #[error("cache: {0}")]
+    #[error(transparent)]
     Cache(#[from] CacheError),
     #[error("session deserialize: {0}")]
     Serialization(String),

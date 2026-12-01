@@ -18,13 +18,26 @@ use std::path::Path;
 use super::sections::Settings;
 use crate::env::SettingSource;
 
+/// `path` and the kind of I/O failure, without the OS message.
+fn io_location(path: &str, source: &std::io::Error) -> String {
+    format!("{path} ({})", source.kind())
+}
+
+/// `path`, with the line and column of a syntax error when known.
+fn parse_location(path: &str, source: &TomlSyntaxError) -> String {
+    match source.line_col {
+        Some((line, col)) => format!("{path}, line {line}, column {col}"),
+        None => path.to_owned(),
+    }
+}
+
 /// Errors the layered loader can raise.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
     /// `config/default.toml` could not be read. The per-env file is
     /// optional and is skipped when missing; this one is required.
-    #[error("config: failed to read {path}: {source}")]
+    #[error("config: failed to read {}", io_location(.path, .source))]
     Io {
         path: String,
         #[source]
@@ -32,7 +45,7 @@ pub enum ConfigError {
     },
 
     /// TOML syntax error somewhere in the merged tree.
-    #[error("config: failed to parse {path}: {source}")]
+    #[error("config: failed to parse {}", parse_location(.path, .source))]
     Parse {
         path: String,
         #[source]
@@ -63,11 +76,8 @@ impl ConfigError {
     #[must_use]
     pub fn location(&self) -> String {
         match self {
-            Self::Io { path, source } => format!("{path} ({})", source.kind()),
-            Self::Parse { path, source } => match source.line_col {
-                Some((line, col)) => format!("{path}, line {line}, column {col}"),
-                None => path.clone(),
-            },
+            Self::Io { path, source } => io_location(path, source),
+            Self::Parse { path, source } => parse_location(path, source),
             Self::Shape(_) => "the merged settings (a value or key does not fit)".into(),
             Self::EnvOverride { var, .. } => format!("env var `{var}`"),
         }

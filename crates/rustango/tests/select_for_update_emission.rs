@@ -277,3 +277,50 @@ fn of_calls_accumulate() {
         stmt.sql
     );
 }
+
+/// `qs` compiled with its lock switched to a share lock.
+fn shared(qs: rustango::query::QuerySet<Job>) -> rustango::core::SelectQuery {
+    let mut q = qs.compile().unwrap();
+    q.lock_mode.as_mut().expect("a lock").share = true;
+    q
+}
+
+#[test]
+fn a_share_lock_keeps_nowait_and_skip_locked_on_pg() {
+    let sql = Postgres
+        .compile_select(&shared(Job::objects().nowait()))
+        .unwrap()
+        .sql;
+    assert!(sql.ends_with(" FOR SHARE NOWAIT"), "{sql}");
+    let q = shared(Job::objects().skip_locked().of(&["sfu_job"]));
+    let sql = Postgres.compile_select(&q).unwrap().sql;
+    assert!(
+        sql.ends_with(r#" FOR SHARE OF "sfu_job" SKIP LOCKED"#),
+        "{sql}"
+    );
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn a_share_lock_keeps_nowait_and_skip_locked_on_mysql() {
+    // MySQL 8 refuses `LOCK IN SHARE MODE NOWAIT`; MariaDB has no `FOR SHARE`.
+    let sql = MySql
+        .compile_select(&shared(Job::objects().nowait()))
+        .unwrap()
+        .sql;
+    assert!(
+        sql.ends_with(" /*!80000 FOR SHARE NOWAIT */ /*M! LOCK IN SHARE MODE NOWAIT */"),
+        "{sql}"
+    );
+    let sql = MySql
+        .compile_select(&shared(Job::objects().skip_locked()))
+        .unwrap()
+        .sql;
+    assert!(sql.ends_with(" LOCK IN SHARE MODE SKIP LOCKED */"), "{sql}");
+    // A plain share lock keeps the form both servers read.
+    let sql = MySql
+        .compile_select(&shared(Job::objects().select_for_update()))
+        .unwrap()
+        .sql;
+    assert!(sql.ends_with(" LOCK IN SHARE MODE"), "{sql}");
+}

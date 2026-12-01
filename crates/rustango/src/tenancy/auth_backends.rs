@@ -66,9 +66,9 @@ pub struct AuthUser {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
-    #[error("database error: {0}")]
+    #[error(transparent)]
     Database(#[from] sqlx::Error),
-    #[error("database error: {0}")]
+    #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     #[error("token is malformed or expired")]
     InvalidToken,

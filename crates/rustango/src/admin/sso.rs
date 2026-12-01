@@ -17,7 +17,7 @@
 pub use crate::sso::*;
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Redirect, Response},
     routing::get,
@@ -128,7 +128,7 @@ fn cookie_attrs(secure: bool) -> &'static str {
 // GET /login/sso/{slug}: start the handshake for one provider.
 async fn sso_begin(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
     uri: axum::http::Uri,
@@ -179,7 +179,7 @@ async fn sso_begin(
 // account, mint the session.
 async fn sso_callback(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
     Query(params): Query<CallbackParams>,
@@ -457,7 +457,7 @@ mod second_factor {
         uri: axum::http::Uri,
         extensions: axum::http::Extensions,
         headers: HeaderMap,
-        axum::Form(form): axum::Form<CodeInput>,
+        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
     ) -> Response {
         use crate::login_throttle::LoginScope;
         let Some(secret) = state.config.session_secret.as_ref() else {

@@ -43,8 +43,8 @@ pub enum SecretsError {
 
     /// Backend (vault, AWS, etc.) errored out — network, auth, etc.
     /// Boxed so any backend can wrap its own error type.
-    #[error("secrets backend error: {0}")]
-    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error(transparent)]
+    Backend(Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Resolve a secret reference (e.g. `vault://secret/data/tenants/acme`)
