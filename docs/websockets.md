@@ -176,7 +176,7 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 |---|---|---|
 | `.keepalive(Duration)` | 30 s | `Ping` interval, busy or idle; a peer silent for a whole interval after a ping is closed |
 | `.on_message(fn(&str) -> Option<String>)` | none | handle client→server text; return `Some(reply)` to echo **to that client only** (call `hub.broadcast(..)` for fan-out) |
-| `.max_message_bytes(n)` | 1 MiB | close the connection if a client message exceeds this |
+| `.max_message_bytes(n)` | 1 MiB | close the connection with code 1009 (too big) if a client message exceeds this |
 | `.max_connections(n)` | none | open sockets at most; past it `upgrade` answers 503 |
 | `.trusted_origins([..])` | none | origins besides the request's own host that may open a socket |
 

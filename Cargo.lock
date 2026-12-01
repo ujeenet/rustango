@@ -2318,6 +2318,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "tungstenite",
  "unicode-normalization",
  "uuid",
 ]

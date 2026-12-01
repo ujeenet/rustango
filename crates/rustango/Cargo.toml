@@ -231,7 +231,7 @@ sse = ["_signing", "_rand"]
 # EventBus, axum upgrade handler with auto JSON encode/decode + ping/pong
 # keep-alive. Implies `admin` (axum) + `sse` (broadcast bus). Adds
 # tokio-tungstenite via the `axum/ws` feature.
-websocket = ["admin", "sse", "axum/ws"]
+websocket = ["admin", "sse", "axum/ws", "dep:tungstenite"]
 
 # Model Context Protocol server (`rustango::mcp`) — expose tools / prompts
 # / resources to external ML agents over JSON-RPC 2.0 + Streamable HTTP.
@@ -559,6 +559,7 @@ async-stream = { workspace = true, optional = true }
 
 # `admin` feature deps — optional.
 axum           = { workspace = true, optional = true }
+tungstenite    = { workspace = true, optional = true }
 base64         = { workspace = true, optional = true }
 ciborium       = { workspace = true, optional = true }
 http           = { workspace = true, optional = true }

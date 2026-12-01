@@ -79,6 +79,10 @@ Mit `server::Builder::atomic_requests` übergeben Sie `auth.router()` an
 `.auth_routes(..)`, statt ihn in `.api()` zu mergen: Die Auth-Routen des
 Frameworks bleiben außerhalb der Transaktion der Anfrage.
 
+Mit `Cli::with_csrf()` braucht ein JSON- oder Bearer-Aufruf ohne Cookie an das
+Standardpräfix `/api/auth` kein CSRF-Token; Regel und andere Präfixe unter
+[CSRF-Schutz](security.md).
+
 Bauen Sie **ein** `JwtAuth` und reichen Sie überall Klone davon weiter. Jede
 Instanz hat ihre eigene In-Memory-Sperrliste. Bei zwei Instanzen sieht
 `require_bearer` ein Logout am Router nicht, und das Token gilt weiter, bis es
