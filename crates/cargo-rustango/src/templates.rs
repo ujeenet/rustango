@@ -6,7 +6,7 @@
 //! ships everything in one artifact. CI snapshot-tests the generated
 //! output by running `cargo check` on each template.
 
-use super::{Backend, DepName, Template};
+use super::{Backend, DepName, Engine, Template};
 
 // ---------------- Cargo.toml ----------------
 
@@ -478,7 +478,7 @@ pub fn dockerfile_dev() -> &'static str {
 /// `--locked` is deliberate once `Cargo.lock` exists: a deploy image is
 /// exactly where an unnoticed dependency bump should fail the build rather
 /// than ship. A fresh project has no lock yet, so the first build resolves.
-pub fn dockerfile_prod(name: &str, template: Template) -> String {
+pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String {
     // Only a template that reads `config/` writes one for the image to copy.
     let config = if template.reads_settings() {
         "COPY config /app/config\n"
@@ -497,6 +497,17 @@ pub fn dockerfile_prod(name: &str, template: Template) -> String {
             "# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET\n# (`openssl rand -base64 32`) and RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).",
         )
     };
+    let migrations_note = match engine {
+        Engine::V1 => {
+            "`system/` holds the framework's\n# own migrations: without it `migrate` skips framework schema changes."
+        }
+        Engine::V2 => "Engine v2 ships the\n# framework's own tables in the binary, so `system/` stays out.",
+    };
+    let copies: String = engine
+        .runtime_dirs()
+        .iter()
+        .map(|dir| format!("COPY {dir} /app/{dir}\n"))
+        .collect();
     format!(
         r#"# The deployable image. `Dockerfile.dev` is the hot-reload one
 # docker-compose.yml uses; this one is for shipping.
@@ -535,11 +546,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/{name} /usr/local/bin/{name}
 # Migrations and settings are read at run time, so they travel with the
-# binary rather than being baked into it. `system/` holds the framework's
-# own migrations: without it `migrate` skips framework schema changes.
-COPY migrations /app/migrations
-COPY system /app/system
-{config}# Never root. The numeric id keeps the ownership stable if the image is
+# binary rather than being baked into it. {migrations_note}
+{copies}{config}# Never root. The numeric id keeps the ownership stable if the image is
 # rebuilt on a host whose useradd picks a different one.
 RUN useradd --uid 10001 --create-home app && chown -R 10001 /app
 USER 10001
@@ -635,7 +643,7 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
         _ => String::new(),
     };
     let system_line = if backend.engine_v2() {
-        "system/migrations/ — stays empty: engine v2 ships the framework's tables in rustango"
+        "system/migrations/ — stays empty: engine v2 ships the framework's tables in rustango; the image skips it"
     } else {
         "system/migrations/ — the framework's own migrations (commit them too; the image ships them)"
     };

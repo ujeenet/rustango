@@ -225,10 +225,16 @@ Les apps système s'exécutent avant votre projet, sur leur propre ledger `__rus
 ## Passer du moteur v1
 
 1. Amenez chaque base au head du moteur v1 avec `manage migrate` sur 0.71.0. Cela répare aussi les FK du framework que
-   d'anciennes versions avaient créées sans leur `ON DELETE CASCADE`.
-2. Lancez `manage dbmigrate adopt` une fois et committez le résultat.
+   les versions d'avant 0.61.4 avaient créées sans leur `ON DELETE CASCADE`.
+2. Lancez `manage dbmigrate adopt` une fois et committez le résultat. Il écrit un checkpoint par dossier d'app et par
+   cible, et supprime les fichiers v1 de ces dossiers (git les garde). Il liste les opérations de données et callbacks
+   v1 qu'il abandonne : ils ne s'exécutent pas sur une installation neuve après le passage.
 3. Lancez `manage dbmigrate apply` sur chaque base (avec tenancy, une fois : cela couvre le registre et tous les tenants).
 
-Le passage est à sens unique : l'annulation v2 s'arrête au checkpoint d'adopt. Une base en retard sur le head v1 est refusée avant que
-quoi que ce soit ne soit écrit ; migrez-la avec `manage migrate` depuis le commit d'avant `adopt`, puis appliquez à nouveau. Après
-`adopt`, le dossier `system/migrations` et la table de ledger v1 restent tels quels ; le moteur v2 ne les lit pas.
+L'étape 1 ne change rien sur une base déjà à ce head : gardez-la par sécurité. La réparation des FK ne compte que pour
+une base dont la chaîne système a commencé avant 0.61.4. Une base dont les fichiers du projet ou les tables du
+framework sont en retard sur le head est refusée avant que quoi que ce soit ne soit écrit ; migrez-la avec
+`manage migrate` depuis le commit d'avant `adopt`, puis appliquez à nouveau.
+
+Le passage est à sens unique : l'annulation v2 s'arrête au checkpoint d'adopt. Après `adopt`, le dossier
+`system/migrations` et la table de ledger v1 restent tels quels ; le moteur v2 ne les lit pas.

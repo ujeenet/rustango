@@ -218,6 +218,12 @@ cache.ensure_table().await?;
 let boxed: BoxedCache = std::sync::Arc::new(cache);
 ```
 
+Under tenancy, build it on the registry pool (`pools.registry_pool()`), not on a
+tenant's pool, and give each tenant a view with `CacheScope::for_tenant` (see
+below). A schema-mode tenant's login role creates nothing, so `ensure_table` on
+its pool fails, and a migration cannot create a `rustango_*` table (`MV2-E034`).
+The registry login creates the table once, on every backend and storage mode.
+
 In production, point it at Redis (shared across all your replicas):
 
 ```rust

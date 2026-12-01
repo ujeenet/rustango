@@ -23,7 +23,9 @@ manage dbmigrate down 3      # the last three
 
 N zählt angewendete Migrationen in der Reihenfolge, in der das Ledger sie aufgezeichnet hat, über alle Apps hinweg, nicht in Dateireihenfolge. Ein Squash-
 Checkpoint, der über bereits ausgeführten Dateien aufgezeichnet wurde, zählt nicht als eigener Schritt, ebenso wenig ein
-Adopt-Checkpoint: `down` nimmt Dateien anderer Apps auf beiden Seiten davon und hält dort nur an, wenn nichts anderes übrig ist.
+Adopt-Checkpoint: `down` nimmt Dateien anderer Apps auf beiden Seiten davon. Ein `down N`, das darüber hinaus bis zu
+einem Adopt-Checkpoint reicht, wird als Ganzes abgelehnt (`MV2-E022`): nichts wird zurückgerollt. `down --to <Adopt-ID>`
+macht alles danach rückgängig.
 
 ## Zu einer benannten Migration zurückgehen
 
@@ -55,8 +57,9 @@ Was du bekommst:
   bleiben: Sie haben ihre eigene Kette.
 - Eine Datenbank mit Daten hat meist Blocker. Der Plan listet jeden auf (siehe unten). `--accept-data-loss` räumt die
   Blocker zu gedroppten Tabellen und Spalten, indem es sie leer neu anlegt. Die anderen räumt es nicht.
-- Es hält an einem Adopt-Checkpoint an (`MV2-E022`: Engine v2 rollt nie in Engine v1 zurück) und, nach
-  `squash --prune`, am Squash-Checkpoint.
+- Ein `down`, das einen Adopt-Checkpoint erreicht (Engine v2 rollt nie in Engine v1 zurück) oder, nach
+  `squash --prune`, den Squash-Checkpoint, wird als Ganzes abgelehnt (`MV2-E022`) und rollt nichts zurück. In so einem
+  Projekt nimm `down --to <Checkpoint-ID>`: es macht alles nach dem Checkpoint rückgängig.
 - Unter Tenancy braucht `down` `--registry`, `--tenant <slug>` oder `--all-tenants`; siehe
   [Engine v2](migrations-v2.md).
 

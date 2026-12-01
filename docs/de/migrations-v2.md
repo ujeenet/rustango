@@ -227,10 +227,16 @@ Die System-Apps laufen vor deinem Projekt, auf ihrem eigenen Ledger `__rustango_
 ## Wechsel von Engine v1
 
 1. Bringe jede Datenbank mit `manage migrate` auf 0.71.0 auf den Engine-v1-Head. Es repariert auch Framework-FKs, die
-   ältere Releases ohne ihr `ON DELETE CASCADE` angelegt haben.
-2. Führe einmal `manage dbmigrate adopt` aus und committe das Ergebnis.
+   Releases vor 0.61.4 ohne ihr `ON DELETE CASCADE` angelegt haben.
+2. Führe einmal `manage dbmigrate adopt` aus und committe das Ergebnis. Es schreibt einen Checkpoint pro App-Ordner und
+   Ziel und löscht dort die v1-Dateien (git behält sie). Es listet die v1-Datenoperationen und Callbacks, die es
+   verwirft: Sie laufen nach dem Wechsel bei einer frischen Installation nicht.
 3. Führe `manage dbmigrate apply` auf jeder Datenbank aus (unter Tenancy einmal: Es deckt die Registry und jeden Tenant ab).
 
-Der Wechsel ist einseitig: Der v2-Rollback hält am Adopt-Checkpoint an. Eine Datenbank hinter dem v1-Head wird abgelehnt, bevor
-etwas geschrieben wird; migriere sie mit `manage migrate` ab dem Commit vor `adopt` und wende dann erneut an. Nach
-`adopt` bleiben der Ordner `system/migrations` und die v1-Ledger-Tabelle, wie sie waren; Engine v2 liest sie nicht.
+Schritt 1 ändert nichts an einer Datenbank, die schon auf diesem Head ist; behalte ihn als sichere Voreinstellung. Die
+FK-Reparatur zählt nur für eine Datenbank, deren System-Kette vor 0.61.4 begann. Eine Datenbank, deren Projektdateien
+oder Framework-Tabellen hinter dem Head sind, wird abgelehnt, bevor etwas geschrieben wird; migriere sie mit
+`manage migrate` ab dem Commit vor `adopt` und wende dann erneut an.
+
+Der Wechsel ist einseitig: Der v2-Rollback hält am Adopt-Checkpoint an. Nach `adopt` bleiben der Ordner
+`system/migrations` und die v1-Ledger-Tabelle, wie sie waren; Engine v2 liest sie nicht.
