@@ -1638,6 +1638,7 @@ jobs:
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
           binary(=bulk_upsert_tri) |
+          binary(=save_if_tri) |
           binary(=values_tri) |
           binary(=model_shortcut_scopes_tri) |
           binary(=audit_pool_writes_tri) |

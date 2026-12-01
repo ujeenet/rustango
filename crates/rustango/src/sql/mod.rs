@@ -166,6 +166,14 @@ pub mod __macro_internals {
     };
     pub use super::executor::{refuse_unreadable_pk, returned_uuid};
     pub use super::executor::{row_saved, write_tx, WriteTx};
+
+    /// The clock for `auto_now*` and soft-delete stamps, cut to the
+    /// microseconds every backend stores, so the copy kept on `self` equals the row.
+    #[must_use]
+    pub fn now_micros() -> chrono::DateTime<chrono::Utc> {
+        use chrono::SubsecRound as _;
+        chrono::Utc::now().trunc_subsecs(6)
+    }
 }
 
 /// The per-dialect binders, so nothing outside `executor` copies them.

@@ -153,6 +153,13 @@ untouched.
 
 ---
 
+## Unreleased
+
+- `auto_now`, `auto_now_add` and soft-delete stamps on `self` are cut to microseconds, as stored.
+  Code that compared them to its own `Utc::now()` at nanosecond precision may see them a few hundred nanoseconds earlier.
+
+---
+
 ## 0.71.0
 
 0.71.0 is a major release: migrations engine v2 plus about 190 fixes. Upgrade in two parts. First move to

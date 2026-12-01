@@ -6,7 +6,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `save_if(&pool, column, expected)` and `save_if_on(executor, column, expected)`: save a row only while `column` still holds the value it was read with, in one `UPDATE`, so of two writers that read the same version only the first lands. `Ok(0)` means another write got there first and nothing was written; on an audited model nothing is audited for it either. A `None` `expected` matches `IS NULL`.
+- `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
+
+### Fixed
+
+- An audited `save` whose `UPDATE` matches no row (deleted after the audit read it) no longer writes an audit row.
+- `auto_now`, `auto_now_add` and soft-delete stamps are kept to microseconds on `self`, so they equal the stored value.
 
 ## [0.71.0] — 2026-12-01
 

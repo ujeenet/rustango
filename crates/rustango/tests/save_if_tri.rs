@@ -29,8 +29,20 @@ pub struct Card {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sif_note", app = "save_if")]
+pub struct Note {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub body: String,
+    #[rustango(auto_now)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Card>(pool).await;
     rustango::audit::ensure_table_pool(pool)
         .await
@@ -73,11 +85,11 @@ async fn the_second_of_two_writers_is_refused(pool: &Pool) {
 
     a.title = "final".into();
     a.updated_at = Some(now() + chrono::Duration::seconds(1));
-    assert_eq!(a.save_if(pool, "updated_at", read).await.unwrap(), 1);
+    assert_eq!(a.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
 
     b.pages = 9;
     b.updated_at = Some(now() + chrono::Duration::seconds(2));
-    assert_eq!(b.save_if(pool, "updated_at", read).await.unwrap(), 0);
+    assert_eq!(b.save_if(pool, Doc::updated_at, read).await.unwrap(), 0);
 
     let stored = doc(pool, id).await;
     assert_eq!(stored.title, "final");
@@ -87,7 +99,7 @@ async fn the_second_of_two_writers_is_refused(pool: &Pool) {
     let mut b = stored;
     let read = b.updated_at;
     b.pages = 9;
-    assert_eq!(b.save_if(pool, "updated_at", read).await.unwrap(), 1);
+    assert_eq!(b.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
     assert_eq!(doc(pool, id).await.pages, 9);
 }
 
@@ -101,22 +113,15 @@ async fn null_and_executor_forms(pool: &Pool) {
     };
     d.insert(pool).await.unwrap();
     d.updated_at = Some(now());
-    assert_eq!(
-        d.save_if(pool, "updated_at", None::<DateTime<Utc>>)
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(d.save_if(pool, Doc::updated_at, None).await.unwrap(), 1);
     let read = d.updated_at;
     d.pages = 2;
-    assert_eq!(
-        d.save_if_on(pool, "updated_at", None::<DateTime<Utc>>)
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(d.save_if_on(pool, Doc::updated_at, None).await.unwrap(), 0);
     let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
-    assert_eq!(d.save_if_on(&mut tx, "updated_at", read).await.unwrap(), 1);
+    assert_eq!(
+        d.save_if_on(&mut tx, Doc::updated_at, read).await.unwrap(),
+        1
+    );
     tx.commit().await.unwrap();
     assert_eq!(doc(pool, d.id.get().copied().unwrap()).await.pages, 2);
 }
@@ -129,7 +134,7 @@ async fn an_unsaved_row_is_not_found(pool: &Pool) {
         pages: 1,
         updated_at: None,
     };
-    let r = d.save_if(pool, "updated_at", None::<DateTime<Utc>>).await;
+    let r = d.save_if(pool, Doc::updated_at, None).await;
     assert!(
         matches!(
             r,
@@ -158,9 +163,12 @@ async fn an_audited_refusal_writes_no_audit_row(pool: &Pool) {
 
     c.title = "two".into();
     c.updated_at = Some(now() + chrono::Duration::seconds(1));
-    assert_eq!(c.save_if(pool, "updated_at", read).await.unwrap(), 1);
+    assert_eq!(c.save_if(pool, Card::updated_at, read).await.unwrap(), 1);
     stale.title = "three".into();
-    assert_eq!(stale.save_if(pool, "updated_at", read).await.unwrap(), 0);
+    assert_eq!(
+        stale.save_if(pool, Card::updated_at, read).await.unwrap(),
+        0
+    );
 
     let after = AuditLog::objects()
         .filter("entity_table", "sif_card")
@@ -170,6 +178,32 @@ async fn an_audited_refusal_writes_no_audit_row(pool: &Pool) {
     assert_eq!(after - before, 1, "one audit row, for the save that landed");
 }
 
+/// The stamp `save` keeps in memory is the one stored, so the same object
+/// can guard on its `auto_now` column again without a reload.
+async fn auto_now_guards_twice_without_reload(pool: &Pool) {
+    let mut n = Note {
+        id: Auto::Unset,
+        body: "a".into(),
+        updated_at: Auto::Unset,
+    };
+    n.insert(pool).await.unwrap();
+    for body in ["b", "c"] {
+        let read = n.updated_at;
+        n.body = body.into();
+        assert_eq!(
+            n.save_if(pool, Note::updated_at, read).await.unwrap(),
+            1,
+            "{body}"
+        );
+        let stored = Note::objects()
+            .filter("id", n.id.get().copied().unwrap())
+            .fetch(pool)
+            .await
+            .unwrap();
+        assert_eq!(stored[0].updated_at, n.updated_at, "{body}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -177,5 +211,6 @@ tri_dialect_test! {
         null_and_executor_forms,
         an_unsaved_row_is_not_found,
         an_audited_refusal_writes_no_audit_row,
+        auto_now_guards_twice_without_reload,
     ],
 }
