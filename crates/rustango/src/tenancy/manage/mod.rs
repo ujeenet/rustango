@@ -474,6 +474,11 @@ where
         "sso-deactivate-idle" => {
             boxed(|| sso_idle::sso_deactivate_idle_cmd(pools, &args[1..], writer)).await
         }
+        // Still a known verb, so the typo hint would suggest it to itself.
+        #[cfg(not(feature = "sso"))]
+        "sso-deactivate-idle" => Err(TenancyError::Validation(
+            "`sso-deactivate-idle` needs the `sso` feature on rustango".into(),
+        )),
         // The fall-through ran every prunable on the registry pool only.
         "prune" => boxed(|| prune::prune_cmd(pools, &args[1..], writer)).await,
         // The fall-through flush is scope-blind and ran on the registry pool (#2284).
@@ -590,7 +595,7 @@ where
         "seed-permissions" => {
             boxed(|| roles::seed_permissions_cmd(pools, &args[1..], writer)).await
         }
-        "startapp" => scaffold::startapp_cmd(&args[1..], writer),
+        "startapp" => scaffold::startapp_cmd(&args[1..], dir, writer),
         // Plain `migrate` is scope-aware here — registry-scoped
         // migrations apply to the registry pool first, then tenant-
         // scoped ones fan out across active orgs. Direct fall-through
@@ -1364,6 +1369,31 @@ fn tenant_scheme_audit(
              cookies are Secure; set it to `https`"
                 .into(),
         ),
+    }
+}
+
+#[cfg(all(test, feature = "sqlite", not(feature = "sso")))]
+mod feature_off_tests {
+    /// A verb this build left out names its feature; it never suggests itself.
+    #[tokio::test]
+    async fn sso_verbs_name_the_missing_feature() {
+        let pool = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pools = crate::tenancy::TenantPools::new(pool);
+        let mut out = Vec::new();
+        let err = super::run_with_writer(
+            &pools,
+            "sqlite::memory:",
+            std::path::Path::new("migrations"),
+            ["sso-deactivate-idle".to_owned()],
+            &mut out,
+        )
+        .await
+        .expect_err("no sso feature");
+        let msg = err.to_string();
+        assert!(msg.contains("needs the `sso` feature"), "{msg}");
+        assert!(!msg.contains("did you mean"), "{msg}");
     }
 }
 

@@ -37,13 +37,16 @@ URI per tenant host: <code>{{ callback.pattern }}</code>.</p>
       <td>
         {% if p.issuer_url %}<div class="issuer-url">{{ p.issuer_url }}</div>{% endif %}
         <code>{{ p.client_id }}</code>
+        {% if p.unreadable %}<div class="alert-error">Client secret unreadable: it was sealed with another key.
+          Run <code>reseal-tenant-secrets --apply</code> with that key in <code>RUSTANGO_SECRET_KEY_PREVIOUS</code>,
+          or delete this provider and add it again.</div>{% endif %}
       </td>
       <td>{% if p.enabled %}✓{% else %}—{% endif %}</td>
       <td>{% if p.allow_email_link %}✓{% else %}—{% endif %}</td>
       <td>{{ p.sort_order }}</td>
       <td class="actions-col">
         {% if edit_enabled %}
-        <a class="btn-row-action" href="{{ console_prefix }}/sso-shared/{{ p.id }}/edit">Edit</a>
+        {% if not p.unreadable %}<a class="btn-row-action" href="{{ console_prefix }}/sso-shared/{{ p.id }}/edit">Edit</a>{% endif %}
         <form method="post" action="{{ console_prefix }}/sso-shared/{{ p.id }}/email-link" class="inline-form">
           {{ csrf_input | default(value='') | safe }}
           <input type="hidden" name="allow_email_link" value="{% if p.allow_email_link %}off{% else %}on{% endif %}">

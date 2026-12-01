@@ -105,6 +105,8 @@ pub use runner::unapply_pool_with_ledger;
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
+#[cfg(feature = "tenancy")]
+pub(crate) use runner::sqlite_side_files;
 #[cfg(any(test, feature = "tenancy"))]
 #[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;

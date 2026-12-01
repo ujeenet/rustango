@@ -342,9 +342,48 @@ async fn the_form_shows_the_model_help_text(pool: &Pool) {
     assert!(html.contains("<code>google</code>"), "no code span");
 }
 
+/// A row sealed under another key is listed as unreadable with a next step;
+/// the others are listed as usual, and the bad one can be deleted.
+async fn an_unreadable_row_does_not_break_the_list(pool: &Pool) {
+    use rustango::sql::UpdaterPool as _;
+    let c = console(pool).await;
+    let good = unique("good");
+    let bad = unique("bad");
+    c.create(&good).await;
+    let bad_id = c.create(&bad).await;
+    SharedSsoProvider::objects()
+        .filter("id", bad_id)
+        .update()
+        .set("client_secret", "sealed-under-another-key")
+        .execute_pool(pool)
+        .await
+        .expect("break the secret");
+    let (status, html) = c.html("GET", "/sso-shared", String::new()).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains(&good) && html.contains(&bad), "{html}");
+    assert_eq!(html.matches("secret unreadable").count(), 1, "{html}");
+    assert!(html.contains("reseal-tenant-secrets"), "{html}");
+    let resp = c
+        .send(
+            "POST",
+            &format!("/sso-shared/{bad_id}/delete"),
+            String::new(),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let left = SharedSsoProvider::objects()
+        .filter("id", bad_id)
+        .values_list(&["id"])
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "the unreadable row survived its delete");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        an_unreadable_row_does_not_break_the_list,
         the_form_shows_the_model_help_text,
         an_edit_keeps_the_id_and_a_blank_secret,
         a_bad_edit_rerenders_with_the_typed_values,

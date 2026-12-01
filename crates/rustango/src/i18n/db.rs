@@ -66,7 +66,7 @@ pub struct Translation {
     #[rustango(help_text = "The translated text. Overrides the file translation for this key.")]
     #[rustango(verbose_name = "Value")]
     pub value: String,
-    #[rustango(max_length = 200, default = "")]
+    #[rustango(blank, max_length = 200, default = "")]
     #[rustango(help_text = "Who last changed it. Empty when unknown.")]
     #[rustango(verbose_name = "Updated by")]
     pub updated_by: String,

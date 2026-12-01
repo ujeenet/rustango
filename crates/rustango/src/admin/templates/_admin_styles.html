@@ -113,6 +113,8 @@ th, td {
   text-align: left;
   vertical-align: top;
 }
+/* Compact JSON has no spaces: let it wrap rather than widen the table. */
+.cell-json { overflow-wrap: anywhere; }
 th { background: var(--color-bg-sidebar); }
 a { color: var(--color-link); text-decoration: none; }
 a:hover { text-decoration: underline; }

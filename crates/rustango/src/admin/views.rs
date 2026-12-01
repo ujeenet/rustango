@@ -1086,7 +1086,7 @@ async fn compute_facets(
             let names =
                 fk_display_names(state, parts, target, on_field, display_field, keys).await?;
             for r in &mut facet_rows {
-                r.display = names.get(&r.raw).cloned();
+                r.display = names.get(&r.raw).map(|(name, _)| name.clone());
             }
             // Most used first, then by the shown name, as the old JOIN ordered.
             facet_rows.sort_by(|a, b| {
@@ -1315,7 +1315,8 @@ pub(crate) async fn fetch_facet_counts(
 }
 
 /// FK cell names for `rows`: joined ones, plus the names of targets with a
-/// "view" hook, read through it so a denied row keeps its raw key (#2267).
+/// "view" hook, read through it so a denied row keeps its raw key (#2267),
+/// and the pks of targets an FK on another column links to.
 async fn fk_map_for_rows(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -1324,7 +1325,10 @@ async fn fk_map_for_rows(
 ) -> Result<super::helpers::FkMap, AdminError> {
     let mut map = fk_map_from_joined_rows_json(state, model, rows);
     for t in fk_display_targets(state, model) {
-        if !crate::admin::object_permissions::has_hook(t.target.table, "view") {
+        // The join gives the name only; an FK on another column needs the pk too.
+        if !crate::admin::object_permissions::has_hook(t.target.table, "view")
+            && t.other_pk().is_none()
+        {
             continue;
         }
         let Some(on_field) = t.target.field_by_column(t.on) else {
@@ -1344,14 +1348,15 @@ async fn fk_map_for_rows(
                 .collect();
         let names =
             fk_display_names(state, parts, t.target, on_field, t.display_field, keys).await?;
-        for (raw, name) in names {
-            map.insert(t.to, raw, render::escape(&name));
+        for (raw, (name, pk)) in names {
+            let display = render::escape(&name);
+            map.insert(t.to, raw, super::helpers::FkName { display, pk });
         }
     }
     Ok(map)
 }
 
-/// `on value -> display value` for an FK facet's keys, inside the
+/// `on value -> (display value, pk)` for an FK facet's keys, inside the
 /// target's queryset hooks (#2029) and in bind-capped chunks (#2049).
 async fn fk_display_names(
     state: &AppState,
@@ -1360,15 +1365,18 @@ async fn fk_display_names(
     on_field: &'static FieldSchema,
     display_field: &'static FieldSchema,
     keys: Vec<SqlValue>,
-) -> Result<HashMap<String, String>, AdminError> {
+) -> Result<HashMap<String, (String, Option<String>)>, AdminError> {
     let scope = RowScope::of(target, parts);
     // A target row its "view" hook denies keeps its raw key (#2231);
     // the hook needs the whole row, not just the two columns.
     let view_hooked = crate::admin::object_permissions::has_hook(target.table, "view");
+    let pk_field = target.primary_key();
     let columns: Vec<&'static FieldSchema> = if view_hooked {
         target.scalar_fields().collect()
     } else {
-        vec![on_field, display_field]
+        let mut cols = vec![on_field, display_field];
+        cols.extend(pk_field.filter(|pk| !cols.iter().any(|c| c.column == pk.column)));
+        cols
     };
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
@@ -1383,9 +1391,10 @@ async fn fk_display_names(
             {
                 return None;
             }
+            let pk = pk_field.and_then(|f| render::read_value_as_string_json(row, f));
             Some((
                 render::read_value_as_string_json(row, on_field)?,
-                render::read_value_as_string_json(row, display_field)?,
+                (render::read_value_as_string_json(row, display_field)?, pk),
             ))
         }));
     }
@@ -3206,9 +3215,8 @@ async fn refuse_cascade(
         .collect();
     let rows = query.where_clause.clone();
     match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
-        Some(table) => Err(AdminError::Forbidden {
+        Some(table) => Err(AdminError::CascadeForbidden {
             table: table.to_owned(),
-            action: "delete",
         }),
         None => Ok(()),
     }

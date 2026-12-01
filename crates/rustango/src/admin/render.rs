@@ -485,13 +485,11 @@ pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) ->
                 escape(s)
             }
         }
-        FieldType::Json => {
-            // Compact serialize to keep list cells one-line; the
-            // detail view template can render expanded.
-            serde_json::to_string(v)
-                .map(|s| escape(&s))
-                .unwrap_or_default()
-        }
+        // Compact; the span may break anywhere, so a long value wraps in
+        // its cell instead of widening the table (other cells keep their words).
+        FieldType::Json => serde_json::to_string(v)
+            .map(|s| format!(r#"<span class="cell-json">{}</span>"#, escape(&s)))
+            .unwrap_or_default(),
         // #341 — PG array: compact JSON form in the list cell.
         FieldType::Array(_) => serde_json::to_string(v)
             .map(|s| escape(&s))

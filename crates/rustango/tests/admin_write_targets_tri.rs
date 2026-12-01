@@ -424,6 +424,30 @@ async fn autocomplete_offers_the_fk_column(pool: &Pool) {
     );
 }
 
+/// An FK on `code` links its list and detail cells to the target's pk page.
+async fn fk_on_code_links_the_target_pk(pool: &Pool) {
+    let mut shop = Shop {
+        id: Auto::default(),
+        code: "acme".into(),
+        name: "Acme".into(),
+    };
+    shop.insert(pool).await.expect("insert shop");
+    let shop_id = *shop.id.get().expect("pk");
+    let mut visit = Visit {
+        id: Auto::default(),
+        shop: "acme".into(),
+    };
+    visit.insert(pool).await.expect("insert visit");
+    let visit_id = *visit.id.get().expect("pk");
+    let want = format!(r#"<a href="/wt_shop/{shop_id}">Acme</a>"#);
+    for uri in ["/wt_visit".to_owned(), format!("/wt_visit/{visit_id}")] {
+        let r = send(pool, Request::builder().uri(&uri), String::new()).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+        assert!(r.body.contains(&want), "{uri}: {}", r.body);
+        assert!(!r.body.contains("/wt_shop/acme"), "{uri}: {}", r.body);
+    }
+}
+
 async fn note_entries(pool: &Pool, pk: &str) -> Vec<String> {
     rustango::audit::fetch_for_entity_pool(pool, "wt_note", pk)
         .await
@@ -497,6 +521,7 @@ tri_dialect_test! {
         inline_fk_checks_read_each_target_once,
         autocomplete_reads_renamed_columns,
         autocomplete_offers_the_fk_column,
+        fk_on_code_links_the_target_pk,
         audit_files_the_canonical_key,
         blocked_delete_is_a_page_for_a_browser,
     ],

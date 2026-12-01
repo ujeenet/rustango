@@ -2697,9 +2697,9 @@ where
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(sq) => {
             let suffix = if *scope == LockScope::Fleet {
-                "fleet"
+                SQLITE_FLEET_LOCK
             } else {
-                "migrate"
+                SQLITE_MIGRATE_LOCK
             };
             let Some(opts) = sqlite_lock_options(sq, suffix).await? else {
                 return body.await;
@@ -2801,6 +2801,34 @@ impl Drop for SqliteLockGuard {
     }
 }
 
+/// The SQLite lock files' suffixes, one per [`LockScope`] kind.
+const SQLITE_MIGRATE_LOCK: &str = "migrate";
+const SQLITE_FLEET_LOCK: &str = "fleet";
+/// The beat file beside a SQLite database.
+const SQLITE_BEAT_SUFFIX: &str = "-rgo-beat";
+
+fn sqlite_lock_file(db: &str, suffix: &str) -> String {
+    format!("{db}-{suffix}.lock")
+}
+
+/// Every file a migrate run may leave beside the SQLite database `db`: the
+/// lock files (each a database, so with its journal) and the beat. A
+/// dropped database takes them too.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) fn sqlite_side_files(db: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let db = db.to_string_lossy();
+    let mut out = vec![std::path::PathBuf::from(format!(
+        "{db}{SQLITE_BEAT_SUFFIX}"
+    ))];
+    for suffix in [SQLITE_MIGRATE_LOCK, SQLITE_FLEET_LOCK] {
+        let lock = sqlite_lock_file(&db, suffix);
+        for extra in ["", "-journal", "-wal", "-shm"] {
+            out.push(std::path::PathBuf::from(format!("{lock}{extra}")));
+        }
+    }
+    out
+}
+
 /// The migrate lock of a file database: a write transaction on a file
 /// beside it, which every process on the file sees and a crash releases.
 /// `None` in memory, which one process owns.
@@ -2818,7 +2846,7 @@ async fn sqlite_lock_options(
     }
     Ok(Some(
         sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(format!("{file}-{suffix}.lock"))
+            .filename(sqlite_lock_file(&file, suffix))
             .create_if_missing(true)
             .busy_timeout(std::time::Duration::ZERO),
     ))
@@ -2838,7 +2866,7 @@ pub(crate) async fn sqlite_beat_file(pool: &crate::sql::Pool) -> Option<std::pat
                 .ok();
         return file
             .filter(|f| !f.is_empty())
-            .map(|f| std::path::PathBuf::from(format!("{f}-rgo-beat")));
+            .map(|f| std::path::PathBuf::from(format!("{f}{SQLITE_BEAT_SUFFIX}")));
     }
     let _ = pool;
     None

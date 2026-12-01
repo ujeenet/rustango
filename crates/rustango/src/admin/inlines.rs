@@ -1091,13 +1091,12 @@ fn render_prefixed_input(
         };
         return format!(r#"<span class="readonly">{shown}</span>"#);
     }
-    // A blank add-row value takes the column default, so it may be left empty.
-    // A choices select gets an empty option on an add row, so an untouched row
-    // does not post its first choice.
+    // No add-row input is `required`: the server ignores an untouched row and
+    // refuses a half-filled one. A choices select gets an empty option there,
+    // so an untouched row does not post its first choice.
     let field = &FieldSchema {
         nullable: field.nullable || (kind == WriteKind::Insert && field.choices.is_some()),
-        blank: field.blank
-            || (kind == WriteKind::Insert && crate::forms::blank_takes_default(field, Some(""))),
+        blank: field.blank || kind == WriteKind::Insert,
         ..*field
     };
     // The child's widget overrides apply; a secret is never echoed (#1861).

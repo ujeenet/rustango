@@ -293,6 +293,26 @@ async fn cascade_into_child_rows_needs_the_child_delete_perm(pool: &Pool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (status, body) = send(with(&[]), "POST", "/aae_shelf/__action", &bulk(full)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // A browser is told which child table blocks it, as the API is.
+    let refusal = "the delete would also delete rows of `aae_book`";
+    for (uri, form) in [
+        (format!("/aae_shelf/{full}/delete"), String::new()),
+        ("/aae_shelf/__action".to_owned(), bulk(full)),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(&uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "text/html")
+            .body(Body::from(form))
+            .unwrap();
+        let res = with(&[]).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+        let shown = html.replace("&#96;", "`").replace("&#x60;", "`");
+        assert!(shown.contains(refusal), "{uri}: {html}");
+    }
     let books = Book::objects().fetch(pool).await.expect("books");
     assert_eq!(books.len(), 2, "a refused delete cascaded");
     let (status, body) = send(with(&[]), "POST", &format!("/aae_shelf/{empty}/delete"), "").await;

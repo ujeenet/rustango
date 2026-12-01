@@ -48,6 +48,15 @@ where
             "--registry and --tenant name different databases — pass one".into(),
         ));
     }
+    // A typo'd slug is an error even when no prunable would run on it.
+    let org = match &slug {
+        Some(slug) => Some(
+            super::api::find_org(pools, slug)
+                .await?
+                .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?,
+        ),
+        None => None,
+    };
     // The tables `scope` owns that the flags select; `None` when none are left.
     let opts_for = |scope: ModelScope| -> Option<PruneOptions> {
         let only: Vec<String> = crate::prunable::names_in_scope(scope)
@@ -80,12 +89,9 @@ where
         writeln!(w, "tenants: no matching tenant prunable models")?;
         return Ok(());
     };
-    if let Some(slug) = slug {
-        let org = super::api::find_org(pools, &slug)
-            .await?
-            .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` not found")))?;
+    if let Some(org) = org {
         let (pool, own) = pools.operator_pool_dyn(&org).await?;
-        writeln!(w, "tenant {slug}:")?;
+        writeln!(w, "tenant {}:", org.slug)?;
         let r = crate::migrate::manage::run_prune(&pool, &opts, pretend, w).await;
         if own {
             pool.close().await;

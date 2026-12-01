@@ -121,7 +121,30 @@ async fn an_untouched_add_row_adds_nothing(pool: &Pool) {
     assert_eq!(books(pool).await, 1);
 }
 
+/// No add-row input is `required`, so the browser never blocks the parent's
+/// save on an untouched row: a blank row is the server's to ignore.
+async fn an_add_row_requires_nothing(pool: &Pool) {
+    let s = shelf(pool).await;
+    let (status, html) = call(
+        pool,
+        Request::get(format!("/ibr_shelf/{s}/edit"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let mut seen = 0;
+    for (at, _) in html.match_indices(r#"name="ibr_book-0-"#) {
+        let start = html[..at].rfind('<').expect("tag start");
+        let end = at + html[at..].find('>').expect("tag end");
+        let tag = &html[start..=end];
+        assert!(!tag.contains(" required"), "{tag}");
+        seen += 1;
+    }
+    assert!(seen >= 4, "add-row inputs not found: {html}");
+}
+
 tri_dialect_test! {
     setup: setup,
-    scenarios: [an_untouched_add_row_adds_nothing],
+    scenarios: [an_untouched_add_row_adds_nothing, an_add_row_requires_nothing],
 }

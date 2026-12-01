@@ -44,6 +44,11 @@ pub enum AdminError {
         table: String,
         action: &'static str,
     },
+    /// A hard delete would cascade into rows of `table` this user may not
+    /// delete. Renders as a 403 naming the table.
+    CascadeForbidden {
+        table: String,
+    },
     Form(FormError),
     /// The request is malformed or names something the admin refuses,
     /// such as an action the model does not have. Renders as a 400.
@@ -230,6 +235,14 @@ applied yet for this tenant / database.</p>
                 ApiError::forbidden("permission denied")
                     .with_details(json!({ "table": table, "action": action })),
             ),
+            Self::CascadeForbidden { table } => {
+                let msg = crate::object_permissions::cascade::refusal_message(&table);
+                page_message(
+                    &msg,
+                    ApiError::forbidden(msg.clone())
+                        .with_details(json!({ "table": table, "action": "delete" })),
+                )
+            }
             // Mostly an unparseable pk in the URL: a bad request.
             Self::Form(e) => {
                 let text = e.to_string();

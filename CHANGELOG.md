@@ -210,6 +210,17 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - Engine v2 `raw_sql` and `ctx.raw` run statements that end with the unit: PG `SET CONSTRAINTS`/`SET TRANSACTION`, SQLite `PRAGMA defer_foreign_keys`, MySQL user variables and temporary tables.
 - Engine v2 counts a trigger's `BEGIN ... END` body (SQLite, MySQL) as part of its one statement.
 - The test `make --data-rust` writes runs after its app is squashed, and on a scratch database of its own, so several share one `DATABASE_URL`; a whole-table batch's `size()` fits an `i64` LIMIT.
+- The admin, `ModelForm`, `ModelFormFor` and `collect_values` seal a `Cast<EncryptedString>` field as an ORM save does, instead of storing it in plain text.
+- The operator console lists shared SSO providers when one secret no longer opens, marks that row with a next step, and can delete it.
+- Admin inline add rows render no input as `required`, so an untouched row no longer blocks the parent's save.
+- An admin delete refused for a cascade into a table the user may not delete names that table.
+- An admin FK cell on `on = "<column>"` links to the target row by its primary key.
+- The admin adds a translation with "Updated by" left empty.
+- Admin JSON cells wrap, so the audit log list fits the page.
+- Tenancy `startapp --with-bootstrap-migration` refuses an engine v2 project instead of writing engine v1 files into it.
+- A tenancy build without `sso` says `sso-deactivate-idle` needs that feature.
+- Tenancy `prune --tenant <slug>` refuses an unknown slug even when no prunable matches.
+- Purging a SQLite tenant database deletes the lock and beat files migrations made beside it.
 
 ## [0.70.0] — 2026-11-22
 

@@ -388,6 +388,15 @@ async fn purge_drops_a_server_tenant_as_the_admin(pool: &Pool) {
     assert!(env.org(&a).await.is_none(), "the row survived");
     assert!(env.records(&a).await.is_empty(), "the record survived");
     assert!(!env.database_exists(&a).await, "the database survived");
+    if !env.server_backend() {
+        // Nor any file the migrate run made beside it.
+        let left: Vec<String> = std::fs::read_dir(env.dir("tenants"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(&format!("{a}.db")))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
     assert!(env.nothing_left(&a).await, "the login survived");
     let (run, steps) = env.last_run(&a, RunKind::Purge).await;
     assert_eq!(
