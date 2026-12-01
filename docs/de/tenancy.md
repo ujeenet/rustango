@@ -279,9 +279,22 @@ darüber erhält eine Anfrage ein 503 mit `Retry-After`. `0` hebt eine Grenze au
 
 ## Migrationen
 
-Jede Migrationsdatei hat einen Scope, `registry` oder `tenant`.
-`makemigrations` schreibt in einem Tenancy-Projekt die beiden Arten in
-getrennte Dateien; `--scope` wählt eine. Siehe [Migrationen](migrations.md).
+Jede Migrationsdatei zielt auf die Registry oder die Tenants. In einem Tenancy-Projekt schreibt `dbmigrate make` die
+beiden Arten in getrennte Dateien. Siehe [Engine v2](migrations-v2.md).
+
+| Befehl | Was er ausführt |
+|---|---|
+| `dbmigrate apply` | die Registry-Kette, dann die jedes Tenants, auch inaktiver (`--active-only` lässt sie aus) |
+| `dbmigrate down` | braucht `--registry`, `--tenant <slug>` oder `--all-tenants`; die Tenants rollen vor der Registry zurück |
+| `dbmigrate status` / `dbmigrate check --drift` | die Registry, dann jeden Tenant |
+
+```bash
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
+```
+
+Ein Engine-v1-Projekt (MariaDB oder noch nicht umgestellt) nutzt stattdessen diese; dort wählt
+`makemigrations --scope` eine Art. Siehe [Migrationen](migrations.md).
 
 | Befehl | Was er ausführt |
 |---|---|
@@ -289,20 +302,16 @@ getrennte Dateien; `--scope` wählt eine. Siehe [Migrationen](migrations.md).
 | [`migrate-registry`](manage.md#migrate-registry) | Registry-Migrationen, nur auf der Registry |
 | [`migrate-tenants`](manage.md#migrate-tenants) | Tenant-Migrationen, auf jedem aktiven Tenant |
 
-```bash
-cargo run -- makemigrations
-cargo run -- migrate
-```
-
 Jeder Tenant hat sein eigenes Migrations-Ledger, in seinem Schema oder
 seiner Datenbank. Ein fehlschlagender Tenant hält die anderen nicht auf; der
 Befehl meldet am Ende jeden Tenant. Im Schema-Modus wird `public` während
 der Migration ans Ende des Pfads gesetzt, und die strengen Pfad-Prüfungen
 laufen danach.
 
-Der Tenancy-Server migriert nie beim Start. Führe `migrate` als
-Deploy-Schritt aus. Die Konsole kann einen Tenant migrieren;
-`migrate-tenants` nimmt keinen Slug.
+Ein Engine-v2-Tenancy-Server migriert beim Start die Registry und jeden
+Tenant (`[server] migrate_on_boot = false` schaltet das ab). Ein Engine-v1-Server
+migriert nie beim Start: Führe `migrate` als Deploy-Schritt aus. Die Konsole
+kann einen Tenant migrieren; `migrate-tenants` nimmt keinen Slug.
 
 ## Zugangsdaten und Caches hängen an der Org-ID
 

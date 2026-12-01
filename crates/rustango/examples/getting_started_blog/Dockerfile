@@ -36,10 +36,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/getting_started_blog /usr/local/bin/getting_started_blog
 # Migrations and settings are read at run time, so they travel with the
-# binary rather than being baked into it. `system/` holds the framework's
-# own migrations: without it `migrate` skips framework schema changes.
+# binary rather than being baked into it. Engine v2 ships the
+# framework's own tables in the binary, so `system/` stays out.
 COPY migrations /app/migrations
-COPY system /app/system
 COPY config /app/config
 # Never root. The numeric id keeps the ownership stable if the image is
 # rebuilt on a host whose useradd picks a different one.

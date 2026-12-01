@@ -23,7 +23,9 @@ manage dbmigrate down 3      # the last three
 
 N counts applied migrations in the order the ledger recorded them, across all apps, not file order. A squash
 checkpoint recorded over files that already ran does not count as a step of its own, nor does an adopt
-checkpoint: `down` takes other apps' files on either side of it, and stops there only when nothing else is left.
+checkpoint: `down` takes other apps' files on either side of it. A `down N` that reaches past them to an adopt
+checkpoint is refused as a whole (`MV2-E022`): nothing is rolled back. `down --to <adopt id>` undoes everything
+after it.
 
 ## Go back to a named migration
 
@@ -55,8 +57,9 @@ What you get:
   stay: they have their own chain.
 - A database with data usually has blockers. The plan lists each one (see below). `--accept-data-loss` clears the
   ones about dropped tables and columns by re-creating them empty. It does not clear the others.
-- It stops at an adopt checkpoint (`MV2-E022`: engine v2 never rolls back into engine v1) and, after
-  `squash --prune`, at the squash checkpoint.
+- A `down` that reaches an adopt checkpoint (engine v2 never rolls back into engine v1) or, after
+  `squash --prune`, the squash checkpoint is refused as a whole (`MV2-E022`) and rolls nothing back. On such a
+  project use `down --to <checkpoint id>`: it undoes everything after the checkpoint.
 - Under tenancy `down` needs `--registry`, `--tenant <slug>` or `--all-tenants`; see
   [engine v2](migrations-v2.md).
 

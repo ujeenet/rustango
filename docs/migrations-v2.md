@@ -226,10 +226,16 @@ The system apps run before your project, on their own ledger `__rustango_system_
 ## Switching from engine v1
 
 1. Bring every database to the engine v1 head with `manage migrate` on 0.71.0. It also repairs framework FKs that
-   older releases created without their `ON DELETE CASCADE`.
-2. Run `manage dbmigrate adopt` once and commit the result.
+   releases before 0.61.4 created without their `ON DELETE CASCADE`.
+2. Run `manage dbmigrate adopt` once and commit the result. It writes one checkpoint per app folder and target and
+   deletes the v1 files there (git keeps them). It lists the v1 data ops and callbacks it drops: they do not run on
+   a fresh install after the switch.
 3. Run `manage dbmigrate apply` on each database (under tenancy, once: it covers the registry and every tenant).
 
-The switch is one way: v2 rollback stops at the adopt checkpoint. A database behind the v1 head is refused before
-anything is written; migrate it with `manage migrate` from the commit before `adopt`, then apply again. After
-`adopt`, the `system/migrations` folder and the v1 ledger table stay as they were; engine v2 does not read them.
+Step 1 changes nothing on a database already at that head, so keep it as the safe default. The FK repair matters
+only for a database whose system chain began before 0.61.4. A database whose project files or framework tables are
+behind the head is refused before anything is written; migrate it with `manage migrate` from the commit before
+`adopt`, then apply again.
+
+The switch is one way: v2 rollback stops at the adopt checkpoint. After `adopt`, the `system/migrations` folder and
+the v1 ledger table stay as they were; engine v2 does not read them.

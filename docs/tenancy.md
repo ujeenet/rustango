@@ -309,9 +309,22 @@ and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
 
 ## Migrations
 
-Each migration file has a scope, `registry` or `tenant`. `makemigrations` in
-a tenancy project writes the two kinds into separate files; `--scope` picks
-one. See [migrations](migrations.md).
+Each migration file targets the registry or the tenants. In a tenancy project `dbmigrate make` writes the two kinds
+into separate files. See [engine v2](migrations-v2.md).
+
+| Command | What it runs |
+|---|---|
+| `dbmigrate apply` | the registry chain, then every tenant's, inactive tenants too (`--active-only` leaves them out) |
+| `dbmigrate down` | needs `--registry`, `--tenant <slug>` or `--all-tenants`; the tenants roll back before the registry |
+| `dbmigrate status` / `dbmigrate check --drift` | the registry, then each tenant |
+
+```bash
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
+```
+
+An engine v1 project (MariaDB, or not yet switched) uses these instead; there `makemigrations --scope` picks one
+kind. See [migrations](migrations.md).
 
 | Command | What it runs |
 |---|---|
@@ -319,18 +332,15 @@ one. See [migrations](migrations.md).
 | [`migrate-registry`](manage.md#migrate-registry) | registry migrations, on the registry only |
 | [`migrate-tenants`](manage.md#migrate-tenants) | tenant migrations, on every active tenant |
 
-```bash
-cargo run -- makemigrations
-cargo run -- migrate
-```
-
 Each tenant has its own migration ledger, in its schema or database. A
 tenant that fails does not stop the others; the command reports each
 tenant at the end. In schema mode `public` is added at the end of the path
 while the tenant migrates, and the strict path checks run after.
 
-The tenancy server never migrates on boot. Run `migrate` as a deploy step.
-The console can migrate one tenant; `migrate-tenants` takes no slug.
+An engine v2 tenancy server migrates the registry and every tenant at boot
+(`[server] migrate_on_boot = false` turns it off). An engine v1 one never
+migrates on boot: run `migrate` as a deploy step. The console can migrate
+one tenant; `migrate-tenants` takes no slug.
 
 ## Credentials and caches bind to the org id
 

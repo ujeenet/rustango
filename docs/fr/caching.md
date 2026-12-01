@@ -235,6 +235,12 @@ cache.ensure_table().await?;
 let boxed: BoxedCache = std::sync::Arc::new(cache);
 ```
 
+En multi-tenant, construisez-le sur le pool du registre (`pools.registry_pool()`), pas sur
+le pool d'un tenant, et donnez à chaque tenant une vue avec `CacheScope::for_tenant` (voir
+plus bas). Le rôle de connexion d'un tenant en mode schéma ne crée rien : `ensure_table` sur
+son pool échoue, et une migration ne peut pas créer une table `rustango_*` (`MV2-E034`).
+La connexion du registre crée la table une fois, sur chaque backend et chaque mode de stockage.
+
 En production, pointez-le vers Redis (partagé entre tous vos réplicas) :
 
 ```rust

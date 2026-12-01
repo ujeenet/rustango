@@ -277,9 +277,22 @@ por encima una petición recibe un 503 con `Retry-After`. `0` quita un límite.
 
 ## Migraciones
 
-Cada archivo de migración tiene un scope, `registry` o `tenant`.
-`makemigrations` en un proyecto con tenancy escribe los dos tipos en
-archivos separados; `--scope` elige uno. Mira [migraciones](migrations.md).
+Cada archivo de migración apunta al registro o a los tenants. En un proyecto con tenancy, `dbmigrate make` escribe
+los dos tipos en archivos separados. Mira [el motor v2](migrations-v2.md).
+
+| Comando | Qué ejecuta |
+|---|---|
+| `dbmigrate apply` | la cadena del registro, luego la de cada tenant, también los inactivos (`--active-only` los deja fuera) |
+| `dbmigrate down` | necesita `--registry`, `--tenant <slug>` o `--all-tenants`; los tenants se revierten antes que el registro |
+| `dbmigrate status` / `dbmigrate check --drift` | el registro, luego cada tenant |
+
+```bash
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
+```
+
+Un proyecto del motor v1 (MariaDB, o aún sin pasar) usa estos en su lugar; allí `makemigrations --scope` elige un
+tipo. Mira [migraciones](migrations.md).
 
 | Comando | Qué ejecuta |
 |---|---|
@@ -287,20 +300,16 @@ archivos separados; `--scope` elige uno. Mira [migraciones](migrations.md).
 | [`migrate-registry`](manage.md#migrate-registry) | migraciones del registry, solo en el registry |
 | [`migrate-tenants`](manage.md#migrate-tenants) | migraciones de tenant, en cada tenant activo |
 
-```bash
-cargo run -- makemigrations
-cargo run -- migrate
-```
-
 Cada tenant tiene su propio registro de migraciones, en su schema o su base
 de datos. Un tenant que falla no detiene a los demás; el comando informa de
 cada tenant al final. En modo schema se añade `public` al final de la ruta
 mientras el tenant migra, y las comprobaciones estrictas de la ruta se
 ejecutan después.
 
-El servidor con tenancy nunca migra al arrancar. Ejecuta `migrate` como paso
-del despliegue. La consola puede migrar un tenant; `migrate-tenants` no
-acepta slug.
+Un servidor con tenancy del motor v2 migra el registro y cada tenant al
+arrancar (`[server] migrate_on_boot = false` lo desactiva). Uno del motor v1
+nunca migra al arrancar: ejecuta `migrate` como paso del despliegue. La
+consola puede migrar un tenant; `migrate-tenants` no acepta slug.
 
 ## Credenciales y cachés se atan al id de la org
 
