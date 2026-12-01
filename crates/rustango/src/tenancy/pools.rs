@@ -2526,12 +2526,11 @@ pub(crate) async fn probe_path(
 #[cfg(feature = "postgres")]
 pub(crate) async fn create_tenant_schema(
     pg: &PgPool,
-    schema: &str,
+    schema: &super::SchemaName,
     timeout: std::time::Duration,
 ) -> Result<bool, TenancyError> {
-    use crate::sql::Dialect as _;
-    TenantSearchPath::open(pg, schema, FallThrough::BeforeCreate, timeout).await?;
-    let sql = format!("CREATE SCHEMA {}", crate::sql::Postgres.quote_ident(schema));
+    TenantSearchPath::open(pg, schema.as_str(), FallThrough::BeforeCreate, timeout).await?;
+    let sql = schema.create_sql();
     match sqlx::query(&sql).execute(pg).await {
         Ok(_) => Ok(true),
         // duplicate_schema, or a concurrent create's unique_violation.

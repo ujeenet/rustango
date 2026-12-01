@@ -55,9 +55,9 @@ use crate::email_templates::{EmailRenderError, EmailRenderer};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum MailableError {
-    #[error("render: {0}")]
+    #[error(transparent)]
     Render(#[from] EmailRenderError),
-    #[error("send: {0}")]
+    #[error(transparent)]
     Send(#[from] MailError),
 }
 

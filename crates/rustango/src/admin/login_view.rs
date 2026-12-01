@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Form, State};
+use axum::extract::State;
 use axum::http::{header, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -256,7 +256,7 @@ async fn login_submit(
     uri: axum::http::Uri,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
-    Form(form): Form<LoginInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginInput>,
 ) -> Response {
     use crate::login_throttle::{LoginRefused, LoginScope};
     use crate::signals::auth::{
@@ -570,7 +570,7 @@ async fn change_password_submit(
     State(state): State<AppState>,
     ip: crate::login_throttle::ClientIp,
     headers: axum::http::HeaderMap,
-    Form(form): Form<ChangePasswordInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ChangePasswordInput>,
 ) -> Response {
     // The middleware guarantees a session here. Reaching this handler
     // without one is a bug, so bail loudly.
@@ -900,7 +900,7 @@ async fn totp_reenroll(
 async fn totp_enroll_submit(
     State(state): State<AppState>,
     ip: crate::login_throttle::ClientIp,
-    Form(form): Form<TotpEnrollInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
     let Some(session) = super::session::current() else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
@@ -1026,7 +1026,7 @@ async fn totp_audit_as(
 async fn totp_disable_submit(
     State(state): State<AppState>,
     ip: crate::login_throttle::ClientIp,
-    Form(form): Form<TotpEnrollInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
     use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
     let Some(session) = super::session::current() else {

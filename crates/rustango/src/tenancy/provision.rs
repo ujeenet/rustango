@@ -71,6 +71,7 @@ use super::pools::TenantPools;
 use super::preflight;
 use super::provision_store::RunText;
 use super::secrets::{SecretsResolver, TenantSecrets};
+use super::SchemaName;
 
 /// Everything needed to stand up one tenant.
 ///
@@ -896,22 +897,29 @@ where
     // resolver matches in front of a database with no schema.
     check_connection(&checked, &registry, rep).await?;
 
-    let schema_name = schema_name_for(request);
+    let schema = match schema_name_for(request)
+        .map(|s| SchemaName::parse(&s))
+        .transpose()
+    {
+        Ok(schema) => schema,
+        Err(e) => return rep.fail(ProvisionStep::ProvisionStorage, e).await,
+    };
 
     // ---- 3. Provision storage ----
     //
     // Before the row, not after: a failed `INSERT` must not leave an
     // orphan schema behind. An existing schema is refused (#2394).
-    provision_storage(pools, schema_name.as_deref(), rep).await?;
+    provision_storage(pools, schema.as_ref(), rep).await?;
 
     // ---- 4. Register the org ----
     rep.step(ProvisionStep::RegisterOrg, Progress::Started)
         .await;
+    let schema_name = schema.as_ref().map(|s| s.as_str().to_owned());
     let mut org = new_org_row(&checked, schema_name, checked.stored_database_url());
     let org_id = match super::org_host::insert_org(&registry, &mut org).await {
         Ok(id) => id,
         Err(e) => {
-            if let Some(schema) = org.schema_name.as_deref() {
+            if let Some(schema) = &schema {
                 release_schema(pools, schema).await;
             }
             return rep.fail(ProvisionStep::RegisterOrg, e).await;
@@ -1216,7 +1224,7 @@ pub(crate) async fn schema_rights_refusal(registry: &crate::sql::Pool) -> Option
 /// schema.
 async fn provision_storage<DB: Database>(
     pools: &TenantPools<DB>,
-    schema_name: Option<&str>,
+    schema_name: Option<&SchemaName>,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
     // `schema_name_for` is `Some` exactly in schema mode.
@@ -2199,12 +2207,10 @@ fn new_org_row(
 /// not Postgres, which only a runtime downcast can tell.
 pub(crate) async fn provision_schema<DB: Database>(
     pools: &TenantPools<DB>,
-    schema: &str,
+    schema: &SchemaName,
 ) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     {
-        use crate::sql::Dialect as _;
-
         let pg_pools = (pools as &dyn std::any::Any)
             .downcast_ref::<TenantPools<sqlx::Postgres>>()
             .ok_or_else(|| {
@@ -2218,7 +2224,7 @@ pub(crate) async fn provision_schema<DB: Database>(
         if crate::tenancy::pools::create_tenant_schema(pg_pools.registry(), schema, timeout).await?
         {
             // Before migrate creates tables, so default privileges cover them.
-            if let Err(e) = pg_pools.ensure_tenant_role(schema).await {
+            if let Err(e) = pg_pools.ensure_tenant_role(schema.as_str()).await {
                 release_schema(pools, schema).await;
                 return Err(e);
             }
@@ -2226,8 +2232,8 @@ pub(crate) async fn provision_schema<DB: Database>(
         }
         Err(TenancyError::Validation(format!(
             "schema `{schema}` already exists — choose another schema name, or, if a \
-             failed create left it empty, run `DROP SCHEMA {}`",
-            crate::sql::Postgres.quote_ident(schema)
+             failed create left it empty, run `{}`",
+            schema.drop_sql(super::SchemaDrop::Restrict)
         )))
     }
     #[cfg(not(feature = "postgres"))]
@@ -2241,16 +2247,13 @@ pub(crate) async fn provision_schema<DB: Database>(
 
 /// Drop the schema [`provision_schema`] just made when its `Org` row failed,
 /// so a retry is not refused as taken. `RESTRICT`: an empty schema only.
-pub(crate) async fn release_schema<DB: Database>(pools: &TenantPools<DB>, schema: &str) {
+pub(crate) async fn release_schema<DB: Database>(pools: &TenantPools<DB>, schema: &SchemaName) {
     #[cfg(feature = "postgres")]
     if let Some(pg_pools) =
         (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     {
-        use crate::sql::Dialect as _;
-        let sql = format!(
-            "DROP SCHEMA {} RESTRICT",
-            crate::sql::Postgres.quote_ident(schema)
-        );
+        let sql = schema.drop_sql(super::SchemaDrop::Restrict);
+        let schema = schema.as_str();
         if let Err(e) = rustango::sql::sqlx::query(&sql)
             .execute(pg_pools.registry())
             .await

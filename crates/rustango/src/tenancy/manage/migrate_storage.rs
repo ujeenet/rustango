@@ -77,6 +77,7 @@ use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{flag_error, next_value};
 use crate::tenancy::org::{Org, StorageMode};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::SchemaName;
 
 /// Parsed `migrate-tenant-storage` arguments.
 struct MigrateStorageArgs {
@@ -142,8 +143,12 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     };
     if let Some(schema) = &target_schema {
         let registry = pools.registry_pool();
-        if crate::tenancy::org_host::schema_claimed(&registry, &schema.0, org.id.get().copied())
-            .await?
+        if crate::tenancy::org_host::schema_claimed(
+            &registry,
+            schema.as_str(),
+            org.id.get().copied(),
+        )
+        .await?
         {
             return Err(TenancyError::Validation(format!(
                 "schema `{schema}` is already used by another tenant"
@@ -214,7 +219,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             check_public_is_replaceable(&target_url).await?;
             // The dump names their objects where the registry has them; they
             // move with the tables into `public` (#2210).
-            let used = extensions_used_by(pools.registry(), &schema.0).await?;
+            let used = extensions_used_by(pools.registry(), schema.as_str()).await?;
             refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
             let pool = crate::sql::sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
@@ -222,7 +227,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
                 .await?;
             // Only what the target lacks needs trust to create (#2385).
             let refused = async {
-                let missing = missing_on(&pool, &used, &schema.0).await?;
+                let missing = missing_on(&pool, &used, schema.as_str()).await?;
                 let present = used
                     .iter()
                     .filter(|e| !missing.iter().any(|m| m.name == e.name));
@@ -235,17 +240,17 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             // One in the tenant's schema comes with the dump, which creates
             // that schema; `before` cannot (#2386).
             let (own, other): (Vec<&Extension>, _) =
-                used.iter().partition(|e| e.schema == schema.0);
+                used.iter().partition(|e| e.schema == schema.as_str());
             let extensions = own.iter().map(|e| e.name.clone()).collect();
             let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
-            let mut after: Vec<String> = used.iter().flat_map(|e| e.move_to(&schema.0)).collect();
+            let mut after: Vec<String> = used
+                .iter()
+                .flat_map(|e| e.move_to(schema.as_str()))
+                .collect();
             // `--no-acl` drops the default grant, which other app roles need.
             after.extend([
                 "DROP SCHEMA public".to_owned(),
-                format!(
-                    "ALTER SCHEMA {} RENAME TO public",
-                    crate::sql::Postgres.quote_ident(&schema.0)
-                ),
+                format!("ALTER SCHEMA {} RENAME TO public", schema.quoted()),
                 "GRANT USAGE ON SCHEMA public TO PUBLIC".to_owned(),
             ]);
             Restore::Dump {
@@ -274,7 +279,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     // Created now, refused like `create-tenant` if it exists: a racing
     // create must not end up sharing it. The restore replaces it.
     if let Some(schema) = &target_schema {
-        crate::tenancy::provision::provision_schema(pools, &schema.0).await?;
+        crate::tenancy::provision::provision_schema(pools, schema).await?;
     }
     // Every way out before the move owns the schema drops it again.
     let offline = async {
@@ -301,7 +306,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     .await;
     if let Err(e) = offline {
         if let Some(schema) = &target_schema {
-            crate::tenancy::provision::release_schema(pools, &schema.0).await;
+            crate::tenancy::provision::release_schema(pools, schema).await;
         }
         return Err(e);
     }
@@ -323,7 +328,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     writeln!(writer, "  Org row updated")?;
     // The old copy stays for the operator; its login must not.
     if let Some(s) = &source_schema {
-        if let Err(e) = pools.drop_tenant_role(&s.0).await {
+        if let Err(e) = pools.drop_tenant_role(s.as_str()).await {
             writeln!(
                 writer,
                 "  ! could not drop the old schema's login role: {e}"
@@ -506,7 +511,7 @@ impl MoveCtx<'_> {
     /// Drop the target schema the move created, while still empty.
     async fn release_claim(&self) {
         if let Some(s) = self.target_schema {
-            crate::tenancy::provision::release_schema(self.pools, &s.0).await;
+            crate::tenancy::provision::release_schema(self.pools, s).await;
         }
     }
 
@@ -526,7 +531,7 @@ impl MoveCtx<'_> {
         self.smoke(writer).await?;
         // The restored tables belong to the registry login; the tenant role needs them.
         if let Some(s) = self.target_schema {
-            self.pools.ensure_tenant_role(&s.0).await?;
+            self.pools.ensure_tenant_role(s.as_str()).await?;
         }
         Ok(())
     }
@@ -572,18 +577,15 @@ impl MoveCtx<'_> {
 
     /// Smoke-check what [`Self::restore`] moved.
     async fn smoke<W: Write + Send>(&self, writer: &mut W) -> Result<(), TenancyError> {
-        let target_name = self.target_schema.map(|s| s.0.as_str());
+        let target_name = self.target_schema.map(SchemaName::as_str);
         if let Err(e) = smoke_check(self.target_url, target_name).await {
             // The restore created it, so a rerun would hit "schema exists".
-            let Some(s) = target_name else {
+            let Some(s) = self.target_schema else {
                 return Err(TenancyError::Validation(format!(
                     "smoke-check failed: {e}; recreate the target database before a rerun"
                 )));
             };
-            let drop = format!(
-                "DROP SCHEMA IF EXISTS {} CASCADE",
-                crate::sql::Postgres.quote_ident(s)
-            );
+            let drop = s.drop_sql(crate::tenancy::SchemaDrop::IfExistsCascade);
             crate::sql::sqlx::query(&drop)
                 .execute(self.pools.registry())
                 .await?;
@@ -600,7 +602,7 @@ impl MoveCtx<'_> {
     async fn switch(&self) -> Result<(), TenancyError> {
         let (database_url, schema_name) = match self.parsed.target {
             StorageMode::Database => (self.target_stored.clone(), None),
-            StorageMode::Schema => (None, self.target_schema.map(|s| s.0.clone())),
+            StorageMode::Schema => (None, self.target_schema.map(|s| s.as_str().to_owned())),
         };
         let mut update = self
             .offline()
@@ -683,7 +685,7 @@ fn old_copy_advice(
             "schema `{s}` on the registry database ({}); once the new location is \
              healthy and no other tenant uses it, run `DROP SCHEMA {} CASCADE` there",
             shown(source_ref),
-            crate::sql::Postgres.quote_ident(&s.0)
+            s.quoted()
         ),
         None => format!(
             "the database at {}; once the new location is healthy and no other tenant \
@@ -799,35 +801,6 @@ impl Conn {
         let mut cmd = self.command("psql");
         cmd.args(["--quiet", "--no-psqlrc", "-v", "ON_ERROR_STOP=1"]);
         cmd
-    }
-}
-
-/// A schema name: a target one provisioning accepts (`[a-z0-9_-]`), or
-/// the source's as stored, which older rows may spell any unreserved way.
-#[derive(Clone)]
-struct SchemaName(String);
-
-impl SchemaName {
-    fn parse(name: &str) -> Result<Self, TenancyError> {
-        crate::tenancy::provision::validate_schema_name(name).map_err(TenancyError::Validation)?;
-        Ok(Self(name.to_owned()))
-    }
-
-    fn existing(name: &str) -> Result<Self, TenancyError> {
-        crate::tenancy::provision::validate_stored_schema_name(name)
-            .map_err(TenancyError::Validation)?;
-        Ok(Self(name.to_owned()))
-    }
-
-    /// Quoted, so pg_dump's `--schema` neither folds case nor reads wildcards.
-    fn dump_pattern(&self) -> String {
-        crate::sql::Postgres.quote_ident(&self.0)
-    }
-}
-
-impl std::fmt::Display for SchemaName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
     }
 }
 
@@ -1090,10 +1063,7 @@ async fn plan_into_schema(
     let extensions = extensions?;
     let mut create = Vec::new();
     let mut creating = Vec::new();
-    let mut moves = vec![format!(
-        "ALTER SCHEMA public RENAME TO {}",
-        crate::sql::Postgres.quote_ident(&schema.0)
-    )];
+    let mut moves = vec![format!("ALTER SCHEMA public RENAME TO {}", schema.quoted())];
     let mut fixed = Vec::new();
     let sql = format!("{EXTENSIONS} WHERE e.extname = $1");
     for e in &extensions {
@@ -1108,7 +1078,7 @@ async fn plan_into_schema(
         );
         // Where the rename leaves it in staging.
         let at = if e.schema == "public" {
-            &schema.0
+            schema.as_str()
         } else {
             &e.schema
         };
@@ -1146,10 +1116,7 @@ async fn run_into_schema(
     let stage = target.database(&staging);
     // The dump creates the schema; drop the empty one the move claimed
     // in the same transaction, so nobody else can take the name meanwhile.
-    let mut before = vec![format!(
-        "DROP SCHEMA {} RESTRICT",
-        crate::sql::Postgres.quote_ident(&plan.schema.0)
-    )];
+    let mut before = vec![plan.schema.drop_sql(crate::tenancy::SchemaDrop::Restrict)];
     before.extend(plan.create);
     let moved = interrupt
         .guard(async {
@@ -1184,7 +1151,7 @@ async fn pg_dump_to_psql(
         .arg("--no-publications")
         .arg("--no-subscriptions");
     if let Some(s) = source_schema {
-        dump_cmd.arg(format!("--schema={}", s.dump_pattern()));
+        dump_cmd.arg(format!("--schema={}", s.quoted()));
     }
     // Quoted, so the pattern is the literal name.
     for e in extensions {
@@ -1597,36 +1564,6 @@ mod tests {
         assert!(expect_one(1, "acme").is_ok());
         let err = expect_one(0, "acme").unwrap_err().to_string();
         assert!(err.contains("`acme` was deleted or reactivated"), "{err}");
-    }
-
-    /// pg_dump reads `--schema` as a pattern; only literal names pass.
-    #[test]
-    fn schema_name_is_a_literal() {
-        assert!(SchemaName::parse("acme_2-x").is_ok());
-        for bad in ["", "Acme", "a*", "a.b", "a?", "a\"b", &"a".repeat(64)] {
-            assert!(SchemaName::parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    /// A stored source name is moved as it is, quoted so pg_dump matches it
-    /// literally; reserved schemas stay refused.
-    #[test]
-    fn a_stored_source_schema_is_matched_literally() {
-        let s = SchemaName::existing("Acme.x*").unwrap();
-        assert_eq!(s.dump_pattern(), "\"Acme.x*\"");
-        assert_eq!(
-            SchemaName::existing("a\"b").unwrap().dump_pattern(),
-            "\"a\"\"b\""
-        );
-        for bad in [
-            "",
-            "public",
-            "pg_toast",
-            "information_schema",
-            &"a".repeat(64),
-        ] {
-            assert!(SchemaName::existing(bad).is_err(), "{bad}");
-        }
     }
 
     /// #1864 — an empty target schema fails even with `public.rustango_users`

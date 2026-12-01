@@ -7,7 +7,7 @@
 //! before the first session.
 
 use axum::body::Body;
-use axum::extract::{Form, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
@@ -330,7 +330,7 @@ pub(super) async fn code_submit(
     ip: crate::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
-    Form(form): Form<CodeInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
 ) -> Response<Body> {
     use crate::login_throttle::LoginScope;
     use crate::signals::auth::{
@@ -495,7 +495,7 @@ pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::login_throttle::ClientIp,
-    Form(form): Form<AccountInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,
@@ -544,7 +544,7 @@ pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::login_throttle::ClientIp,
-    Form(form): Form<AccountInput>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,

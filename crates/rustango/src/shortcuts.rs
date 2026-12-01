@@ -62,7 +62,7 @@ impl std::fmt::Display for ShortcutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound { message } => write!(f, "{message}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Database(_) => f.write_str("database error"),
         }
     }
 }
