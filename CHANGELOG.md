@@ -4,7 +4,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-## [0.71.0] — 2026-11-27
+## [0.71.0] — 2026-12-01
 
 **A major release.** 0.71.0 brings migrations engine v2 (`manage dbmigrate`) and about 190 fixes across migrations, the ORM, tenancy, auth, the admin and the web layer.
 Engine v1 (`manage migrate`) still works, and new projects start on engine v2.
