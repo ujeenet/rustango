@@ -350,8 +350,12 @@ fn tenant_project_mounts_the_provisioning_pages() {
         .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
         .spawn()
         .expect("start the server");
+    // An engine v2 project binds before its boot migration and answers 503
+    // until `/ready` does; wait for that, as a load balancer would.
     let up = (0..600).any(|_| {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+            && get_head(port, "/ready").starts_with("HTTP/1.1 200")
+        {
             return true;
         }
         if server.try_wait().ok().flatten().is_some() {

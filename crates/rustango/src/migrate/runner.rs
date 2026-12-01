@@ -2844,9 +2844,13 @@ pub(crate) async fn sqlite_beat_file(pool: &crate::sql::Pool) -> Option<std::pat
     None
 }
 
-/// Write the beat: now, in milliseconds since the epoch.
+/// Write the beat: now, in milliseconds since the epoch. Written aside and
+/// renamed over, so a reader never sees a half-written file.
 pub(crate) fn sqlite_beat(path: &std::path::Path) -> std::io::Result<()> {
-    std::fs::write(path, chrono::Utc::now().timestamp_millis().to_string())
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, chrono::Utc::now().timestamp_millis().to_string())?;
+    std::fs::rename(&tmp, path)
 }
 
 /// How old the last beat in `path` is; `None` when there is none.

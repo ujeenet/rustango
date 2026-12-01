@@ -391,6 +391,14 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
     .await;
     assert!(!detail.contains("plain-secret-1764"), "{detail}");
     assert!(!detail.contains(stored), "{detail}");
+    // Sealed with this suite's key: no other suite sharing the table can open it.
+    rustango::sql::raw_execute_pool(
+        pool,
+        &format!("DELETE FROM rustango_shared_sso_providers WHERE id = {pk}"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
 }
 
 async fn api_keys_are_not_added_through_the_admin(pool: &Pool) {
@@ -501,7 +509,13 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     let user = user_named(pool, &name).await;
     assert!(!user.is_superuser, "a non-superuser created a superuser");
     assert!(user.email.is_none(), "a non-superuser set an email on add");
-    assert!(logs_in(pool, &name, "pw-2521-owner").await);
+    assert!(
+        logs_in(pool, &name, "pw-2521-owner").await,
+        "active {}, password ok {}, SSO lets a password in {}",
+        user.active,
+        rustango::passwords::verify("pw-2521-owner", &user.password_hash).unwrap_or(false),
+        rustango::sso::lifecycle::password_login_allowed(pool, None, &user).await
+    );
 
     let pk = user.id.get().copied().unwrap();
     let uri = format!("/rustango_users/{pk}");

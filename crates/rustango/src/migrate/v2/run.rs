@@ -1717,11 +1717,11 @@ async fn heartbeats(
     ledger: &Ledger,
     every: std::time::Duration,
 ) -> std::convert::Infallible {
-    // Display and boot waiters only (6.2).
-    if let Err(e) = ledger.touch(pool).await {
-        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
-    }
     let Some(file) = crate::migrate::runner::sqlite_beat_file(pool).await else {
+        // Display and boot waiters only (6.2).
+        if let Err(e) = ledger.touch(pool).await {
+            tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+        }
         return beat_every(every, || ledger.touch(pool)).await;
     };
     // SQLite: a beat outside the database, which a long unit cannot block.
@@ -1729,6 +1729,9 @@ async fn heartbeats(
     impl Drop for Gone {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let mut tmp = self.0.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let _ = std::fs::remove_file(tmp);
         }
     }
     let file = Gone(file);
@@ -1737,7 +1740,12 @@ async fn heartbeats(
         crate::migrate::runner::sqlite_beat(path)
             .map_err(|e| MigrateError::Validation(format!("heartbeat file: {e}")))
     };
+    // The file first: the ledger beat can wait behind this run's own unit,
+    // and a waiter must not take a holder with no beat yet for a hung one.
     if let Err(e) = beat().await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    if let Err(e) = ledger.touch(pool).await {
         tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
     }
     tokio::select! {
@@ -1849,12 +1857,14 @@ async fn stale_holder(
         let (app, id, age) = ledger.stale_running(pool, stale).await.ok().flatten()?;
         // On SQLite the holder's own unit blocks its ledger beat: its beat
         // file says whether it is alive. A hung holder stops beating.
-        let file = crate::migrate::runner::sqlite_beat_file(pool).await;
-        if file
-            .and_then(|f| crate::migrate::runner::sqlite_beat_age(&f))
-            .is_some_and(|a| a < stale)
-        {
-            return None;
+        // A file that is there but cannot be read (being rewritten, or
+        // locked on Windows) is no sign of a hung holder.
+        if let Some(f) = crate::migrate::runner::sqlite_beat_file(pool).await {
+            match crate::migrate::runner::sqlite_beat_age(&f) {
+                Some(a) if a < stale => return None,
+                None if f.exists() => return None,
+                _ => {}
+            }
         }
         Some((format!("`{app}:{id}`"), age))
     };

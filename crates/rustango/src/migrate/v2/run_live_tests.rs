@@ -2265,7 +2265,9 @@ async fn a_mariadb_server_is_refused() {
     pool.close().await;
     let msg = e.to_string();
     assert!(
-        msg.contains("MySQL 8.0.16+") && msg.contains("engine v1, `manage migrate`"),
+        msg.contains("MySQL 8.0.16+")
+            && msg.contains("stays on engine v1 (`manage migrate`)")
+            && msg.contains("the commit before `dbmigrate adopt`"),
         "{msg}"
     );
     // Every verb refuses before it writes: no v2 table, no file changed.
@@ -8119,4 +8121,40 @@ async fn a_sqlite_schema_unit_holds_the_write_lock_from_begin() {
         .await
         .unwrap()
         .expect("the other writer waits, then writes");
+}
+
+/// The SQLite holder's beat file comes before its ledger beat, which waits
+/// behind the database's write lock (a holder's own unit): a waiter must
+/// never find a live holder without a beat (seen on Windows).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_sqlite_beat_file_comes_before_the_ledger_beat() {
+    use crate::sql::sqlx::Connection as _;
+    let Some(db) = fresh(B::Lite).await else {
+        return;
+    };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let mut unit = crate::sql::sqlx::SqliteConnection::connect(&db.url)
+        .await
+        .unwrap();
+    crate::sql::sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut unit)
+        .await
+        .unwrap();
+    let file = crate::migrate::runner::sqlite_beat_file(pool)
+        .await
+        .unwrap();
+    let ledger = Ledger::default_names();
+    let check = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::migrate::runner::sqlite_beat_age(&file)
+    };
+    let age = tokio::select! {
+        a = check => a,
+        never = heartbeats(pool, &ledger, Duration::from_millis(100)) => match never {},
+    };
+    drop(unit);
+    assert!(age.is_some_and(|a| a < Duration::from_secs(2)), "{age:?}");
 }
