@@ -1650,6 +1650,7 @@ jobs:
           binary(=admin_write_errors_tri) |
           binary(=admin_write_targets_tri) |
           binary(=admin_inline_blank_rows_tri) |
+          binary(=sealed_writers_tri) |
           binary(=template_views_fk_targets_tri) |
           binary(=admin_edit_tri) |
           binary(=crud_refusals_tri) |

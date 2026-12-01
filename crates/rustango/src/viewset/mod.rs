@@ -1958,6 +1958,10 @@ fn public_form_error(state: &ViewSetState, e: FormError) -> FormError {
             value,
             detail,
         },
+        FormError::Seal { field, detail } => FormError::Seal {
+            field: serializer_public_field_name(state, &field).map_or(field, ToOwned::to_owned),
+            detail,
+        },
         // Names a primary key, which no serializer renames. Matched
         // by name rather than `_` so a new variant has to be
         // considered here instead of leaking a model column.

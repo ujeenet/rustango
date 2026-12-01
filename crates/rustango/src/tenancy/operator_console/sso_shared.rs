@@ -297,6 +297,41 @@ pub(super) struct MessagesQuery {
     notice: Option<String>,
 }
 
+/// The list's columns, read raw; `client_secret` last, only to see if it opens.
+const LIST_COLUMNS: &[&str] = &[
+    "id",
+    "slug",
+    "label",
+    "kind",
+    "issuer_url",
+    "client_id",
+    "enabled",
+    "allow_email_link",
+    "sort_order",
+    "client_secret",
+];
+
+/// One list row for the template; `unreadable` when the secret does not open
+/// under the current (or previous) key. The secret itself is never shown.
+fn list_row(row: Vec<crate::core::SqlValue>, callbacks: &Callbacks) -> serde_json::Value {
+    use crate::casts::CastValue as _;
+    let mut out = serde_json::Map::new();
+    for (col, v) in LIST_COLUMNS.iter().zip(row) {
+        if *col == "client_secret" {
+            let opens = match &v {
+                crate::core::SqlValue::String(s) => crate::casts::EncryptedString::from_db(s).is_ok(),
+                _ => false,
+            };
+            out.insert("unreadable".into(), serde_json::json!(!opens));
+        } else {
+            out.insert((*col).into(), v.into_json().unwrap_or_default());
+        }
+    }
+    let slug = out.get("slug").and_then(|s| s.as_str()).unwrap_or_default();
+    out.insert("callback".into(), callbacks.view(slug));
+    serde_json::Value::Object(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn render_list(
     state: &ConsoleState,
@@ -307,33 +342,17 @@ async fn render_list(
     error: Option<&str>,
     notice: Option<&str>,
 ) -> Response<Body> {
-    let mut rows: Vec<SharedSsoProvider> =
-        match SharedSsoProvider::objects().fetch(&state.registry).await {
-            Ok(r) => r,
-            Err(e) => return server_error("operator_console", &e),
-        };
-    rows.sort_by_key(|p| p.sort_order);
-    let view = rows
-        .into_iter()
-        .map(|p| {
-            Ok(serde_json::json!({
-                "id": p.id.require()?,
-                "callback": callbacks.view(&p.slug),
-                "slug": p.slug,
-                "label": p.label,
-                "kind": p.kind,
-                "issuer_url": p.issuer_url,
-                "client_id": p.client_id,
-                "enabled": p.enabled,
-                "allow_email_link": p.allow_email_link,
-                "sort_order": p.sort_order,
-            }))
-        })
-        .collect::<Result<_, crate::sql::UnsavedRow>>();
-    let view: Vec<_> = match view {
-        Ok(v) => v,
-        Err(e) => return super::unsaved_response(e),
+    // Raw columns: one secret sealed under another key must not fail the page.
+    let rows = match SharedSsoProvider::objects()
+        .order_by(&[("sort_order", false)])
+        .values_list(LIST_COLUMNS)
+        .fetch(&state.registry)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return server_error("operator_console", &e),
     };
+    let view: Vec<_> = rows.into_iter().map(|r| list_row(r, callbacks)).collect();
     let mut ctx = base_ctx(state, op);
     ctx.insert("providers", &view);
     ctx.insert("creating", &true);
@@ -660,21 +679,30 @@ pub(super) async fn delete(
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
 ) -> Response<Body> {
-    let r = match fetch(&state, id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return (StatusCode::NOT_FOUND, "no such shared provider").into_response(),
-        Err(resp) => return resp,
+    // The slug alone: a row whose secret no longer opens must still go.
+    let slug = match SharedSsoProvider::objects()
+        .filter("id", id)
+        .values_list(&["slug"])
+        .fetch(&state.registry)
+        .await
+    {
+        Ok(rows) => match rows.into_iter().next().and_then(|r| r.into_iter().next()) {
+            Some(crate::core::SqlValue::String(s)) => s,
+            _ => return (StatusCode::NOT_FOUND, "no such shared provider").into_response(),
+        },
+        Err(e) => return server_error("operator_console", &e),
     };
-    if let Err(e) = r.delete(&state.registry).await {
+    if let Err(e) = SharedSsoProvider::objects()
+        .filter("id", id)
+        .delete_on(&state.registry)
+        .await
+    {
         return server_error("delete failed", &e);
     }
     let mut detail = serde_json::Map::new();
-    detail.insert("slug".into(), serde_json::json!(r.slug));
+    detail.insert("slug".into(), serde_json::json!(slug));
     audit(&state, &op, id, "sso_shared_delete", detail).await;
-    redirect(
-        "/sso-shared",
-        Flash::Notice(&format!("deleted `{}`", r.slug)),
-    )
+    redirect("/sso-shared", Flash::Notice(&format!("deleted `{slug}`")))
 }
 
 #[cfg(test)]

@@ -1168,6 +1168,9 @@ async fn drop_sqlite(dir: &Path, name: &DatabaseName) -> Result<(), TenantDbErro
         file.push(suffix);
         remove_closing_file(Path::new(&file)).await?;
     }
+    for file in crate::migrate::sqlite_side_files(&path) {
+        remove_closing_file(&file).await?;
+    }
     Ok(())
 }
 

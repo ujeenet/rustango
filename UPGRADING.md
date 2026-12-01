@@ -238,6 +238,8 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `ModelForm::validate` refuses a `.fields([...])` list naming an `editable = false` field.
 - The `Org` and `Operator` admin forms show `created_at` read-only; the admin stamps it on insert.
 - `make --data-rust` stubs call the new `testing::at_url(&url, ...)`, which builds each test on a scratch database (needs `CREATE DATABASE` on servers); `testing::at(&pool, ...)` still takes an empty database.
+- Admin and form writes of a `Cast<EncryptedString>` field are now sealed. A row an admin wrote in plain text before fails to read; re-enter its value. `FormError` has a new `Seal` variant, and `AdminError` a new `CascadeForbidden`.
+- Tenancy `startapp --with-bootstrap-migration` is refused on an engine v2 project; drop the flag.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
 

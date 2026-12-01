@@ -309,9 +309,55 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
     assert!(all_pool(pool).await.expect("rows").is_empty());
 }
 
+/// The admin's add form takes a translation without "Updated by".
+async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    let app = || {
+        rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .build()
+    };
+    let res = app()
+        .oneshot(
+            Request::get("/rustango_translations/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    let at = html.find(r#"name="updated_by""#).expect("updated_by input");
+    let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
+    assert!(!tag.contains(" required"), "{tag}");
+    let res = app()
+        .oneshot(
+            Request::post("/rustango_translations")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("locale=de&key=greet&value=Hallo&updated_by="))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        status.is_redirection(),
+        "{status}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let rows = rustango::i18n::db::all_pool(pool).await.expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        the_add_form_leaves_updated_by_optional,
         emptied_cell_drops_that_locales_override,
         stale_blank_keeps_an_override_filled_meanwhile,
         keys_compare_case_sensitively,

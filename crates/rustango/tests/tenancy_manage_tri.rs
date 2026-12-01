@@ -2257,6 +2257,17 @@ async fn ignored_tenancy_flags_are_refused(pool: &Pool) {
     assert_eq!(env.org("schemy").await.unwrap().database_url, None);
 }
 
+/// `prune --tenant` names an unknown slug even when no prunable matches.
+async fn prune_refuses_an_unknown_tenant(pool: &Pool) {
+    let env = Env::new(pool).await;
+    let dir = env.dir("migrations");
+    let err = env
+        .run(&dir, &["prune", "--tenant", "nosuch", "--model", "none_such"])
+        .await
+        .expect_err("an unknown tenant");
+    assert!(err.to_string().contains("tenant `nosuch` not found"), "{err}");
+}
+
 /// The apex looks `path_prefix` up per new segment, so it is indexed.
 async fn org_path_prefix_is_indexed(pool: &Pool) {
     let env = Env::new(pool).await;
@@ -2335,6 +2346,7 @@ tri_dialect_test! {
         a_failing_app_folder_is_named,
         check_names_pending_registry_system_steps,
         ignored_tenancy_flags_are_refused,
+        prune_refuses_an_unknown_tenant,
         org_path_prefix_is_indexed,
     ],
 }
