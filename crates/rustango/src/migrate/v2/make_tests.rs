@@ -338,116 +338,123 @@ fn a_tenant_fk_to_a_registry_model_is_refused_under_tenancy() {
     assert!(e.msg.contains(&format!("registry table `{orgs}`")), "{e}");
 }
 
-/// A registry-scoped model for the tenancy split.
-#[allow(dead_code)]
-#[derive(crate::Model, Debug)]
-#[rustango(table = "mk_plan", scope = "registry")]
-pub struct MkPlan {
-    #[rustango(primary_key)]
-    pub id: i64,
-    pub seats: i32,
-}
+/// The scope split, with a registry model that only tenancy builds
+/// register: a single-database build must have none.
+#[cfg(feature = "tenancy")]
+mod scope_split {
+    use super::*;
 
-fn with_plan(mut m: SchemaSnapshot) -> SchemaSnapshot {
-    use crate::core::Model as _;
-    m.tables
-        .push(crate::migrate::snapshot::TableSnapshot::from_schema(
-            MkPlan::SCHEMA,
-        ));
-    m
-}
+    /// A registry-scoped model for the tenancy split.
+    #[allow(dead_code)]
+    #[derive(crate::Model, Debug)]
+    #[rustango(table = "mk_plan", scope = "registry")]
+    pub struct MkPlan {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub seats: i32,
+    }
 
-fn target_of(path: &Path) -> String {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    v["target"].as_str().unwrap().to_owned()
-}
+    fn with_plan(mut m: SchemaSnapshot) -> SchemaSnapshot {
+        use crate::core::Model as _;
+        m.tables
+            .push(crate::migrate::snapshot::TableSnapshot::from_schema(
+                MkPlan::SCHEMA,
+            ));
+        m
+    }
 
-/// Under tenancy a registry model goes to a registry file and tenant models
-/// to a tenant file; a later change to either goes to its own target.
-#[test]
-fn registry_models_go_to_registry_files_under_tenancy() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("migrations");
-    let tenancy = MakeOptions {
-        tenancy: true,
-        ..opts()
-    };
-    let mut m = with_plan(models(json!({})));
-    let made = make(&dir, &dir, &m, &tenancy).unwrap().unwrap();
-    assert_eq!(
-        made.written,
-        [dir.join("0001_initial.json"), dir.join("0002_initial.json")]
-    );
-    let (reg, ten) = (&made.written[0], &made.written[1]);
-    assert_eq!(target_of(reg), "registry");
-    assert_eq!(target_of(ten), "tenant");
-    let reg_text = std::fs::read_to_string(reg).unwrap();
-    assert!(reg_text.contains("\"mk_plan\"") && reg_text.contains("\"registry\""));
-    assert!(!reg_text.contains("mk_author"), "{reg_text}");
-    let ten_text = std::fs::read_to_string(ten).unwrap();
-    assert!(!ten_text.contains("mk_plan"), "{ten_text}");
-    // The chains match the models, with or without the flag.
-    assert!(make(&dir, &dir, &m, &tenancy).unwrap().is_none());
-    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
-    m.tables[2]
-        .fields
-        .push(serde_json::from_value(field("label", "i32", json!({}))).unwrap());
-    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    assert_eq!(
-        made.written,
-        [dir.join("0003_add_column_mk_plan_label.json")]
-    );
-    assert_eq!(target_of(&made.path), "registry");
-    m.tables[0]
-        .fields
-        .push(serde_json::from_value(field("bio", "i32", json!({}))).unwrap());
-    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    assert_eq!(
-        made.written,
-        [dir.join("0004_add_column_mk_author_bio.json")]
-    );
-    assert_eq!(target_of(&made.path), "tenant");
-    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
-        .unwrap()
-        .states;
-    assert!(state[&Target::Registry].tables.contains_key("mk_plan"));
-    assert!(!state[&Target::Tenant].tables.contains_key("mk_plan"));
-}
+    fn target_of(path: &Path) -> String {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["target"].as_str().unwrap().to_owned()
+    }
 
-/// A single database keeps every model in the one chain.
-#[test]
-fn a_single_database_keeps_registry_models_in_its_chain() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("migrations");
-    let made = make(&dir, &dir, &with_plan(models(json!({}))), &opts())
-        .unwrap()
-        .unwrap();
-    assert_eq!(made.written, [dir.join("0001_initial.json")]);
-    assert_eq!(target_of(&made.path), "tenant");
-    assert!(std::fs::read_to_string(&made.path)
-        .unwrap()
-        .contains("mk_plan"));
-}
+    /// Under tenancy a registry model goes to a registry file and tenant models
+    /// to a tenant file; a later change to either goes to its own target.
+    #[test]
+    fn registry_models_go_to_registry_files_under_tenancy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let tenancy = MakeOptions {
+            tenancy: true,
+            ..opts()
+        };
+        let mut m = with_plan(models(json!({})));
+        let made = make(&dir, &dir, &m, &tenancy).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0001_initial.json"), dir.join("0002_initial.json")]
+        );
+        let (reg, ten) = (&made.written[0], &made.written[1]);
+        assert_eq!(target_of(reg), "registry");
+        assert_eq!(target_of(ten), "tenant");
+        let reg_text = std::fs::read_to_string(reg).unwrap();
+        assert!(reg_text.contains("\"mk_plan\"") && reg_text.contains("\"registry\""));
+        assert!(!reg_text.contains("mk_author"), "{reg_text}");
+        let ten_text = std::fs::read_to_string(ten).unwrap();
+        assert!(!ten_text.contains("mk_plan"), "{ten_text}");
+        // The chains match the models, with or without the flag.
+        assert!(make(&dir, &dir, &m, &tenancy).unwrap().is_none());
+        assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+        m.tables[2]
+            .fields
+            .push(serde_json::from_value(field("label", "i32", json!({}))).unwrap());
+        let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0003_add_column_mk_plan_label.json")]
+        );
+        assert_eq!(target_of(&made.path), "registry");
+        m.tables[0]
+            .fields
+            .push(serde_json::from_value(field("bio", "i32", json!({}))).unwrap());
+        let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0004_add_column_mk_author_bio.json")]
+        );
+        assert_eq!(target_of(&made.path), "tenant");
+        let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+            .unwrap()
+            .states;
+        assert!(state[&Target::Registry].tables.contains_key("mk_plan"));
+        assert!(!state[&Target::Tenant].tables.contains_key("mk_plan"));
+    }
 
-/// A registry model whose table the tenant chain already has is refused,
-/// naming the file; nothing is written and nothing is dropped.
-#[test]
-fn a_registry_table_in_the_tenant_chain_is_refused() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("migrations");
-    let m = with_plan(models(json!({})));
-    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    let tenancy = MakeOptions {
-        tenancy: true,
-        ..opts()
-    };
-    let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
-    assert_eq!(e.code, Code::CrossTarget, "{e}");
-    assert!(
-        e.msg.contains("`mk_plan` is a registry model") && e.msg.contains("0001_initial.json"),
-        "{e}"
-    );
-    assert!(!dir.join("0002_initial.json").exists());
+    /// A single database keeps every model in the one chain.
+    #[test]
+    fn a_single_database_keeps_registry_models_in_its_chain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let made = make(&dir, &dir, &with_plan(models(json!({}))), &opts())
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.written, [dir.join("0001_initial.json")]);
+        assert_eq!(target_of(&made.path), "tenant");
+        assert!(std::fs::read_to_string(&made.path)
+            .unwrap()
+            .contains("mk_plan"));
+    }
+
+    /// A registry model whose table the tenant chain already has is refused,
+    /// naming the file; nothing is written and nothing is dropped.
+    #[test]
+    fn a_registry_table_in_the_tenant_chain_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let m = with_plan(models(json!({})));
+        make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        let tenancy = MakeOptions {
+            tenancy: true,
+            ..opts()
+        };
+        let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
+        assert_eq!(e.code, Code::CrossTarget, "{e}");
+        assert!(
+            e.msg.contains("`mk_plan` is a registry model") && e.msg.contains("0001_initial.json"),
+            "{e}"
+        );
+        assert!(!dir.join("0002_initial.json").exists());
+    }
 }
 
 /// Expand/contract (6.8): an add and a drop become two files, the drop in
