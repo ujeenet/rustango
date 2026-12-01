@@ -375,6 +375,16 @@ const GROUPS: &[Group] = &[
                 asks: &[],
             },
             Action {
+                verb: "dbmigrate apply",
+                about: "apply migrations: the registry chain, then every tenant's",
+                asks: &[],
+            },
+            Action {
+                verb: "dbmigrate status",
+                about: "applied and pending migrations, per database",
+                asks: &[],
+            },
+            Action {
                 verb: "audit-cleanup",
                 about: "trim old audit-log entries",
                 asks: &[Ask::Value {
@@ -409,9 +419,10 @@ pub(super) async fn menu_cmd<R: LineSource + ?Sized, W: Write + Send, DB: sqlx::
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let flat = flatten();
+    let v2 = crate::migrate::ProjectEngine::is_v2_project(dir);
+    let flat = flatten(v2);
     loop {
-        write_menu(writer, &flat)?;
+        write_menu(writer, &flat, v2)?;
         let Some(action) = pick(reader, writer, &flat, dir)? else {
             writeln!(writer)?;
             return Ok(());
@@ -452,12 +463,33 @@ where
     }
 }
 
-/// Every action in menu order, so a typed number maps to one entry.
-fn flatten() -> Vec<&'static Action> {
-    GROUPS.iter().flat_map(|g| g.actions.iter()).collect()
+/// Every action offered in menu order, so a typed number maps to one entry.
+fn flatten(v2: bool) -> Vec<&'static Action> {
+    GROUPS
+        .iter()
+        .flat_map(|g| g.actions.iter())
+        .filter(|a| a.offered(v2))
+        .collect()
 }
 
-fn write_menu<W: Write>(w: &mut W, flat: &[&Action]) -> Result<(), TenancyError> {
+impl Action {
+    /// The first word, the verb `dispatch` matches.
+    fn command(&self) -> &'static str {
+        self.verb.split(' ').next().unwrap_or(self.verb)
+    }
+
+    /// Whether a project on engine v2 (`v2`) or v1 can run it: the engine v1
+    /// verbs refuse a v2 project, `dbmigrate` a v1 one.
+    fn offered(&self, v2: bool) -> bool {
+        if v2 {
+            !crate::cli_verbs::TENANCY_ENGINE_V1_VERBS.contains(&self.command())
+        } else {
+            self.command() != "dbmigrate"
+        }
+    }
+}
+
+fn write_menu<W: Write>(w: &mut W, flat: &[&Action], v2: bool) -> Result<(), TenancyError> {
     let width = flat.iter().map(|a| a.verb.len()).max().unwrap_or(0);
     let iw = flat.len().to_string().len();
     writeln!(w)?;
@@ -466,7 +498,7 @@ fn write_menu<W: Write>(w: &mut W, flat: &[&Action]) -> Result<(), TenancyError>
     for group in GROUPS {
         writeln!(w)?;
         writeln!(w, "  {}", group.title)?;
-        for action in group.actions {
+        for action in group.actions.iter().filter(|a| a.offered(v2)) {
             n += 1;
             writeln!(w, "    {n:>iw$}) {:<width$}  {}", action.verb, action.about)?;
         }
@@ -520,7 +552,7 @@ fn build_argv<R: LineSource + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<Vec<String>, TenancyError> {
-    let mut argv = vec![action.verb.to_owned()];
+    let mut argv: Vec<String> = action.verb.split(' ').map(str::to_owned).collect();
     if !action.asks.is_empty() {
         writeln!(writer)?;
     }
@@ -558,7 +590,7 @@ mod tests {
 
     #[test]
     fn the_db_server_verbs_are_offered() {
-        let verbs: Vec<&str> = flatten().iter().map(|a| a.verb).collect();
+        let verbs: Vec<&str> = flatten(false).iter().map(|a| a.verb).collect();
         for v in [
             "add-db-server",
             "list-db-servers",
@@ -580,8 +612,8 @@ mod tests {
     #[test]
     fn every_menu_verb_is_dispatchable() {
         let src = include_str!("mod.rs");
-        for action in flatten() {
-            let arm = format!("\"{}\"", action.verb);
+        for action in flatten(false).into_iter().chain(flatten(true)) {
+            let arm = format!("\"{}\"", action.command());
             assert!(
                 src.contains(&arm),
                 "the menu offers `{}`, which no arm of `dispatch` matches — \
@@ -595,7 +627,7 @@ mod tests {
     #[test]
     fn no_verb_appears_twice() {
         let mut seen: Vec<&str> = Vec::new();
-        for action in flatten() {
+        for action in GROUPS.iter().flat_map(|g| g.actions.iter()) {
             assert!(
                 !seen.contains(&action.verb),
                 "`{}` is in the menu twice",
@@ -608,23 +640,25 @@ mod tests {
     /// Numbering is positional, so the flat order must match what is printed.
     #[test]
     fn numbering_matches_the_printed_order() {
-        let flat = flatten();
-        let mut out = Vec::new();
-        write_menu(&mut out, &flat).expect("render");
-        let text = String::from_utf8(out).expect("utf8");
-        for (i, action) in flat.iter().enumerate() {
-            assert!(
-                text.contains(&format!("{}) {}", i + 1, action.verb)),
-                "entry {} should be `{}`:\n{text}",
-                i + 1,
-                action.verb
-            );
+        for v2 in [false, true] {
+            let flat = flatten(v2);
+            let mut out = Vec::new();
+            write_menu(&mut out, &flat, v2).expect("render");
+            let text = String::from_utf8(out).expect("utf8");
+            for (i, action) in flat.iter().enumerate() {
+                assert!(
+                    text.contains(&format!("{}) {}", i + 1, action.verb)),
+                    "entry {} should be `{}`:\n{text}",
+                    i + 1,
+                    action.verb
+                );
+            }
         }
     }
 
     #[test]
     fn a_number_and_the_verb_itself_pick_the_same_action() {
-        let flat = flatten();
+        let flat = flatten(false);
         for (i, action) in flat.iter().enumerate() {
             let by_number = format!("{}\n", i + 1);
             let mut sink = Vec::new();
@@ -648,7 +682,7 @@ mod tests {
 
     #[test]
     fn quit_and_eof_both_end_the_menu() {
-        let flat = flatten();
+        let flat = flatten(false);
         for input in ["q\n", "quit\n", ""] {
             let mut sink = Vec::new();
             let got = pick(&mut Cursor::new(input), &mut sink, &flat, Path::new("")).expect("pick");
@@ -659,7 +693,7 @@ mod tests {
     /// An out-of-range number re-asks rather than running something else.
     #[test]
     fn a_bad_choice_reprompts() {
-        let flat = flatten();
+        let flat = flatten(false);
         let input = format!("{}\n2\n", flat.len() + 1);
         let mut sink = Vec::new();
         let picked = pick(&mut Cursor::new(input), &mut sink, &flat, Path::new(""))
@@ -718,6 +752,53 @@ mod tests {
             !text.contains("list-tenants failed"),
             "the verb should have run cleanly:\n{text}"
         );
+    }
+
+    /// An engine v2 project is offered `dbmigrate`, not the engine v1 verbs
+    /// that refuse it; an engine v1 project the other way round.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_menu_offers_the_project_engine_verbs() {
+        use crate::sql::sqlx;
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = TenantPools::<sqlx::Sqlite>::new(pool);
+        let project = tempfile::tempdir().expect("tempdir");
+        let dir = project.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let menu = |dir: std::path::PathBuf| {
+            let pools = &pools;
+            async move {
+                let mut out: Vec<u8> = Vec::new();
+                menu_cmd(
+                    pools,
+                    "sqlite::memory:",
+                    &dir,
+                    crate::tenancy::bootstrap::init_tenancy,
+                    &mut Cursor::new("q\n"),
+                    &mut out,
+                )
+                .await
+                .expect("menu");
+                String::from_utf8(out).expect("utf8")
+            }
+        };
+        let offers = |text: &str, verb: &str| text.contains(&format!(") {verb} "));
+        let v1 = menu(dir.clone()).await;
+        assert!(
+            offers(&v1, "migrate") && !offers(&v1, "dbmigrate apply"),
+            "{v1}"
+        );
+
+        std::fs::write(
+            dir.join("0001_initial.json"),
+            r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
+        )
+        .unwrap();
+        let v2 = menu(dir).await;
+        assert!(offers(&v2, "dbmigrate apply"), "{v2}");
+        for verb in ["migrate", "migrate-registry", "migrate-tenants"] {
+            assert!(!offers(&v2, verb), "engine v2 menu offers `{verb}`:\n{v2}");
+        }
     }
 
     /// Control must come back from a verb that reached for stdin itself —

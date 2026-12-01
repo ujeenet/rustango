@@ -1309,8 +1309,8 @@ impl Cli {
             );
         }
 
-        let res =
-            crate::migrate::manage::run_pool_free(args, out).map(|r| r.map_err(Into::into))?;
+        let res = crate::migrate::manage::run_pool_free(args, &self.migrations_dir, out)
+            .map(|r| r.map_err(Into::into))?;
         if res.is_ok() && is_help_verb(args) {
             return Some(self.command_set.write_help(out).map_err(Into::into));
         }
@@ -4399,6 +4399,42 @@ mod tests {
             ] {
                 assert!(out.contains(needle), "{needle} missing:\n{out}");
             }
+        }
+    }
+
+    /// The single-database `--help` lists the verbs of the project's engine:
+    /// `dbmigrate` on engine v2, where `migrate` and `makemigrations` refuse.
+    #[test]
+    fn help_follows_the_project_engine() {
+        let project = tempfile::tempdir().expect("tempdir");
+        let dir = project.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let help = || {
+            let mut out = Vec::new();
+            Cli::new()
+                .migrations_dir(&dir)
+                .run_pool_free(&["--help".to_owned()], &mut out)
+                .expect("pool-free")
+                .expect("help");
+            String::from_utf8(out).expect("utf8")
+        };
+        let lists =
+            |text: &str, verb: &str| text.lines().any(|l| l.starts_with(&format!("  {verb}")));
+        let v1 = help();
+        assert!(
+            lists(&v1, "migrate") && lists(&v1, "makemigrations"),
+            "{v1}"
+        );
+
+        std::fs::write(
+            dir.join("0001_initial.json"),
+            r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
+        )
+        .unwrap();
+        let v2 = help();
+        assert!(lists(&v2, "dbmigrate apply"), "{v2}");
+        for verb in crate::cli_verbs::ENGINE_V1_VERBS {
+            assert!(!lists(&v2, verb), "engine v2 help lists `{verb}`:\n{v2}");
         }
     }
 

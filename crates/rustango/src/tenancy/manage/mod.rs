@@ -656,10 +656,7 @@ fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<
 /// Returns [`TenancyError::Io`] for a failed write — should not happen
 /// against `std::io::stdout()`.
 pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), TenancyError> {
-    let v2 = matches!(
-        crate::migrate::ProjectEngine::of_project(migrations_dir),
-        Ok(crate::migrate::ProjectEngine::V2 { .. })
-    );
+    let v2 = crate::migrate::ProjectEngine::is_v2_project(migrations_dir);
     let apply = if v2 { "dbmigrate apply" } else { "migrate" };
     writeln!(w, "rustango manage CLI — tenancy-aware dispatcher")?;
     writeln!(w)?;

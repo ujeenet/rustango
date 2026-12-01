@@ -1700,6 +1700,7 @@ fn password_page_ctx(
     ctx.insert("theme_mode", theme_mode);
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
+    ctx.insert("change_password_url", &routes.change_password_url);
     // Always set: a `default(value=<var>)` fallback in Tera escapes twice.
     ctx.insert("form_action", &routes.change_password_url);
     ctx.insert("admin_url", &routes.admin_url);

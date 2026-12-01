@@ -36,7 +36,11 @@ fn generate(verb: &str, tag: &str) -> String {
     let original = std::env::current_dir().expect("cwd");
     std::env::set_current_dir(&tmp).expect("chdir");
     let args = vec![verb.to_owned(), "SendReceipt".to_owned()];
-    let dispatched = rustango::migrate::manage::run_pool_free(&args, &mut Vec::new());
+    let dispatched = rustango::migrate::manage::run_pool_free(
+        &args,
+        std::path::Path::new("migrations"),
+        &mut Vec::new(),
+    );
     std::env::set_current_dir(&original).expect("chdir back");
 
     dispatched

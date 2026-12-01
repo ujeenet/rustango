@@ -38,7 +38,11 @@ fn generate(tag: &str) -> String {
 
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
     let mut out = Vec::new();
-    let dispatched = rustango::migrate::manage::run_pool_free(&args, &mut out);
+    let dispatched = rustango::migrate::manage::run_pool_free(
+        &args,
+        std::path::Path::new("migrations"),
+        &mut out,
+    );
 
     // Restore before asserting, so a failure does not strand the whole
     // test binary in a deleted directory.
@@ -203,7 +207,11 @@ fn it_lands_in_src_bin() {
     let original = std::env::current_dir().expect("cwd");
     std::env::set_current_dir(&tmp).expect("chdir");
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
-    let _ = rustango::migrate::manage::run_pool_free(&args, &mut Vec::new());
+    let _ = rustango::migrate::manage::run_pool_free(
+        &args,
+        std::path::Path::new("migrations"),
+        &mut Vec::new(),
+    );
     std::env::set_current_dir(&original).expect("chdir back");
 
     assert!(

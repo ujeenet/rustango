@@ -45,7 +45,7 @@ fn pool_free_verbs_need_no_database() {
     ] {
         let args = vec![verb.to_owned()];
         let mut out = Vec::new();
-        let res = run_pool_free(&args, &mut out);
+        let res = run_pool_free(&args, Path::new("migrations"), &mut out);
         assert!(
             res.is_some(),
             "`{verb}` must be dispatchable without a pool"
@@ -72,7 +72,7 @@ fn generators_need_no_database() {
     ] {
         let args = vec![verb.to_owned()];
         assert!(
-            run_pool_free(&args, &mut Vec::new()).is_some(),
+            run_pool_free(&args, Path::new("migrations"), &mut Vec::new()).is_some(),
             "`{verb}` must be dispatchable without a pool"
         );
     }
@@ -113,7 +113,7 @@ fn database_verbs_are_not_short_circuited() {
     ] {
         let args = vec![verb.to_owned()];
         assert!(
-            run_pool_free(&args, &mut Vec::new()).is_none(),
+            run_pool_free(&args, Path::new("migrations"), &mut Vec::new()).is_none(),
             "`{verb}` touches the database — it must fall through to `run`"
         );
     }
