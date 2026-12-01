@@ -31,6 +31,7 @@ use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
 use super::server_admin::ServerAdmin;
 use super::server_tenant::ServerTenant;
+use super::SchemaName;
 use crate::core::Column as _;
 use crate::sql::{FetcherPool as _, UpdaterPool as _};
 
@@ -496,8 +497,8 @@ where
 /// How a database-mode tenant's database goes, decided before anything
 /// changes.
 enum DropPlan {
-    /// No database to drop (schema mode).
-    None,
+    /// No database to drop (schema mode): the checked schema goes instead.
+    None(SchemaName),
     /// Made by rustango on a saved server: dropped by that server's admin.
     Server(ServerDrop),
     /// Brought by the operator, on Postgres: dropped through its own URL.
@@ -586,8 +587,8 @@ where
         .copied()
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
     if mode == StorageMode::Schema {
-        refuse_shared_schema(registry, org.effective_schema(), id).await?;
-        return Ok((mode, id, DropPlan::None));
+        let schema = refuse_shared_schema(registry, org.effective_schema(), id).await?;
+        return Ok((mode, id, DropPlan::None(schema)));
     }
     let url = pools.resolved_database_url(org).await?;
     // A record never makes the registry's own database droppable.
@@ -870,25 +871,18 @@ where
         .await;
 
     match plan {
-        DropPlan::None => {
+        DropPlan::None(schema) => {
             rep.started(Step::DropSchema).await;
-            let schema = org.effective_schema().to_owned();
-            // Quoted: the name is an identifier, and validation only
-            // started covering it recently — older rows may hold
-            // anything.
-            let sql = format!(
-                "DROP SCHEMA IF EXISTS {} CASCADE",
-                registry.dialect().quote_ident(&schema)
-            );
+            let sql = schema.drop_sql(super::SchemaDrop::IfExistsCascade);
             if let Err(e) = crate::sql::raw_execute_pool(registry, &sql, Vec::new()).await {
                 return rep.fail(Step::DropSchema, e.into()).await;
             }
             // A rerun finds the schema gone and drops the role again.
             #[cfg(feature = "postgres")]
-            if let Err(e) = super::pools::drop_schema_role(pools, &schema).await {
+            if let Err(e) = super::pools::drop_schema_role(pools, schema.as_str()).await {
                 return rep.fail(Step::DropSchema, e).await;
             }
-            report.schema_dropped = Some(schema);
+            report.schema_dropped = Some(schema.as_str().to_owned());
             rep.ok(Step::DropSchema).await;
         }
         DropPlan::Server(s) => drop_server_database(s, report, rep).await?,
@@ -1037,17 +1031,19 @@ pub(crate) async fn remove_org_row(
 }
 
 /// Never `DROP SCHEMA … CASCADE` a reserved schema or one another tenant
-/// still uses: rows made before #2290 may share one.
+/// still uses: rows made before #2290 may share one. The checked name is
+/// what the drop takes.
 async fn refuse_shared_schema(
     registry: &crate::sql::Pool,
     schema: &str,
     org_id: i64,
-) -> Result<(), TenancyError> {
-    if let Err(why) = super::provision::validate_stored_schema_name(schema) {
-        return Err(TenancyError::Validation(format!(
-            "refusing to drop schema `{schema}`: {why}"
-        )));
-    }
+) -> Result<SchemaName, TenancyError> {
+    let checked = SchemaName::existing(schema).map_err(|e| match e {
+        TenancyError::Validation(why) => {
+            TenancyError::Validation(format!("refusing to drop schema `{schema}`: {why}"))
+        }
+        other => other,
+    })?;
     if super::org_host::schema_claimed(registry, schema, Some(org_id)).await? {
         return Err(TenancyError::Validation(format!(
             "refusing to drop schema `{schema}` — another tenant uses it too"
@@ -1055,7 +1051,7 @@ async fn refuse_shared_schema(
     }
     let outside = outside_dependents(registry, schema).await?;
     if outside.is_empty() {
-        return Ok(());
+        return Ok(checked);
     }
     let mut extensions: Vec<String> = Vec::new();
     for (_, _, ext, relocatable) in &outside {

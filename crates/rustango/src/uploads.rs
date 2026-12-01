@@ -54,7 +54,7 @@ pub enum UploadError {
     MissingFilename,
     #[error("too many files (max {max})")]
     TooManyFiles { max: usize },
-    #[error("storage error: {0}")]
+    #[error(transparent)]
     Storage(#[from] StorageError),
 }
 

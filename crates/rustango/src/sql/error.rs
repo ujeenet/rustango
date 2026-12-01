@@ -275,7 +275,7 @@ pub enum ExecError {
 
     /// The audit row for a write failed, so the write was rolled back.
     /// A server fault, even when the driver error inside is a rejection.
-    #[error("`{table}` audit write failed: {source}")]
+    #[error("`{table}` audit write failed")]
     AuditWrite {
         table: &'static str,
         #[source]

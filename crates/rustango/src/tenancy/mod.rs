@@ -136,6 +136,7 @@ mod resolver_cache;
 #[cfg(feature = "mcp")]
 pub(crate) use resolver::active_org_by_id;
 pub mod routes;
+mod schema_name;
 mod secrets;
 pub mod session;
 /// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
@@ -240,6 +241,8 @@ pub use resolver::{
     invalidate_host_cache, invalidate_org_cache, ChainResolver, HeaderResolver, ListenerPort,
     OrgResolver, PathPrefixResolver, PortResolver, RegisteredHostResolver, SubdomainResolver,
 };
+pub(crate) use schema_name::SchemaDrop;
+pub use schema_name::SchemaName;
 // The resolver's process-global test hooks are deliberately NOT public
 // API of `tenancy` — they live in `crate::testkit`, so the name says
 // what they are and they are not permanent semver surface a caller

@@ -88,7 +88,7 @@ pub enum BrandError {
     InvalidFilename,
     #[error("asset not found")]
     NotFound,
-    #[error("storage error: {0}")]
+    #[error(transparent)]
     Storage(#[from] StorageError),
 }
 

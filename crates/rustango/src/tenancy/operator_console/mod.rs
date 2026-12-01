@@ -83,7 +83,7 @@ use crate::core::Column as _;
 use crate::sql::FetcherPool;
 use crate::storage::BoxedStorage;
 use axum::body::Body;
-use axum::extract::{Form, Multipart, Query, State};
+use axum::extract::{Multipart, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect};
@@ -1338,7 +1338,7 @@ async fn require_session(
 /// parent edit form, so a bare GET lands somewhere useful instead of
 /// on a 405 page.
 async fn org_post_only_redirect(
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Redirect {
     Redirect::to(&format!("/orgs/{slug}/edit"))
 }
@@ -1498,7 +1498,7 @@ async fn login_submit(
     ip: crate::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
-    Form(form): Form<LoginSubmit>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginSubmit>,
 ) -> Response<Body> {
     use crate::login_throttle::{LoginRefused, LoginScope};
     use crate::signals::auth::{
@@ -1794,7 +1794,7 @@ async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::login_throttle::ClientIp,
-    Form(form): Form<OpChangePasswordForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
         flash::redirect("/change-password", msg)
@@ -2033,7 +2033,7 @@ struct OrgEditQuery {
 
 async fn org_edit_form(
     State(state): State<ConsoleState>,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     Extension(op): Extension<auth::Operator>,
     Query(q): Query<OrgEditQuery>,
 ) -> Response<Body> {
@@ -2174,7 +2174,7 @@ async fn org_edit_form(
 /// and `active = false` makes the resolver return 404 for that tenant.
 async fn org_edit_submit(
     State(state): State<ConsoleState>,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     Extension(op): Extension<auth::Operator>,
     crate::forms::NulFreeForm(mut form): crate::forms::NulFreeForm,
 ) -> Response<Body> {
@@ -2386,7 +2386,7 @@ async fn record_registry_audit(
 // size. Once the file is stored we update `Org.{logo,favicon}_path`.
 async fn org_edit_branding(
     State(state): State<ConsoleState>,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     Extension(op): Extension<auth::Operator>,
     mut mp: Multipart,
 ) -> Response<Body> {
@@ -2532,7 +2532,7 @@ async fn org_edit_branding(
 /// short cache TTL (operators may iterate during onboarding).
 async fn serve_brand_asset(
     State(state): State<ConsoleState>,
-    axum::extract::Path((slug, filename)): axum::extract::Path<(String, String)>,
+    crate::forms::NulFreePath((slug, filename)): crate::forms::NulFreePath<(String, String)>,
 ) -> Response<Body> {
     branding::brand_asset_response(
         &slug,
@@ -2620,7 +2620,7 @@ async fn org_impersonate(
     Extension(op): Extension<auth::Operator>,
     apex: Option<Extension<crate::tenancy::server::LinkApex>>,
     headers: HeaderMap,
-    axum::extract::Path(slug): axum::extract::Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     let Some(tenant_secret) = state.tenant_session_secret.clone() else {
         // Unreachable: the route is mounted only with a secret.

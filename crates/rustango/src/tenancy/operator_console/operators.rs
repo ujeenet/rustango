@@ -37,7 +37,7 @@
 //! every access log between here and the browser.
 
 use axum::body::Body;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, Response};
 use axum::Extension;
 use serde::Deserialize;
@@ -227,7 +227,7 @@ async fn page(
 pub(super) async fn operator_create(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Form(form): Form<CreateForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CreateForm>,
 ) -> Response<Body> {
     let username = form.username.trim().to_owned();
     if username.is_empty() {
@@ -312,7 +312,7 @@ pub(super) async fn operator_set_active(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    Form(form): Form<ActiveForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ActiveForm>,
 ) -> Response<Body> {
     let activate = form.active.is_some();
     let mut target = match one_operator(&state, &op, id).await {
@@ -362,7 +362,7 @@ pub(super) async fn operator_reset_password(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    Form(form): Form<ResetForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ResetForm>,
 ) -> Response<Body> {
     // Your own password needs the current one, and the login throttle.
     let me = match super::operator_id(&op) {

@@ -265,10 +265,12 @@ pub fn reject_nul(value: &str) -> Result<&str, NulInValue> {
 /// [`reject_nul`] on every value of a decoded form body.
 // `tenancy` implies `admin`; a `forms`-only build has no form extractor.
 #[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) fn reject_nul_in<'a>(
-    values: impl IntoIterator<Item = &'a String>,
+pub(crate) fn reject_nul_in<V: AsRef<str>>(
+    values: impl IntoIterator<Item = V>,
 ) -> Result<(), NulInValue> {
-    values.into_iter().try_for_each(|v| reject_nul(v).map(drop))
+    values
+        .into_iter()
+        .try_for_each(|v| reject_nul(v.as_ref()).map(drop))
 }
 
 /// [`reject_nul`] on every key and string of a JSON body, nested ones too.
