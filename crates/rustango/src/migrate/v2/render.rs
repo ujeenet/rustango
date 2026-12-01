@@ -553,21 +553,29 @@ pub(crate) fn render_plan(
     b: Backend,
 ) -> Result<(Vec<Unit>, State), LoadError> {
     let (units, after) = render_file(state, file, at, ctx, b)?;
-    let units = if b == Backend::Mysql {
+    let units = if b == Backend::Mysql || file.tx == super::format::FileTx::None {
         units
     } else {
-        merge_schema_units(units)
+        // An op with `tx: "own"` keeps its units to itself.
+        let own = |op: usize| file.operations.get(op).and_then(|e| e.tx) == Some(OpTx::Own);
+        merge_schema_units(units, own)
     };
     Ok((units, after))
 }
 
 /// PG and SQLite: consecutive transactional schema units share one unit
-/// (6.1 rule 6). Data, autocommit and rebuild units stay on their own.
-fn merge_schema_units(units: Vec<Unit>) -> Vec<Unit> {
+/// (6.1 rule 6), unless `own` says an op runs alone. Data, autocommit and
+/// rebuild units stay on their own.
+fn merge_schema_units(units: Vec<Unit>, own: impl Fn(usize) -> bool) -> Vec<Unit> {
     let mut out: Vec<Unit> = Vec::with_capacity(units.len());
     for u in units {
         match out.last_mut() {
-            Some(prev) if prev.kind == UnitKind::Tx && u.kind == UnitKind::Tx => {
+            Some(prev)
+                if prev.kind == UnitKind::Tx
+                    && u.kind == UnitKind::Tx
+                    && !own(prev.op)
+                    && !own(u.op) =>
+            {
                 prev.sql.extend(u.sql);
             }
             _ => out.push(u),

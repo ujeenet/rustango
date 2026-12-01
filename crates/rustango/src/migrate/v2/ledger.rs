@@ -363,19 +363,19 @@ pub(crate) async fn cache_one(
     Ok(rows.into_iter().next())
 }
 
-/// Every cached tenant's `(slug, run_id)`.
+/// Every cached tenant's `(slug, state, run_id)`.
 ///
 /// # Errors
 /// Driver failures.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn cache_runs(
     registry: &Pool,
-) -> Result<Vec<(String, Option<String>)>, MigrateError> {
+) -> Result<Vec<(String, String, Option<String>)>, MigrateError> {
     if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         return Ok(Vec::new());
     }
     let sql = format!(
-        "SELECT slug, run_id FROM {}",
+        "SELECT slug, state, run_id FROM {}",
         registry.dialect().quote_ident(TENANT_CACHE)
     );
     Ok(raw_query_pool(&sql, Vec::new(), registry).await?)
@@ -732,6 +732,8 @@ pub(crate) async fn wide_grants(pool: &Pool, login: &str) -> Result<Option<Strin
     if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
         return Ok(None);
     }
+    // MariaDB has no `mysql.role_edges`: its clear refusal comes first.
+    refuse_unsupported(pool).await?;
     // The login and every role granted to it, nested ones too: a granted
     // role can be switched on with `SET ROLE`. A database grant may be a
     // wildcard pattern (`tenant\_%`), matched as MySQL does, with LIKE.
@@ -750,10 +752,14 @@ pub(crate) async fn wide_grants(pool: &Pool, login: &str) -> Result<Option<Strin
         return Ok(None);
     }
     let privs: Vec<String> = found.into_iter().map(|r| r.0).collect();
+    let db: Vec<(String,)> =
+        raw_query_pool("SELECT CAST(DATABASE() AS CHAR)", Vec::new(), pool).await?;
+    let db = db.first().map_or("<db>", |r| r.0.as_str());
     Ok(Some(format!(
         "tenant login `{login}` holds database-level {} on its database, which MySQL cannot \
-         narrow by table: grant it table-level privileges instead (or a separate login with \
-         no database-wide writes), so the ledger stays read-only to it",
+         narrow by table, so the ledger would stay writable to it: revoke them \
+         (`REVOKE ALL ON `{db}`.* FROM '{login}'@'<host>'`, keeping its USAGE) and migrate \
+         again; the migrator then gives it table-level row rights on each table it makes",
         privs.join(", ")
     )))
 }
@@ -979,6 +985,97 @@ impl Ledger {
                     Vec::new(),
                 )
                 .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// MySQL has no default privileges: after a run as the migrator, each
+    /// account of `login` gets row rights on every base table but the
+    /// `ledgers`' and SELECT on their ledger tables, as PG grants by default.
+    ///
+    /// # Errors
+    /// Driver failures; a migrator without `GRANT OPTION` is told so.
+    #[cfg(feature = "tenancy")]
+    pub(crate) async fn grant_rows(
+        pool: &Pool,
+        login: &str,
+        ledgers: &[&Self],
+    ) -> Result<(), MigrateError> {
+        const ROWS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
+        if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
+            return Ok(());
+        }
+        let readable: Vec<&str> = ledgers.iter().map(|l| l.table.as_str()).collect();
+        let locked: Vec<&str> = ledgers
+            .iter()
+            .flat_map(|l| [&l.events, &l.progress, &l.undo])
+            .map(String::as_str)
+            .collect();
+        let accounts: Vec<(String,)> = raw_query_pool(
+            &format!(
+                "SELECT CAST(CONCAT(QUOTE(User), '@', QUOTE(Host)) AS CHAR) FROM mysql.user \
+                 WHERE User = {}",
+                p(pool, 1)
+            ),
+            vec![s(login)],
+            pool,
+        )
+        .await?;
+        let tables: Vec<(String,)> = raw_query_pool(
+            "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
+            Vec::new(),
+            pool,
+        )
+        .await?;
+        let held: Vec<(String, String, String)> = raw_query_pool(
+            &format!(
+                "SELECT CAST(GRANTEE AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(PRIVILEGE_TYPE AS CHAR) \
+                 FROM information_schema.TABLE_PRIVILEGES \
+                 WHERE TABLE_SCHEMA = DATABASE() AND {}",
+                grantee_is(pool, 1)
+            ),
+            vec![s(login)],
+            pool,
+        )
+        .await?;
+        let d = pool.dialect();
+        for (account,) in &accounts {
+            for (table,) in &tables {
+                let want: &[&str] = if readable.contains(&table.as_str()) {
+                    &ROWS[..1]
+                } else if locked.contains(&table.as_str()) {
+                    &[]
+                } else {
+                    &ROWS
+                };
+                let missing: Vec<&str> = want
+                    .iter()
+                    .copied()
+                    .filter(|w| {
+                        !held
+                            .iter()
+                            .any(|(g, t, pr)| g == account && t == table && pr == w)
+                    })
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let sql = format!(
+                    "GRANT {} ON {} TO {account}",
+                    missing.join(", "),
+                    d.quote_ident(table)
+                );
+                raw_execute_pool(pool, &sql, Vec::new())
+                    .await
+                    .map_err(|e| {
+                        MigrateError::Validation(format!(
+                            "the migrator could not give tenant login `{login}` rows in `{table}` \
+                         ({e}): grant the migrator these rights WITH GRANT OPTION, then migrate \
+                         again"
+                        ))
+                    })?;
             }
         }
         Ok(())
@@ -1878,7 +1975,8 @@ mod tests {
             let msg = e.to_string();
             assert!(
                 msg.starts_with("migrations engine v2 needs MySQL 8.0.16+ and refuses MariaDB")
-                    && msg.ends_with("a MariaDB project keeps engine v1, `manage migrate`"),
+                    && msg.contains("a MariaDB project stays on engine v1 (`manage migrate`)")
+                    && msg.contains("the commit before `dbmigrate adopt`"),
                 "{msg}"
             );
         }

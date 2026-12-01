@@ -21,6 +21,15 @@ async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
+    // The console lists every shared provider, and another suite's rows are
+    // sealed with its own key, which this one cannot open.
+    rustango::sql::raw_execute_pool(
+        pool,
+        "DELETE FROM rustango_shared_sso_providers",
+        Vec::new(),
+    )
+    .await
+    .expect("clear shared providers");
 }
 
 /// Unique per run: the shared tables keep earlier runs' rows.

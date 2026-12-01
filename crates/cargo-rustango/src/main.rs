@@ -46,7 +46,7 @@
 //!
 //!   $ cd `<name>` && cp .env.example .env   # `postgres` -> `localhost`
 //!   $ docker compose up -d --no-deps postgres
-//!   $ cargo run -- makemigrations && cargo run -- migrate
+//!   $ cargo run -- dbmigrate apply
 //!   $ cargo run
 
 use std::fs;
@@ -273,6 +273,12 @@ impl Backend {
             Self::Mariadb => format!("mysql://rustango:rustango@mariadb:3306/{name}_dev"),
             Self::Sqlite => format!("sqlite://./{name}_dev.db?mode=rwc"),
         }
+    }
+
+    /// Whether a new project starts on migrations engine v2. Engine v2
+    /// needs MySQL 8.0.16+, so a MariaDB project stays on engine v1.
+    pub fn engine_v2(self) -> bool {
+        self != Self::Mariadb
     }
 
     /// Compose service name, or `None` when the backend needs no server.
@@ -951,8 +957,17 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         )?;
     }
 
-    // git drops an empty dir, and the image copies it (#2396).
-    write(root, "migrations/.gitkeep", "")?;
+    // An engine v2 project starts with the migration `dbmigrate make` writes
+    // for the starter model; git drops an empty dir, and the image copies it.
+    if backend.engine_v2() {
+        write(
+            root,
+            templates::FIRST_MIGRATION_PATH,
+            templates::FIRST_MIGRATION,
+        )?;
+    } else {
+        write(root, "migrations/.gitkeep", "")?;
+    }
 
     // The library target is where the app lives; the binary uses it.
     // A `src/bin/*.rs` (a worker from `manage make:worker`, say) is its
@@ -981,11 +996,9 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         &dep.apply(&templates::urls_rs_for(template, &args.features)),
     )?;
 
-    // Every project gets an empty `system/migrations/` folder — the
-    // framework's own tables are NOT shipped as hardcoded bootstrap JSON.
-    // `makemigrations` generates them from the compiled models and they
-    // are committed like any app migration; the image copies the folder,
-    // so `.gitkeep` keeps it present until they land (#1988).
+    // Every project gets a `system/migrations/` folder, which the image
+    // copies. Engine v1 (MariaDB) generates the framework's tables there with
+    // `makemigrations`; engine v2 ships them in rustango and leaves it empty.
     write(root, "system/migrations/.gitkeep", "")?;
 
     Ok(())
@@ -2246,24 +2259,78 @@ mod tests {
         );
     }
 
-    /// A fresh project generates the framework's tables before migrating.
+    /// A fresh project makes migrations before it applies them, with the
+    /// verbs of its engine: v2, or v1 on MariaDB, never the other's.
     #[test]
-    fn readme_runs_makemigrations_before_migrate() {
-        for backend in [Backend::Postgres, Backend::Sqlite] {
-            let readme = templates::readme("myapp", Template::Fullstack, backend);
-            for line in readme
-                .lines()
-                .filter(|l| l.contains("cargo run -- migrate"))
-            {
-                let at = readme.find(line).unwrap();
-                assert!(
-                    readme[..at]
+    fn readme_makes_migrations_before_applying_them() {
+        for backend in [
+            Backend::Postgres,
+            Backend::Sqlite,
+            Backend::Mysql,
+            Backend::Mariadb,
+        ] {
+            let (make, apply, other) = if backend.engine_v2() {
+                ("dbmigrate make", "dbmigrate apply", "makemigrations")
+            } else {
+                ("makemigrations", "migrate", "dbmigrate")
+            };
+            for template in [Template::Fullstack, Template::Tenant] {
+                let readme = templates::readme("myapp", template, backend);
+                let steps = templates::next_steps("myapp", template, backend);
+                for text in [&readme, &steps] {
+                    let applies: Vec<&str> = text
                         .lines()
-                        .last()
-                        .unwrap_or("")
-                        .contains("makemigrations"),
-                    "`{line}` must follow makemigrations:\n{readme}"
-                );
+                        .filter(|l| l.contains(&format!("cargo run -- {apply}")))
+                        .collect();
+                    assert!(!applies.is_empty(), "{backend:?}: no `{apply}`:\n{text}");
+                    // A prose line naming both, in order, counts.
+                    for line in applies.into_iter().filter(|l| !l.contains(make)) {
+                        let at = text.find(line).unwrap();
+                        assert!(
+                            text[..at].lines().last().unwrap_or("").contains(make),
+                            "`{line}` must follow `{make}`:\n{text}"
+                        );
+                    }
+                    let wrong = text.lines().find(|l| {
+                        l.contains(&format!("cargo run -- {other}"))
+                            || (backend.engine_v2() && l.contains("cargo run -- migrate"))
+                    });
+                    assert!(wrong.is_none(), "{backend:?}: {wrong:?}\n{text}");
+                }
+            }
+        }
+    }
+
+    /// A new project starts on engine v2 with its first migration in
+    /// `migrations/`; a MariaDB one stays on engine v1 with none.
+    #[test]
+    fn new_projects_start_on_engine_v2_except_mariadb() {
+        let first = templates::FIRST_MIGRATION;
+        assert!(first.contains(r#""engine": 2"#), "{first}");
+        assert!(first.contains(r#""id": "0001_initial""#), "{first}");
+        for (backend, v2) in [
+            ("postgres", true),
+            ("sqlite", true),
+            ("mysql", true),
+            ("mariadb", false),
+        ] {
+            for template in ["api", "fullstack", "tenant"] {
+                let root = std::env::temp_dir().join(format!(
+                    "cargo_rustango_v2_{backend}_{template}_{}",
+                    std::process::id()
+                ));
+                let _ = fs::remove_dir_all(&root);
+                let args =
+                    parse(&["demo", "--template", template, "--backend", backend]).expect("args");
+                write_project(&root, &args).expect("scaffold");
+                let shipped = fs::read_to_string(root.join(templates::FIRST_MIGRATION_PATH));
+                assert_eq!(shipped.is_ok(), v2, "{backend} {template}");
+                if let Ok(body) = shipped {
+                    assert_eq!(body, templates::FIRST_MIGRATION);
+                } else {
+                    assert!(root.join("migrations/.gitkeep").is_file());
+                }
+                let _ = fs::remove_dir_all(&root);
             }
         }
     }

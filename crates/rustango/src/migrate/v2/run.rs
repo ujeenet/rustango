@@ -320,14 +320,17 @@ pub(crate) async fn steps_to_head(
 fn requires_met(f: &Loaded, opts: &Options) -> Result<(), RunError> {
     for req in &f.file.requires {
         let (side, id) = req.split_once(':').unwrap_or(("", req));
-        let (set, verb) = match side {
-            "registry" => (&opts.registry_applied, "manage migrate-registry"),
-            "tenants" => (&opts.tenants_applied, "manage migrate-tenants"),
+        let set = match side {
+            "registry" => &opts.registry_applied,
+            "tenants" => &opts.tenants_applied,
             _ => {
                 return Err(refused(
                     Code::File,
                     &f.at,
-                    format!("`requires: {req}` is not `registry:<id>` or `tenants:<id>`"),
+                    format!(
+                        "`requires: {req}` is not `registry:<app>:<id>` or `tenants:<app>:<id>` \
+                         (or a bare `<id>`)"
+                    ),
                 ))
             }
         };
@@ -345,7 +348,7 @@ fn requires_met(f: &Loaded, opts: &Options) -> Result<(), RunError> {
             return Err(refused(
                 Code::State,
                 &f.at,
-                format!("apply {side} `{id}` first (`{verb}`)"),
+                format!("apply {side} `{id}` first (`manage dbmigrate apply`)"),
             ));
         }
     }
@@ -794,6 +797,11 @@ async fn migrate_project(
                         break;
                     }
                 }
+                // MySQL: the tenant login can use the tables this run made.
+                #[cfg(feature = "tenancy")]
+                if let (false, Some(role)) = (opts.dry_run, &opts.revoke_from) {
+                    Ledger::grant_rows(pool, role, &[&ledger, &Ledger::system()]).await?;
+                }
                 Ok((applied, planned, None, warnings, system))
             });
             if opts.dry_run {
@@ -1036,6 +1044,19 @@ async fn legacy_applied(
         Ok(crate::migrate::applied_set_pool_with_ledger(pool, v1).await?)
     } else {
         Ok(Default::default())
+    }
+}
+
+/// How to settle an `adopt_table` that differs: a framework table reaches
+/// the engine v1 head; a project's own table, or its model, is fixed.
+fn adopt_fix(app: &str) -> &'static str {
+    if super::system::is_system_app(app) {
+        "Bring the framework tables to the engine v1 head first: run `manage migrate` from \
+         the commit before `dbmigrate adopt` (it also repairs old FK `on_delete` actions), \
+         then `manage dbmigrate apply` again"
+    } else {
+        "Change the table to match (or the op and the model to match the table), then run \
+         `manage dbmigrate apply` again"
     }
 }
 
@@ -1696,11 +1717,11 @@ async fn heartbeats(
     ledger: &Ledger,
     every: std::time::Duration,
 ) -> std::convert::Infallible {
-    // Display and boot waiters only (6.2).
-    if let Err(e) = ledger.touch(pool).await {
-        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
-    }
     let Some(file) = crate::migrate::runner::sqlite_beat_file(pool).await else {
+        // Display and boot waiters only (6.2).
+        if let Err(e) = ledger.touch(pool).await {
+            tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+        }
         return beat_every(every, || ledger.touch(pool)).await;
     };
     // SQLite: a beat outside the database, which a long unit cannot block.
@@ -1708,6 +1729,9 @@ async fn heartbeats(
     impl Drop for Gone {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let mut tmp = self.0.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let _ = std::fs::remove_file(tmp);
         }
     }
     let file = Gone(file);
@@ -1716,7 +1740,12 @@ async fn heartbeats(
         crate::migrate::runner::sqlite_beat(path)
             .map_err(|e| MigrateError::Validation(format!("heartbeat file: {e}")))
     };
+    // The file first: the ledger beat can wait behind this run's own unit,
+    // and a waiter must not take a holder with no beat yet for a hung one.
     if let Err(e) = beat().await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    if let Err(e) = ledger.touch(pool).await {
         tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
     }
     tokio::select! {
@@ -1828,12 +1857,14 @@ async fn stale_holder(
         let (app, id, age) = ledger.stale_running(pool, stale).await.ok().flatten()?;
         // On SQLite the holder's own unit blocks its ledger beat: its beat
         // file says whether it is alive. A hung holder stops beating.
-        let file = crate::migrate::runner::sqlite_beat_file(pool).await;
-        if file
-            .and_then(|f| crate::migrate::runner::sqlite_beat_age(&f))
-            .is_some_and(|a| a < stale)
-        {
-            return None;
+        // A file that is there but cannot be read (being rewritten, or
+        // locked on Windows) is no sign of a hung holder.
+        if let Some(f) = crate::migrate::runner::sqlite_beat_file(pool).await {
+            match crate::migrate::runner::sqlite_beat_age(&f) {
+                Some(a) if a < stale => return None,
+                None if f.exists() => return None,
+                _ => {}
+            }
         }
         Some((format!("`{app}:{id}`"), age))
     };
@@ -2393,14 +2424,15 @@ impl Runner<'_> {
     }
 
     /// `adopt_table` (3.7): a table that exists is verified against the
-    /// op's full definition and runs no DDL; a missing one is created.
+    /// op's full definition and runs no DDL; a missing one is created. A
+    /// `create_table` over a table that exists is refused, naming `adopt_table`.
     async fn adopt_tables(&self, f: &Loaded, state: &State) -> Result<File, RunError> {
-        if !f
-            .file
-            .operations
-            .iter()
-            .any(|e| matches!(e.op, Op::AdoptTable { .. } | Op::AdoptColumn { .. }))
-        {
+        if !f.file.operations.iter().any(|e| {
+            matches!(
+                e.op,
+                Op::AdoptTable { .. } | Op::AdoptColumn { .. } | Op::CreateTable { .. }
+            )
+        }) {
             return Ok(f.file.clone());
         }
         let mut file = f.file.clone();
@@ -2410,6 +2442,27 @@ impl Runner<'_> {
             let at = format!("{}#/operations/{i}", f.at);
             let mut after = before.clone();
             apply(&mut after, &env.op, &at, &self.ctx(), &[])?;
+            if let Op::CreateTable { table, .. } = &env.op {
+                // A table the migrations know (dropped and made again here) is theirs.
+                // Only a real run refuses: in a fleet's plan it would block every tenant.
+                if f.file.kind == Kind::Migration
+                    && !self.opts.dry_run
+                    && state.tables.get(table.name.as_str()).is_none()
+                    && crate::migrate::try_table_exists_here(self.pool, &table.name).await?
+                {
+                    return Err(refused(
+                        Code::Unowned,
+                        &at,
+                        format!(
+                            "table `{}` exists already, but no migration made it. To take over a \
+                             table made by hand, write `adopt_table` in place of this \
+                             `create_table` (same fields: it checks the table and runs no DDL), \
+                             or drop the table; this migration did not run",
+                            table.name
+                        ),
+                    ));
+                }
+            }
             if let Op::AdoptTable {
                 table,
                 indexes,
@@ -2460,13 +2513,10 @@ impl Runner<'_> {
                             Code::Drift,
                             &at,
                             format!(
-                                "`{}` differs from the table it adopts: {}. Bring the \
-                                 framework tables to the engine v1 head first: run \
-                                 `manage migrate` from the commit before `dbmigrate adopt` \
-                                 (it also repairs old FK `on_delete` actions), then \
-                                 `manage dbmigrate apply` again",
+                                "`{}` differs from the table it adopts: {}. {}",
                                 table.name,
-                                list.join("; ")
+                                list.join("; "),
+                                adopt_fix(&f.file.app)
                             ),
                         ));
                     }

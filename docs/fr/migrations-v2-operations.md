@@ -22,14 +22,18 @@ chaque opération qu'un fichier peut contenir, avec ses champs et un exemple. Po
 | `depends_on` | Fichiers d'autres apps dont celui-ci a besoin d'abord, sous la forme `"app:id"`. |
 | `phase` | `expand` (par défaut) ou `contract`. Les fichiers contract contiennent les drops. |
 | `offline` | `true` permet à une opération de données par lots et à une opération contract de partager un fichier. |
+| `requires` | Sous tenancy : `"registry:<app>:<id>"` sur un fichier tenant, `"tenants:<app>:<id>"` sur un fichier registre (un `<id>` seul marche aussi). Le fichier attend que cette migration ait tourné là-bas. |
+| `tx` | `"none"` exécute chaque opération dans sa propre transaction ; par défaut PostgreSQL et SQLite regroupent les opérations de schéma consécutives. |
+| `allow` | Comme le `allow` d'une opération, pour toutes les opérations du fichier. |
 | `operations` | Les opérations, dans l'ordre. |
 
 Les nombres d'un fichier sont des entiers. Écrivez un décimal sous forme de chaîne.
 
 Chaque opération porte `"op"` et `"v": 1` (un `v` supérieur est refusé avec « upgrade rustango »). Deux clés facultatives vont avec n'importe quelle
 opération. `allow` vaut `[{"code": "MV2-E028", "reason": "..."}]` et fait taire cette vérification pour l'opération ; `MV2-W010` (un
-déplacement par lots s'exécute en ligne) l'accepte aussi. `tx` : seul `"tx": "autocommit"` a un effet, et seulement sur `raw_sql` ;
-les opérations de données s'exécutent toujours dans une transaction.
+déplacement par lots s'exécute en ligne) l'accepte aussi. `tx` : `"autocommit"` (seulement sur `raw_sql`) exécute l'opération hors transaction ;
+`"own"` la sort de la transaction qu'elle partagerait avec ses voisines. Les opérations de données s'exécutent toujours
+dans une transaction. Le `restore` d'une suppression vaut `"shape_only"` (par défaut) ou `"archive"`.
 
 Les noms font au plus 63 octets. Le `{"scope": ...}` d'une table doit être égal au `target` du fichier.
 

@@ -2108,11 +2108,58 @@ async fn an_fk_over_orphan_rows_is_refused(b: B) {
     if b == B::Lite {
         let msg = err.unwrap().to_string();
         assert!(msg.contains("FOREIGN KEY points at no row"), "{msg}");
+        // The column and the row, no Debug text, and what to do next.
+        assert!(msg.contains("`fo_child`.`parent_id` at rowid 2"), "{msg}");
+        assert!(!msg.contains("Some("), "{msg}");
+        assert!(msg.contains("set `parent_id` to NULL"), "{msg}");
     }
     assert_eq!(count(pool, "SELECT COUNT(*) FROM fo_child").await, 2);
     raw_execute_pool(pool, "DELETE FROM fo_child WHERE id = 2", Vec::new())
         .await
         .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+}
+
+/// A `create_table` over a hand-made table names `adopt_table` and records
+/// nothing; an `adopt_table` that differs on a project table says to fix the
+/// table, never to run engine v1.
+async fn a_hand_made_table_names_adopt_table(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    // Made by hand as each backend's engine would make it, so only the
+    // nullability below differs.
+    let ddl = if b == B::Lite {
+        "CREATE TABLE hm_card (id INTEGER PRIMARY KEY, code TEXT NOT NULL)"
+    } else {
+        "CREATE TABLE hm_card (id BIGINT PRIMARY KEY, code VARCHAR(50) NOT NULL)"
+    };
+    raw_execute_pool(pool, ddl, Vec::new()).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let table = |nullable: bool| {
+        json!({"name": "hm_card", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "code", "ty": "string", "max_length": 50, "nullable": nullable}]})
+    };
+    let op = |kind: &str, nullable: bool| json!([{"op": kind, "v": 1, "table": table(nullable)}]);
+    put(
+        &dir,
+        "0001_t",
+        &v2("0001_t", &[], op("create_table", false)),
+    );
+    let msg = migrate(pool, &dir, &opts()).await.unwrap_err().to_string();
+    assert!(msg.contains("MV2-E025"), "{b:?}: {msg}");
+    assert!(
+        msg.contains("`adopt_table` in place of this `create_table`"),
+        "{msg}"
+    );
+    // Nothing recorded: the edited file is not "changed after it ran".
+    put(&dir, "0001_t", &v2("0001_t", &[], op("adopt_table", true)));
+    let msg = migrate(pool, &dir, &opts()).await.unwrap_err().to_string();
+    assert!(msg.contains("MV2-E023"), "{b:?}: {msg}");
+    assert!(msg.contains("Change the table to match"), "{msg}");
+    assert!(!msg.contains("manage migrate`"), "{msg}");
+    put(&dir, "0001_t", &v2("0001_t", &[], op("adopt_table", false)));
     migrate(pool, &dir, &opts()).await.unwrap();
 }
 
@@ -2218,7 +2265,9 @@ async fn a_mariadb_server_is_refused() {
     pool.close().await;
     let msg = e.to_string();
     assert!(
-        msg.contains("MySQL 8.0.16+") && msg.contains("engine v1, `manage migrate`"),
+        msg.contains("MySQL 8.0.16+")
+            && msg.contains("stays on engine v1 (`manage migrate`)")
+            && msg.contains("the commit before `dbmigrate adopt`"),
         "{msg}"
     );
     // Every verb refuses before it writes: no v2 table, no file changed.
@@ -5342,6 +5391,7 @@ per_backend!(
     drift_sees_a_constraint_kind,
     a_rolled_back_drop_keeps_its_pg_names,
     an_fk_over_orphan_rows_is_refused,
+    a_hand_made_table_names_adopt_table,
     drift_sees_an_fk_on_update,
     a_dropped_run_frees_the_lock,
     a_rust_step_runs_both_ways,
@@ -8071,4 +8121,40 @@ async fn a_sqlite_schema_unit_holds_the_write_lock_from_begin() {
         .await
         .unwrap()
         .expect("the other writer waits, then writes");
+}
+
+/// The SQLite holder's beat file comes before its ledger beat, which waits
+/// behind the database's write lock (a holder's own unit): a waiter must
+/// never find a live holder without a beat (seen on Windows).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_sqlite_beat_file_comes_before_the_ledger_beat() {
+    use crate::sql::sqlx::Connection as _;
+    let Some(db) = fresh(B::Lite).await else {
+        return;
+    };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let mut unit = crate::sql::sqlx::SqliteConnection::connect(&db.url)
+        .await
+        .unwrap();
+    crate::sql::sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut unit)
+        .await
+        .unwrap();
+    let file = crate::migrate::runner::sqlite_beat_file(pool)
+        .await
+        .unwrap();
+    let ledger = Ledger::default_names();
+    let check = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::migrate::runner::sqlite_beat_age(&file)
+    };
+    let age = tokio::select! {
+        a = check => a,
+        never = heartbeats(pool, &ledger, Duration::from_millis(100)) => match never {},
+    };
+    drop(unit);
+    assert!(age.is_some_and(|a| a < Duration::from_secs(2)), "{age:?}");
 }

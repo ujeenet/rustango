@@ -72,33 +72,64 @@ pub(crate) const ENGINE_V1_VERBS: &[&str] = &[
     "add-data-op",
 ];
 
-/// Refuse an engine v2 project for the engine v1 `verb`, naming the
-/// `dbmigrate` verb to run instead.
+/// Refuse an engine v2 project for the engine v1 `args` (verb first),
+/// naming the `dbmigrate` verb that does what they asked.
 ///
 /// # Errors
 /// [`crate::migrate::MigrateError::EngineV2`] or `MixedEngine`.
 pub(crate) fn require_v1_for(
-    verb: &str,
+    args: &[String],
     dir: &std::path::Path,
 ) -> Result<(), crate::migrate::MigrateError> {
     use crate::migrate::MigrateError;
     crate::migrate::require_v1_project(dir).map_err(|e| match e {
-        MigrateError::EngineV2 { origin, .. } => {
-            let v2 = match verb {
-                "migrate" | "migrate-tenants" | "migrate-registry" => " apply",
-                "downgrade" => " down",
-                "showmigrations" | "status" => " status",
-                "makemigrations" => " make",
-                "sqlmigrate" => " sql",
-                _ => "",
-            };
-            MigrateError::EngineV2 {
-                origin,
-                instead: format!("{}{v2}", crate::migrate::DBMIGRATE),
-            }
-        }
+        MigrateError::EngineV2 { origin, .. } => MigrateError::EngineV2 {
+            origin,
+            instead: v2_instead(args),
+        },
         other => other,
     })
+}
+
+/// The `dbmigrate` command for engine v1 `args`, as the refusal prints it.
+fn v2_instead(args: &[String]) -> String {
+    let dbm = crate::migrate::DBMIGRATE;
+    let rest = args.get(1..).unwrap_or_default();
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    // The first positional, skipping the values of `--tenant` and `--fake`.
+    let valued = ["--tenant", "--fake"];
+    let target = rest
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with('-') && (*i == 0 || !valued.contains(&rest[i - 1].as_str())))
+        .map(|(_, a)| a.as_str());
+    match args.first().map_or("", String::as_str) {
+        "migrate" | "migrate-tenants" | "migrate-registry" if has("--squash") => {
+            format!("`{dbm} squash <app> <from>..<to>`")
+        }
+        "migrate" | "migrate-tenants" | "migrate-registry" if has("--dry-run") => {
+            format!("`{dbm} apply --plan`")
+        }
+        "migrate" | "migrate-tenants" | "migrate-registry" if has("--fake") => format!(
+            "`{dbm} apply`; a table made by hand is taken over with an `adopt_table` op, \
+             not `--fake`"
+        ),
+        "migrate" | "migrate-tenants" | "migrate-registry" => match target {
+            Some("zero") => format!(
+                "`{dbm} down <N>`, with N at least the number of files `{dbm} status` \
+                 lists as applied"
+            ),
+            Some(id) => format!(
+                "`{dbm} down --to {id}` to go back to it, or `{dbm} apply {id}` to go forward"
+            ),
+            None => format!("`{dbm} apply`"),
+        },
+        "downgrade" => format!("`{dbm} down`"),
+        "showmigrations" | "status" => format!("`{dbm} status`"),
+        "makemigrations" => format!("`{dbm} make`"),
+        "sqlmigrate" => format!("`{dbm} sql <id>`"),
+        _ => format!("`{dbm}`"),
+    }
 }
 
 /// Tenancy's own verbs of that kind; the others fall through to
@@ -291,5 +322,30 @@ mod tests {
         for v in TENANCY_VERBS {
             assert!(!SINGLE_DB_VERBS.contains(v), "{v}");
         }
+    }
+
+    /// Each engine v1 form names the `dbmigrate` verb doing the same thing.
+    #[test]
+    fn v1_forms_name_their_own_v2_verb() {
+        let of = |a: &[&str]| v2_instead(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(of(&["migrate"]), "`manage dbmigrate apply`");
+        assert!(of(&["migrate", "--squash"]).starts_with("`manage dbmigrate squash "));
+        assert_eq!(
+            of(&["migrate", "--dry-run"]),
+            "`manage dbmigrate apply --plan`"
+        );
+        assert!(of(&["migrate", "zero"]).starts_with("`manage dbmigrate down <N>`"));
+        let back = of(&["migrate", "0003_x"]);
+        assert!(
+            back.contains("`manage dbmigrate down --to 0003_x`"),
+            "{back}"
+        );
+        assert_eq!(
+            of(&["migrate", "--tenant", "acme"]),
+            "`manage dbmigrate apply`"
+        );
+        assert!(of(&["migrate", "--fake", "0001_a"]).contains("`adopt_table`"));
+        assert_eq!(of(&["downgrade"]), "`manage dbmigrate down`");
+        assert_eq!(of(&["makemigrations"]), "`manage dbmigrate make`");
     }
 }

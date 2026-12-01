@@ -66,8 +66,9 @@ function prepare() {
     mkdirSync(cfg.server.dir, { recursive: true });
   }
   const env = appEnv();
-  run(bin, ['makemigrations'], { cwd: cfg.appDir, env });
-  run(bin, ['migrate'], { cwd: cfg.appDir, env });
+  // New projects run on migrations engine v2.
+  run(bin, ['dbmigrate', 'make'], { cwd: cfg.appDir, env });
+  run(bin, ['dbmigrate', 'apply'], { cwd: cfg.appDir, env });
   const op = spawnSync(
     bin,
     ['create-operator', cfg.operator.username, '--password', cfg.operator.password],

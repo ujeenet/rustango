@@ -141,6 +141,38 @@ async fn new_user_form_does_not_block_submit(pool: &Pool) {
     assert!(password.contains("required"), "{password}");
 }
 
+/// The registry's New Org and New Operator forms do not ask for
+/// `created_at`; a create without it stamps the time.
+async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
+    for uri in ["/rustango_orgs/new", "/rustango_operators/new"] {
+        let (status, html) = send(pool, Method::GET, uri, String::new()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {html}");
+        let created = input_tag(&html, "created_at");
+        assert!(!created.contains("required"), "{uri}: {created}");
+    }
+    let slug = &unique("neworg");
+    let body = form(&[
+        ("slug", slug),
+        ("display_name", slug),
+        ("storage_mode", "database"),
+        ("backend_kind", "sqlite"),
+        ("database_url", "sqlite%3A%3Amemory%3A"),
+        ("active", "true"),
+    ]);
+    let before = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let (status, html) = send(pool, Method::POST, "/rustango_orgs", body).await;
+    assert!(status.is_redirection(), "{status}: {html}");
+    let org = rustango::tenancy::Org::objects()
+        .where_(rustango::tenancy::Org::slug.eq(slug.to_owned()))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the org row");
+    assert!(org.created_at > before, "{}", org.created_at);
+}
+
 async fn admin_created_user_can_log_in(pool: &Pool) {
     let name = unique("adm");
     let (status, body) = create_user(pool, &name, "pw-1763-first").await;
@@ -359,6 +391,14 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
     .await;
     assert!(!detail.contains("plain-secret-1764"), "{detail}");
     assert!(!detail.contains(stored), "{detail}");
+    // Sealed with this suite's key: no other suite sharing the table can open it.
+    rustango::sql::raw_execute_pool(
+        pool,
+        &format!("DELETE FROM rustango_shared_sso_providers WHERE id = {pk}"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
 }
 
 async fn api_keys_are_not_added_through_the_admin(pool: &Pool) {
@@ -469,7 +509,14 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     let user = user_named(pool, &name).await;
     assert!(!user.is_superuser, "a non-superuser created a superuser");
     assert!(user.email.is_none(), "a non-superuser set an email on add");
-    assert!(logs_in(pool, &name, "pw-2521-owner").await);
+    forget_stray_sso_rules(pool, user.id.get().copied().unwrap()).await;
+    assert!(
+        logs_in(pool, &name, "pw-2521-owner").await,
+        "active {}, password ok {}, SSO lets a password in {}",
+        user.active,
+        rustango::passwords::verify("pw-2521-owner", &user.password_hash).unwrap_or(false),
+        rustango::sso::lifecycle::password_login_allowed(pool, None, &user).await
+    );
 
     let pk = user.id.get().copied().unwrap();
     let uri = format!("/rustango_users/{pk}");
@@ -766,6 +813,18 @@ async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
     subject
 }
 
+/// A new user owns no SSO link and follows the default tenant rules, but the
+/// shared test database may hold another suite's links to a reused user id,
+/// or its tenant settings: drop both, so only this suite's writes decide.
+async fn forget_stray_sso_rules(pool: &Pool, user_id: i64) {
+    rustango::sso::SsoLink::objects()
+        .filter("user_id", user_id)
+        .delete_on(pool)
+        .await
+        .unwrap();
+    rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+}
+
 /// The `provider_source` of each link with these subjects, in order.
 async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
     let mut out = Vec::new();
@@ -981,6 +1040,15 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         .await
         .unwrap();
     assert_eq!(rows[0].user_id, 1, "the edit is not saved");
+    // Its links name users 1 and 2, whoever they are by the next suite.
+    for user_id in [1_i64, 2] {
+        rustango::sso::SsoLink::objects()
+            .filter("user_id", user_id)
+            .filter("provider_id", 1_i64)
+            .delete_on(pool)
+            .await
+            .unwrap();
+    }
 }
 
 tri_dialect_test! {
@@ -989,6 +1057,7 @@ tri_dialect_test! {
         console_and_admin_race_keeps_one_active,
         admin_keeps_the_last_active_operator,
         new_user_form_does_not_block_submit,
+        new_org_and_operator_forms_stamp_created_at,
         admin_created_user_can_log_in,
         a_login_upgrades_a_weak_hash,
         editing_a_user_keeps_or_rotates_the_password,

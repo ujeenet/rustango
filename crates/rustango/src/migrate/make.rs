@@ -423,7 +423,12 @@ fn plan_scoped(
     if changes.is_empty() {
         return Ok(None);
     }
-    check_drops(&prev_snapshot, current, &changes, drops)?;
+    // `--empty` writes a tenant file unless told the registry chain.
+    let scope_flag = match migration_scope {
+        super::MigrationScope::Registry => " --scope registry",
+        _ => "",
+    };
+    check_drops(&prev_snapshot, current, &changes, drops, scope_flag)?;
 
     let suffix = name_override.map_or_else(
         || auto_name(&changes, prior_scoped.is_empty()),
@@ -463,11 +468,13 @@ fn refuse_unkeyed_composite_fks(
 
 /// Warn for every dropped table and column; refuse a drop beside a matching
 /// add unless `drops` allows it, as it empties what is likely a rename.
+/// `scope_flag` is what `--empty` needs to write into this chain.
 fn check_drops(
     prev: &SchemaSnapshot,
     current: &SchemaSnapshot,
     changes: &[SchemaChange],
     drops: DropAndAdd,
+    scope_flag: &str,
 ) -> Result<(), MigrateError> {
     let tables = super::diff::suspected_table_renames(prev, current, changes);
     if drops == DropAndAdd::Refuse && !tables.is_empty() {
@@ -480,7 +487,7 @@ fn check_drops(
             "makemigrations: refused, a renamed table would lose its data:\n  - {}\n\
              A drop + create deletes every row in the old table. To keep the data, write \
              the rename by hand:\n  \
-             cargo run -- makemigrations --empty rename_{old}\n  \
+             cargo run -- makemigrations --empty rename_{old}{scope_flag}\n  \
              then put {{\"schema\": {{\"RenameTable\": {{\"old_name\": \"{old}\", \
              \"new_name\": \"{new}\"}}}}}} in its `forward` and run makemigrations again.\n\
              To drop the old table and create the new one on purpose, run \
@@ -499,7 +506,7 @@ fn check_drops(
             "makemigrations: refused, a renamed field would lose its data:\n  - {}\n\
              A drop + add deletes every value in the old column. To keep the data, write \
              the rename by hand:\n  \
-             cargo run -- makemigrations --empty rename_{old}\n  \
+             cargo run -- makemigrations --empty rename_{old}{scope_flag}\n  \
              then put {{\"schema\": {{\"RenameColumn\": {{\"table\": \"{t}\", \
              \"old_column\": \"{old}\", \"new_column\": \"{new}\"}}}}}} in its `forward` \
              and run makemigrations again.\n\
@@ -903,7 +910,7 @@ fn plan_from(
     if changes.is_empty() {
         return Ok(None);
     }
-    check_drops(&prev_snapshot, current, &changes, drops)?;
+    check_drops(&prev_snapshot, current, &changes, drops, "")?;
 
     let suffix = name_override.map_or_else(|| auto_name(&changes, prior.is_empty()), str::to_owned);
     let name = format!("{next_index:04}_{suffix}");
@@ -1988,6 +1995,55 @@ mod tests {
             snapshot,
             forward: vec![],
         }
+    }
+
+    /// A renamed registry table: the hint writes the empty file into the
+    /// registry chain, and following it ends the refusal.
+    #[test]
+    fn renamed_registry_table_hint_can_be_followed() {
+        let dir = tempdir();
+        let named = |n: &str| {
+            let mut x = posts_with(&["code"]);
+            (x.name, x.model) = (n.into(), n.into());
+            x
+        };
+        let mut reg = mig_at("0001_initial", None, snap_with(vec![named("rg_plans")]));
+        reg.scope = MigrationScope::Registry;
+        write_mig(&dir, &reg);
+        write_mig(
+            &dir,
+            &mig_at("0002_initial", None, snap_with(vec![t("items")])),
+        );
+        let now = snap_with(vec![named("rg_billing_plans")]);
+        let scoped = |s: &SchemaSnapshot| {
+            make_migrations_scoped(
+                &dir,
+                s,
+                ModelScope::Registry,
+                MigrationScope::Registry,
+                None,
+            )
+        };
+        let e = scoped(&now).unwrap_err().to_string();
+        assert!(
+            e.contains("--empty rename_rg_plans --scope registry"),
+            "{e}"
+        );
+        let mut mig = crate::migrate::manage::make_empty_in_scope(
+            &dir,
+            "rename_rg_plans",
+            MigrationScope::Registry,
+        )
+        .unwrap();
+        assert_eq!(mig.prev.as_deref(), Some("0001_initial"));
+        mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
+            old_name: "rg_plans".into(),
+            new_name: "rg_billing_plans".into(),
+        })];
+        write_mig(&dir, &mig);
+        let next = scoped(&now).unwrap();
+        assert!(next.is_none(), "{:?}", next.map(|m| m.forward));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two `--empty` renames in a row: both reach the next diff (#2573).

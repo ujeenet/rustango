@@ -1,7 +1,8 @@
 # Moteur de migrations v2 : `manage dbmigrate`
 
 Les projets sur le moteur v2 lancent chaque commande de migration par `manage dbmigrate <verb>`.
-Un projet bascule une seule fois avec `adopt` ; ensuite, les verbes du moteur v1 le refusent.
+Un projet créé par `cargo rustango new` démarre sur le moteur v2 (son `migrations/0001_initial.json` est le premier fichier v2).
+Un projet plus ancien bascule une seule fois avec `adopt` ; ensuite, les verbes du moteur v1 le refusent.
 
 Le moteur v2 fonctionne sur PostgreSQL, SQLite et MySQL 8.0.16+. Il ne prend pas en charge MariaDB : chaque verbe, `adopt`
 compris, refuse un serveur MariaDB avant d'écrire quoi que ce soit. Un projet MariaDB reste sur le moteur v1
@@ -115,8 +116,8 @@ le battement de cœur de l'exécution est récent (renouvelé toutes les 30 s) ;
 pendant la flotte de démarrage l'arrête comme ci-dessus, et le serveur sort sans ouvrir `/ready`.
 
 Un tenant en échec au démarrage répond 503 maintenance à chaque requête qui ouvre sa base (un handler qui
-ne touche jamais la base du tenant répond toujours) jusqu'à ce qu'une exécution l'applique. Un serveur ne met de côté que les tenants qui ont
-échoué à son propre démarrage : un tenant qui échoue lors d'une exécution CLI ultérieure n'est pas mis de côté sur un serveur en marche.
+ne touche jamais la base du tenant répond toujours) jusqu'à ce qu'une exécution l'applique. Un serveur en marche relit le registre
+toutes les 5 s : un tenant qu'une exécution CLI ultérieure laisse en échec ou annulé (`down --tenant`) y répond aussi 503.
 
 ### Droits
 

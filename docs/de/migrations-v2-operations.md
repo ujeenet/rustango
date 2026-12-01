@@ -22,14 +22,18 @@ jede Operation, die eine Datei enthalten kann, mit ihren Feldern und einem Beisp
 | `depends_on` | Dateien anderer Apps, die zuerst laufen müssen, als `"app:id"`. |
 | `phase` | `expand` (Standard) oder `contract`. Contract-Dateien enthalten die Drops. |
 | `offline` | `true` erlaubt, dass eine gebatchte Datenoperation und eine Contract-Operation sich eine Datei teilen. |
+| `requires` | Unter Tenancy: `"registry:<app>:<id>"` in einer Tenant-Datei, `"tenants:<app>:<id>"` in einer Registry-Datei (eine bloße `<id>` geht auch). Die Datei wartet, bis diese Migration dort gelaufen ist. |
+| `tx` | `"none"` führt jede Operation in einer eigenen Transaktion aus; standardmäßig fassen PostgreSQL und SQLite aufeinanderfolgende Schemaoperationen zusammen. |
+| `allow` | Wie das `allow` einer Operation, für jede Operation der Datei. |
 | `operations` | Die Operationen, in Reihenfolge. |
 
 Zahlen in einer Datei sind ganze Zahlen. Schreibe eine Dezimalzahl als String.
 
 Jede Operation trägt `"op"` und `"v": 1` (ein höheres `v` wird mit „upgrade rustango“ abgelehnt). Zwei optionale Schlüssel passen an jede
 Operation. `allow` ist `[{"code": "MV2-E028", "reason": "..."}]` und unterdrückt diese Prüfung für die Operation; auch `MV2-W010` (eine
-gebatchte Verschiebung läuft inline) nimmt es an. `tx`: Nur `"tx": "autocommit"` bewirkt etwas, und nur bei `raw_sql`;
-Datenoperationen laufen immer in einer Transaktion.
+gebatchte Verschiebung läuft inline) nimmt es an. `tx`: `"autocommit"` (nur bei `raw_sql`) führt die Operation außerhalb einer Transaktion aus;
+`"own"` hält sie aus der Transaktion heraus, die sie mit ihren Nachbarn teilen würde. Datenoperationen laufen immer in einer
+Transaktion. Das `restore` eines Drops ist `"shape_only"` (Standard) oder `"archive"`.
 
 Namen haben höchstens 63 Bytes. Das `{"scope": ...}` einer Tabelle muss dem `target` der Datei entsprechen.
 

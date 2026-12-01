@@ -57,7 +57,8 @@ use super::password;
     table = "rustango_operators",
     access = "admin_only",
     display = "username",
-    scope = "registry"
+    scope = "registry",
+    admin(readonly_fields = "created_at")
 )]
 pub struct Operator {
     #[rustango(primary_key)]
@@ -82,7 +83,7 @@ pub struct Operator {
     )]
     #[rustango(verbose_name = "Active")]
     pub active: bool,
-    #[rustango(help_text = "When the row was created. Set by the database.")]
+    #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Timestamp of the last password rotation (v0.28.4, #77).

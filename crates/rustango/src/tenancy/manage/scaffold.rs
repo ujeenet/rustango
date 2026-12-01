@@ -101,6 +101,7 @@ pub(crate) fn startapp_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), T
         &base_label,
         &report,
         bootstrap_report.as_ref(),
+        &cwd,
     )
 }
 
@@ -110,6 +111,7 @@ fn write_report<W: Write>(
     base_label: &str,
     report: &rustango::migrate::scaffold::StartAppReport,
     bootstrap: Option<&crate::tenancy::InitTenancyReport>,
+    project_root: &std::path::Path,
 ) -> Result<(), TenancyError> {
     if report.written.is_empty()
         && report.skipped.is_empty()
@@ -145,7 +147,7 @@ fn write_report<W: Write>(
     }
     if !report.written.is_empty() {
         writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::STARTAPP_NEXT {
+        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
             writeln!(w, "  {cmd}")?;
         }
     }
@@ -205,8 +207,9 @@ mod tests {
             patched: vec!["src/lib.rs".into()],
             ..Default::default()
         };
+        let tmp = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
-        super::write_report(&mut out, "shop", "src", &report, None).unwrap();
+        super::write_report(&mut out, "shop", "src", &report, None, tmp.path()).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("add `mod"), "{out}");
         assert!(!out.contains("init-tenancy"), "{out}");

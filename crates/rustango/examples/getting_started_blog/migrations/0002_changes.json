@@ -1,0 +1,117 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0002_changes",
+  "operations": [
+    {
+      "indexes": [
+        {
+          "columns": [
+            "username"
+          ],
+          "constraint": true,
+          "name": "api_users_username_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "password_hash",
+            "max_length": 255,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "username",
+            "max_length": 150,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "api_users",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "status",
+            "published_at"
+          ],
+          "name": "posts_status_published_at_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "author_id",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "body",
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "deleted_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "published_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "status",
+            "default": "'draft'",
+            "max_length": 20,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "title",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "posts",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0001_initial"
+  ],
+  "target": "tenant"
+}

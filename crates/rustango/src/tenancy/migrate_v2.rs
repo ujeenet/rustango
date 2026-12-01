@@ -295,6 +295,7 @@ async fn connect_step(
             if let Some(t) = timeout {
                 po = po.acquire_timeout(t);
             }
+            first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "postgres")]
@@ -313,6 +314,7 @@ async fn connect_step(
             if let Some(t) = timeout {
                 po = po.acquire_timeout(t);
             }
+            first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "sqlite")]
@@ -333,6 +335,24 @@ async fn connect_step(
             url.split(':').next().unwrap_or_default()
         ))),
     }
+}
+
+/// One connection opened and closed before the pool: sqlx's pool retries a
+/// refused connect until its acquire timeout and reports only "pool timed
+/// out", so a closed port would wait it out and lose the connect error.
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+async fn first_connect<C: sqlx::Connection>(
+    connect: impl std::future::Future<Output = Result<C, sqlx::Error>>,
+    timeout: Option<std::time::Duration>,
+) -> Result<(), TenancyError> {
+    let conn = match timeout {
+        Some(t) => tokio::time::timeout(t, connect)
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??,
+        None => connect.await?,
+    };
+    let _ = conn.close().await;
+    Ok(())
 }
 
 /// The migrator's path on a tenant database: no `"$user"` schema the tenant
@@ -1624,7 +1644,7 @@ impl Fleet<'_> {
                     target: "rustango::tenancy",
                     slug = %t.slug,
                     error = %e,
-                    "tenant migration failed; continuing with the rest"
+                    "tenant migration failed"
                 );
                 TenantOutcome {
                     slug: t.slug.clone(),

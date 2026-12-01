@@ -838,11 +838,14 @@ impl<DB: Database> Builder<DB> {
                 .await
                 .map_err(crate::tenancy::TenancyError::Migrate)?
                 .into_iter()
+                .map(|(slug, _, run)| (slug, run))
                 .collect();
         self.pools.set_maintenance(failed.into_iter().map(|slug| {
             let run = runs.get(&slug).cloned().flatten();
             (slug, run)
         }));
+        // A tenant a later CLI run leaves behind is parked too.
+        self.pools.watch_maintenance();
         Ok(())
     }
 

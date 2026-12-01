@@ -1,5 +1,8 @@
 # Migrations & the migration engine
 
+> **Engine v1.** This page covers migrations engine v1, which MariaDB projects and projects not yet
+> switched use. A project from `cargo rustango new` starts on [engine v2](migrations-v2.md) (`manage dbmigrate`).
+
 **Rustango** ships a model-driven migration engine: you edit your models,
 run `makemigrations` to generate a versioned JSON file describing the
 schema change, and `migrate` to apply it. Since **0.48** the framework

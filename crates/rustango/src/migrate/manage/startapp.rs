@@ -46,13 +46,14 @@ pub(super) fn startapp<W: Write>(args: &[String], w: &mut W) -> Result<(), Migra
     // help string so non-default invocations are an explicit `cd`.
     let cwd = std::env::current_dir()?;
     let report = crate::migrate::scaffold::startapp(&cwd, &opts)?;
-    write_startapp_report(w, &app_name, &report)
+    write_startapp_report(w, &app_name, &report, &cwd)
 }
 
 pub(super) fn write_startapp_report<W: Write>(
     w: &mut W,
     app_name: &str,
     report: &crate::migrate::scaffold::StartAppReport,
+    project_root: &Path,
 ) -> Result<(), MigrateError> {
     if report.written.is_empty() && report.skipped.is_empty() {
         writeln!(w, "startapp: nothing to do")?;
@@ -73,7 +74,7 @@ pub(super) fn write_startapp_report<W: Write>(
     }
     if !report.written.is_empty() {
         writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::STARTAPP_NEXT {
+        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
             writeln!(w, "  {cmd}")?;
         }
     }

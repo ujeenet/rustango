@@ -185,8 +185,8 @@ pub struct Profile {
 Puis créez la table, comme à l'étape 9 :
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 L'URL est construite à partir de la clé quand vous en avez besoin. Si vous

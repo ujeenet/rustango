@@ -274,7 +274,7 @@ where
         crate::tenancy::boot_checks(pools).await?;
     }
     if crate::cli_verbs::TENANCY_ENGINE_V1_VERBS.contains(&cmd) {
-        crate::cli_verbs::require_v1_for(cmd, dir)?;
+        crate::cli_verbs::require_v1_for(&args, dir)?;
     }
     // `dbmigrate` works per database here: never the single-database runner.
     let fleet = dbmigrate::FleetCli {

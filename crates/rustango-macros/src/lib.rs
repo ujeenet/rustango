@@ -8680,9 +8680,9 @@ struct ThroughAttr {
     far: syn::Ident,
     /// SQL column on the far model's table that references the
     /// intermediate model's primary key. For `Post`'s
-    /// `author: ForeignKey<User>` the column is `"author_id"` (rustango's
-    /// default `<field>_id` convention) or whatever the user
-    /// declared via `#[rustango(db_column = "...")]`.
+    /// `author: ForeignKey<User>` the column is `"author"` (an FK column
+    /// is named after its field) or whatever the user declared via
+    /// `#[rustango(db_column = "...")]`.
     far_fk_column: String,
     /// Intermediate model type identifier. Needed to look up its
     /// `SCHEMA` so the subquery's `FROM` clause points at the
@@ -8690,7 +8690,7 @@ struct ThroughAttr {
     intermediate: syn::Ident,
     /// SQL column on the intermediate's table that references the
     /// source (this) model's primary key. For `User`'s
-    /// `country: ForeignKey<Country>` the column is `"country_id"`.
+    /// `country: ForeignKey<Country>` the column is `"country"`.
     intermediate_fk_column: String,
     /// SQL primary-key column on the intermediate's table — the
     /// column the subquery projects. Optional; defaults to `"id"`

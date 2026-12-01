@@ -1,5 +1,8 @@
 # Migraciones y el motor de migraciones
 
+> **Motor v1.** Esta página trata el motor de migraciones v1, que usan los proyectos MariaDB y los que aún no
+> han cambiado. Un proyecto creado con `cargo rustango new` empieza en el [motor v2](migrations-v2.md) (`manage dbmigrate`).
+
 **Rustango** incluye un motor de migraciones dirigido por los modelos: editas tus
 modelos, ejecutas `makemigrations` para generar un archivo JSON versionado que
 describe el cambio de esquema, y `migrate` para aplicarlo. Desde la **0.48** el

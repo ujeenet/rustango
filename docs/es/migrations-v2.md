@@ -1,7 +1,8 @@
 # Motor de migraciones v2: `manage dbmigrate`
 
 Los proyectos con el motor v2 ejecutan todos los comandos de migración con `manage dbmigrate <verb>`.
-Un proyecto cambia una sola vez con `adopt`; después, los verbos del motor v1 lo rechazan.
+Un proyecto creado con `cargo rustango new` empieza en el motor v2 (su `migrations/0001_initial.json` es el primer archivo v2).
+Un proyecto más antiguo cambia una sola vez con `adopt`; después, los verbos del motor v1 lo rechazan.
 
 El motor v2 funciona con PostgreSQL, SQLite y MySQL 8.0.16+. No admite MariaDB: todos los verbos, `adopt`
 incluido, rechazan un servidor MariaDB antes de escribir nada. Un proyecto MariaDB se queda en el motor v1
@@ -115,8 +116,8 @@ el latido de la ejecución sea reciente (se renueva cada 30 s); sale con código
 durante la flota de arranque la detiene como arriba, y el servidor sale sin abrir `/ready`.
 
 Un tenant que falló en el arranque responde 503 de mantenimiento a cada petición que abre su base de datos (un handler que
-nunca toca la base de datos del tenant sigue respondiendo) hasta que una ejecución lo aplique. Un servidor solo aparca los tenants que
-fallaron en su propio arranque: uno que falla en una ejecución posterior de la CLI no se aparca en un servidor en marcha.
+nunca toca la base de datos del tenant sigue respondiendo) hasta que una ejecución lo aplique. Un servidor en marcha lee el registro
+cada 5 s: un tenant que una ejecución posterior de la CLI deja fallido o revertido (`down --tenant`) también responde 503 allí.
 
 ### Permisos
 

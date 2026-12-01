@@ -81,14 +81,14 @@ pub enum MigrateError {
     /// Migration files written for engine v2, which the engine v1 verbs
     /// and runners do not run.
     #[error(
-        "{origin} holds engine v2 migrations, so this project runs on migrations engine v2 \
-         and the engine v1 verbs refuse it: use `{instead}`"
+        "engine v2 migrations in {origin}: this project runs on migrations engine v2 \
+         and the engine v1 verbs refuse it; use {instead}"
     )]
     #[non_exhaustive]
     EngineV2 {
-        /// The folder, file or embedded entry that holds them.
+        /// The folders, file or embedded entry that hold them.
         origin: String,
-        /// The engine v2 command to run instead.
+        /// What to run instead, as the message prints it (commands in backticks).
         instead: String,
     },
 
@@ -133,7 +133,8 @@ pub enum MigrateError {
     /// Engine v2 met a server it does not support.
     #[error(
         "migrations engine v2 needs MySQL 8.0.16+ and refuses MariaDB (server {server}): \
-         a MariaDB project keeps engine v1, `manage migrate`"
+         a MariaDB project stays on engine v1 (`manage migrate`); one that already has \
+         engine v2 files goes back to the commit before `dbmigrate adopt`"
     )]
     #[non_exhaustive]
     UnsupportedServer {

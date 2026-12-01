@@ -22,14 +22,18 @@ every op a file can hold, with its fields and one example. For the verbs see [en
 | `depends_on` | Files of other apps this one needs first, as `"app:id"`. |
 | `phase` | `expand` (default) or `contract`. Contract files hold the drops. |
 | `offline` | `true` lets a batched data op and a contract op share a file. |
+| `requires` | Under tenancy: `"registry:<app>:<id>"` on a tenant file, `"tenants:<app>:<id>"` on a registry file (a bare `<id>` works too). The file waits until that migration ran there. |
+| `tx` | `"none"` runs each op in its own transaction; by default PostgreSQL and SQLite run consecutive schema ops in one. |
+| `allow` | Like an op's `allow`, for every op in the file. |
 | `operations` | The ops, in order. |
 
 Numbers in a file are integers. Write a decimal as a string.
 
 Every op carries `"op"` and `"v": 1` (a higher `v` is refused with "upgrade rustango"). Two optional keys fit any
 op. `allow` is `[{"code": "MV2-E028", "reason": "..."}]` and silences that check for the op; `MV2-W010` (a
-batched move runs inline) takes it too. `tx`: only `"tx": "autocommit"` does anything, and only on `raw_sql`;
-data ops always run in a transaction.
+batched move runs inline) takes it too. `tx`: `"autocommit"` (only on `raw_sql`) runs the op outside a
+transaction; `"own"` keeps the op out of the transaction it would share with its neighbours. Data ops always run
+in a transaction. A drop's `restore` is `"shape_only"` (the default) or `"archive"`.
 
 Names are at most 63 bytes. `{"scope": ...}` of a table must equal the file's `target`.
 

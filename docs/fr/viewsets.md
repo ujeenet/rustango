@@ -144,11 +144,11 @@ pub struct Post {
 
 ### Étape 3 — Migrer
 
-Générez et appliquez la migration (comme `makemigrations` + `migrate`) :
+Générez et appliquez la migration (moteur v2 ; un projet MariaDB sur le moteur v1 lance `makemigrations` + `migrate`) :
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 ### Étape 4 — Échafauder le sérialiseur

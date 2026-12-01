@@ -144,11 +144,11 @@ pub struct Post {
 
 ### Paso 3 — Migrar
 
-Genera y aplica la migración (igual que `makemigrations` + `migrate`):
+Genera y aplica la migración (motor v2; un proyecto MariaDB en el motor v1 ejecuta `makemigrations` + `migrate`):
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 ### Paso 4 — Generar el serializador

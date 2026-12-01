@@ -1,6 +1,6 @@
 //! Project entrypoint — `Cli::run()` is the unified dispatcher
-//! that handles `cargo run` (runserver) AND `cargo run -- migrate` /
-//! `makemigrations` / `startapp` / etc. from one binary. No
+//! that handles `cargo run` (runserver) AND `cargo run -- dbmigrate apply` /
+//! `dbmigrate make` / `startapp` / etc. from one binary. No
 //! `src/bin/manage.rs` needed. The auto-admin is at `/admin` (or
 //! `[admin] url_prefix`), behind a superuser login; make the account with
 //! `cargo run -- create-admin <username> --superuser`.

@@ -184,7 +184,7 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
     let args: Vec<String> = args.into_iter().collect();
     let cmd = args.first().map_or("", String::as_str);
     if crate::cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
-        crate::cli_verbs::require_v1_for(cmd, dir)?;
+        crate::cli_verbs::require_v1_for(&args, dir)?;
     }
     let pool = &route.pool();
 
