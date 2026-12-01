@@ -363,8 +363,9 @@ tables no ledger owns and refuses (`MV2-E025`). After that, rustango does not ne
 tables and delete `system/migrations/`. Nothing drops them for you. Under engine v2 the framework tables live
 in system apps with their own ledger, `__rustango_system_v2`.
 
-The scaffolded `Dockerfile` still copies `system/` into the image, with a comment about `migrate`. Leave the
-line while the folder exists; remove both once you delete it.
+A Dockerfile made by an older `cargo rustango new` copies `system/` into the image, with a comment about
+`migrate`. Engine v2 does not read `system/`, so drop that `COPY` line when you delete the folder. New
+projects get a Dockerfile that copies only what their engine reads.
 
 #### Postgres extensions under tenancy
 
@@ -426,9 +427,9 @@ under tenancy. A tenant schema named `extensions` is refused at provisioning and
 ### Other things to check
 
 - **A `DatabaseCache` on schema-mode tenants.** `DatabaseCache::ensure_table` runs `CREATE TABLE`, which the
-  tenant login role cannot do. Create the table with a tenant migration instead, with the columns
-  `ensure_table` makes (`cache_key`, `value`, `expires`). Under engine v2 give it a name without the
-  `rustango_` prefix: a project file may not create a `rustango_*` table (`MV2-E034`).
+  tenant login role cannot do. Build the cache once on the registry pool (`pools.registry_pool()`), where
+  `ensure_table` works, and give each tenant a `CacheScope::for_tenant` view of it. In database mode the
+  cached values then live in the registry database.
 - `EtagLayer` no longer answers 304 to a response that sets a cookie, and `cache_page` skips storing a page
   whose session cookie is being set, so pages that render a session CSRF token are no longer shared.
 - A `Cache` that wraps another should forward the new `Cache::replace`; the default is `exists` then `set`,

@@ -61,7 +61,7 @@ Engine v2 runs on PostgreSQL, MySQL 8.0.16+ and SQLite. It refuses MariaDB (`Mig
 
 ### Added
 
-- `cargo rustango new` starts projects on engine v2, with `migrations/0001_initial.json` for the starter model and a README in `dbmigrate` verbs. `--backend mariadb` is a backend of its own: a MariaDB dev server, on engine v1.
+- `cargo rustango new` starts projects on engine v2, with `migrations/0001_initial.json` for the starter model and a README in `dbmigrate` verbs. `--backend mariadb` is a backend of its own: a MariaDB dev server, on engine v1. The deploy Dockerfile copies `system/` only on MariaDB.
 - `embed_migrations!` embeds a folder of engine v2 files; `migrate::migrate_embedded_v2` applies it.
 - `[migrate]` settings (`MigrateSettings`): `boot_stale_after_secs`, `fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only`.
 - Engine v2 targets `every_database` and `database` (`--database <alias>` on `apply`, `down` and `status`).
@@ -122,6 +122,7 @@ Engine v2 runs on PostgreSQL, MySQL 8.0.16+ and SQLite. It refuses MariaDB (`Mig
 - Two replicas booting together on a fresh Postgres database no longer fail with "tuple concurrently updated".
 - `prune --tenant <slug>` refuses an unknown slug; a build without `sso` says `sso-deactivate-idle` needs that feature.
 - The tenancy `manage` dispatcher uses far less stack in debug builds.
+- Docs: under tenancy, build `DatabaseCache` on the registry pool and scope it per tenant; a schema tenant's role cannot create its table.
 
 **Auth and sessions**
 
