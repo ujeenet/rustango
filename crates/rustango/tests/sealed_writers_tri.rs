@@ -53,7 +53,10 @@ rustango::register_admin_inline!(
 
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    std::env::set_var("RUSTANGO_SECRET_KEY", "sealed-writers-tri-key-sealed-writers");
+    std::env::set_var(
+        "RUSTANGO_SECRET_KEY",
+        "sealed-writers-tri-key-sealed-writers",
+    );
     drop_table(pool, "sw_vault").await;
     fresh_table::<SafeBox>(pool).await;
     fresh_table::<Vault>(pool).await;
@@ -220,12 +223,21 @@ async fn forms_seal(pool: &Pool) {
     let id = vault_id(pool, "typed").await;
     assert_sealed(pool, id, "plain-typed", None).await;
 
-    let values = collect_values(Vault::SCHEMA, &data(b, "cv", "plain-cv"), &["id"]).expect("values");
-    let ssn = values.iter().find(|(c, _)| *c == "ssn").expect("ssn").1.clone();
+    let values =
+        collect_values(Vault::SCHEMA, &data(b, "cv", "plain-cv"), &["id"]).expect("values");
+    let ssn = values
+        .iter()
+        .find(|(c, _)| *c == "ssn")
+        .expect("ssn")
+        .1
+        .clone();
     let SqlValue::String(stored) = ssn else {
         panic!("ssn not text");
     };
-    assert_eq!(EncryptedString::from_db(&stored).expect("opens"), "plain-cv");
+    assert_eq!(
+        EncryptedString::from_db(&stored).expect("opens"),
+        "plain-cv"
+    );
 }
 
 tri_dialect_test! {

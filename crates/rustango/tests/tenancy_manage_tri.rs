@@ -2262,10 +2262,16 @@ async fn prune_refuses_an_unknown_tenant(pool: &Pool) {
     let env = Env::new(pool).await;
     let dir = env.dir("migrations");
     let err = env
-        .run(&dir, &["prune", "--tenant", "nosuch", "--model", "none_such"])
+        .run(
+            &dir,
+            &["prune", "--tenant", "nosuch", "--model", "none_such"],
+        )
         .await
         .expect_err("an unknown tenant");
-    assert!(err.to_string().contains("tenant `nosuch` not found"), "{err}");
+    assert!(
+        err.to_string().contains("tenant `nosuch` not found"),
+        "{err}"
+    );
 }
 
 /// The apex looks `path_prefix` up per new segment, so it is indexed.

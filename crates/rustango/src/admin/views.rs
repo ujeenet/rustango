@@ -1346,8 +1346,8 @@ async fn fk_map_for_rows(
                 .into_iter()
                 .map(|(_, key)| key)
                 .collect();
-        let names = fk_display_names(state, parts, t.target, on_field, t.display_field, keys)
-            .await?;
+        let names =
+            fk_display_names(state, parts, t.target, on_field, t.display_field, keys).await?;
         for (raw, (name, pk)) in names {
             let display = render::escape(&name);
             map.insert(t.to, raw, super::helpers::FkName { display, pk });

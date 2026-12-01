@@ -364,7 +364,11 @@ async fn an_unreadable_row_does_not_break_the_list(pool: &Pool) {
     assert_eq!(html.matches("secret unreadable").count(), 1, "{html}");
     assert!(html.contains("reseal-tenant-secrets"), "{html}");
     let resp = c
-        .send("POST", &format!("/sso-shared/{bad_id}/delete"), String::new())
+        .send(
+            "POST",
+            &format!("/sso-shared/{bad_id}/delete"),
+            String::new(),
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let left = SharedSsoProvider::objects()

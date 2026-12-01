@@ -105,12 +105,12 @@ pub use runner::unapply_pool_with_ledger;
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
+#[cfg(feature = "tenancy")]
+pub(crate) use runner::sqlite_side_files;
 #[cfg(any(test, feature = "tenancy"))]
 #[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
 pub use runner::{ensure_ledger_pool_with_ledger, render_changes_between};
-#[cfg(feature = "tenancy")]
-pub(crate) use runner::sqlite_side_files;
 pub(crate) use runner::{v2_ledger, with_migrate_lock_held_v2, LockScope};
 pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the

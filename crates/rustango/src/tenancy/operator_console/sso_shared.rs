@@ -319,7 +319,9 @@ fn list_row(row: Vec<crate::core::SqlValue>, callbacks: &Callbacks) -> serde_jso
     for (col, v) in LIST_COLUMNS.iter().zip(row) {
         if *col == "client_secret" {
             let opens = match &v {
-                crate::core::SqlValue::String(s) => crate::casts::EncryptedString::from_db(s).is_ok(),
+                crate::core::SqlValue::String(s) => {
+                    crate::casts::EncryptedString::from_db(s).is_ok()
+                }
                 _ => false,
             };
             out.insert("unreadable".into(), serde_json::json!(!opens));

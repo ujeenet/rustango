@@ -2817,7 +2817,9 @@ fn sqlite_lock_file(db: &str, suffix: &str) -> String {
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) fn sqlite_side_files(db: &std::path::Path) -> Vec<std::path::PathBuf> {
     let db = db.to_string_lossy();
-    let mut out = vec![std::path::PathBuf::from(format!("{db}{SQLITE_BEAT_SUFFIX}"))];
+    let mut out = vec![std::path::PathBuf::from(format!(
+        "{db}{SQLITE_BEAT_SUFFIX}"
+    ))];
     for suffix in [SQLITE_MIGRATE_LOCK, SQLITE_FLEET_LOCK] {
         let lock = sqlite_lock_file(&db, suffix);
         for extra in ["", "-journal", "-wal", "-shm"] {

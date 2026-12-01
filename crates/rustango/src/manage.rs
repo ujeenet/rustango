@@ -1294,7 +1294,10 @@ impl Cli {
         // the tenancy `manage` bin; the plain one shadowed it.
         #[cfg(feature = "tenancy")]
         if self.tenancy && args.first().map(String::as_str) == Some("startapp") {
-            return Some(crate::tenancy::manage::startapp(&args[1..], &self.migrations_dir, out).map_err(Into::into));
+            return Some(
+                crate::tenancy::manage::startapp(&args[1..], &self.migrations_dir, out)
+                    .map_err(Into::into),
+            );
         }
 
         let res =
