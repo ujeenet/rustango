@@ -190,25 +190,34 @@ enum CsrfMount {
 #[cfg(feature = "csrf")]
 impl CsrfMount {
     /// `trusted` (`[security] csrf_trusted_origins`) adds to the config's own
-    /// list; `exempt` exact paths to its exemptions.
-    fn layer(self, trusted: &[String], exempt: &[String]) -> crate::forms::csrf::CsrfLayer {
+    /// list; `exempt` exact paths to its exemptions; `token_apis` prefixes
+    /// to its token-authenticated APIs.
+    fn layer(
+        self,
+        trusted: &[String],
+        exempt: &[String],
+        token_apis: &[String],
+    ) -> crate::forms::csrf::CsrfLayer {
         let mut cfg = match &self {
             Self::SessionPolicy => crate::forms::csrf::CsrfConfig::default(),
             Self::Explicit(cfg) => cfg.clone(),
         };
-        for origin in trusted {
-            if !cfg.trusted_origins.contains(origin) {
-                cfg.trusted_origins.push(origin.clone());
-            }
-        }
-        for path in exempt {
-            if !cfg.exempt_paths.contains(path) {
-                cfg.exempt_paths.push(path.clone());
-            }
-        }
+        add_missing(&mut cfg.trusted_origins, trusted);
+        add_missing(&mut cfg.exempt_paths, exempt);
+        add_missing(&mut cfg.token_api_prefixes, token_apis);
         match self {
             Self::SessionPolicy => crate::forms::csrf::layer_with_session_policy(cfg),
             Self::Explicit(_) => crate::forms::csrf::with_config(cfg),
+        }
+    }
+}
+
+/// Append each of `extra` that `list` lacks.
+#[cfg(feature = "csrf")]
+fn add_missing(list: &mut Vec<String>, extra: &[String]) {
+    for item in extra {
+        if !list.contains(item) {
+            list.push(item.clone());
         }
     }
 }
@@ -1285,7 +1294,7 @@ impl Cli {
             )
         {
             return Some(
-                crate::tenancy::manage::write_help(out)
+                crate::tenancy::manage::write_help(out, &self.migrations_dir)
                     .map_err(Into::into)
                     .and_then(|()| self.command_set.write_help(out).map_err(Into::into)),
             );
@@ -1541,7 +1550,15 @@ impl Cli {
         );
         #[cfg(not(feature = "mcp"))]
         let exempt: Vec<String> = Vec::new();
-        self.csrf.clone().map(|mount| mount.layer(trusted, &exempt))
+        // `JwtAuth` clients send no CSRF token either; a call with a cookie
+        // or without a Bearer header or JSON body is still checked.
+        #[cfg(feature = "tenancy")]
+        let token_apis = [crate::tenancy::auth_routes::DEFAULT_PREFIX.to_owned()];
+        #[cfg(not(feature = "tenancy"))]
+        let token_apis: [String; 0] = [];
+        self.csrf
+            .clone()
+            .map(|mount| mount.layer(trusted, &exempt, &token_apis))
     }
 
     fn assemble_app<P>(&mut self, pool: P) -> Result<Router, Box<dyn std::error::Error>>
@@ -4235,7 +4252,7 @@ mod tests {
         let _ = crate::session::set_secure_cookies(false);
         let mount = Cli::new().with_csrf().csrf.expect("set");
         assert!(matches!(mount, CsrfMount::SessionPolicy));
-        assert!(mount.layer(&[], &[]).follows_session_policy());
+        assert!(mount.layer(&[], &[], &[]).follows_session_policy());
         let cookie = csrf_cookie(CsrfMount::SessionPolicy).await;
         assert_eq!(
             cookie.contains("Secure"),
@@ -4254,7 +4271,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(!CsrfMount::Explicit(cfg.clone())
-                .layer(&[], &[])
+                .layer(&[], &[], &[])
                 .follows_session_policy());
             let cookie = csrf_cookie(CsrfMount::Explicit(cfg)).await;
             assert_eq!(cookie.contains("Secure"), secure, "{cookie}");
@@ -4266,7 +4283,7 @@ mod tests {
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))
-            .layer(mount.layer(&[], &[]));
+            .layer(mount.layer(&[], &[], &[]));
         let req = axum::http::Request::get("/")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -4728,6 +4745,78 @@ mod assemble_app_tests {
                 let status = post_status(&app, path).await;
                 assert_eq!(status, StatusCode::FORBIDDEN, "{path} lost its CSRF check");
             }
+        }
+    }
+
+    /// `JwtAuth` clients send no CSRF token: a cookie-less Bearer or JSON
+    /// call passes, but one with a session cookie or a form body is checked.
+    #[cfg(all(feature = "csrf", feature = "tenancy"))]
+    #[tokio::test]
+    async fn csrf_mount_takes_cookieless_token_calls_to_jwt_auth() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let ok = || axum::routing::post(|| async { "ok" });
+        let api = Router::new()
+            .route("/api/auth/login", ok())
+            .route("/api/auth/logout", ok())
+            .route("/p", ok());
+        let mut cli = Cli::new().with_csrf().api(api);
+        let app = cli.assemble_app(pool).expect("app");
+        async fn send(app: &Router, path: &str, headers: &[(&str, &str)]) -> StatusCode {
+            let mut req = Request::post(path).header("host", "localhost");
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            let body = Body::from(r#"{"username":"u","password":"p"}"#);
+            app.clone()
+                .oneshot(req.body(body).unwrap())
+                .await
+                .expect("request")
+                .status()
+        }
+        let json = ("content-type", "application/json");
+        let bearer = ("authorization", "Bearer abc");
+        for (path, headers) in [
+            ("/api/auth/login", &[json][..]),
+            (
+                "/api/auth/login",
+                &[("content-type", "application/vnd.api+json")],
+            ),
+            ("/api/auth/logout", &[bearer]),
+            // The layer's own cookie is no credential.
+            ("/api/auth/login", &[json, ("cookie", "rustango_csrf=x")]),
+        ] {
+            let status = send(&app, path, headers).await;
+            assert_eq!(status, StatusCode::OK, "{path} {headers:?}");
+        }
+        for (path, headers) in [
+            // A cookie rides on it: the token check stays.
+            (
+                "/api/auth/login",
+                &[json, ("cookie", "rustango_session=s")][..],
+            ),
+            (
+                "/api/auth/logout",
+                &[bearer, ("cookie", "rustango_csrf=x; sid=s")],
+            ),
+            // Shapes a page on another site can send without a preflight.
+            (
+                "/api/auth/login",
+                &[
+                    ("content-type", "application/x-www-form-urlencoded"),
+                    ("origin", "https://evil.example"),
+                ],
+            ),
+            ("/api/auth/login", &[("content-type", "text/plain")]),
+            ("/api/auth/login", &[]),
+            ("/api/auth/logout", &[("authorization", "Basic dTpw")]),
+            // Not under the prefix.
+            ("/p", &[json]),
+        ] {
+            let status = send(&app, path, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {headers:?}");
         }
     }
 

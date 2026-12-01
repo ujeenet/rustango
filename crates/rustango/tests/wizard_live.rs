@@ -19,7 +19,7 @@
 #[test]
 fn wizard_verb_appears_in_help_text() {
     let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::write_help(&mut buf).unwrap();
+    rustango::tenancy::manage::write_help(&mut buf, std::path::Path::new("migrations")).unwrap();
     let help = String::from_utf8(buf).unwrap();
     assert!(
         help.contains("wizard | init"),

@@ -412,7 +412,7 @@ where
     let flat = flatten();
     loop {
         write_menu(writer, &flat)?;
-        let Some(action) = pick(reader, writer, &flat)? else {
+        let Some(action) = pick(reader, writer, &flat, dir)? else {
             writeln!(writer)?;
             return Ok(());
         };
@@ -482,6 +482,7 @@ fn pick<'a, R: LineSource + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     flat: &[&'a Action],
+    dir: &Path,
 ) -> Result<Option<&'a Action>, TenancyError> {
     loop {
         write!(writer, "\n  > ")?;
@@ -494,7 +495,7 @@ fn pick<'a, R: LineSource + ?Sized, W: Write>(
         match raw {
             "q" | "quit" | "exit" => return Ok(None),
             "?" | "help" => {
-                super::write_help(writer)?;
+                super::write_help(writer, dir)?;
                 continue;
             }
             "" => continue,
@@ -627,7 +628,7 @@ mod tests {
         for (i, action) in flat.iter().enumerate() {
             let by_number = format!("{}\n", i + 1);
             let mut sink = Vec::new();
-            let picked = pick(&mut Cursor::new(by_number), &mut sink, &flat)
+            let picked = pick(&mut Cursor::new(by_number), &mut sink, &flat, Path::new(""))
                 .expect("pick")
                 .expect("some");
             assert_eq!(picked.verb, action.verb);
@@ -637,6 +638,7 @@ mod tests {
                 &mut Cursor::new(format!("{}\n", action.verb)),
                 &mut sink,
                 &flat,
+                Path::new(""),
             )
             .expect("pick")
             .expect("some");
@@ -649,7 +651,7 @@ mod tests {
         let flat = flatten();
         for input in ["q\n", "quit\n", ""] {
             let mut sink = Vec::new();
-            let got = pick(&mut Cursor::new(input), &mut sink, &flat).expect("pick");
+            let got = pick(&mut Cursor::new(input), &mut sink, &flat, Path::new("")).expect("pick");
             assert!(got.is_none(), "`{input:?}` should end the menu");
         }
     }
@@ -660,7 +662,7 @@ mod tests {
         let flat = flatten();
         let input = format!("{}\n2\n", flat.len() + 1);
         let mut sink = Vec::new();
-        let picked = pick(&mut Cursor::new(input), &mut sink, &flat)
+        let picked = pick(&mut Cursor::new(input), &mut sink, &flat, Path::new(""))
             .expect("pick")
             .expect("some");
         assert_eq!(picked.verb, flat[1].verb);

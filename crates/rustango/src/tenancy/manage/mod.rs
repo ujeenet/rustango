@@ -284,7 +284,7 @@ where
 
     match cmd {
         "" | "help" | "--help" | "-h" => {
-            write_help(writer)?;
+            write_help(writer, dir)?;
             Ok(())
         }
         "create-tenant" => {
@@ -649,10 +649,18 @@ fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<
 /// Postgres — otherwise `cargo run -- help` would error
 /// with "missing DATABASE_URL" and the user couldn't see the help.
 ///
+/// The migration verbs follow the engine of the project around
+/// `migrations_dir`: `dbmigrate` on engine v2, `migrate` on engine v1.
+///
 /// # Errors
 /// Returns [`TenancyError::Io`] for a failed write — should not happen
 /// against `std::io::stdout()`.
-pub fn write_help<W: Write>(w: &mut W) -> Result<(), TenancyError> {
+pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), TenancyError> {
+    let v2 = matches!(
+        crate::migrate::ProjectEngine::of_project(migrations_dir),
+        Ok(crate::migrate::ProjectEngine::V2 { .. })
+    );
+    let apply = if v2 { "dbmigrate apply" } else { "migrate" };
     writeln!(w, "rustango manage CLI — tenancy-aware dispatcher")?;
     writeln!(w)?;
     writeln!(w, "USAGE:")?;
@@ -966,32 +974,13 @@ pub fn write_help<W: Write>(w: &mut W) -> Result<(), TenancyError> {
     writeln!(
         w,
         "  init-tenancy         No-op, kept so old scripts don't break. Framework tables\n\
-         \x20                      are generated from the models and applied by `migrate`."
+         \x20                      are generated from the models and applied by `{apply}`."
     )?;
-    writeln!(
-        w,
-        "  makemigrations       Diff models against latest snapshot, emit a new JSON file."
-    )?;
-    writeln!(
-        w,
-        "  migrate              Apply registry-scoped, then tenant-scoped, migrations."
-    )?;
-    writeln!(
-        w,
-        "  migrate --fake <name>  Insert <name> into registry ledger WITHOUT running its SQL"
-    )?;
-    writeln!(
-        w,
-        "                         (recovery: \"relation X already exists\" 42P07 errors)."
-    )?;
-    writeln!(
-        w,
-        "  migrate-registry     Apply registry-scoped migrations only."
-    )?;
-    writeln!(
-        w,
-        "  migrate-tenants      Apply tenant-scoped migrations to every active org."
-    )?;
+    if v2 {
+        write_v2_migration_help(w)?;
+    } else {
+        write_v1_migration_help(w)?;
+    }
     writeln!(
         w,
         "  ensure-tenant-roles  Create or refresh each schema tenant's login role and grants."
@@ -1011,26 +1000,6 @@ pub fn write_help<W: Write>(w: &mut W) -> Result<(), TenancyError> {
     writeln!(
         w,
         "                       Move a tenant between storage modes via pg_dump → psql."
-    )?;
-    writeln!(
-        w,
-        "  showmigrations       List which migrations are applied / pending."
-    )?;
-    writeln!(
-        w,
-        "  downgrade [N | <target>] [--tenant <slug> | --all-tenants [--yes]]"
-    )?;
-    writeln!(
-        w,
-        "                       Roll back the last N migrations (default 1), or those after"
-    )?;
-    writeln!(
-        w,
-        "                       <target>: registry-scoped, or tenant-scoped in one tenant /"
-    )?;
-    writeln!(
-        w,
-        "                       every active tenant. --all-tenants prints the plan; --yes runs it."
     )?;
     writeln!(w)?;
     writeln!(w, "ROLES & PERMISSIONS:")?;
@@ -1183,7 +1152,7 @@ pub fn write_help<W: Write>(w: &mut W) -> Result<(), TenancyError> {
     writeln!(w, "                       Scaffold an app module.")?;
     writeln!(w)?;
     writeln!(w, "EXAMPLES:")?;
-    writeln!(w, "  cargo run -- migrate")?;
+    writeln!(w, "  cargo run -- {apply}")?;
     writeln!(
         w,
         "  cargo run -- create-operator admin   # prompts twice; RUSTANGO_PASSWORD off a TTY"
@@ -1206,6 +1175,83 @@ pub fn write_help<W: Write>(w: &mut W) -> Result<(), TenancyError> {
     writeln!(
         w,
         "Run any verb with --help for verb-specific flags + details."
+    )?;
+    Ok(())
+}
+
+/// Engine v1's migration verbs, for [`write_help`].
+fn write_v1_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
+    writeln!(
+        w,
+        "  makemigrations       Diff models against latest snapshot, emit a new JSON file."
+    )?;
+    writeln!(
+        w,
+        "  migrate              Apply registry-scoped, then tenant-scoped, migrations."
+    )?;
+    writeln!(
+        w,
+        "  migrate --fake <name>  Insert <name> into registry ledger WITHOUT running its SQL"
+    )?;
+    writeln!(
+        w,
+        "                         (recovery: \"relation X already exists\" 42P07 errors)."
+    )?;
+    writeln!(
+        w,
+        "  migrate-registry     Apply registry-scoped migrations only."
+    )?;
+    writeln!(
+        w,
+        "  migrate-tenants      Apply tenant-scoped migrations to every active org."
+    )?;
+    writeln!(
+        w,
+        "  showmigrations       List which migrations are applied / pending."
+    )?;
+    writeln!(
+        w,
+        "  downgrade [N | <target>] [--tenant <slug> | --all-tenants [--yes]]"
+    )?;
+    writeln!(
+        w,
+        "                       Roll back the last N migrations (default 1), or those after"
+    )?;
+    writeln!(
+        w,
+        "                       <target>: registry-scoped, or tenant-scoped in one tenant /"
+    )?;
+    writeln!(
+        w,
+        "                       every active tenant. --all-tenants prints the plan; --yes runs it."
+    )?;
+    Ok(())
+}
+
+/// Engine v2's migration verbs, for [`write_help`]; `dbmigrate --help` has the rest.
+fn write_v2_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
+    writeln!(
+        w,
+        "  dbmigrate make [name] [--app <app>]\n\
+         \x20                      Diff the models against the migration files; write the next one."
+    )?;
+    writeln!(
+        w,
+        "  dbmigrate apply [--plan] [--max-failures N | --fail-fast] [--parallel K] [--canary a,b]\n\
+         \x20                      Apply the registry chain, then every tenant's."
+    )?;
+    writeln!(
+        w,
+        "  dbmigrate status     Applied and pending migrations, per database."
+    )?;
+    writeln!(
+        w,
+        "  dbmigrate down [<n> | --to <id>] (--registry | --tenant <slug> | --all-tenants)\n\
+         \x20                      Roll back; tenants roll back before the registry."
+    )?;
+    writeln!(
+        w,
+        "  dbmigrate --help     Every dbmigrate verb (check, sql, adopt, squash) and its flags."
     )?;
     Ok(())
 }

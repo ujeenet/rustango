@@ -149,6 +149,12 @@ pub struct CsrfConfig {
     /// Exact paths exempt from CSRF enforcement, nothing below them.
     /// Default `[]`. `Cli::with_csrf*()` adds the MCP endpoints here.
     pub exempt_paths: Vec<String>,
+    /// Path prefixes of token-authenticated APIs, matched by segment. A call
+    /// there needs no token while it carries no cookie but this layer's and
+    /// has an `Authorization: Bearer` header or a JSON body: a browser sends
+    /// either cross-site only after a CORS preflight. Default `[]`;
+    /// `Cli::with_csrf*()` adds the `JwtAuth` default, `/api/auth`.
+    pub token_api_prefixes: Vec<String>,
     /// Enforce CSRF on the HTTP `QUERY` method (RFC 10008). Default
     /// `false` — QUERY is a *safe* method, browsers can't form-submit it,
     /// and a cross-origin `fetch` with method `QUERY` is never a
@@ -184,6 +190,7 @@ impl Default for CsrfConfig {
             trusted_origins: Vec::new(),
             exempt_prefixes: Vec::new(),
             exempt_paths: Vec::new(),
+            token_api_prefixes: Vec::new(),
             require_csrf_on_query: false,
             report_paths: vec!["/__csp-report".to_owned()],
         }
@@ -238,6 +245,14 @@ impl CsrfConfig {
     #[must_use]
     pub fn exempt_path(mut self, path: impl Into<String>) -> Self {
         self.exempt_paths.push(path.into());
+        self
+    }
+
+    /// Builder — add a token-authenticated API prefix; see
+    /// [`Self::token_api_prefixes`].
+    #[must_use]
+    pub fn token_api_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.token_api_prefixes.push(prefix.into());
         self
     }
 
@@ -673,6 +688,7 @@ where
                     Arc::new(CsrfConfig {
                         exempt_prefixes: Vec::new(),
                         exempt_paths: Vec::new(),
+                        token_api_prefixes: Vec::new(),
                         ..CsrfConfig::clone(&a.cfg)
                     }),
                     a.secure_from,
@@ -760,6 +776,32 @@ fn is_enforced(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
     !method_is_csrf_exempt(req.method(), cfg)
         && !path_is_exempt(req.uri().path(), &cfg.exempt_prefixes)
         && !cfg.exempt_paths.iter().any(|p| p == req.uri().path())
+        && !is_token_api_call(req, cfg)
+}
+
+/// A call to a [`CsrfConfig::token_api_prefixes`] path that no page on
+/// another site can forge: no cookie to ride on, and a Bearer header or
+/// JSON body, which a cross-site browser request sends only after a preflight.
+fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
+    path_is_exempt(req.uri().path(), &cfg.token_api_prefixes)
+        && !has_cookie_besides(req.headers(), &cfg.cookie_name)
+        && (crate::bearer::token(req.headers()).is_some()
+            || media_type(req).is_some_and(|m| m == "application/json" || m.ends_with("+json")))
+}
+
+/// Whether any cookie other than `name` rides on the request; an
+/// unreadable `Cookie` header counts as one.
+fn has_cookie_besides(headers: &axum::http::HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .any(|h| match h.to_str() {
+            Ok(raw) => raw.split(';').any(|pair| {
+                let key = pair.split_once('=').map_or(pair, |(k, _)| k).trim();
+                !key.is_empty() && key != name
+            }),
+            Err(_) => true,
+        })
 }
 
 /// The one token check: the Origin, then the header or the `_csrf` form
