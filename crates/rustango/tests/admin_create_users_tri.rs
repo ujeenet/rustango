@@ -509,6 +509,7 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     let user = user_named(pool, &name).await;
     assert!(!user.is_superuser, "a non-superuser created a superuser");
     assert!(user.email.is_none(), "a non-superuser set an email on add");
+    forget_stray_sso_rules(pool, user.id.get().copied().unwrap()).await;
     assert!(
         logs_in(pool, &name, "pw-2521-owner").await,
         "active {}, password ok {}, SSO lets a password in {}",
@@ -812,6 +813,18 @@ async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
     subject
 }
 
+/// A new user owns no SSO link and follows the default tenant rules, but the
+/// shared test database may hold another suite's links to a reused user id,
+/// or its tenant settings: drop both, so only this suite's writes decide.
+async fn forget_stray_sso_rules(pool: &Pool, user_id: i64) {
+    rustango::sso::SsoLink::objects()
+        .filter("user_id", user_id)
+        .delete_on(pool)
+        .await
+        .unwrap();
+    rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+}
+
 /// The `provider_source` of each link with these subjects, in order.
 async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
     let mut out = Vec::new();
@@ -1027,6 +1040,15 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         .await
         .unwrap();
     assert_eq!(rows[0].user_id, 1, "the edit is not saved");
+    // Its links name users 1 and 2, whoever they are by the next suite.
+    for user_id in [1_i64, 2] {
+        rustango::sso::SsoLink::objects()
+            .filter("user_id", user_id)
+            .filter("provider_id", 1_i64)
+            .delete_on(pool)
+            .await
+            .unwrap();
+    }
 }
 
 tri_dialect_test! {
