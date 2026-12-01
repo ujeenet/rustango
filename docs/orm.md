@@ -1410,6 +1410,12 @@ Cross-model tuples are a **compile error** — `(Post::title, Author::name)` fai
 
 Internally lowers to `save_partial` — same audit narrowing, same `Auto::Unset` constraint, same empty-list no-op semantic.
 
+### Saving only if nobody else did
+
+`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write — and save with `save_if(&pool, column, expected)`. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(&pool, "updated_at", read).await?`.
+
+It returns the rows written: `0` means the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(executor, column, expected)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
+
 ---
 
 ## Bulk operations

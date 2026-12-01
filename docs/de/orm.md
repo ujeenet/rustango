@@ -1408,6 +1408,12 @@ Modellübergreifende Tupel sind ein **Kompilierfehler** — `(Post::title, Autho
 
 Senkt intern zu `save_partial` ab — gleiche Audit-Verengung, gleiche `Auto::Unset`-Beschränkung, gleiche Leere-Liste-No-op-Semantik.
 
+### Nur speichern, wenn niemand sonst gespeichert hat
+
+`save_partial` behält die Felder eines anderen Schreibers, doch bei einem Feld, das beide geändert haben, gewinnt weiterhin der letzte. Wenn eine Änderung nicht über eine landen darf, die sie nie gesehen hat, führe eine Versionsspalte — ein `updated_at`, das du bei jedem Schreiben setzt — und speichere mit `save_if(&pool, column, expected)`. Es schreibt nur, solange `column` noch `expected` enthält, im selben `UPDATE`; von zwei Schreibern, die dieselbe Version gelesen haben, kommt also genau einer durch: lies `let read = post.updated_at;`, ändere die Felder und ein neues `updated_at`, dann `post.save_if(&pool, "updated_at", read).await?`.
+
+Es gibt die geschriebenen Zeilen zurück: `0` heißt, die Zeile hat sich inzwischen geändert (oder ist weg) und nichts wurde geschrieben — bei einem auditierten Modell wird auch nichts auditiert. Ein `None` als `expected` entspricht `IS NULL`. `save_if_on(executor, column, expected)` tut dasselbe auf einer Verbindung oder in einer Transaktion; ein auditiertes Modell lehnt es ab. Ein `Auto::Unset`-PK ergibt `RowNotFound`: Es gibt keine gespeicherte Zeile, die zu schützen wäre.
+
 ---
 
 ## Massenoperationen

@@ -1408,6 +1408,12 @@ Las tuplas entre modelos son un **error de compilación** — `(Post::title, Aut
 
 Internamente desciende a `save_partial` — mismo estrechamiento de auditoría, misma restricción `Auto::Unset`, misma semántica de no-op para lista vacía.
 
+### Guardar solo si nadie más lo hizo
+
+`save_partial` conserva los campos de otro escritor, pero en un campo que ambos cambiaron sigue ganando el último. Cuando una edición no debe caer encima de otra que nunca vio, mantén una columna de versión —un `updated_at` que asignas en cada escritura— y guarda con `save_if(&pool, column, expected)`. Solo escribe mientras `column` siga valiendo `expected`, en el mismo `UPDATE`, así que de dos escritores que leyeron la misma versión pasa exactamente uno: lee `let read = post.updated_at;`, cambia los campos y un nuevo `updated_at`, y luego `post.save_if(&pool, "updated_at", read).await?`.
+
+Devuelve las filas escritas: `0` significa que la fila cambió (o ya no existe) y no se escribió nada; en un modelo auditado tampoco se audita nada. Un `expected` `None` equivale a `IS NULL`. `save_if_on(executor, column, expected)` hace lo mismo sobre una conexión o dentro de una transacción; un modelo auditado lo rechaza. Una PK `Auto::Unset` da `RowNotFound`: no hay fila guardada que proteger.
+
 ---
 
 ## Operaciones en lote

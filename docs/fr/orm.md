@@ -1408,6 +1408,12 @@ Les tuples inter-modèles sont une **erreur de compilation** — `(Post::title, 
 
 Se ramène en interne à `save_partial` — même restriction d'audit, même contrainte `Auto::Unset`, même sémantique d'opération sans effet pour liste vide.
 
+### N'enregistrer que si personne d'autre ne l'a fait
+
+`save_partial` préserve les champs d'un autre rédacteur, mais sur un champ que les deux ont modifié, le dernier l'emporte toujours. Quand une modification ne doit pas écraser une autre qu'elle n'a jamais vue, tenez une colonne de version — un `updated_at` que vous fixez à chaque écriture — et enregistrez avec `save_if(&pool, column, expected)`. Il n'écrit que tant que `column` vaut encore `expected`, dans le même `UPDATE` : de deux rédacteurs qui ont lu la même version, un seul passe : lisez `let read = post.updated_at;`, modifiez les champs et un nouvel `updated_at`, puis `post.save_if(&pool, "updated_at", read).await?`.
+
+Il renvoie le nombre de lignes écrites : `0` signifie que la ligne a changé (ou n'existe plus) et que rien n'a été écrit ; sur un modèle audité, rien n'est audité non plus. Un `expected` à `None` correspond à `IS NULL`. `save_if_on(executor, column, expected)` fait de même sur une connexion ou dans une transaction ; un modèle audité le refuse. Une PK `Auto::Unset` donne `RowNotFound` : il n'y a aucune ligne enregistrée à protéger.
+
 ---
 
 ## Opérations en masse

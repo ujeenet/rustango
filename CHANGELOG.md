@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `save_if(&pool, column, expected)` and `save_if_on(executor, column, expected)`: save a row only while `column` still holds the value it was read with, in one `UPDATE`, so of two writers that read the same version only the first lands. `Ok(0)` means another write got there first and nothing was written; on an audited model nothing is audited for it either. A `None` `expected` matches `IS NULL`.
+
 ### Documentation
 
 - Migrations engine v2 guides are published: every operation, Rust data steps, adopting a table made by hand (the replacement for `--fake`), and rolling back, in all four languages. `models.md` now says a `ForeignKey<T>` column is named after its field, a `Decimal` field needs your own `rust_decimal` dependency, and `admin.md` says the admin cannot edit many-to-many fields.

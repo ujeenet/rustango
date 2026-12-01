@@ -1,0 +1,181 @@
+//! `save_if`: a save that lands only while a column still holds the value it
+//! was read with, so of two writes that read the same row only the first wins.
+
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+
+use chrono::{DateTime, Utc};
+use rustango::audit::AuditLog;
+use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool};
+use rustango::{tri_dialect_test, Model};
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sif_doc", app = "save_if")]
+pub struct Doc {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub title: String,
+    pub pages: i32,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sif_card", app = "save_if", audit(track = "title"))]
+pub struct Card {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub title: String,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Card>(pool).await;
+    rustango::audit::ensure_table_pool(pool)
+        .await
+        .expect("audit table");
+    AuditLog::delete_where("entity_table", "sif_card", pool)
+        .await
+        .expect("clear audit rows");
+}
+
+fn now() -> DateTime<Utc> {
+    use chrono::SubsecRound as _;
+    Utc::now().trunc_subsecs(6)
+}
+
+async fn doc(pool: &Pool, id: i64) -> Doc {
+    Doc::objects()
+        .filter("id", id)
+        .fetch(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("row")
+}
+
+/// Two writers read the same version; the second is refused, and the first's
+/// fields survive — including the one the second did not mean to touch.
+async fn the_second_of_two_writers_is_refused(pool: &Pool) {
+    let mut d = Doc {
+        id: Auto::Unset,
+        title: "draft".into(),
+        pages: 1,
+        updated_at: Some(now()),
+    };
+    d.insert(pool).await.unwrap();
+    let id = d.id.get().copied().unwrap();
+    let mut a = doc(pool, id).await;
+    let mut b = doc(pool, id).await;
+    let read = a.updated_at;
+
+    a.title = "final".into();
+    a.updated_at = Some(now() + chrono::Duration::seconds(1));
+    assert_eq!(a.save_if(pool, "updated_at", read).await.unwrap(), 1);
+
+    b.pages = 9;
+    b.updated_at = Some(now() + chrono::Duration::seconds(2));
+    assert_eq!(b.save_if(pool, "updated_at", read).await.unwrap(), 0);
+
+    let stored = doc(pool, id).await;
+    assert_eq!(stored.title, "final");
+    assert_eq!(stored.pages, 1, "the refused write changed nothing");
+
+    // Read again, the second writer goes through.
+    let mut b = stored;
+    let read = b.updated_at;
+    b.pages = 9;
+    assert_eq!(b.save_if(pool, "updated_at", read).await.unwrap(), 1);
+    assert_eq!(doc(pool, id).await.pages, 9);
+}
+
+/// A NULL read matches `IS NULL`; on a connection and in a transaction too.
+async fn null_and_executor_forms(pool: &Pool) {
+    let mut d = Doc {
+        id: Auto::Unset,
+        title: "t".into(),
+        pages: 1,
+        updated_at: None,
+    };
+    d.insert(pool).await.unwrap();
+    d.updated_at = Some(now());
+    assert_eq!(
+        d.save_if(pool, "updated_at", None::<DateTime<Utc>>)
+            .await
+            .unwrap(),
+        1
+    );
+    let read = d.updated_at;
+    d.pages = 2;
+    assert_eq!(
+        d.save_if_on(pool, "updated_at", None::<DateTime<Utc>>)
+            .await
+            .unwrap(),
+        0
+    );
+    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+    assert_eq!(d.save_if_on(&mut tx, "updated_at", read).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    assert_eq!(doc(pool, d.id.get().copied().unwrap()).await.pages, 2);
+}
+
+/// A row with no id yet is not a row to guard.
+async fn an_unsaved_row_is_not_found(pool: &Pool) {
+    let mut d = Doc {
+        id: Auto::Unset,
+        title: "t".into(),
+        pages: 1,
+        updated_at: None,
+    };
+    let r = d.save_if(pool, "updated_at", None::<DateTime<Utc>>).await;
+    assert!(
+        matches!(
+            r,
+            Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(Doc::objects().count(pool).await.unwrap(), 0);
+}
+
+/// An audited model audits the save that landed, and nothing for the refused one.
+async fn an_audited_refusal_writes_no_audit_row(pool: &Pool) {
+    let mut c = Card {
+        id: Auto::Unset,
+        title: "one".into(),
+        updated_at: Some(now()),
+    };
+    c.insert(pool).await.unwrap();
+    let read = c.updated_at;
+    let mut stale = c.clone();
+    let before = AuditLog::objects()
+        .filter("entity_table", "sif_card")
+        .count(pool)
+        .await
+        .unwrap();
+
+    c.title = "two".into();
+    c.updated_at = Some(now() + chrono::Duration::seconds(1));
+    assert_eq!(c.save_if(pool, "updated_at", read).await.unwrap(), 1);
+    stale.title = "three".into();
+    assert_eq!(stale.save_if(pool, "updated_at", read).await.unwrap(), 0);
+
+    let after = AuditLog::objects()
+        .filter("entity_table", "sif_card")
+        .count(pool)
+        .await
+        .unwrap();
+    assert_eq!(after - before, 1, "one audit row, for the save that landed");
+}
+
+tri_dialect_test! {
+    setup: setup,
+    scenarios: [
+        the_second_of_two_writers_is_refused,
+        null_and_executor_forms,
+        an_unsaved_row_is_not_found,
+        an_audited_refusal_writes_no_audit_row,
+    ],
+}
