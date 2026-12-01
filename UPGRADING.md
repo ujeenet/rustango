@@ -61,12 +61,14 @@ the establishing is the reusable part.
 
 6. **Boot it.** A framework upgrade can compile and still refuse to
    start — the session-secret rule below does exactly that. Run
-   `migrate`, then `runserver`, and *read the log* rather than only the
-   exit code. Warnings here are the point.
+   `migrate` (engine v2: `dbmigrate apply`), then `runserver`, and *read
+   the log* rather than only the exit code. Warnings here are the point.
 
-7. **Look for a generated system migration.** `migrate` writes one when
-   the framework's own tables change. It is untracked until you commit
-   it, nothing prompts you, and it has to reach production. See below.
+7. **Engine v1: look for a generated system migration.** `migrate`
+   writes one when the framework's own tables change. It is untracked
+   until you commit it, nothing prompts you, and it has to reach
+   production. See below. Engine v2 ships the framework's tables inside
+   rustango and writes no such file.
 
 8. **Check the production environment against the new rules _before_
    deploying**, not after.
@@ -102,6 +104,9 @@ it. That only affects apps constructing a secret from a custom source
 `ctx.session_secret` are unaffected.
 
 ### A generated system migration has to reach production
+
+Engine v1 only. After a switch to engine v2 this folder is unused; see
+"What is left over" under 0.71.0.
 
 `migrate` generates and applies a **system** chain in
 `system/migrations/` (ledger `__rustango_system_migrations__`) owning
@@ -147,6 +152,291 @@ a no-op for tuning and everything else `with_settings` does is
 untouched.
 
 ---
+
+## 0.71.0
+
+0.71.0 is a major release: migrations engine v2 plus about 190 fixes. Upgrade in two parts. First move to
+0.71.0 on engine v1 and deploy. Then, if you want, switch to engine v2 in a second deploy. Engine v1 still
+works in 0.71.0, so the second part can wait.
+
+### Breaking changes
+
+Each item says what to change. Grep your code for the API it names.
+
+- **Engine v1 refuses engine v2 projects.** The v1 verbs (`migrate`, `makemigrations`, `downgrade`,
+  `showmigrations`, `migrate-tenants`, `migrate-registry`, …) and the v1 runner APIs refuse a project with an
+  engine v2 file (`MigrateError::EngineV2`, which names the `dbmigrate` verb to run), a folder with both
+  kinds (`MixedEngine`), and an engine v2 file in `system/` (`SystemChainV2`). A v1 migrate on a database
+  switched to engine v2 is refused with `SwitchedToV2`; `runserver` and `Builder::migrate` warn and serve.
+  *Change:* nothing until you switch; after the switch use the verb map below.
+- **`Settings` has a `migrate` field** (`[migrate]`, `MigrateSettings`, which is `#[non_exhaustive]`).
+  *Change:* add `..Default::default()` to a `Settings { .. }` literal.
+- **`CsrfConfig` has a public field `token_api_prefixes`.** `Cli::with_csrf*()` puts `/api/auth` there.
+  *Change:* add `..Default::default()` to a `CsrfConfig { .. }` literal.
+- **`WsHub::upgrade(ws, shutdown)` is now `upgrade(ws, shutdown, &headers)`.** It answers 403 to a handshake
+  whose `Origin` is neither the request's host nor in `WsHub::trusted_origins([..])`, and open WebSockets
+  count against `RUSTANGO_MAX_CONNECTIONS`. A hand-written `on_upgrade` has no check.
+  *Change:* add an `axum::http::HeaderMap` extractor and pass it; list other origins with `trusted_origins`;
+  raise `RUSTANGO_MAX_CONNECTIONS` if sockets fill it.
+- **`tenancy::manage::write_help` and `migrate::manage::run_pool_free` take the migrations dir.** Help lists the
+  verbs of that project's engine. *Change:* pass the dir.
+- **Aggregate bounds.** `QuerySet::sum`/`avg`/`min`/`max` and `Model::sum`/`avg`/`min`/`max` take
+  `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds. *Change:* fix generic code that named the
+  old bounds.
+- **`CtFilter` and generic subqueries.** `CtFilter` drops `parent_table` and `ct_table_col` for `ct_app_col`,
+  `ct_name_col`, `app_label` and `model_name`; `subquery::generic_has_exists` and `generic_has_aggregate` take
+  the parent `&'static ModelSchema` instead of its table name. *Change:* build them the new way.
+- **MySQL needs `LOCK TABLES` for engine v1 FK changes.** A v1 step that changes an FK's `ON DELETE` (the
+  repair in step 3 below included) swaps the FK under `LOCK TABLES`. *Change:* grant the migrate user the
+  `LOCK TABLES` privilege.
+- **`ContentType` has a unique index on `(app_label, model_name)`.** On engine v1 the next `migrate` writes a
+  system step that adds it (an index already there is kept). `ContentType::upsert` targets that pair, not
+  the primary key. *Change:* commit and deploy the new file in `system/migrations/` (step 3).
+- **`editable = false` is enforced everywhere.** It keeps a field out of ViewSet bodies, `ModelForm`s,
+  template views and admin inlines, not only the admin change form. `ModelForm::validate` refuses a
+  `.fields([...])` list naming such a field. *Change:* set those fields in code, not from the request.
+- **Media keys are locked.** `Media.disk` and `Media.storage_key` are `editable = false`. `purge`, the orphan
+  sweeps and tenant decommission delete only keys of the shape the manager makes (`[prefix/]<uuid>-<name>`)
+  and keep rows with any other key. *Change:* delete such objects yourself if you need to.
+- **Cascading deletes need delete rights on the children.** A hard delete whose `ON DELETE CASCADE` reaches
+  child rows is refused (403 naming the child table) unless the user may delete those rows too:
+  `{child}.delete` in an admin with per-user perms, or on a ViewSet or template view gated by codenames; each
+  child row must pass the child's scopes and "view" and "delete" hooks. *Change:* grant those codenames;
+  deleting a user with roles or API keys needs `rustango_user_roles.delete` / `rustango_api_keys.delete` for
+  a non-superuser.
+- **Template views follow the admin's field rules.** `CreateView` and `UpdateView` leave out
+  `register_admin_superuser_fields!` fields for anyone but a superuser, and read a field with
+  `#[rustango(column = ...)]` by its field name only (a POST key naming the column is ignored). A `ListView`
+  custom action is refused (403) when a selected row fails the "change" hook or a hook named after the action.
+  *Change:* post field names; check your action hooks.
+- **Sealed fields are sealed on every write.** The admin, `ModelForm`, `ModelFormFor` and `collect_values` seal
+  a `Cast<EncryptedString>` field as an ORM save does. *Change:* re-enter any value an admin stored in plain
+  text before; it fails to read now. `FormError::Seal` and `AdminError::CascadeForbidden` are new variants.
+- **Audit rows mask secrets.** Every audit row stores `[set]` or `[changed]` for a secret column
+  (`FieldSchema::is_credential`, sealed casts included). *Change:* code that reads old values from `changes`
+  gets the marker.
+- **`permissions::has_all_perms_pool` with an empty list returns `false`.** It returned `true` for any user.
+  *Change:* pass at least one codename, or skip the check.
+- **`forms::csrf::verify_form_token` refuses a POST without an `Origin` header.** It cannot see the request
+  scheme. *Change:* send `Origin`, or use the CSRF layer.
+- **Login starts a clean session for another user.** `CurrentSession::login` and `SessionStore::login` start an
+  empty session when the session belonged to another user. *Change:* do not carry data across a user switch.
+- **Session revocation records are JSON**, stored with `set_forever`; older integer values still load.
+  *Change:* none, but going back to an older release logs out users revoked since.
+- **ViewSet filter backends declare their keys.** A backend that reads a key shaped like a lookup on a
+  `filter_fields` field (`price__min`) must declare it with `ViewSet::filter_backend_params(&["price__min"])`.
+  Any other unknown lookup is a 400, even with a backend mounted. *Change:* declare the keys.
+- **MySQL `update().set_expr` reads old values**, as on PG and SQLite: it reorders assignments, and refuses a
+  set whose expressions read each other's columns (a swap). *Change:* split a swap into two updates.
+- **MySQL `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused**
+  (`ExecError::UpsertPkUnreadable`): MySQL cannot read the stored id back. *Change:* upsert on the primary
+  key, or insert and read back yourself.
+- **Decimal reads.** On MySQL a Decimal from a model column (or a SUM over one) reads back normalised: `12.50`
+  is `12.5`; a column with a declared scale below 28 keeps it. On SQLite a SUM or AVG over a Decimal column
+  in `fetch_aggregate_dict` is `SqlValue::Decimal`, not `F64`. *Change:* compare values, not strings.
+- **Aggregate names.** `aggregate().order_by` refuses a name that is no annotation alias, field, column or
+  joined `alias.col` (`QueryError::UnknownField`). `distinct_on`, `group_by` and window keys resolve a field
+  name before a column name. *Change:* fix typos; where one field's name is another field's column, the
+  field wins.
+- **Translation locales are normalised.** `upsert_pool` stores `pt-br` for `pt-BR` and removes other spellings
+  of it; the editor and `refresh_overrides_pool` fold the spellings of one locale, the newest row winning.
+  *Change:* check rows saved under two spellings before you upgrade.
+- **Tenancy: `create-tenant` without `--mode`** on a SQLite or MySQL registry means database mode, so it asks
+  for `--database-url` or `--server`. *Change:* pass `--mode schema` in scripts that relied on the old
+  default.
+- **Tenancy: `manage prune`** runs registry prunables on the registry and tenant ones on every active tenant;
+  `--tenant <slug>` or `--registry` runs one side. **`sso-deactivate-idle`** refuses unknown arguments;
+  `--tenant <slug>` limits it to one tenant. *Change:* check cron jobs.
+- **Tenancy: `purge-tenant --purge-database`** (and the console purge) now drops a MySQL database or deletes a
+  SQLite file the operator brought, after refusing one the registry or another tenant uses. *Change:*
+  deactivate a tenant instead to keep its database; the URL's login needs the right to drop it.
+- **Tenancy: `DISCARD ALL` on borrowed registry connections.** With `max_cached_scoped_pools = 0` and schema
+  tenant roles off, a registry connection a tenant borrowed is reset with `DISCARD ALL`. *Change:* move
+  session settings your pool sets after connect into the connect options.
+
+### Upgrade from 0.70.x, step by step
+
+1. **Bump the version.** Set every `rustango` entry (dev-dependencies too) to `0.71.0`. No feature was
+   renamed or removed.
+2. **Fix the build.** Work through the breaking changes above: build, clippy, test.
+3. **Migrate on engine v1 and deploy.** Run `cargo run -- migrate` (under tenancy, `migrate`) on a dev copy.
+   It writes a new system step in `system/migrations/` (for example
+   `0002_create_index_rustango_content_types_natural_key.json`; under tenancy one for the registry and one
+   for tenants). For a project whose system chain began before 0.61.4, the step also re-creates framework
+   FKs with their `ON DELETE CASCADE`. Commit the files, ship `system/` with the deploy, and run `migrate` on
+   every database: production, staging, and restored backups. Under tenancy, v1 migrates active tenants
+   only.
+4. **Check the environment before you deploy:**
+   - `JwtAuth::new` panics at startup unless `RUSTANGO_SESSION_SECRET` decodes (base64) to 32 bytes or more,
+     or `auth_routes::Config::session_secret` is set. This is deliberate: it refuses a guessable key.
+   - On MySQL the migrate user needs `LOCK TABLES` (step 3 uses it).
+   - WebSocket clients on another origin need `WsHub::trusted_origins`.
+5. **Stop here, or switch to engine v2** (next section) in a later deploy.
+
+### Staying on engine v1
+
+Engine v1 still works in 0.71.0 on PostgreSQL, MySQL, MariaDB and SQLite. It prints no deprecation warning,
+and nothing in this release forces the switch. MariaDB projects must stay on engine v1: engine v2 needs
+MySQL 8.0.16+, and every `dbmigrate` verb refuses MariaDB with `MigrateError::UnsupportedServer` before it
+writes a table or a file (offline `make`, with no reachable database, cannot tell and writes the file). New
+projects from `cargo rustango new` start on engine v2, except `--backend mariadb`.
+
+### Switching to engine v2
+
+The switch is one way: engine v2 never rolls back past the adopt checkpoint. Do it in its own deploy, after
+step 3 above reached every database.
+
+1. **Every database at the engine v1 head.** Step 3 above, on every environment. Under tenancy, also bring
+   inactive tenants to the head: the v2 fleet migrates inactive tenants by default, and one tenant behind
+   the head refuses the whole fleet run.
+2. **Run `cargo run -- dbmigrate adopt` once**, against a database of the backend you deploy on (the
+   checkpoint is written for that backend). It:
+   - writes `<n>_adopt.json` in each migrations folder (under tenancy, `<n>_adopt_registry.json` and
+     `<n>_adopt_tenant.json`);
+   - removes every engine v1 file in those folders (git keeps them);
+   - prints `Not kept (does not run on fresh installs): <file>: data op` (or `callback`) for each v1 data op
+     and callback. The checkpoint holds the schema only, so a fresh database no longer gets the rows those ops
+     inserted.
+3. **Re-add seed data as v2 data steps.** For each "Not kept" line that seeds rows a fresh install needs,
+   write a `data_sql` op or a Rust step (`dbmigrate make --data-rust <name>`); data steps run on fresh
+   installs by default (`on_fresh: "run"`). Existing databases run the new step too, so make it skip rows
+   that are already there.
+4. **Commit the checkpoint, the removed v1 files and the new steps together.**
+5. **Update scripts, CI, Makefiles and compose files** with the verb map below.
+6. **Deploy and run `cargo run -- dbmigrate apply`** on each database, or let boot migrate. Under tenancy run it
+   once from the tenancy CLI: it migrates the registry, then every tenant. On boot, `/health` answers 200 and
+   `/ready` 503 until the run ends; point readiness checks at `/ready`.
+7. **Check the result** with `dbmigrate status` and `dbmigrate check --drift`.
+
+#### Verb map
+
+| Engine v1 (0.70) | Engine v2 (0.71) |
+|---|---|
+| `migrate` | `dbmigrate apply` |
+| `migrate --dry-run` | `dbmigrate apply --plan` |
+| `migrate <id>` (go back) | `dbmigrate down --to <id>` (or `apply <id>` to go forward) |
+| `migrate zero` | `dbmigrate down <N>` |
+| `migrate --fake <id>` | no fake: take a table over with an `adopt_table` or `adopt_column` op |
+| `migrate --squash` | `dbmigrate squash <app> <from>..<to>` |
+| `makemigrations` | `dbmigrate make` |
+| `makemigrations --merge` | `dbmigrate make --merge` (or `make --rebase <id>`) |
+| `makemigrations --drop-and-add` | `dbmigrate make --no-rename` |
+| `makemigrations --empty <name>`, `add-data-op` | a `data_sql` op, or `dbmigrate make --data-rust <name>` |
+| (none) | `dbmigrate make --check` in CI: fails when the models have unwritten changes |
+| `downgrade [N]` | `dbmigrate down [N]` |
+| `showmigrations`, `status` | `dbmigrate status` |
+| `sqlmigrate <id>` | `dbmigrate sql <id>` |
+| tenancy `migrate`, `migrate-registry`, `migrate-tenants` | `dbmigrate apply` (registry, then every tenant) |
+| tenancy `downgrade` | `dbmigrate down` with `--registry`, `--tenant <slug>` or `--all-tenants` |
+
+On an engine v2 project each v1 verb is refused with `MigrateError::EngineV2`, and the message names the
+matching command.
+
+#### A database behind the v1 head
+
+`dbmigrate apply` refuses it with `MV2-E024` and writes nothing, so engine v1 can still migrate it:
+
+1. Check out the commit before the adopt commit and build it.
+2. Run `cargo run -- migrate` against that database (under tenancy, `migrate` for the registry and active
+   tenants).
+3. Check out the adopt commit again, build, and run `cargo run -- dbmigrate apply`.
+
+A database whose framework tables differ from the checkpoint is refused with the same advice: run `migrate`
+from the commit before adopt, which also repairs old FK `ON DELETE` actions. A database that differs from the
+checkpoint in your own tables is refused with `MV2-E023`: fix the table, or pass `--accept-drift <reason>`.
+
+#### Rolling back at the switch
+
+Engine v2 never rolls back into engine v1. A `down` whose plan reaches the adopt checkpoint is refused as a
+whole with `MV2-E022`, and nothing is rolled back. To undo everything since the switch, run
+`dbmigrate down --to <adopt id>`: it rolls back the files after the checkpoint and keeps it (add `--cascade`
+when other apps' files depend on it). `down N` does not count the checkpoint as a step. To go back to engine
+v1 itself, restore a backup and the commit before adopt.
+
+#### What is left over
+
+`adopt` leaves the v1 ledger tables (`__rustango_migrations__`, `__rustango_system_migrations__`) and the
+`system/migrations/` folder alone. Engine v2 never writes them. It reads the v1 ledger only while that
+database still has an adopt checkpoint to apply, to check the database reached the v1 head. Keep them until
+every database, backups included, has applied the checkpoint. If you drop the v1 ledger first, `apply` sees
+tables no ledger owns and refuses (`MV2-E025`). After that, rustango does not need them: you may drop the two
+tables and delete `system/migrations/`. Nothing drops them for you. Under engine v2 the framework tables live
+in system apps with their own ledger, `__rustango_system_v2`.
+
+A Dockerfile made by an older `cargo rustango new` copies `system/` into the image, with a comment about
+`migrate`. Engine v2 does not read `system/`, so drop that `COPY` line when you delete the folder. New
+projects get a Dockerfile that copies only what their engine reads.
+
+#### Postgres extensions under tenancy
+
+On the first fleet run, engine v2 moves relocatable extensions from `public` to a new `extensions` schema
+and sets the database `search_path` to `"$user", public, extensions`. This runs only when `public` holds a
+relocatable extension, or `extensions` holds one and the path is not set yet; otherwise nothing runs and no
+rights are needed. When it runs it needs the extension owner or a superuser; without it the run stops and
+names the statement to run. Registry sessions opened before the move keep the old path until they
+reconnect. A registry file's `create_extension` installs into `extensions`; any other `schema` is refused
+under tenancy. A tenant schema named `extensions` is refused at provisioning and by the fleet.
+
+#### Rights engine v2 may need
+
+- Resume ends the DDL session a killed run left. A migrate role ends its own sessions without extra rights.
+  To end another role's session, PG needs `GRANT pg_signal_backend, pg_read_all_stats TO <migrate role>` and
+  MySQL `GRANT CONNECTION_ADMIN, PROCESS ON *.* TO <migrate user>`. Without it, resume stops with an error
+  naming the grant.
+- Under tenancy, a separate migrator login needs `CREATE` on the database, `CREATE` on schema `public` (PG
+  15+) and `CREATEROLE` while schema tenant roles are on. The database owner also runs
+  `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC`.
+- Database-mode tenants can migrate as `RUSTANGO_TENANT_MIGRATOR=user:password`. The tenant login then keeps
+  rows only and `SELECT` on the ledger. On Postgres the migrator becomes owner of the tenant's objects
+  (`REASSIGN OWNED`; it needs `GRANT <login> TO <migrator>` or superuser), and a tenant login that owns its
+  own database is refused: `ALTER DATABASE <db> OWNER TO <migrator>`. On MySQL the migrator needs `SELECT`
+  on the `mysql` schema and the table rights `WITH GRANT OPTION`, and a tenant login with database-level
+  writes refuses the run: grant it table-level privileges.
+
+#### How engine v2 behaves differently
+
+- `make` puts contract ops (drops, renames, NOT NULL on an existing column, narrowing alters) in a second
+  file with `phase: contract`; under tenancy it waits until every tenant reached its expand head.
+  `--no-split` keeps one file.
+- `make` refuses a table or column that goes while one like it comes: pass `--rename` to keep the rows, or
+  `--no-rename` to drop and create.
+- Under tenancy, `make` writes registry models to a registry file and tenant models to a tenant file.
+- `down --to <id>` rolls back only the target's descendants; descendants in other apps need `--cascade`.
+  `apply <id>` applies that file and its ancestors only. A bare id several apps have needs `<app>:<id>`.
+- DDL units run with a lock timeout (5 s by default): a PG `CONCURRENTLY` build or a MySQL `ALTER` that waits
+  longer fails, and the next run resumes it.
+- SIGTERM or Ctrl-C during `apply` or a boot migrate finishes the unit in flight, records `stopped` and exits
+  non-zero; the next run resumes.
+- Boot no longer gives up after `[server] migrate_lock_timeout_secs` (engine v1 only now): a replica waits
+  while the lock holder's heartbeat is fresh and exits after `[migrate] boot_stale_after_secs` (120 s)
+  without one. Under tenancy `fleet_parallel` is 1 by default; raise it so a long rollout fits your deploy
+  timeout.
+- The fleet migrates inactive tenants too; pass `--active-only` (or `fleet_active_only = true`) for the v1
+  set. A failed tenant answers 503 (`TenancyError::Maintenance`) until a run applies it; operator commands
+  (`purge-tenant`, `flush`, `dumpdata`, …) still reach it.
+- Inside a data step, `&Pool` queries fail with `ExecError::InMigrationStep`, and `databases::get` /
+  `default` return `None`: a step writes only through its own context.
+- A project file may not create, alter, drop or rename a `rustango_*` table (`MV2-E034`); declare it with
+  `extern_table` to point an FK at it.
+- `make` creates `generic_m2m` pivot tables. If you made one yourself, add `auto_create = false` to the
+  relation.
+- The tests `make --data-rust` writes call `testing::at_url(&url, ...)`, which builds each test on a scratch
+  database (needs `CREATE DATABASE` on servers).
+- Tenancy `startapp --with-bootstrap-migration` is refused on an engine v2 project; drop the flag.
+
+### Other things to check
+
+- **A `DatabaseCache` on schema-mode tenants.** `DatabaseCache::ensure_table` runs `CREATE TABLE`, which the
+  tenant login role cannot do. Build the cache once on the registry pool (`pools.registry_pool()`), where
+  `ensure_table` works, and give each tenant a `CacheScope::for_tenant` view of it. In database mode the
+  cached values then live in the registry database.
+- `EtagLayer` no longer answers 304 to a response that sets a cookie, and `cache_page` skips storing a page
+  whose session cookie is being set, so pages that render a session CSRF token are no longer shared.
+- A `Cache` that wraps another should forward the new `Cache::replace`; the default is `exists` then `set`,
+  which can race.
+- `dispatch_email` adds a `Message-ID` header to a queued email that has none.
+- The `Org` and `Operator` admin forms show `created_at` read-only.
+- `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
 
 ## 0.70.0
 

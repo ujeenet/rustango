@@ -1144,6 +1144,62 @@ async fn uncached_schema_tenant_holds_a_registry_connection() {
     drop_schema(&admin, "acme_tp_nocache").await;
 }
 
+/// A borrowed registry connection goes back with none of the tenant's
+/// session: no temp table, no session `SET`, no advisory lock.
+#[tokio::test]
+async fn uncached_schema_tenant_leaves_no_session_state() {
+    use std::time::Duration;
+    let _g = live_lock().lock().await;
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let admin = pool().await.unwrap();
+    create_schema(&admin, "acme_tp_state").await;
+    let registry = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect(&url)
+        .await
+        .unwrap();
+    let cfg = rustango::tenancy::TenantPoolsConfig {
+        max_cached_scoped_pools: 0,
+        schema_tenant_roles: false,
+        ..Default::default()
+    };
+    let pools = TenantPools::new(registry.clone()).config(cfg);
+    {
+        let mut conn = pools.acquire(&schema_org("acme_tp_state")).await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE tp_secret (v text)",
+            "INSERT INTO tp_secret VALUES ('acme')",
+            "SET application_name = 'acme_tenant'",
+            "SELECT pg_advisory_lock(4242)",
+        ] {
+            sqlx::query(sql).execute(&mut **conn).await.unwrap();
+        }
+    }
+    let mut plain = tokio::time::timeout(Duration::from_secs(5), registry.acquire())
+        .await
+        .expect("the connection never came back")
+        .unwrap();
+    let (temp, app, locks): (bool, String, i64) = sqlx::query_as(
+        "SELECT to_regclass('pg_temp.tp_secret') IS NOT NULL, \
+         current_setting('application_name'), \
+         (SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' \
+          AND pid = pg_backend_pid())",
+    )
+    .fetch_one(&mut *plain)
+    .await
+    .unwrap();
+    assert!(!temp, "the tenant's temp table reached the registry");
+    assert_ne!(app, "acme_tenant", "a session SET leaked");
+    assert_eq!(locks, 0, "an advisory lock stayed held");
+    assert_eq!(current_schema(&mut plain).await, "public");
+    drop(plain);
+    registry.close().await;
+    drop_schema(&admin, "acme_tp_state").await;
+}
+
 /// A registry connection switched between schemas drops its prepared
 /// statements: reused, one would keep the other table's result type (0A000).
 #[tokio::test]

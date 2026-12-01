@@ -1395,6 +1395,19 @@ async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
     assert_eq!(tags, vec![3, 4]);
 }
 
+/// The pivot has no unique key, so `add` itself keeps a link from being stored twice.
+async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
+    rustango::contenttypes::ensure_seeded(pool)
+        .await
+        .expect("seed content types");
+    rustango::contenttypes::clear_cache();
+    let post = Gpost { id: 1 };
+    post.tags_m2m().add(7_i64, pool).await.expect("first add");
+    post.tags_m2m().add(7_i64, pool).await.expect("second add");
+    let tags = post.tags_m2m().all::<i64>(pool).await.unwrap();
+    assert_eq!(tags, vec![7], "the second add was a no-op");
+}
+
 /// Every delete path takes the owner's generic M2M rows with it, and only its own.
 async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     use rustango::core::{CountQuery, SelectQuery};
@@ -1692,6 +1705,7 @@ tri_dialect_test! {
         m2m_set_ignores_repeated_ids,
         m2m_aggregate_on_a_renamed_target_pk,
         self_relation_correlates_to_the_outer_row,
+        generic_m2m_add_twice_is_one_link,
         generic_m2m_set_ignores_repeated_ids,
         generic_m2m_rows_go_with_their_owner,
         generic_m2m_rows_go_with_truncate,

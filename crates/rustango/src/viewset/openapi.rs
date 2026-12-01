@@ -128,7 +128,7 @@ impl ViewSet {
             let one = self.request_schema(Body::Create);
             let body = RequestBody::json(one.clone())
                 .and_content("application/x-www-form-urlencoded", one);
-            let created = Schema::ref_(item_ref);
+            let created = self.written_row_schema(item_ref);
             let create_op = Operation::new()
                 .summary(format!("Create {tag}"))
                 .description(format!(
@@ -146,7 +146,8 @@ impl ViewSet {
                     // `fetch_many_by_pk_scoped` puts `null` in that row's place.
                     Response::new(
                         "created; empty body when the new row is outside your scope, \
-                         and `null` for each such row of a bulk create",
+                         and `null` for each such row of a bulk create. A caller \
+                         without the retrieve permission gets only the key",
                     )
                     .json_content(created),
                 )
@@ -257,7 +258,7 @@ impl ViewSet {
                 .request_body(write_body(self.request_schema(Body::Replace)))
                 .response(
                     "200",
-                    Response::new("updated").json_content(Schema::ref_(item_ref)),
+                    Response::new("updated").json_content(self.written_row_schema(item_ref)),
                 )
                 .response("204", moved_out_of_scope())
                 .response("400", bad_write.clone())
@@ -274,7 +275,7 @@ impl ViewSet {
                 .request_body(write_body(self.request_schema(Body::Patch)))
                 .response(
                     "200",
-                    Response::new("updated").json_content(Schema::ref_(item_ref)),
+                    Response::new("updated").json_content(self.written_row_schema(item_ref)),
                 )
                 .response("204", moved_out_of_scope())
                 .response("400", bad_write)
@@ -319,6 +320,26 @@ impl ViewSet {
             );
         }
         op
+    }
+
+    /// A write's body: the row, or only its key for a caller who may not
+    /// retrieve (`ReadBack::for_write`).
+    fn written_row_schema(&self, item_ref: &str) -> Schema {
+        let item = Schema::ref_(item_ref);
+        let Some(pk) = self
+            .schema
+            .primary_key()
+            .filter(|_| !self.perms.retrieve.is_empty())
+        else {
+            return item;
+        };
+        let key_only = Schema::object()
+            .property(pk.name, field_type_to_schema(pk.ty))
+            .required([pk.name]);
+        Schema {
+            any_of: vec![item, key_only],
+            ..Schema::default()
+        }
     }
 
     /// `parse_pk_string` takes any text for a `String` key.
@@ -447,19 +468,33 @@ impl ViewSet {
         out
     }
 
-    /// Only filter params and a cursor token can make a GET list a 400.
+    /// What can make a GET list a 400: a filter or cursor token, a deep
+    /// offset, a `view` hook's scan cap, or a NUL in `search`.
     fn list_can_refuse(&self) -> bool {
-        !self.filter_fields.is_empty() || matches!(self.pagination, PaginationStyle::Cursor { .. })
+        !self.filter_fields.is_empty()
+            || matches!(self.pagination, PaginationStyle::Cursor { .. })
+            || self.max_offset > 0
+            || !self.search_fields.is_empty()
+            || self.hooks.any(self.schema.table, "view")
+    }
+
+    /// A total the list leaves `null` when `count(false)`.
+    fn total_schema(&self, schema: Schema) -> Schema {
+        if self.count {
+            schema
+        } else {
+            schema.nullable()
+        }
     }
 
     fn list_response_schema(&self, item_ref: &str) -> Schema {
         let items = Schema::array_of(Schema::ref_(item_ref));
         match self.pagination {
             PaginationStyle::PageNumber => Schema::object()
-                .property("count", Schema::integer())
+                .property("count", self.total_schema(Schema::integer()))
                 .property("page", Schema::int32())
                 .property("page_size", Schema::int32())
-                .property("last_page", Schema::int32())
+                .property("last_page", self.total_schema(Schema::int32()))
                 .property("results", items)
                 .required(["count", "page", "page_size", "last_page", "results"]),
             PaginationStyle::Cursor { .. } => Schema::object()
@@ -468,7 +503,7 @@ impl ViewSet {
                 .property("results", items)
                 .required(["page_size", "results"]),
             PaginationStyle::LimitOffset => Schema::object()
-                .property("count", Schema::integer())
+                .property("count", self.total_schema(Schema::integer()))
                 .property("limit", Schema::int32())
                 .property("offset", Schema::int32())
                 .property("results", items)
@@ -1369,11 +1404,11 @@ mod tests {
         );
     }
 
-    /// A bad filter value or cursor is a 400.
+    /// A bad filter value or cursor is a 400, and so is a page past `max_offset`.
     #[test]
     fn list_documents_the_400_it_can_return() {
         assert!(list_op(&vs()).pointer("/responses/400").is_some());
-        let plain = ViewSet::for_model(schema(), &["id"]);
+        let plain = ViewSet::for_model(schema(), &["id"]).max_offset(0);
         assert!(list_op(&plain.clone().cursor_pagination("id"))
             .pointer("/responses/400")
             .is_some());
@@ -1427,5 +1462,78 @@ mod tests {
             spec = spec.add_path(path, item);
         }
         assert_eq!(spec.openapi, "3.2.0");
+    }
+
+    fn op_json(op: &Option<crate::openapi::Operation>) -> serde_json::Value {
+        serde_json::to_value(op.as_ref().unwrap()).unwrap()
+    }
+
+    /// `count(false)` answers `null` totals, so the spec says they may be.
+    #[test]
+    fn totals_are_nullable_when_counting_is_off() {
+        let schema_of = |vs: ViewSet| {
+            let paths = vs.openapi_paths("/api/posts", "Post");
+            op_json(&paths[0].1.get)["responses"]["200"]["content"]["application/json"]["schema"]
+                .clone()
+        };
+        let counted = schema_of(vs());
+        assert_eq!(
+            counted["properties"]["count"]["type"], "integer",
+            "{counted}"
+        );
+        let off = schema_of(vs().count(false));
+        for key in ["count", "last_page"] {
+            let ty = off["properties"][key]["type"].to_string();
+            assert!(ty.contains("null"), "{key}: {off}");
+        }
+        assert_eq!(off["properties"]["page"]["type"], "integer");
+        let off = schema_of(vs().count(false).limit_offset_pagination());
+        assert!(
+            off["properties"]["count"]["type"]
+                .to_string()
+                .contains("null"),
+            "{off}"
+        );
+    }
+
+    /// A plain ViewSet can still answer a list 400 (a deep page), so the spec lists it.
+    #[test]
+    fn list_lists_a_400_for_a_deep_page() {
+        let bare = ViewSet::for_model(schema(), &["id", "title"]);
+        let paths = bare.openapi_paths("/api/posts", "Post");
+        assert!(op_json(&paths[0].1.get)["responses"]["400"].is_object());
+        let paths = bare.max_offset(0).openapi_paths("/api/posts", "Post");
+        assert!(op_json(&paths[0].1.get)["responses"]["400"].is_null());
+        let paths = ViewSet::for_model(schema(), &["id", "title"])
+            .max_offset(0)
+            .search_fields(&["title"])
+            .openapi_paths("/api/posts", "Post");
+        assert!(op_json(&paths[0].1.get)["responses"]["400"].is_object());
+    }
+
+    /// A caller who may write but not retrieve gets only the key back.
+    #[test]
+    fn writes_document_the_key_only_body() {
+        let perms = crate::viewset::ViewSetPerms {
+            retrieve: vec!["post.view".into()],
+            ..Default::default()
+        };
+        let paths = vs().permissions(perms).openapi_paths("/api/posts", "Post");
+        for (name, v) in [
+            ("create", op_json(&paths[0].1.post)),
+            ("put", op_json(&paths[1].1.put)),
+            ("patch", op_json(&paths[1].1.patch)),
+        ] {
+            let code = if name == "create" { "201" } else { "200" };
+            let any = &v["responses"][code]["content"]["application/json"]["schema"]["anyOf"];
+            assert_eq!(any[0]["$ref"], "#/components/schemas/Post", "{name}: {v}");
+            assert_eq!(any[1]["required"][0], "id", "{name}: {v}");
+        }
+        let open = vs().openapi_paths("/api/posts", "Post");
+        assert_eq!(
+            op_json(&open[0].1.post)["responses"]["201"]["content"]["application/json"]["schema"]
+                ["$ref"],
+            "#/components/schemas/Post"
+        );
     }
 }

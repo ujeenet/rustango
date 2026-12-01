@@ -75,8 +75,9 @@ fn app(pool: &Pool) -> axum::Router {
             &["id", "name", "category_id", "created_at", "price"],
         )
         .allow_anonymous()
-        .filter_fields(&["price"])
+        .filter_fields(&["price", "created_at"])
         .filter_backend(price_min)
+        .filter_backend_params(&["price__min"])
         .router("/priced", pool.clone()),
     )
 }
@@ -161,6 +162,19 @@ async fn a_backend_owns_unknown_lookups(pool: &Pool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// With a backend mounted, a typo'd lookup is still a 400, not a dropped filter.
+async fn a_typo_lookup_is_400_with_a_backend(pool: &Pool) {
+    for uri in [
+        "/priced?price__gtee=20",
+        "/priced?price__mni=20",
+        "/priced?created_at__year__gtt=2024",
+    ] {
+        let (status, _, body) = get(pool, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("unknown lookup"), "{uri}: {body}");
+    }
+}
+
 /// #2264: LIKE on a non-string column was a DB error on PostgreSQL.
 async fn a_like_lookup_on_a_number_is_400(pool: &Pool) {
     for uri in [
@@ -193,6 +207,7 @@ tri_dialect_test! {
         a_bad_filter_is_400_naming_the_param,
         orm_lookups_filter,
         a_backend_owns_unknown_lookups,
+        a_typo_lookup_is_400_with_a_backend,
         a_like_lookup_on_a_number_is_400,
     ],
 }

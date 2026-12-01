@@ -149,6 +149,12 @@ pub struct CsrfConfig {
     /// Exact paths exempt from CSRF enforcement, nothing below them.
     /// Default `[]`. `Cli::with_csrf*()` adds the MCP endpoints here.
     pub exempt_paths: Vec<String>,
+    /// Path prefixes of token-authenticated APIs, matched by segment. A call
+    /// there needs no token while it carries no cookie but this layer's and
+    /// has an `Authorization: Bearer` header or a JSON body: a browser sends
+    /// either cross-site only after a CORS preflight. Default `[]`;
+    /// `Cli::with_csrf*()` adds the `JwtAuth` default, `/api/auth`.
+    pub token_api_prefixes: Vec<String>,
     /// Enforce CSRF on the HTTP `QUERY` method (RFC 10008). Default
     /// `false` — QUERY is a *safe* method, browsers can't form-submit it,
     /// and a cross-origin `fetch` with method `QUERY` is never a
@@ -184,6 +190,7 @@ impl Default for CsrfConfig {
             trusted_origins: Vec::new(),
             exempt_prefixes: Vec::new(),
             exempt_paths: Vec::new(),
+            token_api_prefixes: Vec::new(),
             require_csrf_on_query: false,
             report_paths: vec!["/__csp-report".to_owned()],
         }
@@ -238,6 +245,14 @@ impl CsrfConfig {
     #[must_use]
     pub fn exempt_path(mut self, path: impl Into<String>) -> Self {
         self.exempt_paths.push(path.into());
+        self
+    }
+
+    /// Builder — add a token-authenticated API prefix; see
+    /// [`Self::token_api_prefixes`].
+    #[must_use]
+    pub fn token_api_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.token_api_prefixes.push(prefix.into());
         self
     }
 
@@ -312,11 +327,22 @@ fn request_is_https(h: &axum::http::HeaderMap, uri_is_https: bool) -> bool {
 }
 
 fn origin_allowed(req: &Request<Body>, trusted: &[String]) -> bool {
-    origin_allowed_in(
-        req.headers(),
-        req.uri().scheme_str() == Some("https"),
-        trusted,
-    )
+    origin_allowed_in(req.headers(), uri_is_https(req.uri()), trusted)
+}
+
+/// Whether the request target names `https` (HTTP/2, or an absolute URI).
+fn uri_is_https(uri: &axum::http::Uri) -> bool {
+    uri.scheme_str() == Some("https")
+}
+
+/// [`origin_allowed_in`] for a GET handshake (WebSocket): browsers always send
+/// `Origin` there, so none means a non-browser client, which no cookie rides on.
+#[cfg(feature = "websocket")]
+pub(crate) fn handshake_origin_allowed(
+    headers: &axum::http::HeaderMap,
+    trusted: &[String],
+) -> bool {
+    !headers.contains_key(axum::http::header::ORIGIN) || origin_allowed_in(headers, false, trusted)
 }
 
 fn origin_allowed_in(
@@ -662,6 +688,7 @@ where
                     Arc::new(CsrfConfig {
                         exempt_prefixes: Vec::new(),
                         exempt_paths: Vec::new(),
+                        token_api_prefixes: Vec::new(),
                         ..CsrfConfig::clone(&a.cfg)
                     }),
                     a.secure_from,
@@ -749,6 +776,32 @@ fn is_enforced(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
     !method_is_csrf_exempt(req.method(), cfg)
         && !path_is_exempt(req.uri().path(), &cfg.exempt_prefixes)
         && !cfg.exempt_paths.iter().any(|p| p == req.uri().path())
+        && !is_token_api_call(req, cfg)
+}
+
+/// A call to a [`CsrfConfig::token_api_prefixes`] path that no page on
+/// another site can forge: no cookie to ride on, and a Bearer header or
+/// JSON body, which a cross-site browser request sends only after a preflight.
+fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
+    path_is_exempt(req.uri().path(), &cfg.token_api_prefixes)
+        && !has_cookie_besides(req.headers(), &cfg.cookie_name)
+        && (crate::bearer::token(req.headers()).is_some()
+            || media_type(req).is_some_and(|m| m == "application/json" || m.ends_with("+json")))
+}
+
+/// Whether any cookie other than `name` rides on the request; an
+/// unreadable `Cookie` header counts as one.
+fn has_cookie_besides(headers: &axum::http::HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .any(|h| match h.to_str() {
+            Ok(raw) => raw.split(';').any(|pair| {
+                let key = pair.split_once('=').map_or(pair, |(k, _)| k).trim();
+                !key.is_empty() && key != name
+            }),
+            Err(_) => true,
+        })
 }
 
 /// The one token check: the Origin, then the header or the `_csrf` form
@@ -1024,6 +1077,8 @@ fn ensure_token_for(
 /// Validate a server-rendered form POST. Returns `true` iff the Origin
 /// is the request's own Host (no trusted list; #1695) and
 /// [`CSRF_COOKIE`] matches `submitted` (the `_csrf` field) in constant time.
+/// The request's scheme is unknown here, so a POST without an Origin is
+/// refused, as the layer refuses one over TLS.
 ///
 /// For handlers that render their own form and seed the token via
 /// [`ensure_token`] + [`csrf_input_html`] (so the GET response sets the
@@ -1032,26 +1087,46 @@ fn ensure_token_for(
 /// token in the handler would set two conflicting cookies.
 #[must_use]
 pub fn verify_form_token(headers: &axum::http::HeaderMap, submitted: Option<&str>) -> bool {
-    verify_form_token_named(headers, CSRF_COOKIE, submitted)
+    verify_form_token_named((None, headers), CSRF_COOKIE, submitted)
 }
 
-/// [`verify_form_token`] against the cookie of the CSRF layer on this
+/// [`verify_form_token`] with the request target: an Origin-less POST is
+/// refused over TLS only, as the layer does.
+#[cfg(all(feature = "admin-sso", feature = "totp"))]
+pub(crate) fn verify_form_token_at(
+    uri: &axum::http::Uri,
+    headers: &axum::http::HeaderMap,
+    submitted: Option<&str>,
+) -> bool {
+    verify_form_token_named((Some(uri), headers), CSRF_COOKIE, submitted)
+}
+
+/// [`verify_form_token_at`] against the cookie of the CSRF layer on this
 /// request, so it checks the cookie [`ensure_token_under_layer`] set (#2160).
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
-    headers: &axum::http::HeaderMap,
+    (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
     extensions: &axum::http::Extensions,
     submitted: Option<&str>,
 ) -> bool {
-    verify_form_token_named(headers, &CsrfCookieSpec::active(extensions).name, submitted)
+    let name = CsrfCookieSpec::active(extensions).name;
+    verify_form_token_named((Some(uri), headers), &name, submitted)
 }
 
+/// `uri` is `None` when the scheme is unknown: then an Origin is required.
 fn verify_form_token_named(
-    headers: &axum::http::HeaderMap,
+    (uri, headers): (Option<&axum::http::Uri>, &axum::http::HeaderMap),
     cookie_name: &str,
     submitted: Option<&str>,
 ) -> bool {
-    if !origin_allowed_in(headers, false, &[]) {
+    let origin_ok = match uri {
+        Some(uri) => origin_allowed_in(headers, uri_is_https(uri), &[]),
+        None => {
+            headers.contains_key(axum::http::header::ORIGIN)
+                && origin_allowed_in(headers, false, &[])
+        }
+    };
+    if !origin_ok {
         return false;
     }
     tokens_match(
@@ -1576,6 +1651,7 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
+        same_origin(&mut headers);
         // Cookie present + form token equal → ok.
         assert!(verify_form_token(&headers, Some("tok-abc123")));
         // Mismatch → reject.
@@ -1583,8 +1659,17 @@ mod tests {
         // Missing form token → reject.
         assert!(!verify_form_token(&headers, None));
         // Missing cookie entirely → reject.
-        let empty = axum::http::HeaderMap::new();
+        let mut empty = axum::http::HeaderMap::new();
+        same_origin(&mut empty);
         assert!(!verify_form_token(&empty, Some("tok-abc123")));
+    }
+
+    fn same_origin(h: &mut axum::http::HeaderMap) {
+        h.insert(axum::http::header::HOST, "app.example.com".parse().unwrap());
+        h.insert(
+            axum::http::header::ORIGIN,
+            "http://app.example.com".parse().unwrap(),
+        );
     }
 
     /// #1693 — an empty cookie with an empty token is refused on
@@ -1597,6 +1682,7 @@ mod tests {
             axum::http::header::COOKIE,
             format!("{CSRF_COOKIE}=").parse().unwrap(),
         );
+        same_origin(&mut headers);
         let mut passed = Vec::new();
         if verify_form_token(&headers, Some("")) {
             passed.push("verify_form_token");
@@ -1682,7 +1768,7 @@ mod tests {
         assert!(!with(Some("http://t02.example.com"), None));
         assert!(!with(Some("null"), None));
         assert!(with(Some("http://t01.example.com"), None));
-        assert!(with(None, None), "plain http without Origin keeps working");
+        assert!(!with(None, None), "scheme unknown: Origin is required");
         assert!(!with(None, Some("https")), "over TLS, Origin is required");
     }
 

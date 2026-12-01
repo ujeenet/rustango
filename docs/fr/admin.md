@@ -248,6 +248,11 @@ Les colonnes FK ont trois modes d'édition :
   `search_fields` du modèle cible via
   `GET /<prefix>/<target>/__autocomplete?q=…`.
 
+Les champs plusieurs-à-plusieurs ne sont pas modifiables dans l'admin. Le formulaire n'a pas
+de champ pour une relation `m2m(...)` : un enregistrement laisse ses lignes de jonction telles
+quelles. Modifiez-les dans le code avec l'accesseur de la relation, par exemple
+`product.tags_m2m().set(...)`.
+
 ### Champs prépeuplés et en lecture seule
 
 `prepopulated_fields = "slug:title"` émet du JS côté client qui slugifie le

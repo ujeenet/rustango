@@ -93,6 +93,28 @@ impl TableRebuild {
     pub(crate) fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let old = &self.target.name;
         let new = format!("_rustango_rebuild_{old}");
+        let mut create = super::diff::create_table_sql_as(&self.target, &new, dialect);
+        if !self.checks.is_empty() {
+            create.pop();
+            for c in &self.checks {
+                create.push_str(&format!(
+                    ", CONSTRAINT {} CHECK ({})",
+                    dialect.quote_ident(&c.name),
+                    c.expr
+                ));
+            }
+            create.push(')');
+        }
+        let mut out = vec![create];
+        out.extend(self.copy_and_swap(dialect, &new));
+        out
+    }
+
+    /// Steps 5 to 7 after `new` exists: copy the rows, keep the
+    /// AUTOINCREMENT mark, drop the old table, rename `new` into its place.
+    #[must_use]
+    pub(crate) fn copy_and_swap(&self, dialect: &dyn Dialect, new: &str) -> Vec<String> {
+        let old = &self.target.name;
         let stored = || {
             self.target
                 .fields
@@ -112,26 +134,11 @@ impl TableRebuild {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let mut create = super::diff::create_table_sql_as(&self.target, &new, dialect);
-        if !self.checks.is_empty() {
-            create.pop();
-            for c in &self.checks {
-                create.push_str(&format!(
-                    ", CONSTRAINT {} CHECK ({})",
-                    dialect.quote_ident(&c.name),
-                    c.expr
-                ));
-            }
-            create.push(')');
-        }
-        let mut out = vec![
-            create,
-            format!(
-                "INSERT INTO {} ({cols}) SELECT {exprs} FROM {}",
-                dialect.quote_ident(&new),
-                dialect.quote_ident(old)
-            ),
-        ];
+        let mut out = vec![format!(
+            "INSERT INTO {} ({cols}) SELECT {exprs} FROM {}",
+            dialect.quote_ident(new),
+            dialect.quote_ident(old)
+        )];
         let autoincrement = dialect.serial_type_includes_primary_key()
             && self
                 .target
@@ -143,19 +150,19 @@ impl TableRebuild {
             let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
             out.push(format!(
                 "DELETE FROM sqlite_sequence WHERE name = {}",
-                lit(&new)
+                lit(new)
             ));
             out.push(format!(
                 "INSERT INTO sqlite_sequence (name, seq) \
                  SELECT {}, seq FROM sqlite_sequence WHERE name = {}",
-                lit(&new),
+                lit(new),
                 lit(old)
             ));
         }
         out.push(format!("DROP TABLE {}", dialect.quote_ident(old)));
         out.push(format!(
             "ALTER TABLE {} RENAME TO {}",
-            dialect.quote_ident(&new),
+            dialect.quote_ident(new),
             dialect.quote_ident(old)
         ));
         out
@@ -197,7 +204,7 @@ impl TableRebuild {
             )));
         }
         // Step 3: what DROP TABLE takes with it, minus what CREATE re-adds.
-        let saved: Vec<(String, String)> = sqlx::query_as(
+        let mut saved: Vec<(String, String)> = sqlx::query_as(
             "SELECT name, sql FROM sqlite_master \
              WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL \
              ORDER BY type = 'trigger', rowid",
@@ -220,82 +227,179 @@ impl TableRebuild {
             inline.extend(names.into_iter().filter(|n| !keep.contains(n)));
         }
         let before = self.orphans(tx).await?;
-        let views = working_views(tx).await?;
-        // Else RENAME TO fails on a view or trigger naming the dropped table.
-        sqlx::query("PRAGMA legacy_alter_table = ON")
-            .execute(&mut *tx.tx)
-            .await?;
-        let mut ran = Ok(());
-        for stmt in self.statements(&crate::sql::Sqlite) {
-            ran = sqlx::query(&stmt).execute(&mut *tx.tx).await.map(drop);
-            if ran.is_err() {
-                break;
-            }
-        }
-        // A connection setting that sqlx never resets, so restore it on every path.
-        sqlx::query("PRAGMA legacy_alter_table = OFF")
-            .execute(&mut *tx.tx)
-            .await?;
-        ran?;
-        for (_, sql) in saved.iter().filter(|(n, _)| !inline.contains(n)) {
-            sqlx::query(sql).execute(&mut *tx.tx).await?;
-        }
-        for view in &views {
-            if let Err(e) = probe_view(tx, view).await {
-                return Err(super::MigrateError::Validation(format!(
-                    "rebuilding `{}` breaks the view `{view}` ({e}); drop or change the view first",
-                    self.table()
-                )));
-            }
-        }
-        // Step 10, for this table and its referrers: only a row the rebuild
-        // orphaned refuses it, not an old one elsewhere.
-        let new: Vec<_> = self
-            .orphans(tx)
-            .await?
-            .into_iter()
-            .filter(|o| !before.contains(o))
-            .collect();
-        if let Some((table, rowid, parent)) = new.first() {
-            return Err(super::MigrateError::Validation(format!(
-                "rebuilding `{}` left {} row(s) whose FOREIGN KEY points at no row, \
-                 first `{table}` rowid {rowid:?} -> `{parent}`",
-                self.table(),
-                new.len()
-            )));
-        }
-        Ok(())
+        saved.retain(|(n, _)| !inline.contains(n));
+        swap(
+            tx,
+            &format!("`{}`", self.table()),
+            &self.statements(&crate::sql::Sqlite),
+            &saved,
+        )
+        .await?;
+        // Step 10, for this table and its referrers.
+        let after = self.orphans(tx).await?;
+        refuse_new_orphans(&format!("`{}`", self.table()), &before, after)
     }
 
-    /// `PRAGMA foreign_key_check` rows of this table and the tables that
-    /// reference it; none when FK enforcement was off to begin with.
     #[cfg(feature = "sqlite")]
-    async fn orphans(
-        &self,
-        tx: &mut RebuildTx<'_>,
-    ) -> Result<Vec<(String, Option<i64>, String)>, sqlx::Error> {
-        if !tx.check {
-            return Ok(Vec::new());
-        }
-        let mut tables: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
-             WHERE m.type = 'table' AND f.\"table\" = ?",
-        )
-        .bind(self.table())
-        .fetch_all(&mut *tx.tx)
-        .await?;
-        tables.push(self.table().to_owned());
-        let mut out = Vec::new();
-        for t in &tables {
-            let rows: Vec<(String, Option<i64>, String, i64)> =
-                sqlx::query_as("SELECT * FROM pragma_foreign_key_check(?)")
-                    .bind(t)
-                    .fetch_all(&mut *tx.tx)
-                    .await?;
-            out.extend(rows.into_iter().map(|(t, r, p, _)| (t, r, p)));
-        }
-        Ok(out)
+    async fn orphans(&self, tx: &mut RebuildTx<'_>) -> Result<Vec<Orphan>, sqlx::Error> {
+        orphans(tx, Some(self.table())).await
     }
+}
+
+/// A `PRAGMA foreign_key_check` row: child table, rowid, parent table, and
+/// the child's FK column(s).
+#[cfg(feature = "sqlite")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Orphan {
+    table: String,
+    rowid: Option<i64>,
+    parent: String,
+    column: Option<String>,
+}
+
+#[cfg(feature = "sqlite")]
+type OrphanRow = (String, Option<i64>, String, Option<String>);
+
+#[cfg(feature = "sqlite")]
+impl From<OrphanRow> for Orphan {
+    fn from((table, rowid, parent, column): OrphanRow) -> Self {
+        Self {
+            table,
+            rowid,
+            parent,
+            column,
+        }
+    }
+}
+
+/// `PRAGMA foreign_key_check` rows of `?` (every table with no argument),
+/// each with the FK's column names.
+#[cfg(feature = "sqlite")]
+const FK_CHECK: &str = "SELECT c.\"table\" AS \"table\", c.rowid AS rowid, c.parent AS parent, \
+     (SELECT group_concat(f.\"from\", ', ') FROM pragma_foreign_key_list(c.\"table\") f \
+      WHERE f.id = c.fkid) AS \"column\" FROM pragma_foreign_key_check";
+
+/// `PRAGMA foreign_key_check` rows of `table` and the tables that reference
+/// it (every table when `None`); none when FK enforcement was off to begin with.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn orphans(
+    tx: &mut RebuildTx<'_>,
+    table: Option<&str>,
+) -> Result<Vec<Orphan>, sqlx::Error> {
+    if !tx.check {
+        return Ok(Vec::new());
+    }
+    let Some(table) = table else {
+        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK} c"))
+            .fetch_all(&mut *tx.tx)
+            .await?;
+        return Ok(rows.into_iter().map(Orphan::from).collect());
+    };
+    let mut tables: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+         WHERE m.type = 'table' AND f.\"table\" = ?",
+    )
+    .bind(table)
+    .fetch_all(&mut *tx.tx)
+    .await?;
+    tables.push(table.to_owned());
+    let mut out = Vec::new();
+    for t in &tables {
+        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK}(?) c"))
+            .bind(t)
+            .fetch_all(&mut *tx.tx)
+            .await?;
+        out.extend(rows.into_iter().map(Orphan::from));
+    }
+    Ok(out)
+}
+
+/// Refuse when `after` holds an orphan `before` did not: only a row the
+/// rebuild orphaned refuses it, not an old one elsewhere (step 10).
+#[cfg(feature = "sqlite")]
+pub(crate) fn refuse_new_orphans(
+    what: &str,
+    before: &[Orphan],
+    after: Vec<Orphan>,
+) -> Result<(), super::MigrateError> {
+    let new: Vec<_> = after.into_iter().filter(|o| !before.contains(o)).collect();
+    if let Some(o) = new.first() {
+        let column = o.column.as_deref().unwrap_or("?");
+        let row = o
+            .rowid
+            .map_or_else(|| "a row".to_owned(), |r| format!("rowid {r}"));
+        return Err(super::MigrateError::Validation(format!(
+            "rebuilding {what} left {} row(s) whose FOREIGN KEY points at no row: first \
+             `{}`.`{column}` at {row} -> `{}`. Point those rows at an existing `{}` row or \
+             set `{column}` to NULL (or delete them), then run the migration again; \
+             the rebuild was rolled back",
+            new.len(),
+            o.table,
+            o.parent,
+            o.parent
+        )));
+    }
+    Ok(())
+}
+
+/// Run a rebuild's `statements` (`DROP TABLE` + `RENAME TO`) in `tx` as
+/// SQLite allows: `legacy_alter_table` on, so a view or trigger naming the
+/// table survives the rename; each `saved` `(name, sql)` the drop took
+/// along is re-created; a view that compiled before still compiles. Engine
+/// v1 and v2 rebuild through it.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn swap(
+    tx: &mut RebuildTx<'_>,
+    what: &str,
+    statements: &[String],
+    saved: &[(String, String)],
+) -> Result<(), super::MigrateError> {
+    let views = working_views(tx).await?;
+    // Else RENAME TO fails on a view or trigger naming the dropped table.
+    sqlx::query("PRAGMA legacy_alter_table = ON")
+        .execute(&mut *tx.tx)
+        .await?;
+    let mut ran = Ok(());
+    for stmt in statements {
+        ran = sqlx::query(stmt).execute(&mut *tx.tx).await.map(drop);
+        if ran.is_err() {
+            break;
+        }
+    }
+    // A connection setting that sqlx never resets, so restore it on every path.
+    sqlx::query("PRAGMA legacy_alter_table = OFF")
+        .execute(&mut *tx.tx)
+        .await?;
+    ran?;
+    for (name, sql) in saved {
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
+            .bind(name)
+            .fetch_one(&mut *tx.tx)
+            .await?;
+        if left == 0 {
+            sqlx::query(sql).execute(&mut *tx.tx).await?;
+        }
+    }
+    for view in &views {
+        if let Err(e) = probe_view(tx, view).await {
+            return Err(super::MigrateError::Validation(format!(
+                "rebuilding {what} breaks the view `{view}` ({e}); drop or change the view first"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Every trigger's `(name, sql)`: what a rebuild must put back, as the drop
+/// takes the rebuilt table's along.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn triggers(tx: &mut RebuildTx<'_>) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL \
+         ORDER BY rowid",
+    )
+    .fetch_all(&mut *tx.tx)
+    .await
 }
 
 /// The views that compile now, so a rebuild can tell the ones it broke.
@@ -608,7 +712,7 @@ impl RebuildConn {
         let mut tx = self.conn.begin_with("BEGIN IMMEDIATE").await?;
         // A connection idle while another one ran DDL prepares `RENAME COLUMN`
         // against its cached schema; reading `sqlite_master` reloads it.
-        sqlx::query("SELECT COUNT(*) FROM sqlite_master")
+        sqlx::query(crate::sql::SQLITE_SCHEMA_RELOAD)
             .fetch_all(&mut *tx)
             .await?;
         Ok(RebuildTx {

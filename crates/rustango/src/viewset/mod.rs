@@ -106,11 +106,10 @@
 //!     .router("/api/posts", pool.clone())
 //! ```
 
-pub(crate) mod fk_target;
 #[cfg(feature = "openapi")]
 mod openapi;
 
-use fk_target::FkTarget;
+use crate::fk_target::{self, narrow, FkTarget};
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -738,6 +737,8 @@ pub struct ViewSet {
     /// Each contributes extra `WHERE` predicates, ANDed with the
     /// built-in filters.
     filter_backends: Vec<std::sync::Arc<dyn ViewSetFilter>>,
+    /// Query keys on a filter field that a backend reads: not a lookup typo.
+    backend_params: Vec<String>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
     /// When set, list / retrieve / create responses render each row
@@ -803,6 +804,7 @@ impl ViewSet {
             openapi_query: false,
             pagination: PaginationStyle::PageNumber,
             filter_backends: Vec::new(),
+            backend_params: Vec::new(),
             throttle: ViewSetThrottle::default(),
             serializer: None,
             max_page_size: 100,
@@ -983,6 +985,16 @@ impl ViewSet {
     #[must_use]
     pub fn filter_backend(mut self, backend: impl ViewSetFilter) -> Self {
         self.filter_backends.push(std::sync::Arc::new(backend));
+        self
+    }
+
+    /// Query keys a filter backend reads that look like a lookup on a
+    /// `filter_fields` field (`price__min`). Any other unknown lookup there
+    /// is a `400`, so a typo is never a silently dropped filter.
+    #[must_use]
+    pub fn filter_backend_params(mut self, keys: &[&str]) -> Self {
+        self.backend_params
+            .extend(keys.iter().map(|k| (*k).to_owned()));
         self
     }
 
@@ -1674,6 +1686,8 @@ impl ViewSet {
             .scalar_fields()
             .filter(|f| f.primary_key || exposed.iter().any(|e| e.name == f.name))
             .filter(|f| serializer.map_or(true, |w| w.contains(&f.name)))
+            // `editable = false`: server-owned, never request input.
+            .filter(|f| f.editable)
             // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
             .filter(|f| self.schema.soft_delete_column != Some(f.column))
             .collect()
@@ -1762,19 +1776,40 @@ impl ViewSetState {
         if codenames.is_empty() {
             return PermOutcome::Allow;
         }
-        let caller = match &conn.scope {
-            Scope::Static => crate::access::Caller::on_fixed(parts),
-            #[cfg(feature = "tenancy")]
-            Scope::Tenant(org) => crate::access::Caller::on_tenant(parts, org),
-            #[cfg(feature = "tenancy")]
-            Scope::Unknown => Err(PermOutcome::Forbidden),
-        };
-        match caller {
+        match Self::caller(parts, conn) {
             Ok(caller) => {
                 crate::access::check_codenames(codenames, caller.as_ref(), &conn.pool).await
             }
             Err(refused) => refused,
         }
+    }
+
+    /// The signed-in caller codenames are read for, on this connection's scope.
+    fn caller(
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> Result<Option<crate::access::Caller>, PermOutcome> {
+        match &conn.scope {
+            Scope::Static => crate::access::Caller::on_fixed(parts),
+            #[cfg(feature = "tenancy")]
+            Scope::Tenant(org) => crate::access::Caller::on_tenant(parts, org),
+            #[cfg(feature = "tenancy")]
+            Scope::Unknown => Err(PermOutcome::Forbidden),
+        }
+    }
+
+    /// The tables a hard delete cascades into whose `delete` codename the
+    /// caller lacks; none when destroy names no codenames.
+    async fn cascade_denied(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> Result<Vec<&'static str>, PermOutcome> {
+        if self.vs.perms.destroy.is_empty() {
+            return Ok(Vec::new());
+        }
+        let caller = Self::caller(parts, conn)?;
+        crate::access::lacking_cascade_delete(self.vs.schema, caller.as_ref(), &conn.pool).await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -1923,6 +1958,10 @@ fn public_form_error(state: &ViewSetState, e: FormError) -> FormError {
             value,
             detail,
         },
+        FormError::Seal { field, detail } => FormError::Seal {
+            field: serializer_public_field_name(state, &field).map_or(field, ToOwned::to_owned),
+            detail,
+        },
         // Names a primary key, which no serializer renames. Matched
         // by name rather than `_` so a new variant has to be
         // considered here instead of leaking a model column.
@@ -1968,46 +2007,10 @@ fn write_json(state: &ViewSetState, form: &HashMap<String, String>, json: Option
         model_name(key)
             .and_then(|m| state.vs.schema.field(m))
             .and_then(|f| parse_form_value(f, Some(raw)).ok())
-            .and_then(sql_value_json)
+            .and_then(SqlValue::into_json)
             .unwrap_or_else(|| Value::String(raw.clone()))
     };
     Value::Object(form.iter().map(|(k, v)| (k.clone(), typed(k, v))).collect())
-}
-
-/// A parsed form value in the JSON shape its serializer field reads.
-fn sql_value_json(v: SqlValue) -> Option<Value> {
-    match v {
-        SqlValue::Null => Some(Value::Null),
-        SqlValue::I16(n) => Some(n.into()),
-        SqlValue::I32(n) => Some(n.into()),
-        SqlValue::I64(n) => Some(n.into()),
-        SqlValue::F32(n) => serde_json::to_value(n).ok(),
-        SqlValue::F64(n) => serde_json::to_value(n).ok(),
-        SqlValue::Bool(b) => Some(b.into()),
-        SqlValue::String(s) | SqlValue::RangeLiteral(s) => Some(s.into()),
-        SqlValue::Json(j) => Some(j),
-        SqlValue::DateTime(d) => serde_json::to_value(d).ok(),
-        SqlValue::Date(d) => serde_json::to_value(d).ok(),
-        SqlValue::Time(t) => serde_json::to_value(t).ok(),
-        SqlValue::Uuid(u) => serde_json::to_value(u).ok(),
-        SqlValue::Decimal(d) => serde_json::to_value(d).ok(),
-        SqlValue::Binary(bytes) => serde_json::to_value(bytes).ok(),
-        SqlValue::Vector(v) => serde_json::to_value(v).ok(),
-        SqlValue::HStore(pairs) => Some(Value::Object(
-            pairs
-                .into_iter()
-                .map(|(k, v)| (k, v.map_or(Value::Null, Value::String)))
-                .collect(),
-        )),
-        SqlValue::Array(items) | SqlValue::List(items) => items
-            .into_iter()
-            .map(sql_value_json)
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        SqlValue::Geometry { x, y, srid } => {
-            Some(serde_json::json!({"x": x, "y": y, "srid": srid}))
-        }
-    }
 }
 
 /// The fields one write request may set, decided once (#1845).
@@ -2409,17 +2412,6 @@ fn pk_in(
     })
 }
 
-/// `expr` narrowed by `extra`. An empty `extra` returns `expr`
-/// unchanged, so a ViewSet with no backends builds the same SQL.
-fn narrow(expr: WhereExpr, extra: Vec<WhereExpr>) -> WhereExpr {
-    if extra.is_empty() {
-        return expr;
-    }
-    let mut all = vec![expr];
-    all.extend(extra);
-    WhereExpr::And(all)
-}
-
 use crate::access::Outcome as PermOutcome;
 
 /// The preamble every REST handler runs. Splits the request into
@@ -2470,28 +2462,31 @@ async fn enter(
     let mut acq = state.connect(scope, &parts).await?;
     match state.check_perm(codenames, &parts, &mut acq).await {
         PermOutcome::Allow => {}
+        refused => return Err(perm_refusal(refused, &parts)),
+    }
+    Ok((parts, body, acq))
+}
+
+/// A refused permission check's answer.
+fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Response {
+    match refused {
         // 401 means "authenticate", 403 means "you may not". A token
         // client treats 401 as its cue to refresh, so answering 403
         // to an anonymous request silently logs the member out.
-        PermOutcome::Unauthenticated => {
-            return Err(crate::bearer::challenge(
-                json_error(StatusCode::UNAUTHORIZED, "authentication required"),
-                crate::bearer::Sent::of(&parts.headers),
-            ))
-        }
-        PermOutcome::Forbidden => {
-            return Err(json_error(StatusCode::FORBIDDEN, "permission denied"))
-        }
-        PermOutcome::Unavailable(e) => {
-            return Err(crate::api_errors::ApiError::logged(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "viewset permission check",
-                e,
-            )
-            .into_response())
+        PermOutcome::Unauthenticated => crate::bearer::challenge(
+            json_error(StatusCode::UNAUTHORIZED, "authentication required"),
+            crate::bearer::Sent::of(&parts.headers),
+        ),
+        PermOutcome::Unavailable(e) => crate::api_errors::ApiError::logged(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "viewset permission check",
+            e,
+        )
+        .into_response(),
+        PermOutcome::Allow | PermOutcome::Forbidden => {
+            json_error(StatusCode::FORBIDDEN, "permission denied")
         }
     }
-    Ok((parts, body, acq))
 }
 
 /// Log once per table that a principal with no tenant met a tenant route:
@@ -2883,8 +2878,10 @@ async fn run_list(
                 filters.push(predicate);
             }
             Ok(None) => {}
-            // A backend may own keys like `price__min` (#2264).
-            Err(FilterError::UnknownLookup) if !state.vs.filter_backends.is_empty() => {
+            // A backend may own keys like `price__min` (#2264), if declared.
+            Err(FilterError::UnknownLookup)
+                if state.vs.backend_params.iter().any(|k| k == param_key) =>
+            {
                 tracing::debug!(target: "rustango::viewset", param = %param_key, "lookup left to filter backends");
             }
             Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.message(param_key)),
@@ -4769,6 +4766,14 @@ async fn handle_destroy(
     // The row, locked in the delete's transaction: the hooks judge the row
     // the write removes. Before either path, as a soft delete is a delete.
     let schema = state.vs.schema;
+    // Read before the transaction holds a connection.
+    let denied = match schema.soft_delete_column {
+        Some(_) => Vec::new(),
+        None => match state.cascade_denied(&parts, &acq).await {
+            Ok(d) => d,
+            Err(refused) => return perm_refusal(refused, &parts),
+        },
+    };
     let mut tx = match crate::sql::write_tx(&acq.pool).await {
         Ok(tx) => tx,
         Err(e) => return json_server_error("viewset::destroy::begin", &e),
@@ -4796,6 +4801,24 @@ async fn handle_destroy(
         query.where_clause = narrow(query.where_clause, scope.clone());
         query
     });
+    if stamp.is_none() {
+        let at = (&parts, state.vs.hooks);
+        let refusal = crate::object_permissions::cascade::cascade_refusal(
+            &mut tx,
+            at,
+            schema,
+            row.clone(),
+            &denied,
+        );
+        match refusal.await {
+            Ok(None) => {}
+            Ok(Some(table)) => {
+                let msg = crate::object_permissions::cascade::refusal_message(table);
+                return json_error(StatusCode::FORBIDDEN, &msg);
+            }
+            Err(e) => return json_server_error("viewset::destroy::cascade", &e),
+        }
+    }
     let deleted = crate::audit::remove_rows_tx(&mut tx, schema, (row, by_pk), stamp.as_ref()).await;
     let deleted = match deleted {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n).map_err(Into::into),

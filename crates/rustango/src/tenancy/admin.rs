@@ -454,6 +454,9 @@ where
             .await
         {
             Ok(p) => p,
+            Err(super::TenancyError::Maintenance { .. }) => {
+                return super::TenancyError::maintenance_response()
+            }
             Err(e) => {
                 // Before the session check, and the text can name the tenant DB host.
                 let body = crate::error::server_error_body("tenancy::admin::pool", &e);
@@ -606,7 +609,7 @@ where
                         &pools.registry_pool(),
                         routes,
                         cookie_path,
-                        &parts.extensions,
+                        (&parts.uri, &parts.extensions),
                         parts.headers,
                         body,
                     )
@@ -1217,7 +1220,7 @@ async fn login_submit(
     registry_pool: &crate::sql::Pool,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
-    extensions: &axum::http::Extensions,
+    (uri, extensions): (&axum::http::Uri, &axum::http::Extensions),
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -1247,7 +1250,7 @@ async fn login_submit(
     // makes "the victim is now inside the attacker's account" possible.
     #[cfg(feature = "csrf")]
     if !crate::forms::csrf::verify_form_token_under_layer(
-        &headers,
+        (uri, &headers),
         extensions,
         form.csrf.as_deref(),
     ) {
@@ -1698,6 +1701,8 @@ fn password_page_ctx(
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
     ctx.insert("change_password_url", &routes.change_password_url);
+    // Always set: a `default(value=<var>)` fallback in Tera escapes twice.
+    ctx.insert("form_action", &routes.change_password_url);
     ctx.insert("admin_url", &routes.admin_url);
     ctx.insert("logout_url", &routes.logout_url);
     ctx.insert("login_url", &routes.login_url);

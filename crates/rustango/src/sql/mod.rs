@@ -5,6 +5,10 @@
 //! per dialect — Postgres, `MySQL` and `SQLite` — plus the async executor
 //! that binds and runs them. [`Pool`] is the entry point.
 
+/// SQLite checks `DROP`/`RENAME COLUMN` against the connection's cached schema;
+/// a schema read first reloads it. Run it in every migration DDL transaction.
+pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_master";
+
 mod array;
 mod auto;
 mod backend;
@@ -26,10 +30,11 @@ pub mod model_shortcuts;
 // tri-dialect *emission* test impossible to compile unless the binary
 // also linked all three drivers, which is the opposite of the point.
 // `postgres` was always ungated; these two now match it.
-mod mysql;
+pub(crate) mod mysql;
 mod pool;
 mod postgres;
 mod range;
+mod reserved;
 /// Validated names for tenant database and login DDL.
 pub mod server;
 mod sqlite;
@@ -87,7 +92,7 @@ pub(crate) use executor::rolled_back;
 pub use executor::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use executor::row_to_json_sqlite;
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::select_key_batches;
 #[cfg(feature = "template_views")]
 pub(crate) use executor::select_stored_uuids;
@@ -97,6 +102,8 @@ pub(crate) use executor::{
     inserted_pk, rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_tx, write_tx,
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
+pub(crate) use executor::{in_migration_step, migration_step};
+pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 #[allow(deprecated)]
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, DecodeModel, ExistsPool, ExplainFormat, ExplainOptions,
@@ -123,7 +130,7 @@ pub use executor::{
 pub(crate) use executor::WriteTx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::{run_on, RowRef};
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
@@ -157,6 +164,7 @@ pub mod __macro_internals {
         bulk_insert_on, bulk_insert_owned_on, delete_on, insert_on, insert_owned_on,
         insert_returning_on, update_on,
     };
+    pub use super::executor::{refuse_unreadable_pk, returned_uuid};
     pub use super::executor::{row_saved, write_tx, WriteTx};
 }
 
@@ -203,6 +211,7 @@ pub(crate) use sqlite::SQLITE_CANONICAL_GLOB;
 /// builds its `SQLite` branch through `Dialect`, and that renderer
 /// compiles in every build whether or not the driver is linked.
 pub(crate) use sqlite::SQLITE_DATETIME_FORMAT;
+pub(crate) use sqlite::SQLITE_UUID_V4;
 
 /// Re-exported so `#[derive(Model)]` output can name `sqlx` types without
 /// requiring downstream crates to add their own dependency on it.

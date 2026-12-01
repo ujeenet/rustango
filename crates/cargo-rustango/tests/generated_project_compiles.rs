@@ -306,6 +306,10 @@ fn tenant_project_mounts_the_provisioning_pages() {
         .expect("run cargo build");
     assert!(built.success(), "the tenant project did not build");
 
+    // The shipped first migration is what `dbmigrate make` writes for the
+    // starter model: the check finds no change.
+    assert_make_check_is_clean(&root);
+
     // A failing verb prints its error with Display, not as `Exec(Driver(…))`.
     let failed = Command::new(scaffold_target().join("debug").join("probe"))
         .current_dir(&root)
@@ -346,8 +350,12 @@ fn tenant_project_mounts_the_provisioning_pages() {
         .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
         .spawn()
         .expect("start the server");
+    // An engine v2 project binds before its boot migration and answers 503
+    // until `/ready` does; wait for that, as a load balancer would.
     let up = (0..600).any(|_| {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+            && get_head(port, "/ready").starts_with("HTTP/1.1 200")
+        {
             return true;
         }
         if server.try_wait().ok().flatten().is_some() {
@@ -384,4 +392,57 @@ fn tenant_project_mounts_the_provisioning_pages() {
             "{path}: {head}"
         );
     }
+}
+
+/// `dbmigrate make --check` in the built project at `root`: the shipped
+/// `migrations/0001_initial.json` matches the starter model.
+fn assert_make_check_is_clean(root: &Path) {
+    let out = Command::new(scaffold_target().join("debug").join("probe"))
+        .current_dir(root)
+        .env("DATABASE_URL", "sqlite://./probe_dev.db?mode=rwc")
+        .args(["dbmigrate", "make", "--check"])
+        .output()
+        .expect("run dbmigrate make --check");
+    assert!(
+        out.status.success(),
+        "the shipped first migration drifted from the models:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fresh fullstack project starts on engine v2: its first migration is
+/// what `make` writes, and `apply` runs it.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn fullstack_project_starts_on_engine_v2() {
+    if !in_repo() {
+        eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
+        return;
+    }
+    let (work, root) = generate("fullstack", &["--backend", "sqlite"], "fullstack-v2");
+    let built = Command::new(env!("CARGO"))
+        .current_dir(&root)
+        .arg("build")
+        .env("CARGO_TARGET_DIR", scaffold_target())
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
+        .status()
+        .expect("run cargo build");
+    assert!(built.success(), "the fullstack project did not build");
+    assert_make_check_is_clean(&root);
+    let out = Command::new(scaffold_target().join("debug").join("probe"))
+        .current_dir(&root)
+        .env("DATABASE_URL", "sqlite://./probe_dev.db?mode=rwc")
+        .args(["dbmigrate", "apply"])
+        .output()
+        .expect("run dbmigrate apply");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("Applied 0001_initial"), "{text}");
 }

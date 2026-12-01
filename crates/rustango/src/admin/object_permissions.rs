@@ -44,6 +44,20 @@ pub(crate) fn superuser_fields(table: &str, action: AdminWrite) -> Vec<&'static 
         .collect()
 }
 
+/// The superuser-only fields of `(table, action)` this request may not write.
+#[cfg(feature = "template_views")]
+pub(crate) fn locked_for(
+    table: &str,
+    action: AdminWrite,
+    parts: &axum::http::request::Parts,
+) -> Vec<&'static str> {
+    if crate::object_permissions::is_superuser(parts) {
+        Vec::new()
+    } else {
+        superuser_fields(table, action)
+    }
+}
+
 /// A locked NOT NULL flag with no column default stores `false`, as an
 /// unticked box would; anything else is left to the column default.
 pub(crate) fn default_locked_flags(

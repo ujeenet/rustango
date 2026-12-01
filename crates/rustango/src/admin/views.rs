@@ -1086,7 +1086,7 @@ async fn compute_facets(
             let names =
                 fk_display_names(state, parts, target, on_field, display_field, keys).await?;
             for r in &mut facet_rows {
-                r.display = names.get(&r.raw).cloned();
+                r.display = names.get(&r.raw).map(|(name, _)| name.clone());
             }
             // Most used first, then by the shown name, as the old JOIN ordered.
             facet_rows.sort_by(|a, b| {
@@ -1315,7 +1315,8 @@ pub(crate) async fn fetch_facet_counts(
 }
 
 /// FK cell names for `rows`: joined ones, plus the names of targets with a
-/// "view" hook, read through it so a denied row keeps its raw key (#2267).
+/// "view" hook, read through it so a denied row keeps its raw key (#2267),
+/// and the pks of targets an FK on another column links to.
 async fn fk_map_for_rows(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -1324,7 +1325,10 @@ async fn fk_map_for_rows(
 ) -> Result<super::helpers::FkMap, AdminError> {
     let mut map = fk_map_from_joined_rows_json(state, model, rows);
     for t in fk_display_targets(state, model) {
-        if !crate::admin::object_permissions::has_hook(t.target.table, "view") {
+        // The join gives the name only; an FK on another column needs the pk too.
+        if !crate::admin::object_permissions::has_hook(t.target.table, "view")
+            && t.other_pk().is_none()
+        {
             continue;
         }
         let Some(on_field) = t.target.field_by_column(t.on) else {
@@ -1344,14 +1348,15 @@ async fn fk_map_for_rows(
                 .collect();
         let names =
             fk_display_names(state, parts, t.target, on_field, t.display_field, keys).await?;
-        for (raw, name) in names {
-            map.insert(t.to, raw, render::escape(&name));
+        for (raw, (name, pk)) in names {
+            let display = render::escape(&name);
+            map.insert(t.to, raw, super::helpers::FkName { display, pk });
         }
     }
     Ok(map)
 }
 
-/// `on value -> display value` for an FK facet's keys, inside the
+/// `on value -> (display value, pk)` for an FK facet's keys, inside the
 /// target's queryset hooks (#2029) and in bind-capped chunks (#2049).
 async fn fk_display_names(
     state: &AppState,
@@ -1360,15 +1365,18 @@ async fn fk_display_names(
     on_field: &'static FieldSchema,
     display_field: &'static FieldSchema,
     keys: Vec<SqlValue>,
-) -> Result<HashMap<String, String>, AdminError> {
+) -> Result<HashMap<String, (String, Option<String>)>, AdminError> {
     let scope = RowScope::of(target, parts);
     // A target row its "view" hook denies keeps its raw key (#2231);
     // the hook needs the whole row, not just the two columns.
     let view_hooked = crate::admin::object_permissions::has_hook(target.table, "view");
+    let pk_field = target.primary_key();
     let columns: Vec<&'static FieldSchema> = if view_hooked {
         target.scalar_fields().collect()
     } else {
-        vec![on_field, display_field]
+        let mut cols = vec![on_field, display_field];
+        cols.extend(pk_field.filter(|pk| !cols.iter().any(|c| c.column == pk.column)));
+        cols
     };
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
@@ -1383,9 +1391,10 @@ async fn fk_display_names(
             {
                 return None;
             }
+            let pk = pk_field.and_then(|f| render::read_value_as_string_json(row, f));
             Some((
                 render::read_value_as_string_json(row, on_field)?,
-                render::read_value_as_string_json(row, display_field)?,
+                (render::read_value_as_string_json(row, display_field)?, pk),
             ))
         }));
     }
@@ -1740,6 +1749,21 @@ fn push_date(q: &mut ListQuery, year: Option<i32>, month: Option<u32>, day: Opti
 /// rows; past them it returns fewer.
 const AUTOCOMPLETE_MAX_PAGES: i64 = 5;
 
+/// The target column the FK `from` (`table.field`) stores, if that field is
+/// an FK to `target`: only a column some FK already names is ever offered as the key.
+fn autocomplete_key(
+    target: &'static crate::core::ModelSchema,
+    from: &str,
+) -> Option<&'static FieldSchema> {
+    let (owner, field) = from.split_once('.')?;
+    let owner = crate::core::ModelEntry::for_table(owner)?.schema;
+    let (crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on }) =
+        owner.field(field)?.relation?;
+    (to == target.table)
+        .then(|| target.field_by_column(on))
+        .flatten()
+}
+
 pub(crate) async fn autocomplete_view(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
@@ -1767,6 +1791,12 @@ pub(crate) async fn autocomplete_view(
         }
     };
     let display_field = model.display_field().unwrap_or(pk_field);
+    // The column the asking FK stores (`on = "code"`), else the pk.
+    let key_field = match params.get("from") {
+        Some(from) => autocomplete_key(model, from)
+            .ok_or_else(|| AdminError::BadRequest("`from` is not an FK to this model".into()))?,
+        None => pk_field,
+    };
 
     // With no search column, a query matches nothing (#2391).
     let search = (!q.is_empty()).then(|| SearchClause {
@@ -1810,7 +1840,7 @@ pub(crate) async fn autocomplete_view(
                 .filter_map(|row| {
                     // Rows are keyed by field name; a renamed column is not the key.
                     let get = |f: &FieldSchema| row.get(f.name).or_else(|| row.get(f.column));
-                    let id = get(pk_field)?.clone();
+                    let id = get(key_field)?.clone();
                     let text = get(display_field)
                         .and_then(|v| v.as_str().map(str::to_owned))
                         .unwrap_or_else(|| id.to_string());
@@ -3126,6 +3156,10 @@ pub(crate) async fn delete_submit(
         }
         let by_pk = DeleteQuery::by_pk(model, pk_field.column, pk_value).where_clause;
         let query = DeleteQuery::new(model, scope.constrain(by_pk));
+        if let Err(e) = refuse_cascade(&state, &parts, &mut tx, &query).await {
+            rollback_quietly(tx, model.table).await;
+            return Err(e);
+        }
         crate::sql::delete_tx(&mut tx, &query).await
     };
     let affected = match written {
@@ -3163,6 +3197,29 @@ pub(crate) async fn delete_submit(
     })
     .await;
     Ok(Redirect::to(&list_url).into_response())
+}
+
+/// A 403 naming the table when `query`, a hard delete, would cascade into
+/// rows this user may not delete: no `{child}.delete`, or a child row its
+/// scopes or hooks keep from them.
+async fn refuse_cascade(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    tx: &mut crate::sql::PoolTx<'_>,
+    query: &DeleteQuery,
+) -> Result<(), AdminError> {
+    use crate::object_permissions::{cascade, Hooks};
+    let denied: Vec<&'static str> = cascade::cascade_tables(query.model)
+        .into_iter()
+        .filter(|t| !state.can_delete(t))
+        .collect();
+    let rows = query.where_clause.clone();
+    match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
+        Some(table) => Err(AdminError::CascadeForbidden {
+            table: table.to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The SSO links a hard delete of `model`'s users takes with it (soft delete keeps them).
@@ -3499,6 +3556,16 @@ pub(crate) async fn action_submit(
             return Err(e.into());
         }
     }
+    if matches!(builtin, BuiltinWrite::HardDelete) {
+        for chunk in pk_values.chunks(BULK_WRITE_CHUNK) {
+            let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(chunk.to_vec()));
+            let query = DeleteQuery::new(model, scope.constrain(WhereExpr::Predicate(keys)));
+            if let Err(e) = refuse_cascade(&state, &parts, &mut tx, &query).await {
+                rollback_quietly(tx, model.table).await;
+                return Err(e);
+            }
+        }
+    }
     if let Err(e) = builtin
         .run(&mut tx, (model, pk_field), &scope, &pk_values)
         .await
@@ -3557,23 +3624,12 @@ pub(super) fn admitted_rows(
     judged: impl IntoIterator<Item = (serde_json::Value, crate::object_permissions::Verdict)>,
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<serde_json::Value>, AdminError> {
-    use crate::object_permissions::{Hooks, Verdict};
-    let mut admitted = Vec::new();
-    for (row, verdict) in judged {
-        let refused = verdict == Verdict::Refused
-            || named.is_some_and(|a| !Hooks::All.allows(model.table, a, parts, Some(&row)));
-        match verdict {
-            Verdict::Hidden => {}
-            _ if refused => {
-                return Err(AdminError::Forbidden {
-                    table: model.table.to_owned(),
-                    action: perm,
-                })
-            }
-            _ => admitted.push(row),
-        }
-    }
-    Ok(admitted)
+    crate::object_permissions::Hooks::All
+        .admit_rows(model.table, parts, judged, named)
+        .map_err(|_| AdminError::Forbidden {
+            table: model.table.to_owned(),
+            action: perm,
+        })
 }
 
 /// A refused last-active-operator write: a 400; a driver error stays one.

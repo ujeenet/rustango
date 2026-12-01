@@ -257,9 +257,107 @@ async fn a_database_error_rolls_the_save_back(pool: &Pool) {
     assert_eq!(rows, seed);
 }
 
+/// `pt-BR` and `pt-br` are one locale: one editor column, the newest row wins,
+/// an edit or a delete reaches every spelling.
+async fn locale_spellings_are_one_locale(pool: &Pool) {
+    use rustango::i18n::db::{all_pool, delete_override, Translation};
+    use rustango::i18n::{Locale, Translator};
+    use rustango::sql::Auto;
+    // A seeded file row, then an operator's `pt-BR` row added in the admin form.
+    apply_edits(pool, &[edit("pt-br", "greet", "Oi")], "seed")
+        .await
+        .expect("seed");
+    let row = |value: &str| Translation {
+        id: Auto::Unset,
+        locale: "pt-BR".to_owned(),
+        key: "greet".to_owned(),
+        value: value.to_owned(),
+        updated_by: String::new(),
+        created_at: Auto::Unset,
+        updated_at: Auto::Unset,
+    };
+    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+        .await
+        .expect("legacy row");
+    assert_eq!(
+        editor_rows(pool).await.expect("rows"),
+        [edit("pt-br", "greet", "Olá")],
+        "one column, the newest row"
+    );
+    let t = Translator::new(Locale::new("en"));
+    rustango::i18n::db::refresh_overrides_pool(&t, pool)
+        .await
+        .expect("refresh");
+    assert_eq!(t.gettext("pt-BR", "greet"), "Olá");
+    // An edit lands on the one row.
+    apply_edits(pool, &[edit("pt-br", "greet", "Tchau")], "bob")
+        .await
+        .expect("edit");
+    let rows = all_pool(pool).await.expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].locale.as_str(), rows[0].value.as_str()),
+        ("pt-br", "Tchau")
+    );
+    // A delete reaches a leftover spelling too.
+    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+        .await
+        .expect("legacy row");
+    delete_override(pool, "pt-br", "greet")
+        .await
+        .expect("delete");
+    assert!(all_pool(pool).await.expect("rows").is_empty());
+}
+
+/// The admin's add form takes a translation without "Updated by".
+async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    let app = || {
+        rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .build()
+    };
+    let res = app()
+        .oneshot(
+            Request::get("/rustango_translations/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    let at = html.find(r#"name="updated_by""#).expect("updated_by input");
+    let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
+    assert!(!tag.contains(" required"), "{tag}");
+    let res = app()
+        .oneshot(
+            Request::post("/rustango_translations")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("locale=de&key=greet&value=Hallo&updated_by="))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        status.is_redirection(),
+        "{status}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let rows = rustango::i18n::db::all_pool(pool).await.expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        the_add_form_leaves_updated_by_optional,
         emptied_cell_drops_that_locales_override,
         stale_blank_keeps_an_override_filled_meanwhile,
         keys_compare_case_sensitively,
@@ -269,5 +367,6 @@ tri_dialect_test! {
         a_failed_save_writes_nothing,
         a_cleared_cell_entered_again_is_kept,
         a_database_error_rolls_the_save_back,
+        locale_spellings_are_one_locale,
     ],
 }

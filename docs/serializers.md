@@ -286,7 +286,9 @@ struct WidgetSerializer {
 
 The messages are fixed: `"Ensure this value has at most N characters."`,
 `"Ensure this value has at least N characters."`, `"Ensure this value is ≥ N."` /
-`"≤ N"`, and `"Select a valid choice."`. (`min_length` is serializer-only;
+`"≤ N"`, and `"Select a valid choice."` for a non-empty value outside `choices`.
+An empty string on a choice field that is not `blank` fails the model's own check
+instead: ``"`` is not one of: draft, published"``. (`min_length` is serializer-only;
 `choices` is inherited from the model — there's no `choices` attribute.)
 
 **Per-field** (custom) — declare `validate = "fn"` and write

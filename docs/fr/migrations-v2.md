@@ -1,0 +1,240 @@
+# Moteur de migrations v2 : `manage dbmigrate`
+
+Les projets sur le moteur v2 lancent chaque commande de migration par `manage dbmigrate <verb>`.
+Un projet créé par `cargo rustango new` démarre sur le moteur v2 (son `migrations/0001_initial.json` est le premier fichier v2).
+Un projet plus ancien bascule une seule fois avec `adopt` ; ensuite, les verbes du moteur v1 le refusent.
+
+Le moteur v2 fonctionne sur PostgreSQL, SQLite et MySQL 8.0.16+. Il ne prend pas en charge MariaDB : chaque verbe, `adopt`
+compris, refuse un serveur MariaDB avant d'écrire quoi que ce soit. Un projet MariaDB reste sur le moteur v1
+(`manage migrate`, `makemigrations`).
+
+Autres pages sur le moteur v2 :
+
+- [Toutes les opérations](migrations-v2-operations.md) : chaque opération qu'un fichier peut contenir, avec ses champs et un exemple.
+- [Étapes de données en Rust](migrations-v2-data-steps.md) : `#[data_step]`, lots, undo, reprise et tests.
+- [Une table créée à la main](migrations-v2-adopt.md) : `adopt_table` et `adopt_column`, le remplaçant de `--fake`.
+- [Annuler](migrations-v2-rollback.md) : `down N`, `down --to`, revenir à zéro, `--cascade`.
+
+## Verbes
+
+| Verbe | Ce qu'il fait |
+|---|---|
+| `make [name]` | Écrit le fichier suivant à partir de vos modèles. Les opérations contract (drops, renommages, NOT NULL sur une colonne existante) vont dans un second fichier `phase: contract`. |
+| `apply [<id>]` | Applique les fichiers en attente et reprend une exécution interrompue. Avec un id, applique seulement ce fichier et ses ancêtres (parents, `depends_on`). `--plan` affiche le SQL et n'exécute rien. |
+| `down [N]` / `down --to <id>` | Annule les N derniers fichiers, ou les descendants de `<id>`. Planifié en entier avant que rien ne s'exécute ; `--plan` affiche ce plan et n'exécute rien. |
+| `status` | Liste les fichiers appliqués, en attente et partiels. |
+| `check` | Vérifie les fichiers, les valeurs par défaut et les étapes de données ; en ligne, il avertit aussi des déplacements longs et d'un fichier contract livré avec son fichier expand (`MV2-W012`). |
+| `check --drift` | Compare la base de données à l'état de ses fichiers appliqués. |
+| `sql <id>` | Affiche le SQL qu'un fichier exécute sur le backend de cette base (avec tenancy, sur chaque backend utilisé) ; `--dialect pg\|mysql\|sqlite\|all` en choisit d'autres. |
+| `adopt` | Fait basculer un projet du moteur v1 : un checkpoint par app et target, puis les fichiers v1 disparaissent. |
+| `squash <app> <from>..<to>` | Remplace la chaîne d'une app, depuis sa racine, par un checkpoint. |
+| `squash --prune <checkpoint>` | Supprime les fichiers remplacés quand chaque base (chaque tenant, avec tenancy) a exécuté le checkpoint. |
+
+Un `<id>` s'écrit `<app>:<id>` (`orders:0002_fields`) ou seul. Un id seul que plusieurs apps ont est refusé, en nommant chaque `<app>:<id>`.
+
+## Options
+
+| Option | Verbe | Signification |
+|---|---|---|
+| `--app <app>` | `make`, `squash --prune` | Travailler dans le dossier de cette app. |
+| `--rename t.old:new` / `--no-rename` | `make` | Un drop et un add du même type : garder les données, ou supprimer et ajouter. |
+| `--rename old_table:new_table` | `make` | Une table part et une autre qui partage une colonne arrive : `rename_table` garde les lignes (la table garde les noms de ses contraintes). Sans lui, ou avec `--no-rename`, `make` refuse. |
+| `--fill t.c=<sql>` | `make` | Valeur écrite dans les lignes existantes par une nouvelle colonne NOT NULL. Un `--fill` pour une colonne qui existe déjà est refusé. |
+| `--no-split` | `make` | Garder les opérations contract dans un seul fichier. |
+| `--merge` | `make` | Écrit un fichier de fusion au-dessus de deux leaves. Les branches qui ne commutent pas sont refusées (`MV2-E033`). |
+| `--rebase <id> [--force]` | `make` | Déplace un leaf au-dessus de l'autre. Refusé dès qu'une base l'a exécuté ou qu'une branche distante l'a. |
+| `--data-rust <name> [--tables a,b] [--write a,b]` | `make` | Écrit une opération `data_rust`, le squelette de son étape et un test. `--tables` est la liste de lecture, `--write` celle d'écriture. Voir [Étapes de données en Rust](migrations-v2-data-steps.md). |
+| `--check` | `make` | Échoue quand les modèles ont des changements qu'aucun fichier ne contient. |
+| `--backends pg,mysql,sqlite` | `make`, `check` | Les backends sur lesquels tourne le projet ; chaque valeur par défaut doit être la même chaîne sur tous. Par défaut : celui qui est connecté. |
+| `--plan` / `--dry-run` | `apply`, `down` | Affiche ce qui s'exécuterait ; n'écrit rien. |
+| `--allow-rollback` | `apply` | Autorise `apply <earlier id>` à annuler. |
+| `--resume-forward` | `apply` | Reprend vers l'avant un fichier à moitié annulé. |
+| `--accept-drift <reason>` | `apply` | Enregistre un checkpoint d'adopt sur une base qui en diffère. |
+| `--accept-step-change <step id> --reason <why>` | `apply` | Reprend une étape `data_rust` partielle ou échouée dont le code a changé. |
+| `--accept-archive-size` | `apply` | Autorise un drop avec `"restore": "archive"` à archiver plus de 256 Mio. |
+| `--accept-failover <reason>` | `apply` | Reprend après un failover MySQL sans terminer la session DDL enregistrée. |
+| `--accept-data-loss` | `down` | Autorise une annulation qui recrée vides des tables ou colonnes supprimées. |
+| `--cascade` | `down --to` | Annule aussi les dépendants dans d'autres apps. |
+| `--max-duration <secs>` | `apply` | S'arrête entre deux lots après cette durée ; la prochaine exécution reprend. |
+| `--offline` | `check` | Saute les vérifications qui demandent une base. |
+| `--assume-all-applied` | `squash --prune` | Supprime sans vérifier les bases. |
+| `--database <alias>` | `apply`, `down`, `status` | Travaille sur la chaîne `database` de cette base configurée. |
+| `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (tenancy) | Ce qu'il faut annuler ; l'un des trois est obligatoire. Les tenants sont annulés avant le registre. |
+| `--abandon-fleet-run` | `apply`, `down` (tenancy) | Remplace une exécution de flotte inachevée au lieu de refuser. |
+
+Une option qu'un verbe ne connaît pas est refusée ; rien ne s'exécute.
+
+SIGTERM ou Ctrl-C pendant `apply` (ou un démarrage avec le moteur v2) termine l'unité en cours, enregistre la migration comme
+`stopped` et sort avec un code non nul ; la prochaine exécution reprend. Une réplique qui démarre attend le verrou de migration tant que
+le battement de cœur du détenteur est récent (renouvelé toutes les 30 s) et ne sort avec un code non nul que s'il est plus ancien que
+`[migrate] boot_stale_after_secs` (120 s) ; `[server] migrate_lock_timeout_secs` ne s'applique qu'au moteur v1. Sous SQLite une unité longue tient l'unique verrou d'écriture, donc le détenteur bat
+aussi dans un fichier à côté de la base (`<fichier de la base>-rgo-beat`, supprimé à la fin de l'exécution) ; l'attente lit celui-là.
+
+## Targets
+
+Le `target` d'un fichier choisit où il s'exécute. `tenant` s'exécute sur la base unique ou sur chaque tenant ; `registry` s'exécute une fois
+sur le registre de tenancy. `every_database` s'exécute une fois par base physique, avant la chaîne des tenants : la base unique ou celle du
+registre et chaque base de tenant en mode base (les tenants en mode schéma partagent celle du registre). Utilisez-le pour
+les extensions dont un tenant en mode base a besoin. `database` s'exécute une fois sur la base configurée que nomme `"database"` :
+enregistrez-la avec `rustango::databases::register` avant de migrer ; les fichiers d'une app nomment une seule base.
+
+Sous tenancy, `make` écrit les modèles `scope = "registry"` dans un fichier `registry` et les autres dans un fichier
+`tenant`. Une table ne passe jamais de l'un à l'autre : `make` et `check` refusent une chaîne qui a une table dont le
+modèle a maintenant l'autre scope, et nomment le fichier. Si aucune base ne l'a appliqué, supprimez le fichier et relancez
+`make` ; sinon écrivez une migration qui supprime la table de la mauvaise chaîne après avoir déplacé ses lignes.
+
+## Avec tenancy
+
+Lancez `dbmigrate` depuis la CLI de tenancy (`Cli::tenancy()`). Là, `apply`, `down`, `status`, `check --drift` et `sql`
+travaillent base par base : d'abord le registre, puis chaque tenant (les inactifs compris). Les verbes du moteur v1
+(`migrate`, `migrate-tenants`, `migrate-registry`, `downgrade`) refusent un projet v2 et nomment le verbe `dbmigrate`.
+
+- `apply` exécute la chaîne du registre une fois, puis celle de chaque tenant, sous un verrou de flotte. Options : `--max-failures N`,
+  `--fail-fast`, `--parallel K`, `--canary a,b`, `--active-only`, `--phase expand`, `--allow-mixed-heads`,
+  `--abandon-fleet-run`, `--plan`. Les fichiers contract ne s'exécutent qu'une fois que chaque tenant a atteint son head expand.
+- `down` demande `--registry`, `--tenant <slug>` ou `--all-tenants`. Avec des tenants et `--registry` ensemble, les tenants
+  sont annulés d'abord ; le premier échec l'arrête, donc le registre n'est jamais annulé plus loin qu'un tenant.
+- `down N` compte N dans le ledger propre à chaque base, lu une fois au début de l'exécution. S'il échoue en cours de route, relancez
+  la même commande : elle s'arrête aux mêmes cibles, donc les tenants déjà annulés ne perdent pas un fichier de plus.
+  Un autre `down N` est refusé tant que cette exécution n'est pas terminée ; `--to <id>` ou `--abandon-fleet-run` la remplace, et
+  `apply` l'abandonne.
+- Annuler un `create_table` supprime la table avec ses lignes ; `--accept-data-loss` ne protège que la recréation à vide d'une
+  table ou colonne supprimée.
+- `status` et `check --drift` listent le registre, puis chaque tenant.
+- Un tenant en échec est listé avec son erreur. Tout refus (l'exécution inachevée d'un autre plan, un bloquant dans un tenant,
+  un `--canary` inconnu) arrive avant toute écriture ; `[migrate] fleet_canaries` au démarrage avertit d'un slug inconnu et l'ignore. Les canaries passent en premier, dans l'ordre donné.
+- SIGTERM ou Ctrl-C pendant `apply` : chaque tenant termine son unité en cours, aucun autre tenant ne démarre, et la
+  commande sort avec un code non nul. La prochaine exécution reprend.
+- Les tenants en mode base sont atteints par des connexions de courte durée, jamais par les pools de tenant de l'app : environ trois
+  par tenant en même temps, donc le pic suit `--parallel`.
+
+Le registre garde une ligne par exécution de flotte dans `__rustango_fleet_runs__` (sens, état, battement de cœur ; les exécutions `down`
+y stockent aussi leurs cibles) et une ligne par tenant dans `__rustango_tenant_migrations__` (état, head, classe d'erreur).
+Interrogez-les pour suivre l'avancement d'une exécution ; le texte de l'erreur n'est que dans la sortie de la commande et dans le log.
+
+### Démarrage avec tenancy
+
+Le démarrage exécute la chaîne du registre, puis la flotte, avec `[migrate] fleet_parallel` tenants à la fois (1 par défaut ; augmentez-le
+pour qu'un long déploiement tienne dans le timeout de votre deploy). Une autre réplique qui démarre entre-temps attend le verrou de flotte tant que
+le battement de cœur de l'exécution est récent (renouvelé toutes les 30 s) ; elle ne sort avec un code non nul que si le battement est plus ancien que
+`[migrate] boot_stale_after_secs` (120 s). `[server] migrate_lock_timeout_secs` ne s'applique pas ici. Un SIGTERM
+pendant la flotte de démarrage l'arrête comme ci-dessus, et le serveur sort sans ouvrir `/ready`.
+
+Un tenant en échec au démarrage répond 503 maintenance à chaque requête qui ouvre sa base (un handler qui
+ne touche jamais la base du tenant répond toujours) jusqu'à ce qu'une exécution l'applique. Un serveur en marche relit le registre
+toutes les 5 s : un tenant qu'une exécution CLI ultérieure laisse en échec ou annulé (`down --tenant`) y répond aussi 503.
+
+### Droits
+
+- Le login qui exécute la flotte sur le registre (Postgres) a besoin de `CREATE` sur la base, de `CREATE` sur le schéma
+  `public` (PG 15+) et de `CREATEROLE` tant que les rôles de tenant par schéma sont actifs ; le propriétaire de la base exécute
+  une fois `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC`.
+- Définissez `RUSTANGO_TENANT_MIGRATOR=user:password` pour migrer les tenants en mode base avec un login séparé ; le login du tenant
+  ne peut alors plus écrire dans le ledger. Sur Postgres, le migrateur possède chaque objet de la base du tenant et le
+  login du tenant ne garde que les lignes, y compris dans les tables ajoutées plus tard. Le login du tenant ne doit pas posséder sa base : faites du
+  migrateur le propriétaire (`ALTER DATABASE <db> OWNER TO <migrator>`) ou exécutez en superutilisateur, sinon le tenant est refusé avec cette indication.
+  Pour reprendre des objets créés par le login, le migrateur a besoin de ses droits (`GRANT <login> TO <migrator>`).
+  Sur MySQL, le migrateur a besoin de `SELECT` sur le schéma `mysql` et de `GRANT OPTION`.
+
+## Base unique : d'abord expand, puis contract
+
+`apply` sur une base unique n'a pas de `--phase`. Déployez d'abord le fichier expand avec `apply <expand id>`, puis relancez `apply`
+(tous les fichiers) quand le code n'a plus besoin de ce que supprime le fichier contract. `apply <id>` refuse un id qu'aucun fichier
+n'a ; rien ne s'exécute.
+
+## Écrire un fichier à la main
+
+`make` écrit les opérations de schéma. Écrivez à la main les opérations de données et de SQL brut dans un nouveau fichier (le numéro suivant, `parents` réglé sur le
+leaf actuel), puis lancez `check`.
+
+```json
+{"engine": 2, "format": 1, "id": "0012_fill_slug", "app": "project", "target": "tenant",
+ "parents": ["0011_add_slug"],
+ "operations": [
+  {"op": "data_sql", "v": 1, "id": "fill_slug_v1",
+   "tables": {"read": ["post"], "write": ["post.slug"]},
+   "up": {"any": "UPDATE {{t:post}} SET {{c:slug}} = {{c:title}} WHERE {{c:slug}} IS NULL"},
+   "down": {"any": "UPDATE {{t:post}} SET {{c:slug}} = NULL"},
+   "batch": {"table": "post", "key": "id", "size": 1000}},
+  {"op": "raw_sql", "v": 1, "id": "post_title_trgm",
+   "up": {"postgres": "CREATE INDEX post_title_trgm ON post USING gin (title gin_trgm_ops)"},
+   "down": {"postgres": "DROP INDEX post_title_trgm"},
+   "state": [{"op": "add_index", "v": 1, "table": "post", "name": "post_title_trgm",
+              "columns": ["title"], "method": "gin", "skipped_on": ["mysql", "sqlite"]}]}
+ ]}
+```
+
+- `data_sql` : `up` et `down` associent un backend (`postgres`, `mysql`, `sqlite`) ou `any` à une instruction. Écrivez
+  `{{t:table}}` et `{{c:column}}` pour les noms (entre guillemets selon le backend, vérifiés par rapport à `tables`) et `{{?}}` pour une
+  valeur de `binds`. `down` est du SQL, `{"noop": "<why>"}` ou `{"irreversible": "<why>"}`. `on_fresh: "skip"` laisse
+  l'étape hors d'une installation neuve.
+- `batch: {table, key, size}` exécute l'étape par lots de `size` lignes selon la `key` unique, chaque lot dans sa propre
+  transaction ; l'instruction doit utiliser `{{batch_range}}` là où va la plage de clés. Une exécution interrompue reprend en plein déplacement.
+- `raw_sql` : une instruction par backend ; un backend sans entrée n'exécute rien. `state` liste les opérations de schéma que le SQL
+  réalise, pour que le replay et le drift les connaissent ; l'annulation exécute `down` et inverse `state`. Le DDL MySQL, et tout ce
+  qui porte `"tx": "autocommit"`, demande `"probe": "state"` (ou un SQL de sonde) pour qu'une exécution interrompue puisse reprendre.
+- `skipped_on: [backend]` sur un index (ou une extension) dit que ce backend ne l'a pas : le rendu, la sonde et le drift
+  l'ignorent là. `make` l'écrit pour un index partiel, avec `INCLUDE` ou non btree sur les backends qui ne savent pas en construire.
+
+## Murs d'annulation
+
+- La suppression d'une colonne NOT NULL sans valeur par défaut ne peut pas être annulée, même avec `--accept-data-loss` : la colonne
+  ne peut pas revenir vide. Donnez au drop `"restore": "archive"` : l'exécution vers l'avant copie les valeurs dans une table d'archive,
+  et l'annulation rajoute la colonne et la remplit.
+- `drop_table` et les autres `drop_column` ne s'annulent qu'avec `--accept-data-loss` (vides), ou avec une opération de données
+  qui déclare `restores` et remet les valeurs.
+- L'annulation sonde les lignes avant d'exécuter quoi que ce soit : des NULL là où NOT NULL revient, des doublons pour un index unique
+  (partiel aussi), des orphelines pour une FK, des valeurs trop longues ou hors plage pour un type plus étroit, et des checks cassés.
+  Chaque bloquant est affiché, avec la requête qui trouve les lignes.
+
+## Squash
+
+- `squash <app> <from>..<to>` part de la racine de l'app (le checkpoint d'adopt ou le premier fichier) ; un autre `from` est
+  refusé (`MV2-E015`). Pour faire un squash plus loin plus tard, refaites-le depuis le checkpoint : `squash <app> 0023_squash..0030_x`.
+  Le nouveau checkpoint remplace les fichiers que remplaçait l'ancien. Un squash depuis le checkpoint d'adopt remplace
+  aussi ce fichier : basculez chaque base du moteur v1 avant le prune.
+- Le checkpoint porte le numéro de `<to>` : `0023_squash.json`.
+- Une base qui a exécuté chaque fichier remplacé enregistre le checkpoint sans SQL ; l'annulation et `check --drift` le traitent
+  comme s'il se trouvait là où le dernier fichier remplacé a été exécuté, donc `down` et `down --to <checkpoint>` fonctionnent comme sur une installation neuve.
+  Tant que les fichiers remplacés sont sur le disque, l'annulation en dessous du checkpoint les utilise ; après `--prune`, elle s'arrête là.
+- Une base qui n'a exécuté qu'une partie des fichiers remplacés exécute le reste depuis les fichiers gardés sur le disque, puis enregistre le
+  checkpoint. Après `--prune`, elle est refusée : migrez-la avec la dernière version de votre app d'avant le squash (elle
+  les exécute un par un), puis déployez celle-ci.
+- `irreversible_below` est posé quand une opération remplacée n'a pas pu être annulée (ou qu'un ancien checkpoint a été remplacé) :
+  l'annulation s'arrête au checkpoint.
+
+## Champs plusieurs-à-plusieurs
+
+Une table de jonction plusieurs-à-plusieurs est une table ordinaire dans les fichiers v2 : `make` écrit `create_table` (deux colonnes NOT NULL typées
+comme la clé primaire de chaque bout, les deux formant la clé primaire, une FK `CASCADE` chacune) et `drop_table`.
+
+## Valeurs par défaut portables
+
+Le `default` d'une colonne est du texte SQL, écrit tel quel sur chaque backend. Pour une valeur que chaque backend écrit à sa façon,
+écrivez plutôt `portable_default` : `now`, `true`, `false`, `empty_object` ou `empty_array`. `make` l'écrit quand la valeur
+par défaut d'un modèle correspond à l'une d'elles.
+
+## Tables du framework
+
+La chaîne système du framework possède chaque table `rustango_*`. Un fichier du projet peut en déclarer une avec `extern_table`
+et écrire ses lignes, mais un fichier qui en crée, modifie, supprime ou renomme une est refusé (`MV2-E034`).
+`adopt_table` reprend une table existante : il vérifie la définition complète et n'exécute aucun DDL, ou crée la table sur une base neuve. Voir [une table créée à la main](migrations-v2-adopt.md).
+`adopt_column` reprend une colonne de la même façon, et sa liste `indexes` reprend les index qui la portent : chacun est vérifié s'il existe et créé s'il manque.
+Les apps système s'exécutent avant votre projet, sur leur propre ledger `__rustango_system_v2`.
+
+## Passer du moteur v1
+
+1. Amenez chaque base au head du moteur v1 avec `manage migrate` sur 0.71.0. Cela répare aussi les FK du framework que
+   les versions d'avant 0.61.4 avaient créées sans leur `ON DELETE CASCADE`.
+2. Lancez `manage dbmigrate adopt` une fois et committez le résultat. Il écrit un checkpoint par dossier d'app et par
+   cible, et supprime les fichiers v1 de ces dossiers (git les garde). Il liste les opérations de données et callbacks
+   v1 qu'il abandonne : ils ne s'exécutent pas sur une installation neuve après le passage.
+3. Lancez `manage dbmigrate apply` sur chaque base (avec tenancy, une fois : cela couvre le registre et tous les tenants).
+
+L'étape 1 ne change rien sur une base déjà à ce head : gardez-la par sécurité. La réparation des FK ne compte que pour
+une base dont la chaîne système a commencé avant 0.61.4. Une base dont les fichiers du projet ou les tables du
+framework sont en retard sur le head est refusée avant que quoi que ce soit ne soit écrit ; migrez-la avec
+`manage migrate` depuis le commit d'avant `adopt`, puis appliquez à nouveau.
+
+Le passage est à sens unique : l'annulation v2 s'arrête au checkpoint d'adopt. Après `adopt`, le dossier
+`system/migrations` et la table de ledger v1 restent tels quels ; le moteur v2 ne les lit pas.

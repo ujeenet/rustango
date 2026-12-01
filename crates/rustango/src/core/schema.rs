@@ -110,7 +110,8 @@ pub struct FieldSchema {
     /// `editable`. `true`, the default, shows the field
     /// in admin and form renderers. `false` drops it from the admin
     /// change form completely, though detail and list views still
-    /// show the value. Set it with `#[rustango(editable = false)]`.
+    /// show the value; no generic form, admin or ViewSet write sets it.
+    /// Set it with `#[rustango(editable = false)]`.
     ///
     /// This differs from the model-level `admin.readonly_fields`,
     /// which renders the input but disables it.
@@ -419,10 +420,12 @@ impl FieldSchema {
     }
 
     /// Whether a form or request body may set this column in `kind`
-    /// (#1725). A natural PK is input on insert, never on update.
+    /// (#1725). A natural PK is input on insert, never on update; an
+    /// `editable = false` field never is.
     #[must_use]
     pub fn accepts_input(&self, kind: WriteKind) -> bool {
-        !self.auto
+        self.editable
+            && !self.auto
             && self.generated_as.is_none()
             && !(self.primary_key && kind == WriteKind::Update)
     }
@@ -1617,6 +1620,26 @@ impl ModelSchema {
         self.fields.iter().find(|f| f.column == column)
     }
 
+    /// Look up a field by its Rust name, else by its SQL column: the one
+    /// rule for the builders that took columns before field names.
+    #[must_use]
+    pub fn field_by_name_or_column(&self, name: &str) -> Option<&'static FieldSchema> {
+        self.field(name).or_else(|| self.field_by_column(name))
+    }
+
+    /// [`Self::field_by_name_or_column`]'s column, or `UnknownField`.
+    ///
+    /// # Errors
+    /// [`super::QueryError::UnknownField`] when no field matches.
+    pub fn resolve_column(&self, name: &str) -> Result<&'static str, super::QueryError> {
+        self.field_by_name_or_column(name)
+            .map(|f| f.column)
+            .ok_or_else(|| super::QueryError::UnknownField {
+                model: self.name,
+                field: name.to_owned(),
+            })
+    }
+
     /// The primary-key field, if any. Returns the first `primary_key = true` field.
     #[must_use]
     pub fn primary_key(&self) -> Option<&'static FieldSchema> {
@@ -1838,6 +1861,20 @@ impl ModelEntry {
             .find(|e| e.schema.table == model.table && e.schema.name == model.name)
     }
 
+    /// The model that owns `table`: a proxy shares its base's table, so
+    /// the base wins over it.
+    #[must_use]
+    pub(crate) fn for_base_table(table: &str) -> Option<&'static Self> {
+        let on_table = || {
+            inventory::iter::<Self>
+                .into_iter()
+                .filter(move |e| e.schema.table == table)
+        };
+        on_table()
+            .find(|e| !e.schema.proxy)
+            .or_else(|| on_table().next())
+    }
+
     /// The registered entry whose table is `table`.
     #[must_use]
     pub fn for_table(table: &str) -> Option<&'static Self> {
@@ -1925,6 +1962,12 @@ pub struct GenericM2MEntry {
     pub(crate) through: &'static str,
     pub(crate) pk_col: &'static str,
     pub(crate) ct_col: &'static str,
+    /// The related model's pk column in the pivot; empty when not declared.
+    pub(crate) related_col: &'static str,
+    /// The related model's table, when declared.
+    pub(crate) to: Option<&'static str>,
+    /// `make` creates the pivot.
+    pub(crate) auto_create: bool,
 }
 
 impl GenericM2MEntry {
@@ -1940,7 +1983,25 @@ impl GenericM2MEntry {
             through,
             pk_col,
             ct_col,
+            related_col: "",
+            to: None,
+            auto_create: false,
         }
+    }
+
+    /// The related end: its pivot column and, when declared, its table.
+    #[must_use]
+    pub const fn related(mut self, column: &'static str, to: Option<&'static str>) -> Self {
+        self.related_col = column;
+        self.to = to;
+        self
+    }
+
+    /// Whether `make` creates the pivot.
+    #[must_use]
+    pub const fn auto_create(mut self, on: bool) -> Self {
+        self.auto_create = on;
+        self
     }
 }
 

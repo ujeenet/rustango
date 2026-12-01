@@ -46,6 +46,7 @@ fn rustango_root() -> TokenStream2 {
     }
 }
 
+mod data_step;
 mod text_enum;
 
 /// Derive `rustango::core::TextEnum` on a fieldless enum: stored as text,
@@ -408,6 +409,16 @@ pub fn Q(input: TokenStream) -> TokenStream {
 /// Pulls `tracing-subscriber` into the rustango crate behind the
 /// `runtime` sub-feature (implied by `tenancy`), so apps that opt
 /// out get plain `#[tokio::main]` ergonomics without the dependency.
+/// Register an engine v2 data step: `#[rustango::data_step(app = "accounts",
+/// id = "move_address_v1")] impl MoveAddressV1 { async fn up(ctx, batch) ... }`.
+/// It declares `pub struct MoveAddressV1;` for you.
+#[proc_macro_attribute]
+pub fn data_step(args: TokenStream, item: TokenStream) -> TokenStream {
+    data_step::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[proc_macro_attribute]
 pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
     expand_main(args.into(), item.into())
@@ -724,6 +735,37 @@ fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
     Ok(expanded)
 }
 
+/// An engine v2 file: a non-null top-level `engine` or `format`. Kept in
+/// step with `rustango::migrate::engine` by `engine_marker_cases.json`.
+fn is_engine_v2_file(json: &serde_json::Value) -> bool {
+    ["engine", "format"]
+        .iter()
+        .any(|k| json.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// An engine v2 entry: `id` is the file stem and `format` a positive integer.
+fn check_v2_entry(json: &serde_json::Value, stem: &str, path: &std::path::Path) -> syn::Result<()> {
+    let fail = |why: String| {
+        Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!("embed_migrations!: {}: {why}", path.display()),
+        ))
+    };
+    if json
+        .get("format")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        == 0
+    {
+        return fail("`format` must be a positive integer".to_owned());
+    }
+    match json.get("id").and_then(|v| v.as_str()) {
+        Some(id) if id == stem => Ok(()),
+        Some(id) => fail(format!("`id` is `{id}` but the file stem is `{stem}`")),
+        None => fail("an engine v2 file needs `id`".to_owned()),
+    }
+}
+
 fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenStream2> {
     // Default to "./migrations" if invoked without args.
     let path_str = if input.is_empty() {
@@ -780,6 +822,8 @@ fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenStream2> {
     let mut chain_names: Vec<String> = Vec::with_capacity(entries.len());
     let mut prev_refs: Vec<(String, Option<String>)> = Vec::with_capacity(entries.len());
     let mut texts: Vec<String> = Vec::with_capacity(entries.len());
+    let mut v2_files: Vec<String> = Vec::new();
+    let mut v2_refs: Vec<(String, Vec<String>)> = Vec::new();
     for (stem, path) in &entries {
         let raw = std::fs::read(path)
             .map_err(|e| e.to_string())
@@ -802,6 +846,23 @@ fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenStream2> {
                 ),
             )
         })?;
+        if is_engine_v2_file(&json) {
+            check_v2_entry(&json, stem, path)?;
+            v2_files.push(path.display().to_string());
+            v2_refs.push((
+                stem.clone(),
+                json.get("parents")
+                    .and_then(|p| p.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ));
+            texts.push(raw);
+            continue;
+        }
         let name = json
             .get("name")
             .and_then(|v| v.as_str())
@@ -828,6 +889,31 @@ fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenStream2> {
         chain_names.push(name.clone());
         prev_refs.push((name, prev));
         texts.push(raw);
+    }
+
+    if !v2_files.is_empty() && !chain_names.is_empty() {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!(
+                "embed_migrations!: {} mixes engine v1 and engine v2 migration files; a project \
+                 runs one engine (v2: {})",
+                abs.display(),
+                v2_files.join(", ")
+            ),
+        ));
+    }
+    // Engine v2: every parent is in the folder (the runtime loader checks the rest).
+    let ids: std::collections::HashSet<&str> = v2_refs.iter().map(|(id, _)| id.as_str()).collect();
+    for (id, parents) in &v2_refs {
+        if let Some(p) = parents.iter().find(|p| !ids.contains(p.as_str())) {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                format!(
+                    "embed_migrations!: `{id}` names parent `{p}`, which is not in {}",
+                    abs.display()
+                ),
+            ));
+        }
     }
 
     let name_set: std::collections::HashSet<&str> =
@@ -910,7 +996,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .unwrap_or_else(|| to_snake_case(&struct_name.to_string()));
     let model_name = struct_name.to_string();
 
-    let collected = collect_fields(named, &table)?;
+    let collected = collect_fields(named, &table, struct_name)?;
     // An explicit `self_pk_column` must name a column of this model.
     let explicit_pks = container
         .reverse_has_relations
@@ -1907,6 +1993,12 @@ fn generic_m2m_accessor_tokens(
         let through = rel.through.as_str();
         let pk_col = rel.pk_column.as_str();
         let ct_col = rel.ct_column.as_str();
+        let related_col = rel.related_column.as_str();
+        let to = match &rel.to {
+            Some(t) => quote!(::core::option::Option::Some(#t)),
+            None => quote!(::core::option::Option::None),
+        };
+        let auto_create = rel.auto_create;
         quote! {
             #root::core::inventory::submit! {
                 #root::core::GenericM2MEntry::new(
@@ -1915,6 +2007,8 @@ fn generic_m2m_accessor_tokens(
                     #pk_col,
                     #ct_col,
                 )
+                .related(#related_col, #to)
+                .auto_create(#auto_create)
             }
         }
     });
@@ -2434,7 +2528,12 @@ struct FkRelation {
     related_name: Option<String>,
 }
 
-fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<CollectedFields> {
+fn collect_fields(
+    named: &syn::FieldsNamed,
+    table: &str,
+    struct_name: &syn::Ident,
+) -> syn::Result<CollectedFields> {
+    let model = OwnModel::of(named, table, struct_name);
     let root = rustango_root();
     let cap = named.named.len();
     let mut out = CollectedFields {
@@ -2474,7 +2573,7 @@ fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<Collecte
     };
 
     for field in &named.named {
-        let info = process_field(field, table)?;
+        let info = process_field(field, &model)?;
         out.field_names.push(ident_name(info.ident));
         out.field_schemas.push(info.schema);
         out.from_row_inits.push(info.from_row_init);
@@ -2483,6 +2582,12 @@ fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<Collecte
         out.from_aliased_row_inits_my
             .push(info.from_aliased_row_init_my);
         if let Some(parent_ty) = info.fk_inner.clone() {
+            // `impl Self { … }` is not valid: name the model instead.
+            let parent_ty = if model.is_self(&parent_ty) {
+                syn::parse_quote!(#struct_name)
+            } else {
+                parent_ty
+            };
             out.fk_relations.push(FkRelation {
                 parent_type: parent_ty,
                 field_ident: info.ident.clone(),
@@ -4049,7 +4154,7 @@ fn inherent_impl_tokens(
                 quote!(::core::clone::Clone::clone(&self.#pk_ident))
             };
             let assignments = &fields.update_assignments;
-            let unset_dispatch = if fields.has_auto {
+            let unset_dispatch = if fields.pk_is_auto {
                 quote! {
                     if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
                         return self.insert(pool).await.map(|()| 1u64);
@@ -4388,11 +4493,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .sum::<U>(col, pool)
@@ -4416,11 +4517,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .avg::<U>(col, pool)
@@ -4444,11 +4541,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .min::<U>(col, pool)
@@ -4472,11 +4565,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .max::<U>(col, pool)
@@ -6696,7 +6785,33 @@ fn inherent_impl_tokens(
             let upsert_pushes = &fields.insert_pushes;
             let (gen_idents, gen_cols): (Vec<_>, Vec<_>) =
                 fields.uuid_v7_fields.iter().cloned().unzip();
-            let upsert_returning = &fields.returning_cols;
+            // A `unique_together` hit keeps the stored row's id, so a
+            // Rust-filled PK is read back (the one `Auto` not in `returning_cols`).
+            let pk_readback = upsert_unique.is_some() && gen_cols.contains(&pk_column);
+            let mut upsert_returning = fields.returning_cols.clone();
+            if pk_readback {
+                upsert_returning.push(quote!(#pk_column));
+            }
+            let readback_guard = if pk_readback {
+                quote! {
+                    #root::sql::__macro_internals::refuse_unreadable_pk(
+                        &_executor, <Self as #root::core::Model>::SCHEMA,
+                    )?;
+                }
+            } else {
+                quote!()
+            };
+            let readback_assign = if pk_readback {
+                quote! {
+                    self.#pk_ident = #root::sql::Auto::Set(
+                        #root::sql::__macro_internals::returned_uuid(
+                            <Self as #root::core::Model>::SCHEMA, &_row,
+                        )?,
+                    );
+                }
+            } else {
+                quote!()
+            };
             let auto_now_idents = &fields.auto_now_idents;
             // Prefer the first `unique_together`: a server-assigned PK never
             // collides, so a PK-only target would always insert.
@@ -6722,10 +6837,17 @@ fn inherent_impl_tokens(
                 &unit_keep,
                 &quote! {
                     let _query = self.__rustango_upsert_query();
+                    // Every `Auto` filled Rust-side: nothing to read back.
+                    if _query.returning.is_empty() {
+                        return #root::sql::__macro_internals::insert_owned_on(_executor, _query)
+                            .await;
+                    }
+                    #readback_guard
                     let _row = #root::sql::__macro_internals::insert_returning_on(
                         _executor, _query,
                     )
                     .await?;
+                    #readback_assign
                     #root::sql::apply_auto_pk(_row, self)
                 },
             );
@@ -8561,9 +8683,9 @@ struct ThroughAttr {
     far: syn::Ident,
     /// SQL column on the far model's table that references the
     /// intermediate model's primary key. For `Post`'s
-    /// `author: ForeignKey<User>` the column is `"author_id"` (rustango's
-    /// default `<field>_id` convention) or whatever the user
-    /// declared via `#[rustango(db_column = "...")]`.
+    /// `author: ForeignKey<User>` the column is `"author"` (an FK column
+    /// is named after its field) or whatever the user declared via
+    /// `#[rustango(db_column = "...")]`.
     far_fk_column: String,
     /// Intermediate model type identifier. Needed to look up its
     /// `SCHEMA` so the subquery's `FROM` clause points at the
@@ -8571,7 +8693,7 @@ struct ThroughAttr {
     intermediate: syn::Ident,
     /// SQL column on the intermediate's table that references the
     /// source (this) model's primary key. For `User`'s
-    /// `country: ForeignKey<Country>` the column is `"country_id"`.
+    /// `country: ForeignKey<Country>` the column is `"country"`.
     intermediate_fk_column: String,
     /// SQL primary-key column on the intermediate's table — the
     /// column the subquery projects. Optional; defaults to `"id"`
@@ -8784,6 +8906,10 @@ struct GenericM2MAttr {
     ct_column: String,
     /// Junction column holding the related model PK (e.g. `"tag_id"`).
     related_column: String,
+    /// The related model's table, for a typed and FK'd `related_column`.
+    to: Option<String>,
+    /// `make` creates the pivot. `false` when the project owns it.
+    auto_create: bool,
 }
 
 /// Parsed shape of `#[rustango(audit(track = "name, body", source =
@@ -10528,6 +10654,8 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
                     pk_column: String::new(),
                     ct_column: String::new(),
                     related_column: String::new(),
+                    to: None,
+                    auto_create: true,
                 };
                 meta.parse_nested_meta(|inner| {
                     let field = |inner: &syn::meta::ParseNestedMeta| -> syn::Result<String> {
@@ -10554,7 +10682,16 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
                         gm.related_column = field(&inner)?;
                         return Ok(());
                     }
-                    Err(inner.error("unknown generic_m2m attribute (supported: `name`, `through`, `pk_column`, `ct_column`, `related_column`)"))
+                    if inner.path.is_ident("to") {
+                        gm.to = Some(field(&inner)?);
+                        return Ok(());
+                    }
+                    if inner.path.is_ident("auto_create") {
+                        let lit: syn::LitBool = inner.value()?.parse()?;
+                        gm.auto_create = lit.value;
+                        return Ok(());
+                    }
+                    Err(inner.error("unknown generic_m2m attribute (supported: `name`, `through`, `pk_column`, `ct_column`, `related_column`, `to`, `auto_create`)"))
                 })?;
                 for (val, label) in [
                     (&gm.name, "name"),
@@ -11556,7 +11693,45 @@ fn validate_sql_identifier(name: &str, kind: &str, span: proc_macro2::Span) -> s
     Ok(())
 }
 
-fn process_field<'a>(field: &'a syn::Field, table: &str) -> syn::Result<FieldInfo<'a>> {
+/// The model a field belongs to, so a `ForeignKey<Self>` can name its own
+/// table and key as literals: `Self::SCHEMA` inside `SCHEMA` is a const cycle.
+struct OwnModel<'a> {
+    table: &'a str,
+    name: &'a syn::Ident,
+    /// The primary key's column, if a field declares one.
+    pk_column: Option<String>,
+}
+
+impl<'a> OwnModel<'a> {
+    fn of(named: &syn::FieldsNamed, table: &'a str, name: &'a syn::Ident) -> Self {
+        let pk_column = named.named.iter().find_map(|f| {
+            let attrs = parse_field_attrs(f).ok()?;
+            attrs.primary_key.then(|| {
+                attrs
+                    .column
+                    .unwrap_or_else(|| f.ident.as_ref().map(ident_name).unwrap_or_default())
+            })
+        });
+        Self {
+            table,
+            name,
+            pk_column,
+        }
+    }
+
+    /// `ForeignKey<Self>` or `ForeignKey<TheModel>`.
+    fn is_self(&self, ty: &syn::Type) -> bool {
+        let syn::Type::Path(p) = ty else {
+            return false;
+        };
+        p.qself.is_none()
+            && p.path.segments.len() == 1
+            && p.path.segments[0].arguments.is_empty()
+            && (p.path.segments[0].ident == "Self" || p.path.segments[0].ident == *self.name)
+    }
+}
+
+fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result<FieldInfo<'a>> {
     let root = rustango_root();
     let attrs = parse_field_attrs(field)?;
     let ident = field
@@ -11704,7 +11879,7 @@ fn process_field<'a>(field: &'a syn::Field, table: &str) -> syn::Result<FieldInf
             ));
         }
     }
-    let relation = relation_tokens(field, &attrs, fk_inner, table)?;
+    let relation = relation_tokens(field, &attrs, fk_inner, model)?;
     let column_lit = column.as_str();
     // pgvector (#824): the `vector(dims = N)` attribute supplies the
     // dimension that the bare `Vector` Rust type can't carry, so emit
@@ -12178,9 +12353,10 @@ fn relation_tokens(
     field: &syn::Field,
     attrs: &FieldAttrs,
     fk_inner: Option<&syn::Type>,
-    table: &str,
+    model: &OwnModel<'_>,
 ) -> syn::Result<TokenStream2> {
     let root = rustango_root();
+    let table = model.table;
     if let Some(inner) = fk_inner {
         if attrs.fk.is_some() || attrs.o2o.is_some() {
             return Err(syn::Error::new_spanned(
@@ -12188,6 +12364,22 @@ fn relation_tokens(
                 "`ForeignKey<T>` already declares the FK target via the type parameter — \
                  remove the `fk = \"…\"` / `o2o = \"…\"` attribute.",
             ));
+        }
+        if model.is_self(inner) {
+            let on = attrs
+                .on
+                .clone()
+                .or_else(|| model.pk_column.clone())
+                .ok_or_else(|| {
+                    syn::Error::new_spanned(
+                        inner,
+                        "a self-referencing `ForeignKey<Self>` needs a `#[rustango(primary_key)]` \
+                         field, or `on = \"<column>\"`",
+                    )
+                })?;
+            return Ok(quote! {
+                ::core::option::Option::Some(#root::core::Relation::fk(#table, #on))
+            });
         }
         // No `on`: the target's PK column, which may be renamed.
         let on = match attrs.on.as_deref() {
@@ -14187,6 +14379,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         #fname, &__v, __max_length, __min_length, __min, __max, __choices,
                         &mut __errors,
                     );
+                    #root::forms::validators::check_model_rules(#fname, &__v, __sf, &mut __errors);
                 }
             }
         })
@@ -14846,6 +15039,79 @@ mod embed_migrations_tests {
     fn existing_dir_does_not_warn() {
         let out = expand("./src");
         assert!(!out.contains("deprecated"), "{out}");
+    }
+
+    /// The cases `rustango::migrate::engine` is tested on too.
+    #[test]
+    fn engine_marker_matches_the_shared_cases() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../engine_marker_cases.json")).unwrap();
+        for case in cases {
+            let want = case["v2"].as_bool().unwrap();
+            assert_eq!(is_engine_v2_file(&case["file"]), want, "{}", case["case"]);
+        }
+    }
+
+    /// A temp folder holding `files`, for `expand_err`.
+    fn folder(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustango_embed_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in files {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        dir
+    }
+
+    const V1: &str =
+        r#"{"name": "0001_initial", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#;
+    const V2: &str = r#"{"engine": 2, "format": 1, "id": "0002_add_bio", "operations": []}"#;
+
+    fn expand_err(dir: &std::path::Path) -> String {
+        let path = dir.display().to_string();
+        let err = expand_embed_migrations(quote! { #path })
+            .expect_err("must not compile")
+            .to_string();
+        let _ = std::fs::remove_dir_all(dir);
+        err
+    }
+
+    #[test]
+    fn embed_migrations_embeds_a_v2_folder() {
+        let parent =
+            r#"{"engine": 2, "format": 1, "id": "0001_initial", "parents": [], "operations": []}"#;
+        let child = r#"{"engine": 2, "format": 1, "id": "0002_add_bio", "parents": ["0001_initial"], "operations": []}"#;
+        let dir = folder(
+            "v2",
+            &[("0001_initial.json", parent), ("0002_add_bio.json", child)],
+        );
+        let out = expand(&dir.display().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.contains("\"0001_initial\"") && out.contains("\"0002_add_bio\""),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn embed_migrations_checks_v2_id_and_parents() {
+        let dir = folder("v2id", &[("0003_other.json", V2)]);
+        let err = expand_err(&dir);
+        assert!(err.contains("`id` is `0002_add_bio`"), "{err}");
+        let orphan = r#"{"engine": 2, "format": 1, "id": "0002_add_bio", "parents": ["0001_gone"], "operations": []}"#;
+        let dir = folder("v2parent", &[("0002_add_bio.json", orphan)]);
+        let err = expand_err(&dir);
+        assert!(err.contains("parent `0001_gone`"), "{err}");
+    }
+
+    #[test]
+    fn embed_migrations_refuses_mixed_dir() {
+        let dir = folder(
+            "mixed",
+            &[("0001_initial.json", V1), ("0002_add_bio.json", V2)],
+        );
+        let err = expand_err(&dir);
+        assert!(err.contains("mixes engine v1 and engine v2"), "{err}");
     }
 }
 

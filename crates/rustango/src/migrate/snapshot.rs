@@ -380,9 +380,17 @@ impl SchemaSnapshot {
     /// tenant migration.
     #[must_use]
     pub fn filtered_to_scope(&self, scope: crate::core::ModelScope) -> Self {
-        let scope_of = |table: &str| {
-            ModelEntry::for_table(table).map_or(crate::core::ModelScope::Tenant, |e| e.schema.scope)
-        };
+        self.filtered_by_scope(scope, crate::core::ModelScope::Tenant)
+    }
+
+    /// [`Self::filtered_to_scope`], counting a table no model owns as `unowned`.
+    pub(crate) fn filtered_by_scope(
+        &self,
+        scope: crate::core::ModelScope,
+        unowned: crate::core::ModelScope,
+    ) -> Self {
+        let scope_of =
+            |table: &str| ModelEntry::for_table(table).map_or(unowned, |e| e.schema.scope);
         let tables: Vec<TableSnapshot> = self
             .tables
             .iter()

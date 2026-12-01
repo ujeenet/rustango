@@ -1430,8 +1430,10 @@ pub async fn resources_for_skills_pool(
     if skill_ids.is_empty() {
         return Ok(vec![]);
     }
+    // A fixed order: `resources/list` pages by offset, and a bare scan may reorder.
     Ok(AgentSkillResource::objects()
         .where_(AgentSkillResource::skill_id.is_in(skill_ids))
+        .order_by(&[("id", false)])
         .fetch(pool)
         .await?)
 }

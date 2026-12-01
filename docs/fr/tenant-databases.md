@@ -258,9 +258,13 @@ les sessions propres à ce tenant sur chaque pod), `drop_login`, `remove_org`,
 déjà disparu. SQLite supprime le fichier du tenant et ses fichiers `-wal`,
 `-shm` et `-journal`.
 
-Une base apportée par l'opérateur n'a pas d'enregistrement et garde l'ancien
-comportement : sur Postgres, elle est supprimée via sa propre URL ; ailleurs,
-elle est laissée en place et la purge le signale.
+Une base apportée par l'opérateur n'a pas d'enregistrement. Elle est supprimée
+via sa propre URL sur chaque backend : Postgres et MySQL suppriment la base,
+SQLite supprime le fichier et ses fichiers annexes. Les mêmes refus s'appliquent
+d'abord : la base du registre, une base que l'URL d'un autre tenant désigne
+(vérifiée sur le serveur ou le fichier réels) et, sur Postgres, une session
+étrangère. Le login de l'URL doit avoir le droit de la supprimer. Une base SQLite
+en mémoire n'a rien à supprimer.
 
 `migrate-tenant-storage` depuis une base enregistrée supprime son
 enregistrement avec le déplacement. L'ancienne base et son login restent sur le

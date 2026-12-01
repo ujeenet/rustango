@@ -303,30 +303,6 @@ use crate::core::{Model, SqlValue};
 use crate::query::QuerySet;
 use crate::sql::{ExecError, Pool};
 
-// The admin writes raw form values, so the secret is encrypted here, as
-// `Cast<EncryptedString>` does for ORM writes (#1764).
-#[cfg(feature = "admin")]
-pub(crate) fn admin_encrypt_secret<'a>(
-    values: &'a mut Vec<(&'static str, SqlValue)>,
-    _before: Option<&'a serde_json::Value>,
-) -> crate::admin::derived_fields::DeriveFuture<'a> {
-    let out = match crate::admin::derived_fields::take_secret(values, "client_secret") {
-        None => Ok(()),
-        Some(plain) => crate::casts::encrypt(plain.as_bytes())
-            .map(|c| values.push(("client_secret", SqlValue::String(c))))
-            .map_err(|e| e.to_string()),
-    };
-    Box::pin(async move { out })
-}
-
-#[cfg(feature = "admin")]
-inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_providers",
-        derive: admin_encrypt_secret,
-    }
-}
-
 /// Columns provider reads leave out. `allow_email_link` and the policy are
 /// read on their own, so a table not yet migrated still serves logins.
 const DEFERRED: &[&str] = &[

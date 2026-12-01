@@ -83,6 +83,23 @@ Verbs marked **T** need the `tenancy` feature and are reached through
 
 ### Migrations and schema
 
+A project from `cargo rustango new` runs on [engine v2](migrations-v2.md): its migration verbs are
+`dbmigrate <verb>`. Under tenancy each one covers the registry and every tenant.
+
+| Verb | What it does |
+|---|---|
+| `dbmigrate make [name] [--app <app>]` | Write the next migration from the models |
+| `dbmigrate apply [<id>] [--plan]` | Apply pending migrations; `--plan` prints them and runs nothing |
+| `dbmigrate down [<n> \| --to <id>] [--plan]` | Roll back; under tenancy add `--registry`, `--tenant <slug>` or `--all-tenants` |
+| `dbmigrate status` | Applied and pending migrations |
+| `dbmigrate check [--offline \| --drift]` | Validate the files; `--drift` compares the database |
+| `dbmigrate sql <id> [--dialect <db>\|all]` | Print a migration's SQL |
+| `dbmigrate adopt` | Switch an engine v1 project to engine v2 (one way) |
+| `dbmigrate squash <app> <from>..<to>` | Write a checkpoint; `--prune <id>` deletes the replaced files |
+
+The verbs below are **engine v1**: MariaDB projects and projects not yet switched. They refuse an engine v2
+project and name the `dbmigrate` verb to use.
+
 | Verb | What it does |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Generate a migration from the model diff |
@@ -162,7 +179,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `create-tenant` / `edit-tenant` / `list-tenants` | Provision, edit, list |
 | `drop-tenant` / `purge-tenant` | Deactivate (reversible) / destroy (not) |
 | `rotate-tenant-password <slug>` | New password for a login rustango made on a saved server |
-| `migrate-tenants` / `migrate-registry` | Apply migrations across tenants, or to the registry |
+| `migrate-tenants` / `migrate-registry` | Engine v1: apply migrations across tenants, or to the registry. On engine v2, `dbmigrate apply` does both |
 | `migrate-tenant-storage <slug> --to schema\|database` | Move a tenant between storage modes |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host routing |
 | `add-db-server` / `edit-db-server` / `list-db-servers` / `test-db-server` / `remove-db-server` | Saved database servers |
@@ -206,6 +223,9 @@ Documented in full in [the MCP guide](mcp.md).
 ---
 
 ## Migrations
+
+> **Engine v1.** This section covers the engine v1 verbs (MariaDB projects and projects not yet switched).
+> A project from `cargo rustango new` runs on engine v2: see [`manage dbmigrate`](migrations-v2.md).
 
 ### `makemigrations [name]`
 
@@ -551,7 +571,7 @@ Writes:
   config/default.toml                       (shared knobs)
   config/{dev,staging,prod}_settings.toml   (per-tier overrides)
   migrations/                               (your app's migrations)
-  system/migrations/                        (framework tables, generated — commit them)
+  system/migrations/                        (engine v1 only: framework tables, generated — commit them)
   src/{lib,main,models,views,urls}.rs
 ```
 
@@ -563,11 +583,12 @@ no TOML edits. Between them they carry `[database]` pool tuning, `[admin]`,
 [`check --deploy`](#check---deploy)'s settings audit reads. See
 [Scaffolding](scaffolding.md) for the per-tier contents.
 
-Every template ships an **empty** `system/migrations/` folder. The
-framework's own tables (`rustango_orgs`, `rustango_users`,
-roles/permissions, …) are generated into it from the compiled models on
-the first `cargo run -- migrate` — there's no hand-shipped bootstrap
-JSON. See [`migrate`](#migrate) / [`migrate-registry`](#migrate-registry).
+Every template ships an **empty** `system/migrations/` folder. On engine v2
+it stays empty: the framework's own tables ship in rustango, and the image
+does not copy the folder. On engine v1 (MariaDB) the framework's tables
+(`rustango_orgs`, `rustango_users`, roles/permissions, …) are generated into
+it from the compiled models on the first `cargo run -- migrate`; commit them.
+See [`migrate`](#migrate) / [`migrate-registry`](#migrate-registry).
 
 ### `startapp <name> [flags]`
 
@@ -816,7 +837,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.70.0
+rustango 0.71.0
 ```
 
 ### `about`
@@ -828,7 +849,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.70.0
+  version:        0.71.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -972,6 +993,7 @@ user model declared on `rustango_users` flows through the same generated
 
 ### `migrate-registry`
 
+Engine v1 only; on engine v2, `dbmigrate apply` runs the registry chain first.
 Applies only the registry migrations — the shared, cross-tenant tables.
 The registry holds `rustango_orgs` and `rustango_operators` plus any
 registry-scoped tables you define. Tenant tables are untouched.
@@ -982,6 +1004,8 @@ cargo run -- migrate-registry
 
 ### `migrate-tenants`
 
+Engine v1 only; on engine v2, `dbmigrate apply` migrates every tenant,
+inactive ones too (`--active-only` leaves them out).
 Applies tenant migrations to every active tenant, one after another.
 Each tenant uses its own connection (its own schema or database), and if
 one tenant fails, the rest still run — the command reports the outcome
@@ -1745,7 +1769,7 @@ cargo rustango new myapp
 cd myapp
 cp .env.example .env             # edit DATABASE_URL
 docker compose up -d
-cargo run -- migrate
+cargo run -- dbmigrate apply     # engine v1 (MariaDB): makemigrations, then migrate
 cargo run                        # serve at :8080
 ```
 
@@ -1756,8 +1780,8 @@ cargo rustango new myapp --template tenant
 cd myapp
 cp .env.example .env             # edit DATABASE_URL + RUSTANGO_APEX_DOMAIN
 docker compose up -d
-cargo run -- makemigrations                               # files for your models
-cargo run -- migrate                                      # registry + tenants
+cargo run -- dbmigrate make                               # files for your models
+cargo run -- dbmigrate apply                              # registry + every tenant
 cargo run -- create-operator admin --password correct-horse-42
 cargo run -- create-tenant acme --display-name "ACME Inc" \
                   --host-pattern acme.localhost
@@ -1775,16 +1799,13 @@ life:
 # 1. (any time) develop user models — define structs with #[derive(Model)],
 #    add `pub mod ...;` to src/lib.rs.
 # 2. Generate scope-aware migrations. In a tenancy project this writes
-#    up to TWO files: one tagged registry-scope (touches Org/Operator),
-#    one tagged tenant-scope (touches User + your models). Pre-v0.24.2
-#    this used to dump everything into one tenant-scoped file and
-#    crash on `create-tenant` — see the changelog.
-cargo run -- makemigrations
+#    up to TWO files: one for the registry, one for the tenants.
+#    (Engine v1: `makemigrations`.)
+cargo run -- dbmigrate make
 
-# 3. Apply migrations. `migrate` is scope-aware: it runs registry-
-#    scoped files once against the registry pool first, then fans
-#    tenant-scoped files across every active tenant.
-cargo run -- migrate
+# 3. Apply migrations: the registry chain once, then every tenant's,
+#    inactive tenants too. (Engine v1: `migrate`, active tenants only.)
+cargo run -- dbmigrate apply
 
 # 4. Provision a NEW tenant whenever (could be days, weeks, many
 #    migrations later). The tenancy code applies every accumulated
@@ -1798,10 +1819,10 @@ cargo run -- create-user acme alice --password Tenant-pw-2026 --superuser
 Why this is safe:
 - `#[rustango(scope = "registry")]` on `Org`/`Operator` keeps changes to
   shared tables out of the per-tenant migrations.
-- `migrate-tenants` visits every active tenant and applies only the
-  tenant migrations — registry files are skipped.
-- `create-tenant` runs that same `migrate-tenants` pass against the new
-  tenant's schema, so it starts fully up to date with no manual fixup.
+- Each tenant runs only the tenant migrations; registry files run once,
+  on the registry.
+- `create-tenant` runs the tenant migrations against the new tenant's
+  schema or database, so it starts fully up to date with no manual fixup.
 
 ### Add a model
 
@@ -1810,8 +1831,8 @@ cargo run -- startapp blog        # if not done yet
 # Edit src/blog/models.rs — rename the starter `Blog` to `Post`
 #   (table = "posts") and add its fields
 # (startapp already added `pub mod blog;` to src/lib.rs)
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make       # engine v1: makemigrations
+cargo run -- dbmigrate apply      # engine v1: migrate
 ```
 
 ### Add a JSON API for that model
@@ -1828,6 +1849,7 @@ cargo run                        # GET /api/posts now works
 ### Add a data backfill
 
 ```bash
+# Engine v1. On engine v2, write a `data_sql` op by hand (migrations-v2.md).
 cargo run -- add-data-op \
     --sql "UPDATE posts SET slug = lower(title) WHERE slug IS NULL" \
     --reverse-sql "UPDATE posts SET slug = NULL" \
@@ -1844,12 +1866,13 @@ cargo run --release -- check --deploy
 ### Roll back the last migration
 
 ```bash
-cargo run -- downgrade 1
+cargo run -- dbmigrate down 1     # engine v1: downgrade 1
 ```
 
 ### Apply a tenancy migration to one specific scope
 
 ```bash
+# Engine v1. Engine v2's `dbmigrate apply` runs the registry, then every tenant.
 cargo run -- migrate-registry            # registry-scoped only
 cargo run -- migrate-tenants             # tenant-scoped, fan-out across orgs
 ```

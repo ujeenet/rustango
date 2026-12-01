@@ -485,13 +485,13 @@ mod b_7b010da5 {
 }
 
 // #[derive(Model)]
-mod b_ad22bbb1 {
+mod b_27f41daf {
     use crate::prelude::*;
     #[derive(Model)]
     pub struct Event {
         #[rustango(primary_key)]
         pub id: Auto<i64>,
-        #[rustango(default = r#"'{}'::jsonb"#)]
+        #[rustango(default = "'{}'")]
         pub data: serde_json::Value,
     }
 }

@@ -338,6 +338,9 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
                 .map(|s| uuid::Uuid::parse_str(&s).map_or(SqlValue::String(s), SqlValue::Uuid)),
             Cell::JsonText => get::<_, Vec<u8>>(self, i)
                 .map(|b| serde_json::from_slice(&b).map_or(SqlValue::Binary(b), SqlValue::Json)),
+            Cell::Decimal => {
+                get::<_, super::values::DecimalCell>(self, i).map(|d| SqlValue::Decimal(d.0))
+            }
             other => decode_common(self, i, other),
         }
         .unwrap_or(SqlValue::Null)

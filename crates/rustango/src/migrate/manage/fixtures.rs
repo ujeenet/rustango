@@ -795,8 +795,12 @@ pub(crate) async fn loaddata_cmd<W: Write>(
     // inserted before its parent fails its FK (#1911). A nullable link in a
     // cycle goes in as NULL and is set once every row is in.
     let (named, used) = fixture_tables(&entries, &schemas);
-    let LoadPlan { order, deferred } = load_plan(&named, &used);
-    let entries = in_fk_order(entries, &schemas, &order);
+    let LoadPlan {
+        order,
+        mut deferred,
+    } = load_plan(&named, &used);
+    let (entries, cyclic) = in_fk_order(entries, &schemas, &order);
+    deferred.extend(self_link_columns(&cyclic, &used));
     require_tenant_tables(pool, scope, &named, "loaddata").await?;
 
     let mut loaded = 0_usize;
@@ -1153,14 +1157,41 @@ pub(super) fn take_deferred(
         .collect()
 }
 
+/// The nullable self-FK columns of `tables` that some row fills: rows that
+/// point at each other through them go in with NULL and are linked after.
+pub(super) fn self_link_columns(
+    tables: &[&'static crate::core::ModelSchema],
+    used: &UsedLinks,
+) -> DeferredLinks {
+    tables
+        .iter()
+        .flat_map(|s| {
+            s.scalar_fields()
+                .filter(|f| {
+                    f.nullable
+                        && matches!(
+                            f.relation,
+                            Some(crate::core::Relation::Fk { to, .. }
+                                | crate::core::Relation::O2O { to, .. }) if to == s.table
+                        )
+                })
+                .map(|f| (s.table, f.column))
+        })
+        .filter(|link| used.contains(link))
+        .collect()
+}
+
 /// Stable-sort fixture entries into `order`'s table order, and a self-FK
-/// parent before its child. Best effort: tables in a cycle of NOT NULL
-/// links keep their fixture order.
+/// parent before its child. Also the tables whose rows still wait on each
+/// other through self-FKs (a ring such as `prev` / `next`).
 pub(super) fn in_fk_order(
     entries: Vec<serde_json::Value>,
     schemas: &std::collections::HashMap<String, &'static crate::core::ModelSchema>,
     order: &[&'static crate::core::ModelSchema],
-) -> Vec<serde_json::Value> {
+) -> (
+    Vec<serde_json::Value>,
+    Vec<&'static crate::core::ModelSchema>,
+) {
     let mut keyed: Vec<(usize, serde_json::Value)> = entries
         .into_iter()
         .map(|e| {
@@ -1175,27 +1206,39 @@ pub(super) fn in_fk_order(
         .collect();
     keyed.sort_by_key(|(rank, _)| *rank);
     let mut out = Vec::with_capacity(keyed.len());
+    let mut cyclic: Vec<&'static crate::core::ModelSchema> = Vec::new();
     let mut group: Vec<serde_json::Value> = Vec::new();
     let mut current = None;
     for (rank, e) in keyed {
         if current != Some(rank) {
-            out.extend(self_parents_first(std::mem::take(&mut group), schemas));
+            let (sorted, stuck) = self_parents_first(std::mem::take(&mut group), schemas);
+            out.extend(sorted);
+            cyclic.extend(stuck);
             current = Some(rank);
         }
         group.push(e);
     }
-    out.extend(self_parents_first(group, schemas));
-    out
+    let (sorted, stuck) = self_parents_first(group, schemas);
+    out.extend(sorted);
+    cyclic.extend(stuck);
+    let mut seen = std::collections::HashSet::new();
+    cyclic.retain(|s| seen.insert(s.table));
+    (out, cyclic)
 }
 
 /// Within one FK depth: a row whose self-FK names a row not yet emitted
-/// waits for it (tree tables). Rows left in a cycle keep their order.
+/// waits for it (tree tables). Rows left in a cycle keep their order; their
+/// tables come back too.
 pub(super) fn self_parents_first(
     entries: Vec<serde_json::Value>,
     schemas: &std::collections::HashMap<String, &'static crate::core::ModelSchema>,
-) -> Vec<serde_json::Value> {
+) -> (
+    Vec<serde_json::Value>,
+    Vec<&'static crate::core::ModelSchema>,
+) {
     struct Pending {
         entry: serde_json::Value,
+        schema: Option<&'static crate::core::ModelSchema>,
         key: Option<(&'static str, String)>,
         parents: Vec<(&'static str, String)>,
     }
@@ -1206,9 +1249,10 @@ pub(super) fn self_parents_first(
                 .get("model")
                 .and_then(|v| v.as_str())
                 .and_then(|m| schemas.get(m));
-            let Some(schema) = schema else {
+            let Some(schema) = schema.copied() else {
                 return Pending {
                     entry,
+                    schema: None,
                     key: None,
                     parents: Vec::new(),
                 };
@@ -1233,12 +1277,14 @@ pub(super) fn self_parents_first(
                 .collect();
             Pending {
                 entry,
+                schema: Some(schema),
                 key,
                 parents,
             }
         })
         .collect();
     let mut out = Vec::with_capacity(pending.len());
+    let mut stuck = Vec::new();
     while !pending.is_empty() {
         let waiting: std::collections::HashSet<(&'static str, String)> =
             pending.iter().filter_map(|p| p.key.clone()).collect();
@@ -1246,13 +1292,14 @@ pub(super) fn self_parents_first(
             .into_iter()
             .partition(|p| p.parents.iter().all(|k| !waiting.contains(k)));
         if ready.is_empty() {
+            stuck.extend(rest.iter().filter_map(|p| p.schema));
             out.extend(rest.into_iter().map(|p| p.entry));
             break;
         }
         out.extend(ready.into_iter().map(|p| p.entry));
         pending = rest;
     }
-    out
+    (out, stuck)
 }
 
 /// Move each loaded model's serial counter past the ids the fixture wrote,
@@ -1312,11 +1359,19 @@ pub(crate) fn json_to_sql_value(
     v: &serde_json::Value,
     field: &crate::core::FieldSchema,
 ) -> Result<crate::core::SqlValue, String> {
+    json_to_sql_value_of(v, field.ty)
+}
+
+/// [`json_to_sql_value`] for a bare column type.
+pub(crate) fn json_to_sql_value_of(
+    v: &serde_json::Value,
+    ty: crate::core::FieldType,
+) -> Result<crate::core::SqlValue, String> {
     use crate::core::{FieldType, SqlValue};
     if v.is_null() {
         return Ok(SqlValue::Null);
     }
-    match field.ty {
+    match ty {
         FieldType::I16 => v
             .as_i64()
             .and_then(|n| i16::try_from(n).ok())

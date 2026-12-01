@@ -20,6 +20,17 @@ async fn memory_and_file_follow_the_shared_incr_rules() {
     cache_incr_parity::assert_incr_rules(&file, "file").await;
 }
 
+/// `replace` never writes an absent, expired or deleted key.
+#[tokio::test]
+async fn memory_and_file_replace_only_live_keys() {
+    cache_incr_parity::assert_replace_rules(&InMemoryCache::new(), "memory").await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = rustango::cache::FileCache::new(dir.path());
+    cache_incr_parity::assert_replace_rules(&file, "file").await;
+    let scoped = rustango::cache::ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
+    cache_incr_parity::assert_replace_rules(&scoped, "scoped").await;
+}
+
 // ------------------------------------------------------------------ NullCache
 
 #[tokio::test]

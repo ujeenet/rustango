@@ -17,54 +17,98 @@
 /// server then stops accepting connections and lets the requests
 /// already running finish.
 pub async fn shutdown_signal() {
+    stop_requested().await;
+}
+
+/// [`shutdown_signal`] with its handlers installed now, before the first
+/// poll: a signal right after cannot kill the process unhandled.
+fn stop_requested() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
 
-        // If we cannot install the handler, fall back to Ctrl-C.
-        // Hanging forever would be worse.
-        let mut term = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(
-                    target: "rustango::shutdown",
-                    error = %e,
-                    "could not install a SIGTERM handler; Ctrl-C only",
-                );
-                let _ = tokio::signal::ctrl_c().await;
-                tracing::info!(target: "rustango::shutdown", signal = "SIGINT", "shutting down");
-                return;
-            }
-        };
-
-        let signal_name = tokio::select! {
-            _ = tokio::signal::ctrl_c() => "SIGINT",
-            _ = term.recv() => "SIGTERM",
-        };
-        tracing::info!(target: "rustango::shutdown", signal = signal_name, "shutting down");
+        let (term, int) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        );
+        async move {
+            // If we cannot install the handler, fall back to Ctrl-C.
+            // Hanging forever would be worse.
+            let (mut term, mut int) = match (term, int) {
+                (Ok(t), Ok(i)) => (t, i),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!(
+                        target: "rustango::shutdown",
+                        error = %e,
+                        "could not install a SIGTERM handler; Ctrl-C only",
+                    );
+                    let _ = tokio::signal::ctrl_c().await;
+                    tracing::info!(target: "rustango::shutdown", signal = "SIGINT", "shutting down");
+                    return;
+                }
+            };
+            let signal_name = tokio::select! {
+                _ = int.recv() => "SIGINT",
+                _ = term.recv() => "SIGTERM",
+            };
+            tracing::info!(target: "rustango::shutdown", signal = signal_name, "shutting down");
+        }
     }
 
     #[cfg(windows)]
     {
-        let signal_name = match WindowsStop::listen() {
-            Ok(mut stop) => stop.recv().await,
-            Err(e) => {
-                tracing::warn!(
-                    target: "rustango::shutdown",
-                    error = %e,
-                    "could not install the console handlers; Ctrl-C only",
-                );
-                let _ = tokio::signal::ctrl_c().await;
-                "CTRL_C"
-            }
-        };
-        tracing::info!(target: "rustango::shutdown", signal = signal_name, "shutting down");
+        let listened = WindowsStop::listen();
+        async move {
+            let signal_name = match listened {
+                Ok(mut stop) => stop.recv().await,
+                Err(e) => {
+                    tracing::warn!(
+                        target: "rustango::shutdown",
+                        error = %e,
+                        "could not install the console handlers; Ctrl-C only",
+                    );
+                    let _ = tokio::signal::ctrl_c().await;
+                    "CTRL_C"
+                }
+            };
+            tracing::info!(target: "rustango::shutdown", signal = signal_name, "shutting down");
+        }
     }
 
     #[cfg(not(any(unix, windows)))]
-    {
+    async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!(target: "rustango::shutdown", signal = "SIGINT", "shutting down");
+    }
+}
+
+/// A flag [`shutdown_signal`] sets: a migrate run reading it stops after
+/// the unit in flight (6.11). Dropping it stops listening.
+pub(crate) struct StopOnSignal {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl StopOnSignal {
+    pub(crate) fn listen() -> Self {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set = flag.clone();
+        let stopped = stop_requested();
+        let task = tokio::spawn(async move {
+            stopped.await;
+            set.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Self { flag, task }
+    }
+
+    pub(crate) fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.flag.clone()
+    }
+}
+
+impl Drop for StopOnSignal {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -118,14 +162,22 @@ pub struct Shutdown {
     stop: Option<tokio::sync::watch::Receiver<()>>,
     /// Counts in the drain, like the connection that carried the request.
     _open: Option<tokio::sync::watch::Receiver<()>>,
+    /// The connection's cap slot: an upgraded socket outlives the connection
+    /// future, so it keeps the slot while it holds this.
+    _slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 #[cfg(feature = "_axum")]
 impl Shutdown {
-    fn new(stop: tokio::sync::watch::Receiver<()>, open: tokio::sync::watch::Receiver<()>) -> Self {
+    fn new(
+        stop: tokio::sync::watch::Receiver<()>,
+        open: tokio::sync::watch::Receiver<()>,
+        slot: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self {
         Self {
             stop: Some(stop),
             _open: Some(open),
+            _slot: Some(slot),
         }
     }
 
@@ -135,6 +187,7 @@ impl Shutdown {
         Self {
             stop: Some(stop),
             _open: None,
+            _slot: None,
         }
     }
 
@@ -328,6 +381,7 @@ async fn serve_with(
             () = &mut signal => break,
         };
         let Ok(slot) = slot else { break };
+        let slot = std::sync::Arc::new(slot);
         // `Listener::accept` retries accept errors (EMFILE) like `axum::serve`.
         let (io, addr) = tokio::select! {
             conn = axum::serve::Listener::accept(&mut listener) => conn,
@@ -337,7 +391,7 @@ async fn serve_with(
         let on_request = std::sync::Arc::clone(&served);
         let open = open_rx.clone();
         // An upgraded socket outlives its connection future; this keeps it in the drain.
-        let shutdown = Shutdown::new(stop_rx.clone(), open.clone());
+        let shutdown = Shutdown::new(stop_rx.clone(), open.clone(), std::sync::Arc::clone(&slot));
         // `ConnectInfo` feeds `access_log`, IP filters and per-IP limits.
         let svc =
             app.clone()
@@ -515,6 +569,67 @@ mod tests {
         }
     }
 
+    /// An open WebSocket keeps its connection slot after the connection future ends.
+    #[cfg(feature = "websocket")]
+    #[tokio::test]
+    async fn an_open_websocket_holds_a_connection_slot() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let hub = crate::ws::WsHub::new(crate::sse::EventBus::<String>::new(4));
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/ws",
+                axum::routing::get(
+                    move |ws: axum::extract::WebSocketUpgrade,
+                          shutdown: Shutdown,
+                          headers: axum::http::HeaderMap| {
+                        let hub = hub.clone();
+                        async move { hub.upgrade(ws, shutdown, &headers) }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_with(
+            Box::pin(async move {
+                let _ = on_stop.await;
+            }),
+            listener,
+            app,
+            std::time::Duration::from_millis(200),
+            ConnLimits {
+                first_head: std::time::Duration::from_secs(30),
+                keep_alive: std::time::Duration::from_secs(30),
+                max_connections: 1,
+            },
+        ));
+        let mut ws = tokio::net::TcpStream::connect(addr).await.unwrap();
+        ws.write_all(
+            b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            ws.read_exact(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        let mut second = tokio::spawn(get(addr, "/"));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(400), &mut second).await;
+        assert!(early.is_err(), "an open socket left the connection cap");
+        drop(ws);
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(3), second)
+            .await
+            .expect("served once the socket closed")
+            .unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        drop(stop);
+    }
+
     /// `drain_on` serving `app` until the returned sender fires.
     async fn spawn_drained(
         app: axum::Router,
@@ -642,9 +757,11 @@ mod tests {
             "/ws",
             axum::routing::get({
                 let hub = hub.clone();
-                move |ws: axum::extract::WebSocketUpgrade, shutdown: Shutdown| {
+                move |ws: axum::extract::WebSocketUpgrade,
+                      shutdown: Shutdown,
+                      headers: axum::http::HeaderMap| {
                     let hub = hub.clone();
-                    async move { hub.upgrade(ws, shutdown) }
+                    async move { hub.upgrade(ws, shutdown, &headers) }
                 }
             }),
         );

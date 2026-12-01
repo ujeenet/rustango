@@ -17,15 +17,23 @@ use super::urls::AppState;
 /// joined rows so list/detail rendering needs no extra per-FK queries.
 /// Keyed by table first, so a cell looks up without building a key.
 #[derive(Debug, Default)]
-pub(crate) struct FkMap(HashMap<&'static str, HashMap<String, String>>);
+pub(crate) struct FkMap(HashMap<&'static str, HashMap<String, FkName>>);
+
+/// An FK cell's target: its display HTML and, when known, its pk, which the
+/// link goes to (the stored value is another column for `on = "code"`).
+#[derive(Debug)]
+pub(crate) struct FkName {
+    pub(crate) display: String,
+    pub(crate) pk: Option<String>,
+}
 
 impl FkMap {
-    pub(crate) fn insert(&mut self, to: &'static str, raw: String, display: String) {
-        self.0.entry(to).or_default().insert(raw, display);
+    pub(crate) fn insert(&mut self, to: &'static str, raw: String, name: FkName) {
+        self.0.entry(to).or_default().insert(raw, name);
     }
 
-    pub(crate) fn get(&self, to: &str, raw: &str) -> Option<&str> {
-        self.0.get(to)?.get(raw).map(String::as_str)
+    pub(crate) fn get(&self, to: &str, raw: &str) -> Option<&FkName> {
+        self.0.get(to)?.get(raw)
     }
 }
 
@@ -494,6 +502,14 @@ pub(crate) struct FkDisplay {
     pub(crate) display_field: &'static FieldSchema,
 }
 
+impl FkDisplay {
+    /// The target's pk field when the FK stores another column; `None` when
+    /// the stored value is the pk itself.
+    pub(crate) fn other_pk(&self) -> Option<&'static FieldSchema> {
+        self.target.primary_key().filter(|pk| pk.column != self.on)
+    }
+}
+
 /// The FK columns of `model` that show a name: the target is visible,
 /// has a display field, and `list_select_related` lets it join.
 pub(crate) fn fk_display_targets(state: &AppState, model: &'static ModelSchema) -> Vec<FkDisplay> {
@@ -652,27 +668,20 @@ pub(crate) fn fk_map_from_joined_rows_json(
     rows: &[serde_json::Value],
 ) -> FkMap {
     let mut map = FkMap::default();
-    for field in model.scalar_fields() {
-        let Some(rel) = field.relation else { continue };
-        let to = match rel {
-            Relation::Fk { to, .. } | Relation::O2O { to, .. } => to,
-        };
-        let Some(target) = lookup_model(state, to) else {
-            continue;
-        };
-        let Some(display_field) = target.display_field() else {
-            continue;
-        };
+    for t in fk_display_targets(state, model) {
+        let other_pk = t.other_pk();
         for row in rows {
-            let Some(source) = render::read_value_as_string_json(row, field) else {
+            let Some(source) = render::read_value_as_string_json(row, t.field) else {
                 continue;
             };
             let Some(display) =
-                render::read_joined_value_as_html_json(row, field.name, display_field)
+                render::read_joined_value_as_html_json(row, t.field.name, t.display_field)
             else {
                 continue;
             };
-            map.insert(to, source, display);
+            // An FK on another column learns the pk from a lookup instead.
+            let pk = other_pk.is_none().then(|| source.clone());
+            map.insert(t.to, source, FkName { display, pk });
         }
     }
     map
@@ -695,12 +704,16 @@ pub(crate) fn render_cell_json(
             return "<em>NULL</em>".to_owned();
         };
         return match fk_map.get(to, &raw_value) {
-            Some(display) => format!(
+            Some(FkName {
+                display,
+                pk: Some(pk),
+            }) => format!(
                 r#"<a href="{prefix}/{to_esc}/{pk}">{display}</a>"#,
                 prefix = render::escape(admin_prefix),
                 to_esc = render::escape(to),
-                pk = url_encode(&raw_value),
+                pk = url_encode(pk),
             ),
+            Some(FkName { display, pk: None }) => display.clone(),
             None => render::escape(&raw_value),
         };
     }
@@ -887,9 +900,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
                         r#"  var inp=document.querySelector('input[name="{name}"]');"#,
                         r#"  if(!inp)return;"#,
                         r#"  var dl=document.getElementById('{datalist}');"#,
-                        r#"  var url='{prefix}/{target}/__autocomplete';"#,
+                        r#"  var url='{prefix}/{target}/__autocomplete?from={from}&q=';"#,
                         r#"  function refresh(){{"#,
-                        r#"    fetch(url+'?q='+encodeURIComponent(inp.value)).then(function(r){{return r.json();}}).then(function(j){{"#,
+                        r#"    fetch(url+encodeURIComponent(inp.value)).then(function(r){{return r.json();}}).then(function(j){{"#,
                         // Text nodes, never innerHTML: `text` is row data (#2144).
                         r#"      dl.replaceChildren.apply(dl,(j.results||[]).map(function(o){{var op=document.createElement('option');op.value=o.id;op.textContent=o.text||o.id;return op;}}));"#,
                         r#"    }}).catch(function(){{}});"#,
@@ -903,6 +916,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                     name = escaped_name,
                     prefix = render::escape(admin_prefix),
                     target = escaped_target,
+                    from = render::escape(&url_encode(&format!("{}.{}", model.table, f.name))),
                 );
             }
         }
@@ -1095,7 +1109,14 @@ mod tests {
         });
         let row = serde_json::json!({ "author": 7 });
         let mut fk_map = FkMap::default();
-        fk_map.insert("author", "7".into(), "Ann".into());
+        fk_map.insert(
+            "author",
+            "7".into(),
+            FkName {
+                display: "Ann".into(),
+                pk: Some("7".into()),
+            },
+        );
         assert_eq!(
             render_cell_json(&row, &f, &fk_map, "/adm"),
             r#"<a href="/adm/author/7">Ann</a>"#

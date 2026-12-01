@@ -38,7 +38,23 @@ async fn main() -> std::process::ExitCode {
 }
 ";
 
-pub(crate) fn startapp_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), TenancyError> {
+/// `dir` is the project's migrations dir, which says its engine.
+pub(crate) fn startapp_cmd<W: Write>(
+    args: &[String],
+    dir: &std::path::Path,
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    let cwd = std::env::current_dir().map_err(TenancyError::Io)?;
+    startapp_in(&cwd, dir, args, w)
+}
+
+/// [`startapp_cmd`] writing under `cwd`.
+fn startapp_in<W: Write>(
+    cwd: &std::path::Path,
+    dir: &std::path::Path,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
     let mut iter = args.iter();
     let app_name = iter
         .next()
@@ -70,6 +86,22 @@ pub(crate) fn startapp_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), T
             }
         }
     }
+    // The bootstrap files are engine v1; engine v2 ships those tables itself.
+    if with_bootstrap {
+        use crate::migrate::MigrateError;
+        match crate::migrate::require_v1_project(dir) {
+            Ok(()) => {}
+            Err(MigrateError::EngineV2 { .. } | MigrateError::MixedEngine { .. }) => {
+                return Err(TenancyError::Validation(
+                    "--with-bootstrap-migration writes engine v1 files, and this project is \
+                     on engine v2, which ships the framework tables itself; run startapp \
+                     without it"
+                        .into(),
+                ))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     let base_dir = into
         .as_deref()
         .map_or_else(|| "src".into(), rustango::migrate::scaffold::into_base_dir);
@@ -80,9 +112,8 @@ pub(crate) fn startapp_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), T
         base_dir: Some(base_dir.clone()),
         crate_root: None,
     };
-    let cwd = std::env::current_dir().map_err(TenancyError::Io)?;
     let report =
-        rustango::migrate::scaffold::startapp(&cwd, &opts).map_err(TenancyError::Migrate)?;
+        rustango::migrate::scaffold::startapp(cwd, &opts).map_err(TenancyError::Migrate)?;
 
     // Optional: drop the framework's registry+tenant bootstrap
     // migrations into the new app's `migrations/` subdirectory so a
@@ -101,6 +132,7 @@ pub(crate) fn startapp_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), T
         &base_label,
         &report,
         bootstrap_report.as_ref(),
+        cwd,
     )
 }
 
@@ -110,6 +142,7 @@ fn write_report<W: Write>(
     base_label: &str,
     report: &rustango::migrate::scaffold::StartAppReport,
     bootstrap: Option<&crate::tenancy::InitTenancyReport>,
+    project_root: &std::path::Path,
 ) -> Result<(), TenancyError> {
     if report.written.is_empty()
         && report.skipped.is_empty()
@@ -145,7 +178,7 @@ fn write_report<W: Write>(
     }
     if !report.written.is_empty() {
         writeln!(w, "next:")?;
-        for cmd in crate::migrate::scaffold::STARTAPP_NEXT {
+        for cmd in crate::migrate::scaffold::startapp_next(project_root) {
             writeln!(w, "  {cmd}")?;
         }
     }
@@ -205,12 +238,37 @@ mod tests {
             patched: vec!["src/lib.rs".into()],
             ..Default::default()
         };
+        let tmp = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
-        super::write_report(&mut out, "shop", "src", &report, None).unwrap();
+        super::write_report(&mut out, "shop", "src", &report, None, tmp.path()).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("add `mod"), "{out}");
         assert!(!out.contains("init-tenancy"), "{out}");
         assert!(out.contains("makemigrations"), "{out}");
+    }
+
+    /// On an engine v2 project the v1 bootstrap files are refused, and
+    /// nothing is written.
+    #[test]
+    fn bootstrap_migration_is_refused_on_engine_v2() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("0001_init.json"),
+            r#"{"engine": 2, "format": 1, "id": "0001_init", "operations": []}"#,
+        )
+        .unwrap();
+        let args = ["shop", "--with-bootstrap-migration"].map(str::to_owned);
+        let mut out = Vec::new();
+        let err = super::startapp_in(tmp.path(), &dir, &args, &mut out)
+            .expect_err("v1 files into a v2 project");
+        assert!(err.to_string().contains("engine v2"), "{err}");
+        assert!(!tmp.path().join("src").exists(), "files were written");
+        // Without the flag the app is scaffolded as usual.
+        let args = ["shop".to_owned()];
+        super::startapp_in(tmp.path(), &dir, &args, &mut out).expect("startapp");
+        assert!(tmp.path().join("src/shop/mod.rs").exists());
     }
 
     /// Like the single-tenant bin: `Cli` resolves the URL and the verbs.

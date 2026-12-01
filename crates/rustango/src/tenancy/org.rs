@@ -42,7 +42,9 @@ use crate::Model;
     table = "rustango_orgs",
     access = "open",
     display = "slug",
-    scope = "registry"
+    scope = "registry",
+    // Stamped on insert: the New form must not ask for it.
+    admin(readonly_fields = "created_at")
 )]
 #[non_exhaustive]
 pub struct Org {
@@ -137,7 +139,7 @@ pub struct Org {
     #[rustango(verbose_name = "Active")]
     pub active: bool,
 
-    #[rustango(help_text = "When the row was created. Set by the database.")]
+    #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
     pub created_at: chrono::DateTime<chrono::Utc>,
 

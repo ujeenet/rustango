@@ -112,7 +112,7 @@ async fn handle(cfg: Arc<EtagLayer>, req: Request<Body>, next: Next) -> Response
     }
     // The handler's own validator wins (static files): no rehash, no buffering.
     if let Some(etag) = parts.headers.get(ETAG).and_then(|v| v.to_str().ok()) {
-        if client_etag.is_some_and(|c| if_none_match(&c, etag)) {
+        if is_unchanged(client_etag.as_deref(), etag, &parts.headers) {
             return not_modified(&Response::from_parts(parts, Body::empty()));
         }
         return Response::from_parts(parts, body);
@@ -143,7 +143,7 @@ async fn handle(cfg: Arc<EtagLayer>, req: Request<Body>, next: Next) -> Response
         response.headers_mut().insert(ETAG, v);
     }
 
-    if client_etag.is_some_and(|c| if_none_match(&c, &etag)) {
+    if is_unchanged(client_etag.as_deref(), &etag, response.headers()) {
         return not_modified(&response);
     }
 
@@ -158,6 +158,13 @@ pub(crate) fn if_none_match(client: &str, etag: &str) -> bool {
         || client
             .split(',')
             .any(|candidate| normalize_etag(candidate) == ours)
+}
+
+/// The client already has this body, and the response sets no cookie: a 304
+/// would drop a `Set-Cookie` (CSRF seed, session) an inner layer added.
+fn is_unchanged(client_etag: Option<&str>, etag: &str, headers: &axum::http::HeaderMap) -> bool {
+    client_etag.is_some_and(|c| if_none_match(c, etag))
+        && !headers.contains_key(axum::http::header::SET_COOKIE)
 }
 
 /// Drop the body but keep the caching headers a 200 would have sent
@@ -251,6 +258,65 @@ mod tests {
             .await
             .unwrap();
         r.headers().get(ETAG).unwrap().to_str().unwrap().to_owned()
+    }
+
+    /// A response that sets a cookie is never a 304, so the cookie reaches the
+    /// browser; the same page without one still is.
+    #[tokio::test]
+    async fn a_response_with_set_cookie_is_not_a_304() {
+        let app = Router::new()
+            .route(
+                "/seeded",
+                get(|| async { ([(header::SET_COOKIE, "csrf=t; Path=/")], "stable") }),
+            )
+            .route(
+                "/own",
+                get(|| async {
+                    (
+                        [(header::ETAG, "\"v1\""), (header::SET_COOKIE, "s=1")],
+                        "body",
+                    )
+                }),
+            )
+            .etag(EtagLayer::new());
+        for path in ["/seeded", "/own"] {
+            let r = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let etag = r.headers().get(ETAG).unwrap().clone();
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(IF_NONE_MATCH, etag)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            assert!(r.headers().contains_key(header::SET_COOKIE), "{path}");
+        }
+        let plain = app_with_no_cookie().await;
+        assert_eq!(plain, StatusCode::NOT_MODIFIED);
+    }
+
+    async fn app_with_no_cookie() -> StatusCode {
+        let app = app();
+        let etag = etag_of(&app).await;
+        app.oneshot(
+            Request::builder()
+                .uri("/page")
+                .header(IF_NONE_MATCH, etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
     }
 
     /// `If-None-Match: *` matches anything, so 304.

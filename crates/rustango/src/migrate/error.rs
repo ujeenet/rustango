@@ -77,6 +77,70 @@ pub enum MigrateError {
         /// The driver error that stopped it.
         source: Box<sqlx::Error>,
     },
+
+    /// Migration files written for engine v2, which the engine v1 verbs
+    /// and runners do not run.
+    #[error(
+        "engine v2 migrations in {origin}: this project runs on migrations engine v2 \
+         and the engine v1 verbs refuse it; use {instead}"
+    )]
+    #[non_exhaustive]
+    EngineV2 {
+        /// The folders, file or embedded entry that hold them.
+        origin: String,
+        /// What to run instead, as the message prints it (commands in backticks).
+        instead: String,
+    },
+
+    /// Engine v1 and engine v2 migration files in one project.
+    #[error(
+        "this project mixes engine v1 and engine v2 migration files; a project runs one \
+         engine. v1: {}. v2: {}.",
+        super::engine::path_list(.v1),
+        super::engine::path_list(.v2)
+    )]
+    #[non_exhaustive]
+    MixedEngine {
+        /// The v1 files.
+        v1: Vec<std::path::PathBuf>,
+        /// The v2 files.
+        v2: Vec<std::path::PathBuf>,
+    },
+
+    /// An engine v2 file in the `system` folder, which stays engine v1.
+    #[error(
+        "the `system` folder is the framework's own chain and stays on engine v1; \
+         move these engine v2 files to an app folder: {}",
+        super::engine::path_list(.files)
+    )]
+    #[non_exhaustive]
+    SystemChainV2 {
+        /// The v2 files found there.
+        files: Vec<std::path::PathBuf>,
+    },
+
+    /// The database was switched to engine v2: it holds the v2 ledger.
+    #[error(
+        "this database was switched to migrations engine v2 (table `{table}` exists), so \
+         the engine v1 runner refuses it: migrate it with `manage dbmigrate apply`"
+    )]
+    #[non_exhaustive]
+    SwitchedToV2 {
+        /// The v2 ledger table found.
+        table: String,
+    },
+
+    /// Engine v2 met a server it does not support.
+    #[error(
+        "migrations engine v2 needs MySQL 8.0.16+ and refuses MariaDB (server {server}): \
+         a MariaDB project stays on engine v1 (`manage migrate`); one that already has \
+         engine v2 files goes back to the commit before `dbmigrate adopt`"
+    )]
+    #[non_exhaustive]
+    UnsupportedServer {
+        /// What the server reports as its version.
+        server: String,
+    },
 }
 
 impl From<crate::sql::UnsavedRow> for MigrateError {

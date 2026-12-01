@@ -2,7 +2,7 @@
 //! signed in the home and the `posts` page load at the `/admin` mount (no
 //! trailing slash) the `admin_prefix("/admin")` setting produces.
 //!
-//! Requires the schema to exist: run `cargo run -- migrate` first
+//! Requires the schema to exist: run `cargo run -- dbmigrate apply` first
 //! (CI does this before `cargo test`).
 
 use getting_started_blog::urls;

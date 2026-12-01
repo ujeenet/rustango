@@ -1,0 +1,891 @@
+use super::*;
+use serde_json::json;
+
+fn field(name: &str, ty: &str, extra: Value) -> Value {
+    let mut f =
+        json!({"name": name, "column": name, "ty": ty, "nullable": true, "primary_key": false});
+    if let Value::Object(m) = extra {
+        for (k, v) in m {
+            f[k] = v;
+        }
+    }
+    f
+}
+
+fn id() -> Value {
+    field(
+        "id",
+        "i64",
+        json!({"primary_key": true, "auto": true, "nullable": false}),
+    )
+}
+
+/// `mk_author` (unique email, a default, min/max) and `mk_book` (FK, no index).
+fn models(rank: Value) -> SchemaSnapshot {
+    serde_json::from_value(json!({"tables": [
+        {"name": "mk_author", "model": "MkAuthor", "fields": [id(),
+            field("name", "string", json!({"max_length": 50, "nullable": false, "default": "'x'"})),
+            field("email", "string", json!({"max_length": 100, "unique": true})),
+            field("rank", "i32", rank)]},
+        {"name": "mk_book", "model": "MkBook", "fields": [id(),
+            field("author_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": "mk_author", "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap()
+}
+
+fn opts() -> MakeOptions {
+    MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..MakeOptions::default()
+    }
+}
+
+fn ops_of(path: &Path) -> Vec<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["op"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn generating_twice_gives_identical_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = models(json!({"min": 0, "max": 9}));
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert!(made.path.ends_with("0001_initial.json"), "{:?}", made.path);
+    let first = std::fs::read(&made.path).unwrap();
+    // The chain now matches the models.
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+    std::fs::remove_file(&made.path).unwrap();
+    let again = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(std::fs::read(&again.path).unwrap(), first);
+    // The uncovered FK got its index inside create_table, so it replays.
+    let text = String::from_utf8(first).unwrap();
+    assert!(text.contains("\"mk_book_author_id_idx\""), "{text}");
+}
+
+#[test]
+fn min_and_max_lower_to_add_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let made = make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["add_check"]);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    let op = &file["operations"][0];
+    assert_eq!(
+        (&op["column"], &op["min"], &op["max"]),
+        (&json!("rank"), &json!(0), &json!(9)),
+        "{text}"
+    );
+    assert!(op.get("expr").is_none(), "{text}");
+    // Dropping the bound drops the check.
+    let made = make(&dir, &dir, &models(json!({"min": 0})), &opts())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["drop_check", "add_check"]);
+}
+
+#[test]
+fn a_not_null_column_on_an_existing_table_needs_a_fill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    let extra: FieldSnapshot =
+        serde_json::from_value(field("pages", "i32", json!({"nullable": false}))).unwrap();
+    m.tables[1].fields.push(extra);
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    let mut o = opts();
+    o.fills.insert("mk_book.pages".into(), "0".into());
+    let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+    assert_eq!(ops_of(&made.path), ["add_column"]);
+}
+
+#[test]
+fn a_default_with_two_spellings_is_refused_naming_the_backends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    let at: FieldSnapshot =
+        serde_json::from_value(field("at", "time", json!({"default": "now()"}))).unwrap();
+    m.tables[0].fields.push(at);
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Dialect, "{e}");
+    assert!(e.msg.contains("postgres") && e.msg.contains("mysql"), "{e}");
+    // One backend: its own spelling.
+    let one = MakeOptions {
+        backends: vec![Backend::Sqlite],
+        ..MakeOptions::default()
+    };
+    let made = make(&dir, &dir, &m, &one).unwrap().unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("strftime"), "{text}");
+}
+
+#[test]
+fn drops_retypes_and_fks_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    // Drop `email` (and its unique index), retype `mk_author.id` (the FK
+    // into it is dropped and re-added), drop the FK's table comment no-op.
+    m.tables[0].fields.retain(|f| f.column != "email");
+    m.tables[0].fields[0].ty = "i32".into();
+    m.tables[1].fields[1].ty = "i32".into();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(
+        ops_of(&made.path),
+        [
+            "drop_fk",
+            "drop_index",
+            "drop_column",
+            "alter_column",
+            "alter_column",
+            "add_fk"
+        ]
+    );
+    // Dropping a table.
+    m.tables.remove(1);
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(ops_of(&made.path), ["drop_table"]);
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// A shorter `max_length` or a smaller int is a contract op and warns; a
+/// wider one does not.
+#[test]
+fn a_narrowing_alter_warns_and_is_a_contract_op() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let warns = |made: &Made| {
+        made.lines
+            .iter()
+            .filter(|l| l.starts_with("warning:"))
+            .count()
+    };
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(20);
+    m.tables[0].fields[3].ty = "i16".into();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 2, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"phase\": \"contract\""), "{text}");
+    // Widening back is neither.
+    let mut m = models(json!({}));
+    m.tables[0].fields[1].max_length = Some(80);
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(warns(&made), 0, "{:?}", made.lines);
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(!text.contains("\"phase\": \"contract\""), "{text}");
+}
+
+#[test]
+fn a_v1_project_is_refused_with_the_adopt_pointer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = models(json!({}));
+    crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Engine, "{e}");
+    assert!(e.msg.contains("manage dbmigrate adopt"), "{e}");
+}
+
+/// After `adopt` the chain matches the models it came from, on each backend.
+#[test]
+fn after_adopt_the_models_match() {
+    for b in [Backend::Postgres, Backend::Mysql, Backend::Sqlite] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let m = models(json!({"min": 0, "max": 9}));
+        crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
+        super::super::adopt::adopt(&dir, b).unwrap();
+        let one = MakeOptions {
+            backends: vec![b],
+            ..MakeOptions::default()
+        };
+        let made = make(&dir, &dir, &m, &one).unwrap();
+        assert!(made.is_none(), "{b:?}: {:?}", made.map(|m| m.lines));
+    }
+}
+
+#[test]
+fn a_drop_and_an_add_of_one_type_needs_rename_or_no_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    // `rank` becomes `level`: same type, with its range check.
+    let mut m = models(json!({"min": 0, "max": 9}));
+    for f in &mut m.tables[0].fields {
+        if f.column == "rank" {
+            f.column = "level".into();
+            f.name = "level".into();
+        }
+    }
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Rename, "{e}");
+    assert!(e.msg.contains("--rename mk_author.rank:level"), "{e}");
+    let mut o = opts();
+    o.renames = vec![("mk_author".into(), "nope".into(), "level".into())];
+    assert_eq!(make(&dir, &dir, &m, &o).unwrap_err().code, Code::Rename);
+    let dry = MakeOptions {
+        no_rename: true,
+        dry_run: true,
+        ..opts()
+    };
+    let made = make(&dir, &dir, &m, &dry).unwrap().unwrap();
+    assert!(
+        made.lines
+            .iter()
+            .any(|l| l == "- drop_column mk_author.rank")
+            && made
+                .lines
+                .iter()
+                .any(|l| l == "+ add_column mk_author.level"),
+        "{:?}",
+        made.lines
+    );
+    o.renames = vec![("mk_author".into(), "rank".into(), "level".into())];
+    let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+    assert_eq!(
+        ops_of(&made.path),
+        ["drop_check", "rename_column", "add_check"]
+    );
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+#[test]
+fn make_data_rust_writes_the_op_the_stub_and_the_mod_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("src/migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let made = make_data_rust(
+        &dir,
+        &dir,
+        "fill_rank",
+        &["mk_author".to_owned()],
+        &["mk_author.rank".to_owned()],
+    )
+    .unwrap();
+    assert!(
+        made.path.ends_with("0002_fill_rank.json"),
+        "{:?}",
+        made.path
+    );
+    let op = &serde_json::from_str::<Value>(&std::fs::read_to_string(&made.path).unwrap()).unwrap()
+        ["operations"][0];
+    assert_eq!(op["op"], "data_rust");
+    assert_eq!(op["id"], "fill_rank_v1");
+    assert_eq!(op["tables"]["write"], json!(["mk_author.rank"]));
+    let stub = std::fs::read_to_string(tmp.path().join("src/data_steps/fill_rank.rs")).unwrap();
+    assert!(stub.contains("#[rustango::data_step(app = \"project\", id = \"fill_rank_v1\")]"));
+    assert!(stub.contains("impl FillRank"), "{stub}");
+    assert!(stub.contains("testing::at_url"), "{stub}");
+    let mods = std::fs::read_to_string(tmp.path().join("src/data_steps/mod.rs")).unwrap();
+    assert_eq!(mods, "pub mod fill_rank;\n");
+    super::super::load::load_project(&dir).unwrap();
+    // A footprint table not in state is refused, and nothing is written.
+    let e = make_data_rust(&dir, &dir, "nope", &["ghost".to_owned()], &[]).unwrap_err();
+    assert_eq!(e.code, Code::Footprint, "{e}");
+    assert!(!dir.join("0003_nope.json").exists());
+}
+
+/// Under tenancy a tenant model's FK to a registry model is refused at
+/// make, as replay refuses it (decision 4); a single database allows it.
+#[cfg(feature = "tenancy")]
+#[test]
+fn a_tenant_fk_to_a_registry_model_is_refused_under_tenancy() {
+    use crate::core::Model as _;
+    let orgs = crate::tenancy::Org::SCHEMA.table;
+    let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "inv", "model": "Inv", "fields": [id(),
+            field("org_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": orgs, "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tenancy = MakeOptions {
+        tenancy: true,
+        dry_run: true,
+        ..opts()
+    };
+    let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
+    assert_eq!(e.code, Code::CrossTarget, "{e}");
+    assert!(e.msg.contains(&format!("registry table `{orgs}`")), "{e}");
+}
+
+/// The scope split, with a registry model that only tenancy builds
+/// register: a single-database build must have none.
+#[cfg(feature = "tenancy")]
+mod scope_split {
+    use super::*;
+
+    /// A registry-scoped model for the tenancy split.
+    #[allow(dead_code)]
+    #[derive(crate::Model, Debug)]
+    #[rustango(table = "mk_plan", scope = "registry")]
+    pub struct MkPlan {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub seats: i32,
+    }
+
+    fn with_plan(mut m: SchemaSnapshot) -> SchemaSnapshot {
+        use crate::core::Model as _;
+        m.tables
+            .push(crate::migrate::snapshot::TableSnapshot::from_schema(
+                MkPlan::SCHEMA,
+            ));
+        m
+    }
+
+    fn target_of(path: &Path) -> String {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["target"].as_str().unwrap().to_owned()
+    }
+
+    /// Under tenancy a registry model goes to a registry file and tenant models
+    /// to a tenant file; a later change to either goes to its own target.
+    #[test]
+    fn registry_models_go_to_registry_files_under_tenancy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let tenancy = MakeOptions {
+            tenancy: true,
+            ..opts()
+        };
+        let mut m = with_plan(models(json!({})));
+        let made = make(&dir, &dir, &m, &tenancy).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0001_initial.json"), dir.join("0002_initial.json")]
+        );
+        let (reg, ten) = (&made.written[0], &made.written[1]);
+        assert_eq!(target_of(reg), "registry");
+        assert_eq!(target_of(ten), "tenant");
+        let reg_text = std::fs::read_to_string(reg).unwrap();
+        assert!(reg_text.contains("\"mk_plan\"") && reg_text.contains("\"registry\""));
+        assert!(!reg_text.contains("mk_author"), "{reg_text}");
+        let ten_text = std::fs::read_to_string(ten).unwrap();
+        assert!(!ten_text.contains("mk_plan"), "{ten_text}");
+        // The chains match the models, with or without the flag.
+        assert!(make(&dir, &dir, &m, &tenancy).unwrap().is_none());
+        assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+        m.tables[2]
+            .fields
+            .push(serde_json::from_value(field("label", "i32", json!({}))).unwrap());
+        let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0003_add_column_mk_plan_label.json")]
+        );
+        assert_eq!(target_of(&made.path), "registry");
+        m.tables[0]
+            .fields
+            .push(serde_json::from_value(field("bio", "i32", json!({}))).unwrap());
+        let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        assert_eq!(
+            made.written,
+            [dir.join("0004_add_column_mk_author_bio.json")]
+        );
+        assert_eq!(target_of(&made.path), "tenant");
+        let state = crate::migrate::v2::load::replay(
+            &crate::migrate::v2::load::load_project(&dir).unwrap(),
+        )
+        .unwrap()
+        .states;
+        assert!(state[&Target::Registry].tables.contains_key("mk_plan"));
+        assert!(!state[&Target::Tenant].tables.contains_key("mk_plan"));
+    }
+
+    /// A single database keeps every model in the one chain.
+    #[test]
+    fn a_single_database_keeps_registry_models_in_its_chain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let made = make(&dir, &dir, &with_plan(models(json!({}))), &opts())
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.written, [dir.join("0001_initial.json")]);
+        assert_eq!(target_of(&made.path), "tenant");
+        assert!(std::fs::read_to_string(&made.path)
+            .unwrap()
+            .contains("mk_plan"));
+    }
+
+    /// A registry model whose table the tenant chain already has is refused,
+    /// naming the file; nothing is written and nothing is dropped.
+    #[test]
+    fn a_registry_table_in_the_tenant_chain_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let m = with_plan(models(json!({})));
+        make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+        let tenancy = MakeOptions {
+            tenancy: true,
+            ..opts()
+        };
+        let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
+        assert_eq!(e.code, Code::CrossTarget, "{e}");
+        assert!(
+            e.msg.contains("`mk_plan` is a registry model") && e.msg.contains("0001_initial.json"),
+            "{e}"
+        );
+        assert!(!dir.join("0002_initial.json").exists());
+    }
+}
+
+/// Expand/contract (6.8): an add and a drop become two files, the drop in
+/// a `phase: contract` file on top; `--no-split` keeps one contract file.
+#[test]
+fn contract_ops_split_into_their_own_file() {
+    for split in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        make(&dir, &dir, &models(json!({})), &opts())
+            .unwrap()
+            .unwrap();
+        let mut m = models(json!({}));
+        m.tables[0].fields.retain(|f| f.column != "email");
+        let bio: crate::migrate::snapshot::FieldSnapshot =
+            serde_json::from_value(field("bio", "i32", json!({}))).unwrap();
+        m.tables[0].fields.push(bio);
+        let o = MakeOptions {
+            no_split: !split,
+            ..opts()
+        };
+        let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+        let read = |p: &Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        if split {
+            assert_eq!(files.len(), 3, "{files:?}");
+            assert_eq!(ops_of(&made.path), ["add_column"]);
+            assert!(read(&made.path).get("phase").is_none());
+            let contract = read(&files[2]);
+            assert_eq!(contract["phase"], "contract");
+            assert_eq!(ops_of(&files[2]), ["drop_index", "drop_column"]);
+        } else {
+            assert_eq!(files.len(), 2, "{files:?}");
+            assert_eq!(read(&made.path)["phase"], "contract");
+        }
+        super::super::load::load_project(&dir).unwrap();
+        assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+    }
+}
+
+/// A model default every backend spells its own way becomes a typed
+/// `portable_default` instead of a refusal (design item 21).
+#[test]
+fn portable_model_defaults_are_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_pd", "model": "MkPd", "fields": [id(),
+            field("at", "datetime", json!({"nullable": false, "default": "now()"})),
+            field("on", "bool", json!({"nullable": false, "default": "true"})),
+            field("prefs", "json", json!({"nullable": false, "default": "'{}'"}))]}]}))
+    .unwrap();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let fields = v["operations"][0]["table"]["fields"].as_array().unwrap();
+    let pd = |c: &str| {
+        fields
+            .iter()
+            .find(|f| f["column"] == c)
+            .map(|f| (f["portable_default"].clone(), f.get("default").cloned()))
+            .unwrap()
+    };
+    assert_eq!(pd("at"), (json!("now"), None));
+    assert_eq!(pd("on"), (json!("true"), None));
+    assert_eq!(pd("prefs"), (json!("empty_object"), None));
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// A partial index is written skipped on MySQL, and a skip is no change:
+/// `make` stays stable however the file spells it (item 28).
+#[test]
+fn a_partial_index_is_skipped_where_it_cannot_be_built() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.indexes = serde_json::from_value(
+        json!([{"name": "mk_author_live_email", "table": "mk_author",
+        "columns": ["email"], "unique": true, "method": "btree", "where_clause": "rank > 0"}]),
+    )
+    .unwrap();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let ix = v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|o| o["indexes"].as_array().cloned().unwrap_or_default())
+        .find(|i| i["name"] == "mk_author_live_email")
+        .unwrap();
+    assert_eq!(ix["skipped_on"], json!(["mysql"]));
+    super::super::render::render_project(
+        &super::super::load::load_project(&dir).unwrap(),
+        Backend::Mysql,
+    )
+    .unwrap();
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+    // A hand-written skip for SQLite too is still no change.
+    let mut text = std::fs::read_to_string(&made.path).unwrap();
+    text = text.replace("\"mysql\"\n", "\"mysql\",\n\"sqlite\"\n");
+    std::fs::write(&made.path, text).unwrap();
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// A many-to-many junction is a plain table: written, replayed, and
+/// dropped like one; adopt captures it as engine v1 created it.
+#[test]
+fn many_to_many_junctions_are_tables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.m2m_tables = serde_json::from_value(json!([{"through": "mk_book_authors",
+        "src_table": "mk_book", "src_col": "book_id", "dst_table": "mk_author",
+        "dst_col": "author_id"}]))
+    .unwrap();
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        .unwrap()
+        .states
+        .remove(&Target::Tenant)
+        .unwrap();
+    let j = state.tables.get("mk_book_authors").unwrap();
+    let pk: Vec<&str> = j.primary_key().collect();
+    assert_eq!(pk, ["book_id", "author_id"]);
+    assert!(j.fks.iter().all(|f| f.on_delete == OnDelete::Cascade));
+    assert!(j
+        .fks
+        .iter()
+        .any(|f| f.name == "mk_book_authors_book_id_fkey"));
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+    m.m2m_tables.clear();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert_eq!(ops_of(&made.path), ["drop_table"]);
+}
+
+/// `--fill` for a column that already exists is refused, never ignored.
+#[test]
+fn a_fill_for_an_existing_column_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    m.tables[0].fields[3].nullable = false;
+    let mut o = opts();
+    o.fills.insert("mk_author.rank".into(), "0".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(e.msg.contains("already exists"), "{e}");
+}
+
+/// The `mod` line `make --data-rust` prints compiles from the crate root.
+#[test]
+fn the_data_steps_mod_line_compiles_from_the_crate_root() {
+    assert_eq!(mod_line(Path::new("app/src")), "mod data_steps;");
+    assert_eq!(
+        mod_line(Path::new("app")),
+        "#[path = \"../data_steps/mod.rs\"] mod data_steps;"
+    );
+}
+
+/// A composite FK is written as `add_composite_fk` after its covering
+/// index, replays, and is stable; dropping it writes `drop_composite_fk`.
+#[test]
+fn composite_fks_are_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.tables[1].fields.push(
+        serde_json::from_value(field("author_email", "string", json!({"max_length": 100})))
+            .unwrap(),
+    );
+    m.tables[1].composite_fks = serde_json::from_value(json!([{"name": "writer",
+        "to": "mk_author", "from": ["author_id", "author_email"], "on": ["id", "email"]}]))
+    .unwrap();
+    m.indexes = serde_json::from_value(json!([{"name": "mk_author_id_email", "table": "mk_author",
+        "columns": ["id", "email"], "unique": true, "method": "btree"}]))
+    .unwrap();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert!(ops_of(&made.path).contains(&"add_composite_fk".to_owned()));
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+    m.tables[1].composite_fks.clear();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    assert!(ops_of(&made.path).contains(&"drop_composite_fk".to_owned()));
+}
+
+fn fk_to(to: &str) -> Value {
+    json!({"nullable": true, "fk": {"kind": "fk", "to": to, "on": "id", "on_delete": "CASCADE"}})
+}
+
+/// Removed tables drop children first, whatever their names; two that
+/// point at each other drop their FKs first.
+#[test]
+fn removed_tables_drop_in_fk_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let keep = json!({"name": "mk_keep", "model": "MkKeep", "fields": [id()]});
+    let with = |tables: Vec<Value>| -> SchemaSnapshot {
+        serde_json::from_value(json!({"tables": tables})).unwrap()
+    };
+    let m = with(vec![
+        keep.clone(),
+        json!({"name": "mk_post", "model": "MkPost", "fields": [id()]}),
+        json!({"name": "mk_comment", "model": "MkComment",
+            "fields": [id(), field("post_id", "i64", fk_to("mk_post"))]}),
+        json!({"name": "mk_a", "model": "MkA",
+            "fields": [id(), field("b_id", "i64", fk_to("mk_b"))]}),
+        json!({"name": "mk_b", "model": "MkB",
+            "fields": [id(), field("a_id", "i64", fk_to("mk_a"))]}),
+    ]);
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let made = make(&dir, &dir, &with(vec![keep]), &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    let drops: Vec<&str> = v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["op"] == "drop_table")
+        .map(|o| o["table"].as_str().unwrap())
+        .collect();
+    let at = |t: &str| drops.iter().position(|d| *d == t).unwrap();
+    assert!(at("mk_comment") < at("mk_post"), "{drops:?}");
+    assert_eq!(drops.len(), 4, "{drops:?}");
+}
+
+/// `make --app` writes a junction to a model of another app, or to a
+/// framework table, typed from that table's primary key.
+#[test]
+fn a_junction_to_another_apps_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tags = tmp.path().join("tags/migrations");
+    let tag: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_tag", "model": "MkTag", "fields": [field("code", "string",
+            json!({"primary_key": true, "nullable": false, "max_length": 20}))]}]}))
+    .unwrap();
+    make(&dir, &tags, &tag, &opts()).unwrap().unwrap();
+    let blog = tmp.path().join("blog/migrations");
+    let mut post: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_post", "model": "MkPost", "fields": [id()]}]}))
+    .unwrap();
+    post.m2m_tables = serde_json::from_value(json!([{"through": "mk_post_tags",
+        "src_table": "mk_post", "src_col": "post_id", "dst_table": "mk_tag",
+        "dst_col": "tag_id"}]))
+    .unwrap();
+    make(&dir, &blog, &post, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        .unwrap()
+        .states
+        .remove(&Target::Tenant)
+        .unwrap();
+    let j = state.tables.get("mk_post_tags").unwrap();
+    assert_eq!(j.column("tag_id").unwrap().ty, "string");
+    assert_eq!(j.column("tag_id").unwrap().max_length, Some(20));
+    // A framework end comes from the system chain's state.
+    #[cfg(feature = "tenancy")]
+    {
+        post.m2m_tables = serde_json::from_value(json!([{"through": "mk_post_tags",
+            "src_table": "mk_post", "src_col": "post_id", "dst_table": "mk_tag",
+            "dst_col": "tag_id"}, {"through": "mk_post_readers", "src_table": "mk_post",
+            "src_col": "post_id", "dst_table": "rustango_users", "dst_col": "user_id"}]))
+        .unwrap();
+        make(&dir, &blog, &post, &opts())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap();
+    }
+}
+
+/// `models` with `mk_book` renamed to `mk_volume` and `mk_author` to `mk_writer`.
+fn renamed_models() -> SchemaSnapshot {
+    let mut m = models(json!({"min": 0, "max": 9}));
+    m.tables[0].name = "mk_writer".into();
+    m.tables[1].name = "mk_volume".into();
+    m.tables[1].fields[1].fk.as_mut().unwrap().to = "mk_writer".into();
+    m
+}
+
+/// A table that goes while one with its columns comes is a rename
+/// question, never a silent drop of its rows.
+#[test]
+fn a_renamed_table_needs_rename_or_no_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    let m = renamed_models();
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Rename, "{e}");
+    assert!(e.msg.contains("--rename mk_author:mk_writer"), "{e}");
+    let mut o = opts();
+    o.table_renames = vec![("mk_nope".into(), "mk_writer".into())];
+    assert_eq!(make(&dir, &dir, &m, &o).unwrap_err().code, Code::Rename);
+    let dry = MakeOptions {
+        no_rename: true,
+        dry_run: true,
+        ..opts()
+    };
+    let made = make(&dir, &dir, &m, &dry).unwrap().unwrap();
+    assert!(
+        made.lines.iter().any(|l| l == "- drop_table mk_book"),
+        "{:?}",
+        made.lines
+    );
+    o.table_renames = vec![
+        ("mk_author".into(), "mk_writer".into()),
+        ("mk_book".into(), "mk_volume".into()),
+    ];
+    let made = make(&dir, &dir, &m, &o)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["rename_table", "rename_table"]);
+    // The chain keeps the names the tables were created with.
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// After a hand-written `rename_table`, the pkey, unique, check and FK keep
+/// their first names: the models match, with no internal error.
+#[test]
+fn a_hand_written_rename_table_matches_the_models() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let first = make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    let parent = first.path.file_stem().unwrap().to_str().unwrap().to_owned();
+    std::fs::write(
+        dir.join("0002_rename.json"),
+        serde_json::to_string_pretty(&json!({"engine": 2, "format": 1, "id": "0002_rename",
+            "app": "project", "target": "tenant", "parents": [parent], "operations": [
+            {"op": "rename_table", "v": 1, "from": "mk_author", "to": "mk_writer"},
+            {"op": "rename_table", "v": 1, "from": "mk_book", "to": "mk_volume"}]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let m = renamed_models();
+    assert!(make(&dir, &dir, &m, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .is_none());
+}
+
+/// Plain `make` diffs the project app only: a table another app's chain
+/// owns stays that app's, so `check` passes on a two-app project.
+#[test]
+fn plain_make_leaves_another_apps_tables_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tags = tmp.path().join("tags/migrations");
+    let tag = |extra: Vec<Value>| -> SchemaSnapshot {
+        let mut tables = vec![json!({"name": "mk_tag", "model": "MkTag", "fields": [id()]})];
+        tables.extend(extra);
+        serde_json::from_value(json!({"tables": tables})).unwrap()
+    };
+    make(&dir, &tags, &tag(vec![]), &opts()).unwrap().unwrap();
+    let all = tag(vec![
+        json!({"name": "mk_post", "model": "MkPost", "fields": [id()]}),
+    ]);
+    let made = make(&dir, &dir, &all, &opts())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["create_table"]);
+    assert!(
+        made.lines.iter().all(|l| !l.contains("mk_tag")),
+        "{:?}",
+        made.lines
+    );
+    assert!(make(&dir, &dir, &all, &opts()).unwrap().is_none());
+}
+
+/// The owner of `mk_taggables`, a `generic_m2m` pivot to `mk_gtag`.
+const MK_GPOST: &crate::core::ModelSchema = &{
+    const FIELDS: &[crate::core::FieldSchema] = &[{
+        let mut f = crate::core::FieldSchema::new("id", "id", crate::core::FieldType::I64);
+        f.primary_key = true;
+        f
+    }];
+    let mut s = crate::core::ModelSchema::new("MkGpost", "mk_gpost");
+    s.fields = FIELDS;
+    s
+};
+
+crate::core::inventory::submit! {
+    crate::core::GenericM2MEntry::new(MK_GPOST, "mk_taggables", "taggable_id", "taggable_type")
+        .related("tag_id", Some("mk_gtag"))
+        .auto_create(true)
+}
+
+/// A `generic_m2m` pivot is made with its owner: the three columns are the
+/// key, the related end cascades, and dropping the owner drops it.
+#[test]
+fn a_generic_m2m_pivot_is_made_with_its_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tables = |owner: bool| -> SchemaSnapshot {
+        let mut t = vec![json!({"name": "mk_gtag", "model": "MkGtag", "fields": [id()]})];
+        if owner {
+            t.push(json!({"name": "mk_gpost", "model": "MkGpost", "fields": [id()]}));
+        }
+        serde_json::from_value(json!({"tables": t})).unwrap()
+    };
+    let made = make(&dir, &dir, &tables(true), &opts()).unwrap().unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"mk_taggables\""), "{text}");
+    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        .unwrap()
+        .states
+        .remove(&Target::Tenant)
+        .unwrap();
+    let p = state.tables.get("mk_taggables").expect("the pivot");
+    let pk: Vec<&str> = p.primary_key().collect();
+    assert_eq!(pk, ["taggable_id", "taggable_type", "tag_id"]);
+    assert_eq!(p.fks.len(), 1, "{:?}", p.fks);
+    assert_eq!(
+        (p.fks[0].to.as_str(), p.fks[0].on_delete),
+        ("mk_gtag", OnDelete::Cascade)
+    );
+    assert!(make(&dir, &dir, &tables(true), &opts()).unwrap().is_none());
+    let made = make(&dir, &dir, &tables(false), &opts()).unwrap().unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"mk_taggables\""), "{text}");
+    assert!(ops_of(&made.path).iter().all(|o| o == "drop_table"));
+}

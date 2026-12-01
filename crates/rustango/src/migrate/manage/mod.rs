@@ -57,7 +57,7 @@ mod check;
 mod db;
 mod deploy_audit;
 mod email;
-mod fixtures;
+pub(crate) mod fixtures;
 mod flush;
 mod generate;
 mod info;
@@ -81,6 +81,8 @@ use info::*;
 pub use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
+#[cfg(feature = "tenancy")]
+pub(crate) use prune::{parse_prune_args, run_prune};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
@@ -122,16 +124,18 @@ pub async fn run(
 /// That bites exactly when help is most wanted — you changed backend and want
 /// the verb list. None of these verbs read or write a database, so none of them
 /// should care what `DATABASE_URL` says, or whether it is set at all.
+/// `dir` is the migrations dir: help lists its project's engine verbs.
 ///
 /// # Errors
 /// Whatever the dispatched verb returns.
 pub fn run_pool_free<W: Write>(
     args: &[String],
+    dir: &Path,
     writer: &mut W,
 ) -> Option<Result<(), MigrateError>> {
     let cmd = args.first().map_or("", String::as_str);
     Some(match cmd {
-        "" | "--help" | "-h" | "help" => print_help(writer).map_err(Into::into),
+        "" | "--help" | "-h" | "help" => print_help(writer, dir).map_err(Into::into),
         "version" | "--version" => version_cmd(writer),
         "docs" => docs_cmd(writer),
         "db:info" => db_info_cmd(writer),
@@ -161,7 +165,7 @@ pub async fn run_with_writer<W: Write + Send>(
     writer: &mut W,
 ) -> Result<(), MigrateError> {
     run_with_writer_for(
-        pool,
+        crate::migrate::v2::cli::Route::<crate::migrate::v2::cli::NoFleet>::Single(pool),
         dir,
         args,
         writer,
@@ -171,9 +175,9 @@ pub async fn run_with_writer<W: Write + Send>(
 }
 
 /// [`run_with_writer`], hinting an unknown verb from `verbs`: the tenancy
-/// CLI falls through here with its own verbs too.
-pub(crate) async fn run_with_writer_for<W: Write + Send>(
-    pool: &Pool,
+/// CLI falls through here with its own verbs too, and its fleet as `route`.
+pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
+    route: crate::migrate::v2::cli::Route<'_, F>,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
     writer: &mut W,
@@ -181,13 +185,18 @@ pub(crate) async fn run_with_writer_for<W: Write + Send>(
 ) -> Result<(), MigrateError> {
     let args: Vec<String> = args.into_iter().collect();
     let cmd = args.first().map_or("", String::as_str);
+    if crate::cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
+        crate::cli_verbs::require_v1_for(&args, dir)?;
+    }
+    let pool = &route.pool();
 
     match cmd {
         "" | "--help" | "-h" | "help" => {
-            print_help(writer)?;
+            print_help(writer, dir)?;
             Ok(())
         }
         "makemigrations" => makemigrations(dir, &args[1..], writer),
+        "dbmigrate" => crate::migrate::v2::cli::run(route, dir, &args[1..], writer).await,
         "migrate" => migrate(pool, dir, &args[1..], writer).await,
         "downgrade" => downgrade(pool, dir, &args[1..], writer).await,
         "showmigrations" | "status" => showmigrations(pool, dir, writer).await,
@@ -255,112 +264,17 @@ pub(crate) async fn run_with_writer_for<W: Write + Send>(
     }
 }
 
-fn print_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+/// The help; the migration verbs follow the engine of the project around `dir`.
+fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "rustango::manage — migration and admin command runner\n")?;
     writeln!(w, "USAGE:")?;
     writeln!(w, "  manage <COMMAND> [args]\n")?;
     writeln!(w, "COMMANDS:")?;
-    writeln!(w, "  makemigrations [name]")?;
-    writeln!(
-        w,
-        "      Diff the inventory registry against the latest snapshot"
-    )?;
-    writeln!(
-        w,
-        "      and write the next migration file. `name` overrides the"
-    )?;
-    writeln!(w, "      auto-derived suffix.\n")?;
-    writeln!(w, "  makemigrations --empty <name>")?;
-    writeln!(
-        w,
-        "      Write an empty migration scaffold (`forward: []`) for"
-    )?;
-    writeln!(
-        w,
-        "      hand-authored data migrations. Edit the JSON to add"
-    )?;
-    writeln!(w, "      `data` ops with sql + reverse_sql.\n")?;
-    writeln!(w, "  migrate")?;
-    writeln!(w, "      Apply every pending migration in lex order.\n")?;
-    writeln!(w, "  migrate <target>")?;
-    writeln!(
-        w,
-        "      Forward or back to <target>. `zero` unapplies every"
-    )?;
-    writeln!(w, "      applied migration.\n")?;
-    writeln!(w, "  migrate --dry-run")?;
-    writeln!(
-        w,
-        "      Print the SQL each pending migration would run; never"
-    )?;
-    writeln!(
-        w,
-        "      writes. Reads the ledger so the preview is accurate.\n"
-    )?;
-    writeln!(w, "  migrate --squash")?;
-    writeln!(
-        w,
-        "      Delete every pending (un-applied) migration JSON and"
-    )?;
-    writeln!(
-        w,
-        "      regenerate a single fresh diff via makemigrations. Dev-"
-    )?;
-    writeln!(
-        w,
-        "      iteration escape hatch when an evolving model produces a"
-    )?;
-    writeln!(
-        w,
-        "      pending migration the validator rejects (e.g. AddColumn"
-    )?;
-    writeln!(
-        w,
-        "      NOT NULL with no default). Refuses to touch applied rows.\n"
-    )?;
-    writeln!(w, "  downgrade [N]")?;
-    writeln!(w, "      Step back N applied migrations (default 1).\n")?;
-    writeln!(w, "  showmigrations | status")?;
-    writeln!(w, "      List migrations with [X]/[ ] applied marker.\n")?;
-    writeln!(w, "  sqlmigrate <name>")?;
-    writeln!(
-        w,
-        "      Print the SQL the named migration would emit when applied.\n"
-    )?;
-    writeln!(w, "  forget-pending <name>")?;
-    writeln!(
-        w,
-        "      Delete a migration JSON that has NOT been applied yet,"
-    )?;
-    writeln!(
-        w,
-        "      so the next `makemigrations` regenerates the diff."
-    )?;
-    writeln!(
-        w,
-        "      Refuses if the migration is recorded in the ledger.\n"
-    )?;
-    writeln!(
-        w,
-        "  add-data-op --sql <SQL> [--reverse-sql <SQL>] [--name <name>] [--to <migration> | --scope <s>]"
-    )?;
-    writeln!(
-        w,
-        "      Add a data transformation op (up + optional down)."
-    )?;
-    writeln!(w, "      --sql        Forward SQL to run (required).")?;
-    writeln!(
-        w,
-        "      --reverse-sql  Rollback SQL. Omit for irreversible ops."
-    )?;
-    writeln!(
-        w,
-        "      --name       Name suffix for the new migration file."
-    )?;
-    writeln!(
-        w,
-        "      --to         Append to an existing migration instead of creating one.\n"
-    )?;
+    if crate::migrate::ProjectEngine::is_v2_project(dir) {
+        print_v2_migration_help(w)?;
+    } else {
+        print_v1_migration_help(w)?;
+    }
     writeln!(w, "  about")?;
     writeln!(w, "      Print framework version, registered models/apps,")?;
     writeln!(w, "      and detected backend configuration.\n")?;
@@ -629,6 +543,142 @@ fn print_help<W: Write>(w: &mut W) -> std::io::Result<()> {
         "      existing files are left untouched. With --with-manage-bin,"
     )?;
     writeln!(w, "      also writes src/bin/manage.rs.")?;
+    Ok(())
+}
+
+/// Engine v1's migration verbs, for [`print_help`].
+fn print_v1_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+    writeln!(w, "  makemigrations [name]")?;
+    writeln!(
+        w,
+        "      Diff the inventory registry against the latest snapshot"
+    )?;
+    writeln!(
+        w,
+        "      and write the next migration file. `name` overrides the"
+    )?;
+    writeln!(w, "      auto-derived suffix.\n")?;
+    writeln!(w, "  makemigrations --empty <name>")?;
+    writeln!(
+        w,
+        "      Write an empty migration scaffold (`forward: []`) for"
+    )?;
+    writeln!(
+        w,
+        "      hand-authored data migrations. Edit the JSON to add"
+    )?;
+    writeln!(w, "      `data` ops with sql + reverse_sql.\n")?;
+    writeln!(w, "  migrate")?;
+    writeln!(w, "      Apply every pending migration in lex order.\n")?;
+    writeln!(w, "  migrate <target>")?;
+    writeln!(
+        w,
+        "      Forward or back to <target>. `zero` unapplies every"
+    )?;
+    writeln!(w, "      applied migration.\n")?;
+    writeln!(w, "  migrate --dry-run")?;
+    writeln!(
+        w,
+        "      Print the SQL each pending migration would run; never"
+    )?;
+    writeln!(
+        w,
+        "      writes. Reads the ledger so the preview is accurate.\n"
+    )?;
+    writeln!(w, "  dbmigrate <verb>")?;
+    writeln!(
+        w,
+        "      Migrations engine v2 (make, apply, down, status, check, sql,"
+    )?;
+    writeln!(w, "      adopt, squash); `dbmigrate --help` lists them.\n")?;
+    writeln!(w, "  migrate --squash")?;
+    writeln!(
+        w,
+        "      Delete every pending (un-applied) migration JSON and"
+    )?;
+    writeln!(
+        w,
+        "      regenerate a single fresh diff via makemigrations. Dev-"
+    )?;
+    writeln!(
+        w,
+        "      iteration escape hatch when an evolving model produces a"
+    )?;
+    writeln!(
+        w,
+        "      pending migration the validator rejects (e.g. AddColumn"
+    )?;
+    writeln!(
+        w,
+        "      NOT NULL with no default). Refuses to touch applied rows.\n"
+    )?;
+    writeln!(w, "  downgrade [N]")?;
+    writeln!(w, "      Step back N applied migrations (default 1).\n")?;
+    writeln!(w, "  showmigrations | status")?;
+    writeln!(w, "      List migrations with [X]/[ ] applied marker.\n")?;
+    writeln!(w, "  sqlmigrate <name>")?;
+    writeln!(
+        w,
+        "      Print the SQL the named migration would emit when applied.\n"
+    )?;
+    writeln!(w, "  forget-pending <name>")?;
+    writeln!(
+        w,
+        "      Delete a migration JSON that has NOT been applied yet,"
+    )?;
+    writeln!(
+        w,
+        "      so the next `makemigrations` regenerates the diff."
+    )?;
+    writeln!(
+        w,
+        "      Refuses if the migration is recorded in the ledger.\n"
+    )?;
+    writeln!(
+        w,
+        "  add-data-op --sql <SQL> [--reverse-sql <SQL>] [--name <name>] [--to <migration> | --scope <s>]"
+    )?;
+    writeln!(
+        w,
+        "      Add a data transformation op (up + optional down)."
+    )?;
+    writeln!(w, "      --sql        Forward SQL to run (required).")?;
+    writeln!(
+        w,
+        "      --reverse-sql  Rollback SQL. Omit for irreversible ops."
+    )?;
+    writeln!(
+        w,
+        "      --name       Name suffix for the new migration file."
+    )?;
+    writeln!(
+        w,
+        "      --to         Append to an existing migration instead of creating one.\n"
+    )?;
+    Ok(())
+}
+
+/// Engine v2's migration verbs, for [`print_help`]; `dbmigrate --help` has the rest.
+fn print_v2_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
+    writeln!(w, "  dbmigrate make [name]")?;
+    writeln!(
+        w,
+        "      Diff the models against the migration files; write the next one.\n"
+    )?;
+    writeln!(w, "  dbmigrate apply [--plan]")?;
+    writeln!(w, "      Apply every pending migration.\n")?;
+    writeln!(w, "  dbmigrate down [<n> | --to <id>]")?;
+    writeln!(
+        w,
+        "      Roll back the last n migrations, or those after <id>.\n"
+    )?;
+    writeln!(w, "  dbmigrate status")?;
+    writeln!(w, "      Applied and pending migrations.\n")?;
+    writeln!(w, "  dbmigrate --help")?;
+    writeln!(
+        w,
+        "      Every dbmigrate verb (check, sql, adopt, squash) and its flags.\n"
+    )?;
     Ok(())
 }
 

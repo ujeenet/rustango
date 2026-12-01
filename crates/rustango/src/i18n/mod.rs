@@ -494,10 +494,11 @@ impl Translator {
         let pick = |entry: &HashMap<String, String>, category: &str| -> Option<String> {
             entry.get(category).or_else(|| entry.get("other")).cloned()
         };
-        let base = Locale::new(req.base_language());
+        // `zh-hant-tw`, then `zh-hant`, then `zh` (RFC 4647 lookup).
+        let truncated = truncations(&req.0);
         let mut seen: Vec<&Locale> = Vec::with_capacity(self.fallback_chain.len() + 3);
-        let order = [req, &base]
-            .into_iter()
+        let order = std::iter::once(req)
+            .chain(&truncated)
             .chain(&self.fallback_chain)
             .chain(std::iter::once(&self.default_locale));
         for loc in order {
@@ -1170,23 +1171,33 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
     // `q=0` means "not acceptable" (RFC 9110 §12.4.2).
     for (lang, _q) in prefs.into_iter().filter(|(_, q)| *q > 0) {
         let lang_lower = Locale::new(lang).0;
-        // Exact match
-        if let Some(matched) = avail_lower.iter().find(|a| **a == lang_lower) {
+        // The tag, then one subtag less at a time (`zh-hant-tw` takes `zh-hant`
+        // before `zh`): the bare base language beats a sibling region, `en-US`
+        // takes `en` over `en-GB` (#2289).
+        if let Some(matched) = std::iter::once(lang_lower.clone())
+            .chain(truncations(&lang_lower).into_iter().map(|l| l.0))
+            .find_map(|cand| avail_lower.iter().find(|a| **a == cand))
+        {
             return Some(matched.clone());
         }
-        // The bare base language beats a sibling region: `en-US` takes `en`
-        // over `en-GB` (#2289).
         let base = lang_lower.split('-').next().unwrap_or(&lang_lower);
         let sibling = format!("{base}-");
-        if let Some(matched) = avail_lower
-            .iter()
-            .find(|a| **a == base)
-            .or_else(|| avail_lower.iter().find(|a| a.starts_with(&sibling)))
-        {
+        if let Some(matched) = avail_lower.iter().find(|a| a.starts_with(&sibling)) {
             return Some(matched.clone());
         }
     }
     None
+}
+
+/// `tag` with its last subtag dropped, repeatedly, down to the base language.
+fn truncations(tag: &str) -> Vec<Locale> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    while let Some((head, _)) = rest.rsplit_once('-') {
+        out.push(Locale(head.to_owned()));
+        rest = head;
+    }
+    out
 }
 
 /// `(tag, q)` with q in thousandths, so a hostile `q=NaN` cannot break the sort.
@@ -1487,6 +1498,37 @@ mod tests {
             assert!(!is_rtl_language(code), "{code} should be LTR");
             assert_eq!(text_direction(code), "ltr");
         }
+    }
+
+    /// A script subtag is kept: `zh-Hant-TW` takes `zh-Hant`, not `zh-Hans`.
+    #[test]
+    fn negotiate_truncates_one_subtag_at_a_time() {
+        let avail = ["en", "zh-Hans", "zh-Hant", "sr-Latn", "sr-Cyrl"];
+        assert_eq!(
+            negotiate_language("zh-Hant-TW", &avail).as_deref(),
+            Some("zh-hant")
+        );
+        assert_eq!(
+            negotiate_language("sr-Latn-RS", &avail).as_deref(),
+            Some("sr-latn")
+        );
+        // No bare `zh` and no script match: the sibling fallback stays.
+        assert_eq!(
+            negotiate_language("zh-TW", &avail).as_deref(),
+            Some("zh-hans")
+        );
+        assert_eq!(negotiate_language("en-GB", &avail).as_deref(), Some("en"));
+    }
+
+    /// `Translator::resolve` tries `zh-hant` before `zh` for `zh-hant-tw`.
+    #[test]
+    fn lookup_truncates_one_subtag_at_a_time() {
+        let cat = |v: &str| HashMap::from([("k".to_owned(), v.to_owned())]);
+        let t = Translator::new(Locale::new("en"))
+            .add_locale(Locale::new("zh"), cat("generic"))
+            .add_locale(Locale::new("zh-Hant"), cat("traditional"));
+        assert_eq!(t.gettext("zh-Hant-TW", "k"), "traditional");
+        assert_eq!(t.gettext("zh-Hans-CN", "k"), "generic");
     }
 
     #[test]

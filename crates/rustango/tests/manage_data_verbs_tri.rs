@@ -45,6 +45,18 @@ pub struct Node {
     pub parent_id: Option<i64>,
 }
 
+/// Rows that point at each other through two nullable self links.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "mdv_ring", app = "mdv")]
+pub struct Ring {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "mdv_ring", on = "id")]
+    pub prev_id: Option<i64>,
+    #[rustango(fk = "mdv_ring", on = "id")]
+    pub next_id: Option<i64>,
+}
+
 /// Never created: dumpdata must refuse it before it reads a row.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "cli1911_tagged", app = "cli1911")]
@@ -469,6 +481,7 @@ async fn fresh_parent_child(pool: &Pool) {
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Row>(pool).await;
     rustango::testkit::matrix::fresh_table::<Node>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Ring>(pool).await;
     fresh_parent_child(pool).await;
 }
 
@@ -528,6 +541,35 @@ async fn self_fk_child_before_parent_loads(pool: &Pool) {
     assert!(out.is_ok(), "loaddata: {out:?}");
     let n: Vec<Node> = Node::objects().fetch(pool).await.expect("fetch");
     assert_eq!(n.len(), 2);
+}
+
+/// Rows linked both ways through nullable self links (prev/next) reload: the
+/// links go in as NULL and are set once every row is in.
+async fn loaddata_breaks_a_self_link_ring(pool: &Pool) {
+    let rows = serde_json::json!([
+        {"model": "mdv.Ring", "pk": 1, "fields": {"prev_id": 3, "next_id": 2}},
+        {"model": "mdv.Ring", "pk": 2, "fields": {"prev_id": 1, "next_id": 3}},
+        {"model": "mdv.Ring", "pk": 3, "fields": {"prev_id": 2, "next_id": 1}},
+    ]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = manage(pool, &["loaddata", &write_fixture(&dir, &rows)]).await;
+    assert!(out.is_ok(), "loaddata: {out:?}");
+    let mut got: Vec<(i64, Option<i64>, Option<i64>)> = Ring::objects()
+        .fetch(pool)
+        .await
+        .expect("rows")
+        .into_iter()
+        .map(|r| (r.id.get().copied().unwrap(), r.prev_id, r.next_id))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            (1, Some(3), Some(2)),
+            (2, Some(1), Some(3)),
+            (3, Some(2), Some(1))
+        ]
+    );
 }
 
 /// `dumpdata --output` writes UTF-8; a copy PowerShell 5.1's `>` would make
@@ -1406,6 +1448,7 @@ tri_dialect_test! {
         dump_and_load_round_trip,
         dumpdata_refuses_columns_it_cannot_read,
         self_fk_child_before_parent_loads,
+        loaddata_breaks_a_self_link_ring,
         a_utf16_or_bom_fixture_loads,
         a_failed_dump_keeps_the_old_output,
         fail_fast_still_resets_sequences,

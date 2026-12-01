@@ -257,9 +257,13 @@ sesiones propias de este tenant en cada pod), `drop_login`, `remove_org`,
 existe. SQLite borra el archivo del tenant y sus archivos `-wal`, `-shm` y
 `-journal`.
 
-Una base de datos que trajo el operador no tiene registro y conserva el
-comportamiento anterior: en Postgres se elimina a través de su propia URL; en
-los demás backends se deja en su sitio y la purga lo indica.
+Una base de datos que trajo el operador no tiene registro. Se elimina a través
+de su propia URL en todos los backends: Postgres y MySQL eliminan la base, SQLite
+borra el archivo y sus archivos auxiliares. Antes se aplican los mismos rechazos:
+la base del registro, una que nombra la URL de otro tenant (comprobado en el
+servidor o el archivo reales) y, en Postgres, una sesión ajena. El login de la URL
+necesita permiso para eliminarla. Una base SQLite en memoria no tiene nada que
+eliminar.
 
 `migrate-tenant-storage` desde una base registrada borra su registro con el
 traslado. La base antigua y su login siguen en el servidor; el comando nombra

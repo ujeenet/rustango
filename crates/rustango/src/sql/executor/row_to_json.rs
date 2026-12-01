@@ -79,6 +79,12 @@ impl CellDecode {
         json: json_as_is,
         on_bad: OnBadCell::Null,
     };
+
+    /// A bad cell is an error; JSON cells untouched (engine v2 data steps).
+    const STRICT: Self = Self {
+        json: json_as_is,
+        on_bad: OnBadCell::Fail,
+    };
 }
 
 /// A [`OnBadCell::Null`] decode, which has no error to return.
@@ -134,7 +140,7 @@ where
     chrono::NaiveTime: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     chrono::DateTime<chrono::Utc>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     serde_json::Value: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
-    rust_decimal::Decimal: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    super::values::DecimalCell: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     Vec<u8>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     use crate::core::FieldType;
@@ -168,8 +174,8 @@ where
                 .try_get::<serde_json::Value, _>(field.column)
                 .map(decode.json),
             FieldType::Decimal => row
-                .try_get::<rust_decimal::Decimal, _>(field.column)
-                .map(|d| json!(d.to_string())),
+                .try_get::<super::values::DecimalCell, _>(field.column)
+                .map(|d| json!(d.0.to_string())),
             FieldType::Binary => row
                 .try_get::<Vec<u8>, _>(field.column)
                 .map(|b| json!(hex_encode(&b))),
@@ -464,6 +470,34 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
+/// [`select_rows_as_json_tx`] with strict cells: a bad cell is an error.
+pub(crate) async fn select_rows_as_json_strict_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    query: &SelectQuery,
+    fields: &[&'static crate::core::FieldSchema],
+) -> Result<Vec<serde_json::Value>, ExecError> {
+    rows_as_json_on(tx, query, fields, CellDecode::STRICT).await
+}
+
+/// Rows of a raw statement as `fields`, strictly decoded.
+pub(crate) async fn raw_rows_as_json_strict_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    sql: &str,
+    binds: Vec<crate::core::SqlValue>,
+    fields: &[&'static crate::core::FieldSchema],
+) -> Result<Vec<serde_json::Value>, ExecError> {
+    let params = crate::sql::BindParams::check(tx.dialect(), binds)?;
+    run_on(tx, sql, params, move |row| match row {
+        #[cfg(feature = "postgres")]
+        RowRef::Postgres(r) => row_to_json_pg_with(r, fields, CellDecode::STRICT),
+        #[cfg(feature = "mysql")]
+        RowRef::Mysql(r) => row_to_json_my_with(r, fields, CellDecode::STRICT),
+        #[cfg(feature = "sqlite")]
+        RowRef::Sqlite(r) => row_to_json_sqlite_with(r, fields, CellDecode::STRICT),
+    })
+    .await
+}
+
 /// Each joined column's `<alias>__<col>` JSON key and result label, built
 /// once per query rather than per row.
 fn joined_columns(joins: &[crate::core::Join]) -> Vec<(String, crate::core::joins::JoinedLabel)> {
@@ -527,7 +561,7 @@ pub async fn select_one_row_as_json(
 }
 
 /// [`select_rows_as_json`] inside an open transaction.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) async fn select_rows_as_json_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &SelectQuery,
@@ -537,7 +571,7 @@ pub(crate) async fn select_rows_as_json_tx(
 }
 
 /// [`select_one_row_as_json`] inside an open transaction.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) async fn select_one_row_as_json_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &SelectQuery,

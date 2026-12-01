@@ -282,9 +282,22 @@ au-delà une requête reçoit un 503 avec `Retry-After`. `0` lève une limite.
 
 ## Migrations
 
-Chaque fichier de migration a un scope, `registry` ou `tenant`.
-`makemigrations` dans un projet tenancy écrit les deux sortes dans des
-fichiers séparés ; `--scope` en choisit un. Voir [migrations](migrations.md).
+Chaque fichier de migration cible le registre ou les tenants. Dans un projet tenancy, `dbmigrate make` écrit les deux
+sortes dans des fichiers séparés. Voir [le moteur v2](migrations-v2.md).
+
+| Commande | Ce qu'elle lance |
+|---|---|
+| `dbmigrate apply` | la chaîne du registre, puis celle de chaque tenant, inactifs compris (`--active-only` les laisse de côté) |
+| `dbmigrate down` | demande `--registry`, `--tenant <slug>` ou `--all-tenants` ; les tenants sont annulés avant le registre |
+| `dbmigrate status` / `dbmigrate check --drift` | le registre, puis chaque tenant |
+
+```bash
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
+```
+
+Un projet moteur v1 (MariaDB, ou pas encore passé) utilise plutôt ceux-ci ; `makemigrations --scope` y choisit une
+sorte. Voir [migrations](migrations.md).
 
 | Commande | Ce qu'elle lance |
 |---|---|
@@ -292,20 +305,16 @@ fichiers séparés ; `--scope` en choisit un. Voir [migrations](migrations.md).
 | [`migrate-registry`](manage.md#migrate-registry) | les migrations du registry, sur le registry seulement |
 | [`migrate-tenants`](manage.md#migrate-tenants) | les migrations de tenant, sur chaque tenant actif |
 
-```bash
-cargo run -- makemigrations
-cargo run -- migrate
-```
-
 Chaque tenant a son propre registre de migrations, dans son schéma ou sa
 base. Un tenant en échec n'arrête pas les autres ; la commande rend compte
 de chaque tenant à la fin. En mode schéma, `public` est ajouté à la fin du
 chemin pendant la migration du tenant, et les vérifications strictes du
 chemin passent ensuite.
 
-Le serveur tenancy ne migre jamais au démarrage. Lancez `migrate` comme
-étape de déploiement. La console peut migrer un seul tenant ;
-`migrate-tenants` ne prend pas de slug.
+Un serveur tenancy moteur v2 migre le registre et chaque tenant au démarrage
+(`[server] migrate_on_boot = false` le désactive). Un serveur moteur v1 ne
+migre jamais au démarrage : lancez `migrate` comme étape de déploiement. La
+console peut migrer un seul tenant ; `migrate-tenants` ne prend pas de slug.
 
 ## Identifiants et caches liés à l'id de l'org
 

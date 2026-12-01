@@ -493,6 +493,7 @@ pub async fn has_any_perm_pool(
 ///
 /// Issues one
 /// `has_perm_pool` per codename and short-circuits on the first miss.
+/// An empty list grants nothing: requiring no codename is a mistake.
 ///
 /// # Errors
 /// As [`has_perm_pool`].
@@ -501,6 +502,9 @@ pub async fn has_all_perms_pool(
     codenames: &[&str],
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
+    if codenames.is_empty() {
+        return Ok(false);
+    }
     for c in codenames {
         if !has_perm_pool(uid, c, pool).await? {
             return Ok(false);
@@ -1104,5 +1108,15 @@ mod admin_config_tests {
         ] {
             assert_eq!(schema.scope, crate::core::ModelScope::Tenant);
         }
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod empty_list_tests {
+    /// An empty codename list grants nothing, even before any lookup.
+    #[tokio::test]
+    async fn an_empty_list_grants_nothing() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        assert!(!super::has_all_perms_pool(1, &[], &pool).await.unwrap());
     }
 }

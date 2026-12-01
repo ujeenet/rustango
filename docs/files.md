@@ -37,6 +37,7 @@ once against the trait; switch from local disk to S3 with a one-line change.
 - [Large files: stream them](#large-files-stream-them)
 - [Several disks from config](#several-disks-from-config)
 - [The media library](#the-media-library)
+- [Static assets: hashed names, SRI and one-file images](#static-assets-hashed-names-sri-and-one-file-images)
 - [Reference](#reference)
 - [See also](#see-also)
 
@@ -183,8 +184,8 @@ pub struct Profile {
 Then create the table, as in Step 9:
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 The URL is built from the key when you need it. Move the files to S3 later and

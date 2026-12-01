@@ -1055,6 +1055,14 @@ impl<'a> PostedSlots<'a> {
     }
 }
 
+/// A `range` or `color` input has no empty state, so an untouched add row
+/// posts its default: that value is no sign the row was filled in.
+fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+    cfg.formfield_overrides
+        .iter()
+        .any(|(name, widget)| *name == field.name && matches!(*widget, "range" | "color"))
+}
+
 /// Whether posted slot `idx` is a new row: past INITIAL_FORMS, or without
 /// it, one with no PK.
 fn slot_is_new(initial: Option<usize>, idx: usize, raw_pk: &str) -> bool {
@@ -1083,10 +1091,12 @@ fn render_prefixed_input(
         };
         return format!(r#"<span class="readonly">{shown}</span>"#);
     }
-    // A blank add-row value takes the column default, so it may be left empty.
+    // No add-row input is `required`: the server ignores an untouched row and
+    // refuses a half-filled one. A choices select gets an empty option there,
+    // so an untouched row does not post its first choice.
     let field = &FieldSchema {
-        blank: field.blank
-            || (kind == WriteKind::Insert && crate::forms::blank_takes_default(field, Some(""))),
+        nullable: field.nullable || (kind == WriteKind::Insert && field.choices.is_some()),
+        blank: field.blank || kind == WriteKind::Insert,
         ..*field
     };
     // The child's widget overrides apply; a secret is never echoed (#1861).
@@ -1809,11 +1819,12 @@ async fn plan_target(
                 .is_some_and(|s| s == "on" || s == "true" || s == "1");
 
             if is_new(idx, &raw_pk) {
-                // Blank extra rows stay blank.
+                // Blank extra rows stay blank; a range or colour input always posts a value.
                 let has_content = target
                     .writable
                     .iter()
                     .chain(&natural_pk)
+                    .filter(|f| !always_posts(&cfg, f))
                     .any(|f| row.get(f.name).is_some_and(|s| !s.trim().is_empty()));
                 if !has_content || delete_flag {
                     continue;

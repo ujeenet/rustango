@@ -156,7 +156,7 @@ impl PrivilegeReport {
             && self
                 .server_version
                 .as_deref()
-                .is_some_and(|v| !v.contains("MariaDB") && mysql_at_least(v, (8, 0, 14)))
+                .is_some_and(|v| !crate::sql::mysql::is_mariadb(v) && mysql_at_least(v, (8, 0, 14)))
     }
 
     /// Logged in, rights read, none held.
@@ -278,7 +278,7 @@ const MARIADB_DB_PRIVILEGES: &[&str] = &["DELETE HISTORY"];
 /// MariaDB 10.3.4+ has `DELETE HISTORY`, which `ALL` on a database holds.
 /// Old servers report `5.5.5-10.x.y-MariaDB`.
 fn has_delete_history(version: &str) -> bool {
-    version.contains("MariaDB")
+    crate::sql::mysql::is_mariadb(version)
         && mysql_at_least(
             version.strip_prefix("5.5.5-").unwrap_or(version),
             (10, 3, 4),
@@ -1162,11 +1162,19 @@ fn create_sqlite(dir: &Path, name: &DatabaseName) -> Result<Created, TenantDbErr
 }
 
 async fn drop_sqlite(dir: &Path, name: &DatabaseName) -> Result<(), TenantDbError> {
-    let path = sqlite_file(dir, name);
+    drop_sqlite_file(&sqlite_file(dir, name)).await
+}
+
+/// Delete a SQLite database file and its side files; a missing one is fine.
+pub(crate) async fn drop_sqlite_file(path: &Path) -> Result<(), TenantDbError> {
+    let path = path.to_path_buf();
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut file = path.clone().into_os_string();
         file.push(suffix);
         remove_closing_file(Path::new(&file)).await?;
+    }
+    for file in crate::migrate::sqlite_side_files(&path) {
+        remove_closing_file(&file).await?;
     }
     Ok(())
 }

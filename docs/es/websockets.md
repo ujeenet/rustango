@@ -34,6 +34,8 @@ Ambos se difunden a través del mismo **bus de difusión** en proceso ([`EventBu
 - [Server-Sent Events](#server-sent-events)
 - [WebSockets](#websockets)
 - [Enviar desde otro sitio](#enviar-desde-otro-sitio)
+- [Eventos por usuario](#eventos-por-usuario)
+- [Entre procesos](#entre-procesos)
 - [Auth y multi-inquilino](#auth-y-multi-inquilino)
 - [Notas de escalado](#notas-de-escalado)
 - [Flags de características](#flags-de-características)
@@ -173,7 +175,7 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 |---|---|---|
 | `.keepalive(Duration)` | 30 s | intervalo de `Ping`, con o sin tráfico; un par que calla un intervalo entero tras un ping se cierra |
 | `.on_message(fn(&str) -> Option<String>)` | ninguno | maneja texto cliente→servidor; devuelve `Some(reply)` para responder con eco **solo a ese cliente** (llama a `hub.broadcast(..)` para la difusión) |
-| `.max_message_bytes(n)` | 1 MiB | cierra la conexión si un mensaje del cliente excede esto |
+| `.max_message_bytes(n)` | 1 MiB | cierra la conexión con el código 1009 (demasiado grande) si un mensaje del cliente excede esto |
 | `.max_connections(n)` | ninguno | sockets abiertos como máximo; por encima `upgrade` responde 503 |
 
 **Los consumidores lentos** no se descartan en silencio: a un cliente rezagado se le indica que
@@ -195,6 +197,76 @@ notificación de «hecho» → el flujo SSE abierto del navegador actualiza la U
 Un solo `EventBus` puede respaldar **tanto** una ruta SSE como una ruta WebSocket a la vez —
 `WsHub::bus()` te entrega el bus subyacente para compartirlo con un handler SSE, de modo que los
 clientes de cualquiera de los dos transportes ven el mismo flujo.
+
+## Eventos por usuario
+
+`KeyedEventBus<K, T>` da a cada clave, como el id de un usuario o de una cuenta,
+su propio tema: `send(&key, event)` llega solo a los suscriptores de esa clave, y
+un tema vive solo mientras alguien está suscrito. Una `Subscription` lee con
+`recv()`:
+
+```rust
+use rustango::sse::{KeyedEventBus, Recv};
+
+let bus: KeyedEventBus<i64, Notification> = KeyedEventBus::new(100);
+
+// In the SSE handler, after auth:
+let mut sub = bus.subscribe(user.id);
+let stream = async_stream::stream! {
+    while let Some(got) = sub.recv().await {
+        let event = match got {
+            Recv::Event(n) => Event::default().event("notification")
+                .data(serde_json::to_string(&n).unwrap_or_default()),
+            // Events were missed: tell the client to reload its state.
+            Recv::Resync => Event::default().event("resync").data(""),
+            _ => continue,
+        };
+        yield Ok::<_, Infallible>(event);
+    }
+};
+
+// Anywhere else:
+bus.send(&user.id, Notification { kind: "info".into(), message: "Saved".into() });
+```
+
+**Contrato de retraso.** `Recv::Resync` significa que se perdieron eventos: el
+suscriptor se quedó más de `capacity` atrás o (en `PgEventBus`) la conexión a la
+base de datos se cayó. No se reproduce nada, así que el cliente recarga lo que
+muestra y sigue escuchando. `recv()` devuelve `None` cuando el bus ya no existe.
+
+## Entre procesos
+
+`PgEventBus<K, T>` (features `sse` + `postgres`) es el bus con claves sobre
+`LISTEN`/`NOTIFY` de PostgreSQL, de modo que un worker en otro proceso puede
+publicar:
+
+```rust
+use rustango::session::SessionSecret;
+use rustango::sse::PgEventBus;
+
+// In every process, on the same channel name and secret:
+let secret = SessionSecret::require_from_env()?;
+let bus: PgEventBus<i64, Notification> =
+    PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+
+let mut sub = bus.subscribe(user.id);            // web process
+bus.publish(&user.id, &notification).await?;      // any process
+```
+
+- `K` y `T` viajan como JSON; un evento que supere el límite de 8000 bytes de
+  PostgreSQL se rechaza (`BusError::TooLarge`). Envía un id y deja que el
+  cliente obtenga el resto.
+- Dentro de un bloque `atomic` sobre el mismo pool, `publish` sale en el commit
+  y no sale en absoluto con un rollback.
+- Una conexión perdida se reabre, y cada suscriptor recibe `Recv::Resync`.
+- `LISTEN` y `NOTIFY` no requieren privilegios y abarcan toda la base de datos,
+  así que el canal en el cable es un HMAC del nombre y del esquema del pool bajo
+  `secret`. El SQL sin el secreto, como el rol de un inquilino por esquema, no
+  puede escuchar ni inyectar, y un bus sobre un pool acotado a un esquema solo
+  oye su propio esquema. Los inquilinos con su propia base de datos están
+  aislados de todos modos.
+- Cada bus mantiene una conexión de su pool para `LISTEN`: construye uno por
+  proceso (es `Clone`), no uno por petición.
 
 ## Auth y multi-inquilino
 
@@ -224,7 +296,7 @@ señal `Lagged` en lugar de un crecimiento de memoria ilimitado.
 
 ```toml
 # Cargo.toml — both are in Rustango's default set; list them if you slim features.
-rustango = { version = "0.70", features = ["sse", "websocket"] }
+rustango = { version = "0.71", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — el bus de difusión `EventBus` (sin dependencias extra). Suficiente

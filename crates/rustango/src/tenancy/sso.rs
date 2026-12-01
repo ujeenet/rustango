@@ -270,13 +270,6 @@ pub struct SharedSsoProvider {
 inventory::submit! {
     crate::admin::derived_fields::AdminDerivedField {
         table: "rustango_shared_sso_providers",
-        derive: crate::sso::provider::admin_encrypt_secret,
-    }
-}
-
-inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_shared_sso_providers",
         derive: crate::sso::policy::admin_normalise,
     }
 }

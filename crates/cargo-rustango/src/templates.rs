@@ -6,7 +6,7 @@
 //! ships everything in one artifact. CI snapshot-tests the generated
 //! output by running `cargo check` on each template.
 
-use super::{Backend, DepName, Template};
+use super::{Backend, DepName, Engine, Template};
 
 // ---------------- Cargo.toml ----------------
 
@@ -184,7 +184,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
 # container? Change `{svc}` -> `localhost` below."
         ),
         None => "# SQLite needs no database server — the file lives beside the
-# project and is created on first `cargo run -- migrate`."
+# project and is created on first `cargo run -- dbmigrate apply`."
             .to_owned(),
     };
     format!(
@@ -342,6 +342,33 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
 
 "#
         ),
+        // MySQL's `utf8mb4_0900_as_cs` is missing on most MariaDB versions.
+        Backend::Mariadb => format!(
+            r#"  mariadb:
+    image: mariadb:11.4
+    # Case-sensitive like PostgreSQL/SQLite; the stock `_ai_ci` ignores case.
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_uca1400_as_cs
+    environment:
+      MARIADB_ROOT_PASSWORD: rustango
+      MARIADB_DATABASE: {name}_dev
+      MARIADB_USER: rustango
+      MARIADB_PASSWORD: rustango
+    # Without this the data lives in the container's writable layer, so
+    # `docker compose down` deletes your development database and `up`
+    # hands back an empty one, with nothing said either way (#1309).
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    ports:
+      # Loopback only: the password above is public.
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+"#
+        ),
         // A file in the bind mount — nothing to run.
         Backend::Sqlite => String::new(),
     };
@@ -350,6 +377,7 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
     let db_volume = match backend {
         Backend::Postgres => "  postgres-data:\n",
         Backend::Mysql => "  mysql-data:\n",
+        Backend::Mariadb => "  mariadb-data:\n",
         Backend::Sqlite => "",
     };
     let (skip_hint, depends_on) = match backend.service() {
@@ -450,7 +478,7 @@ pub fn dockerfile_dev() -> &'static str {
 /// `--locked` is deliberate once `Cargo.lock` exists: a deploy image is
 /// exactly where an unnoticed dependency bump should fail the build rather
 /// than ship. A fresh project has no lock yet, so the first build resolves.
-pub fn dockerfile_prod(name: &str, template: Template) -> String {
+pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String {
     // Only a template that reads `config/` writes one for the image to copy.
     let config = if template.reads_settings() {
         "COPY config /app/config\n"
@@ -469,6 +497,17 @@ pub fn dockerfile_prod(name: &str, template: Template) -> String {
             "# The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET\n# (`openssl rand -base64 32`) and RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).",
         )
     };
+    let migrations_note = match engine {
+        Engine::V1 => {
+            "`system/` holds the framework's\n# own migrations: without it `migrate` skips framework schema changes."
+        }
+        Engine::V2 => "Engine v2 ships the\n# framework's own tables in the binary, so `system/` stays out.",
+    };
+    let copies: String = engine
+        .runtime_dirs()
+        .iter()
+        .map(|dir| format!("COPY {dir} /app/{dir}\n"))
+        .collect();
     format!(
         r#"# The deployable image. `Dockerfile.dev` is the hot-reload one
 # docker-compose.yml uses; this one is for shipping.
@@ -507,11 +546,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/{name} /usr/local/bin/{name}
 # Migrations and settings are read at run time, so they travel with the
-# binary rather than being baked into it. `system/` holds the framework's
-# own migrations: without it `migrate` skips framework schema changes.
-COPY migrations /app/migrations
-COPY system /app/system
-{config}# Never root. The numeric id keeps the ownership stable if the image is
+# binary rather than being baked into it. {migrations_note}
+{copies}{config}# Never root. The numeric id keeps the ownership stable if the image is
 # rebuilt on a host whose useradd picks a different one.
 RUN useradd --uid 10001 --create-home app && chown -R 10001 /app
 USER 10001
@@ -572,7 +608,17 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
         Template::Fullstack => "fullstack (ORM + auto-admin)",
         Template::Tenant => "tenant (multi-tenancy + operator console)",
     };
-    let backend_label = backend.feature();
+    let backend_label = backend.label();
+    // Engine v2 refuses MariaDB: say so before a dev setup adopts it.
+    let engine_note = if backend == Backend::Mariadb {
+        "\nMariaDB projects use migrations engine v1 (`makemigrations`, `migrate`);\n\
+         engine v2 (`manage dbmigrate`) needs MySQL 8.0.16+ and refuses MariaDB.\n"
+    } else {
+        "\nThe project runs on migrations engine v2: `migrations/0001_initial.json`\n\
+         creates the starter `item` table. After you change a model, run\n\
+         `cargo run -- dbmigrate make`, then `cargo run -- dbmigrate apply`.\n"
+    };
+    let (make, apply) = migrate_verbs(backend);
     let host_block = host_steps(template, backend);
     let (up_line, host_path) = match backend.service() {
         Some(svc) => (
@@ -596,12 +642,17 @@ pub fn readme(name: &str, template: Template, backend: Backend) -> String {
         Template::Tenant => tenant_dev_note(backend),
         _ => String::new(),
     };
+    let system_line = if backend.engine_v2() {
+        "system/migrations/ — stays empty: engine v2 ships the framework's tables in rustango; the image skips it"
+    } else {
+        "system/migrations/ — the framework's own migrations (commit them too; the image ships them)"
+    };
     format!(
         r#"# {name}
 
 Generated with `cargo rustango new {name}` — template `{template_label}`,
 backend `{backend_label}`.
-
+{engine_note}
 ## Run locally — two paths
 
 ### A. All-in-Docker (default; hot-reload via cargo-watch)
@@ -609,8 +660,8 @@ backend `{backend_label}`.
 ```sh
 cp .env.example .env
 {up_line}
-docker compose run --rm rust cargo run -- makemigrations
-docker compose run --rm rust cargo run -- migrate
+docker compose run --rm rust cargo run -- {make}
+docker compose run --rm rust cargo run -- {apply}
 {docker_admin}# server lives at http://localhost:8080 — edits to src/ trigger rebuild
 ```
 
@@ -622,7 +673,7 @@ scratch.
 {host_path}
 
 Either way: `cargo run` (no args) is `runserver`. Every other
-management verb (`makemigrations`, `migrate`, `startapp`, `check`, …)
+management verb (`{make}`, `{apply}`, `startapp`, `check`, …)
 flows through the same binary via `rustango::manage::Cli` — see
 `src/main.rs`.
 {tenant_note}
@@ -637,7 +688,7 @@ src/
   urls.rs         — pub fn api() -> Router aggregator
 
 migrations/       — JSON migration files (committed to git)
-system/migrations/ — the framework's own migrations (commit them too; the image ships them)
+{system_line}
 ```
 
 Adding a new model is one struct in `models.rs`; the auto-admin sees
@@ -686,12 +737,17 @@ fn host_steps(template: Template, backend: Backend) -> String {
         }
         None => step("cp .env.example .env", ""),
     }
+    let (make, apply) = migrate_verbs(backend);
     step(
-        "cargo run -- makemigrations",
-        "generate the framework's (and your) tables",
+        &format!("cargo run -- {make}"),
+        if backend.engine_v2() {
+            "after a model change; 0001_initial already holds `item`"
+        } else {
+            "generate the framework's (and your) tables"
+        },
     );
     step(
-        "cargo run -- migrate",
+        &format!("cargo run -- {apply}"),
         match backend {
             Backend::Sqlite => "creates the database file and applies migrations",
             _ => "apply pending migrations",
@@ -712,6 +768,23 @@ fn host_steps(template: Template, backend: Backend) -> String {
         .collect()
 }
 
+/// The verbs that write and apply migrations: engine v2's, or engine v1's
+/// on MariaDB.
+fn migrate_verbs(backend: Backend) -> (&'static str, &'static str) {
+    if backend.engine_v2() {
+        ("dbmigrate make", "dbmigrate apply")
+    } else {
+        ("makemigrations", "migrate")
+    }
+}
+
+/// Where the first engine v2 migration lives in a new project.
+pub const FIRST_MIGRATION_PATH: &str = "migrations/0001_initial.json";
+
+/// What `cargo run -- dbmigrate make` writes for the starter `Item` model
+/// of [`models_rs`]; the generated-project test checks they agree.
+pub const FIRST_MIGRATION: &str = include_str!("first_migration.json");
+
 /// The closing line `cargo rustango new` prints after the next steps.
 pub const STAR_NOTE: &str =
     "If rustango helps you, please star it on GitHub: https://github.com/ujeenet/rustango";
@@ -731,6 +804,11 @@ fn tenant_dev_note(backend: Backend) -> String {
         Backend::Mysql => {
             "The compose `rustango` user cannot create users or grant rights:
 save the server as `root` (password `rustango`), host `mysql` (`localhost`
+from the host)."
+        }
+        Backend::Mariadb => {
+            "The compose `rustango` user cannot create users or grant rights:
+save the server as `root` (password `rustango`), host `mariadb` (`localhost`
 from the host)."
         }
         Backend::Sqlite => {
@@ -853,8 +931,8 @@ pub mod views;
 }
 
 const MAIN_RS_API: &str = "//! Project entrypoint — `Cli::run()` is the unified dispatcher
-//! that handles `cargo run` (runserver) AND `cargo run -- migrate` /
-//! `makemigrations` / `startapp` / etc. from one binary. No
+//! that handles `cargo run` (runserver) AND `cargo run -- dbmigrate apply` /
+//! `dbmigrate make` / `startapp` / etc. from one binary. No
 //! `src/bin/manage.rs` needed.
 //!
 //! Logging is auto-configured by `#[rustango::main]` —
@@ -895,8 +973,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 ";
 
 const MAIN_RS_FULLSTACK: &str = "//! Project entrypoint — `Cli::run()` is the unified dispatcher
-//! that handles `cargo run` (runserver) AND `cargo run -- migrate` /
-//! `makemigrations` / `startapp` / etc. from one binary. No
+//! that handles `cargo run` (runserver) AND `cargo run -- dbmigrate apply` /
+//! `dbmigrate make` / `startapp` / etc. from one binary. No
 //! `src/bin/manage.rs` needed. The auto-admin is at `/admin` (or
 //! `[admin] url_prefix`), behind a superuser login; make the account with
 //! `cargo run -- create-admin <username> --superuser`.
@@ -1241,10 +1319,9 @@ pub fn api() -> Router<()> {
         }
     }
 }
-// The framework no longer ships hardcoded bootstrap migration JSON.
-// `cargo rustango new` seeds an empty `system/migrations/` folder;
-// `cargo run -- makemigrations` generates the framework's own tables
-// from the compiled models, and `cargo run -- migrate` applies them.
+// The framework's own tables ship in rustango for engine v2; a MariaDB
+// (engine v1) project generates them into `system/migrations/` with
+// `cargo run -- makemigrations` and applies them with `migrate`.
 
 // ---------------- Tiered settings files (#87) ----------------
 //
@@ -1385,7 +1462,7 @@ tagline = "dev"
 pub fn config_staging_settings_toml(name: &str, backend: Backend) -> String {
     let staging_url = match backend {
         Backend::Postgres => format!("postgres://staging-host/{name}_staging"),
-        Backend::Mysql => format!("mysql://staging-host/{name}_staging"),
+        Backend::Mysql | Backend::Mariadb => format!("mysql://staging-host/{name}_staging"),
         Backend::Sqlite => format!("sqlite://./{name}_staging.db?mode=rwc"),
     };
     format!(

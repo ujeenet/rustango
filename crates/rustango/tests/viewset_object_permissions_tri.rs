@@ -101,6 +101,29 @@ fn owner_one(_: &axum::http::request::Parts) -> Vec<Filter> {
 }
 rustango::register_queryset_scope!("vop_scoped", owner_one);
 
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vop_topic")]
+#[allow(dead_code)]
+pub struct Topic {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub title: String,
+}
+
+/// Goes with its topic; scoped to owner 1.
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vop_comment")]
+#[allow(dead_code)]
+pub struct Comment {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "vop_topic", on = "id", on_delete = "cascade")]
+    pub topic_id: i64,
+    pub owner_id: i64,
+}
+rustango::register_queryset_scope!("vop_comment", owner_one);
+
 static FLIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn flip(_: &axum::http::request::Parts, row: Option<&Value>) -> bool {
     use std::sync::atomic::Ordering;
@@ -125,6 +148,9 @@ async fn setup(pool: &Pool) {
     // The FK owners go first so their target can be dropped.
     rustango::testkit::matrix::drop_table(pool, "vop_card").await;
     rustango::testkit::matrix::drop_table(pool, "vop_scoped").await;
+    rustango::testkit::matrix::drop_table(pool, "vop_comment").await;
+    rustango::testkit::matrix::fresh_table::<Topic>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Comment>(pool).await;
     rustango::testkit::matrix::fresh_table::<Label>(pool).await;
     rustango::testkit::matrix::fresh_table::<Card>(pool).await;
     rustango::testkit::matrix::fresh_table::<Scoped>(pool).await;
@@ -834,9 +860,45 @@ async fn a_nested_field_onto_a_hooked_table_is_refused() {
     let _ = vs().skip_object_permissions().router("/posts", pool);
 }
 
+/// A destroy may not cascade into a child row outside the child's queryset
+/// scope: 403 and nothing goes. Rows in scope go with the parent.
+async fn a_destroy_cannot_cascade_past_the_child_scope(pool: &Pool) {
+    let mut ids = Vec::new();
+    for owners in [&[1_i64, 2][..], &[1, 1]] {
+        let mut t = Topic {
+            id: Auto::default(),
+            title: "t".into(),
+        };
+        t.insert(pool).await.expect("seed topic");
+        let id = *t.id.get().expect("pk");
+        for owner in owners {
+            let mut c = Comment {
+                id: Auto::default(),
+                topic_id: id,
+                owner_id: *owner,
+            };
+            c.insert(pool).await.expect("seed comment");
+        }
+        ids.push(id);
+    }
+    let app = ViewSet::for_model(Topic::SCHEMA, &["id", "title"])
+        .allow_anonymous()
+        .router("/topics", pool.clone());
+    let (status, body) = send(&app, "DELETE", &format!("/topics/{}", ids[0]), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.to_string().contains("vop_comment"), "{body}");
+    let (status, _) = send(&app, "DELETE", &format!("/topics/{}", ids[1]), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let topics = Topic::objects().fetch(pool).await.expect("topics");
+    let comments = Comment::objects().fetch(pool).await.expect("comments");
+    assert_eq!((topics.len(), comments.len()), (1, 2), "{comments:?}");
+    assert!(comments.iter().all(|c| c.topic_id == ids[0]));
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        a_destroy_cannot_cascade_past_the_child_scope,
         a_pending_body_holds_no_lock,
         a_page_filters_by_admitted_or_by_nothing,
         a_row_hidden_after_the_scan_is_not_rendered,

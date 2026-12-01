@@ -1,0 +1,4468 @@
+//! The v2 runner: migrate and downgrade with units, fenced on a run id,
+//! resumable from the frozen unit plan (6.2, 6.3, 6.5, 7.1, 9.2).
+//!
+//! Single database only: a project with registry files (tenancy) is refused
+//! until phase 5. No batching yet (phase 3).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::format::{File, Kind, Op, OpEnvelope, Phase};
+use super::history::History;
+use super::invert::{invert, Allow};
+use super::ledger::{Ledger, Row, RowState};
+use super::load::{load_project, Loaded, Project};
+use super::probe::{drift, probe, Verdict};
+use super::render::{render_plan, Unit, UnitKind};
+use super::replay::{apply, apply_file, Ctx};
+use super::state::{Backend, ColumnDef, HashMemo, State, Target};
+use super::{Code, LoadError};
+use crate::migrate::MigrateError;
+use crate::sql::{raw_execute_pool, raw_execute_tx, Pool};
+
+/// Run options.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Options {
+    /// Record an adopt checkpoint over a catalog that differs from it, with the reason.
+    pub(crate) accept_drift: Option<String>,
+    /// Let a rollback re-create dropped tables and columns empty.
+    pub(crate) accept_data_loss: bool,
+    /// Plan only: list the SQL each pending migration would run.
+    pub(crate) dry_run: bool,
+    /// Set by a shutdown signal: the run stops after the unit in flight and
+    /// the next start resumes (6.11).
+    pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The engine v1 ledger name whose v2 ledger this app uses; `None` = default.
+    pub(crate) ledger: Option<String>,
+    /// A data unit waits this long for a row or table lock; `None` = 5 s.
+    pub(crate) data_lock_timeout: Option<std::time::Duration>,
+    /// `--accept-step-change <id> --reason <why>`: resume a partial or
+    /// failed data step whose code changed, recording the new hash.
+    pub(crate) accept_step_change: Option<(String, String)>,
+    /// A data unit's statement runs at most this long; `None` = 5 min.
+    pub(crate) data_statement_timeout: Option<std::time::Duration>,
+    /// CLI `--max-duration`: stop cleanly between batches once it passes.
+    pub(crate) max_duration: Option<std::time::Duration>,
+    /// A CLI run honours `max_batches_per_run`; boot and embedded runs move
+    /// every batch, so `/ready` never opens on a half-done move.
+    pub(crate) per_run_limits: bool,
+    /// Row estimate above which a batched op is a long move (`MV2-W011`).
+    pub(crate) long_move_rows: Option<u64>,
+    /// A boot waiter gives up when the lock holder's heartbeat is this old
+    /// while it still holds the lock (6.11); `None` waits on.
+    pub(crate) stale_after: Option<std::time::Duration>,
+    /// `--accept-archive-size`: archive a drop above [`ARCHIVE_LIMIT`].
+    pub(crate) accept_archive_size: bool,
+    /// A single database, or under tenancy the registry chain or one
+    /// tenant's chain (8.1).
+    pub(crate) run_as: RunAs,
+    /// The lock this run takes; a schema-mode tenant names its schema (6.6).
+    pub(crate) lock_scope: crate::migrate::LockScope,
+    /// A tenant run: the registry ids applied, which `requires:
+    /// "registry:<id>"` checks; `None` refuses such a file (8.4).
+    pub(crate) registry_applied: Option<std::collections::BTreeSet<String>>,
+    /// A registry run: tenant ids every tenant has applied, which
+    /// `requires: "tenants:<id>"` checks; `None` refuses such a file.
+    pub(crate) tenants_applied: Option<std::collections::BTreeSet<String>>,
+    /// A registry run: tenants the fleet could not read, so `tenants_applied`
+    /// may be wrong for them; a `requires: "tenants:<id>"` refuses, naming them.
+    pub(crate) tenants_unknown: Vec<String>,
+    /// A tenant run: the tenant's login role, which gets no write access
+    /// to the ledger tables (8.1). PG only.
+    pub(crate) revoke_from: Option<String>,
+    /// `--accept-failover <reason>`: a recorded MySQL DDL session ran on
+    /// another server; resume probes without ending it, logged (14 item 16).
+    pub(crate) accept_failover: Option<String>,
+    /// `--resume-forward`: a half rolled back migration goes forward again
+    /// from where the rollback stopped (7.6).
+    pub(crate) resume_forward: bool,
+    /// `down --cascade`: roll back dependents in other apps too (7.1).
+    pub(crate) cascade: bool,
+    /// `apply <target>`: stop after this migration (`<app>:<id>` or `<id>`).
+    pub(crate) up_to: Option<String>,
+    /// `--phase expand` and the fleet's expand stage: stop before the first
+    /// pending contract file (8.3).
+    pub(crate) stop_before_contract: bool,
+    /// The fleet's planner: the state at this target's applied set comes
+    /// from the tip instead of a forward replay (4.2, 8.3).
+    pub(crate) plan: Option<std::sync::Arc<super::plan::TipPlanner>>,
+    /// A fresh target installs the tip state in one go and runs the fresh
+    /// data steps, when every one comes after the last schema op on its
+    /// tables (8.5); otherwise every file runs.
+    pub(crate) fast_fresh: bool,
+    /// How often a run holding the lock refreshes its heartbeat; `None` = 30 s.
+    pub(crate) heartbeat_every: Option<std::time::Duration>,
+    /// Run only the chain of this configured database (target `database`);
+    /// `pool` is that database.
+    pub(crate) database: Option<String>,
+    /// Test failpoint: stop as if the process died.
+    #[cfg(test)]
+    pub(crate) crash: Option<Crash>,
+}
+
+impl Options {
+    /// The chains a run on its pool runs, in order.
+    pub(crate) fn chains(&self) -> &'static [Target] {
+        if self.database.is_some() {
+            &[Target::Database]
+        } else {
+            self.run_as.chains()
+        }
+    }
+}
+
+/// Where a test run stops as if killed, counted in units this run ran.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crash {
+    BeforeUnit(usize),
+    /// After a batch's statement, before its commit (counted in batches).
+    MidBatch(usize),
+    /// The batch committed and its answer was lost (counted in batches).
+    LostAck(usize),
+    /// An unbatched transactional unit committed and its answer was lost.
+    LostUnitAck(usize),
+    /// After a data unit's statement, before its commit.
+    AfterData(usize),
+    /// After an autocommit unit's started mark, before its statement.
+    AfterStart(usize),
+    /// An autocommit unit's statement left running on the server, as a
+    /// killed client's DDL keeps running (6.3).
+    DdlLeftRunning(usize),
+    AfterStatement(usize),
+    /// Between a rollback's began event and its row turning `rolling_back`.
+    BeforeRollbackBegins,
+    /// After a rolled-back row's delete, before its transaction commits.
+    MidForget,
+}
+
+/// What a run did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// With `dry_run`: per migration, the SQL it would run.
+    pub(crate) planned: Vec<String>,
+    pub(crate) system: Vec<String>,
+    pub(crate) applied: Vec<String>,
+    pub(crate) rolled_back: Vec<String>,
+    /// Data steps whose code changed after they ran, and long moves.
+    pub(crate) warnings: Vec<String>,
+    /// Why a clean stop ended the run early; the next run resumes.
+    pub(crate) stopped: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RunError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error(transparent)]
+    Db(#[from] MigrateError),
+    /// A planned stop (SIGTERM, `--max-duration`, a batch cap): the row is
+    /// failed with class `stopped` and the next run resumes it.
+    #[error("{}: {}", STOPPED, .0)]
+    Stopped(String),
+}
+
+/// How status, boot and the CLI name a planned stop.
+pub(crate) const STOPPED: &str = "stopped, resumes on the next run";
+
+/// The database a boot run applied migrations on, for its log lines.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AppliedOn<'a> {
+    /// The single database.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    Database,
+    /// The tenancy registry.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    Registry,
+    /// One tenant, by slug.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    Tenant(&'a str),
+}
+
+/// One INFO line per applied id: what an operator reads in the deploy log.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn log_applied(on: AppliedOn<'_>, ids: &[String]) {
+    for id in ids {
+        match on {
+            AppliedOn::Database => {
+                tracing::info!(target: "rustango::migrate", migration = %id, "applied");
+            }
+            AppliedOn::Registry => {
+                tracing::info!(target: "rustango::migrate", registry = true, migration = %id, "applied");
+            }
+            AppliedOn::Tenant(slug) => {
+                tracing::info!(target: "rustango::migrate", tenant = %slug, migration = %id, "applied");
+            }
+        }
+    }
+}
+
+impl From<crate::sql::ExecError> for RunError {
+    fn from(e: crate::sql::ExecError) -> Self {
+        Self::Db(e.into())
+    }
+}
+
+impl From<super::catalog::CatalogError> for RunError {
+    fn from(e: super::catalog::CatalogError) -> Self {
+        Self::Db(MigrateError::Validation(e.to_string()))
+    }
+}
+
+impl From<crate::sql::sqlx::Error> for RunError {
+    fn from(e: crate::sql::sqlx::Error) -> Self {
+        Self::Db(e.into())
+    }
+}
+
+impl From<RunError> for MigrateError {
+    fn from(e: RunError) -> Self {
+        match e {
+            RunError::Load(e) => Self::Validation(e.to_string()),
+            RunError::Db(e) => e,
+            RunError::Stopped(why) => Self::Validation(format!("{STOPPED}: {why}")),
+        }
+    }
+}
+
+impl RunError {
+    pub(crate) fn code(&self) -> Option<Code> {
+        match self {
+            Self::Load(e) => Some(e.code),
+            Self::Db(_) | Self::Stopped(_) => None,
+        }
+    }
+}
+
+fn refused(code: Code, at: &str, msg: impl Into<String>) -> RunError {
+    RunError::Load(LoadError::new(code, at, msg))
+}
+
+pub(crate) fn backend_of(pool: &Pool) -> Backend {
+    Backend::of(pool.dialect().kind())
+}
+
+/// A fencing token unique to this run: time, process and a counter, hashed.
+pub(crate) fn new_run_id() -> String {
+    use sha2::Digest as _;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seed = format!("{nanos}:{}:{n}", std::process::id());
+    super::checksum::hex(&sha2::Sha256::digest(seed.as_bytes()))[..32].to_owned()
+}
+
+/// `body` under the fleet lock on the registry (8.3): a second
+/// orchestrator waits; per-target runs inside take their own locks.
+///
+/// # Errors
+/// The lock's error, or `body`'s.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn fleet_locked<F, Fut, R>(registry: &Pool, body: F) -> Result<R, MigrateError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<R, MigrateError>>,
+{
+    crate::migrate::with_migrate_lock_held_v2(registry, &crate::migrate::LockScope::Fleet, body)
+        .await
+}
+
+/// The ids applied on `pool`'s ledger, as `id` and `app:id`: what a
+/// `requires` names (8.4).
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn applied_ids(
+    pool: &Pool,
+    opts: &Options,
+) -> Result<std::collections::BTreeSet<String>, RunError> {
+    Ok(ids_of(&Ledger::of(opts).applied(pool).await?))
+}
+
+#[cfg(feature = "tenancy")]
+fn ids_of(rows: &[super::ledger::Brief]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for r in rows.iter().filter(|r| r.state == RowState::Applied) {
+        out.insert(format!("{}:{}", r.app, r.id));
+        out.insert(r.id.clone());
+    }
+    out
+}
+
+/// The ids a registry run with `opts` leaves applied when it ends well:
+/// those applied now and every file of its chains. Tenants are planned
+/// against it before the registry chain writes anything (8.3).
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn registry_after(
+    pool: &Pool,
+    project: &Project,
+    opts: &Options,
+) -> Result<std::collections::BTreeSet<String>, RunError> {
+    let mut ids = applied_ids(pool, opts).await?;
+    for &c in opts.chains() {
+        for i in super::load::chain(project, c, None) {
+            let f = &project.files[i].file;
+            ids.insert(format!("{}:{}", f.app, f.id));
+            ids.insert(f.id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// The newest ledger row `down <steps>` keeps on `pool` (`app:id`); `None`
+/// when it rolls back every row. A row half rolled back counts as a step,
+/// as [`downgrade`] counts it.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn head_after_down(
+    pool: &Pool,
+    opts: &Options,
+    steps: usize,
+) -> Result<Option<String>, RunError> {
+    let rows = Ledger::of(opts).rows(pool).await?;
+    Ok(History::read(rows.iter().collect())?.head_after(steps))
+}
+
+/// The steps [`downgrade`] takes on `pool` to leave `head` the newest row
+/// (`None`: no row); `0` once it is, or once `head` is gone.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn steps_to_head(
+    pool: &Pool,
+    opts: &Options,
+    head: Option<&str>,
+) -> Result<usize, RunError> {
+    let rows = Ledger::of(opts).rows(pool).await?;
+    Ok(History::read(rows.iter().collect())?.steps_to(head))
+}
+
+/// A file's `requires` (8.4): `registry:<id>` from a tenant run needs that
+/// registry migration applied; `tenants:<id>` from a registry run needs
+/// every tenant past it.
+fn requires_met(f: &Loaded, opts: &Options) -> Result<(), RunError> {
+    for req in &f.file.requires {
+        let (side, id) = req.split_once(':').unwrap_or(("", req));
+        let set = match side {
+            "registry" => &opts.registry_applied,
+            "tenants" => &opts.tenants_applied,
+            _ => {
+                return Err(refused(
+                    Code::File,
+                    &f.at,
+                    format!(
+                        "`requires: {req}` is not `registry:<app>:<id>` or `tenants:<app>:<id>` \
+                         (or a bare `<id>`)"
+                    ),
+                ))
+            }
+        };
+        if side == "tenants" && !opts.tenants_unknown.is_empty() {
+            return Err(refused(
+                Code::State,
+                &f.at,
+                format!(
+                    "`requires: {req}` cannot be checked while these tenants are not read: {}",
+                    opts.tenants_unknown.join(", ")
+                ),
+            ));
+        }
+        if !set.as_ref().is_some_and(|s| s.contains(id)) {
+            return Err(refused(
+                Code::State,
+                &f.at,
+                format!("apply {side} `{id}` first (`manage dbmigrate apply`)"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What refuses a run with `opts` on a target where nothing is applied,
+/// read from the files alone: a data step this binary lacks, or an unmet
+/// `requires`. The fleet plans a tenant whose schema is not made yet so.
+///
+/// # Errors
+/// That refusal.
+#[cfg(feature = "tenancy")]
+pub(crate) fn fresh_refusal(project: &Project, opts: &Options, b: Backend) -> Result<(), RunError> {
+    let files: Vec<&Loaded> = opts
+        .chains()
+        .iter()
+        .flat_map(|&c| super::load::chain(project, c, None))
+        .map(|i| &project.files[i])
+        .collect();
+    let misses: Vec<String> = files
+        .iter()
+        .flat_map(|f| super::data::misses(&f.file, b, false))
+        .collect();
+    super::data::refuse_misses(&misses, "plan")?;
+    files.into_iter().try_for_each(|f| requires_met(f, opts))
+}
+
+/// A target's ledgers read once: its applied ids, and whether every file of
+/// its chains (system and project) is applied as on disk, so a run would
+/// do nothing.
+#[cfg(feature = "tenancy")]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Survey {
+    pub(crate) applied: std::collections::BTreeSet<String>,
+    pub(crate) current: bool,
+}
+
+/// [`Survey`] of `pool` for a run with `opts` over `project`.
+///
+/// # Errors
+/// Driver failures, or a broken system build.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn survey(
+    pool: &Pool,
+    project: &Project,
+    opts: &Options,
+) -> Result<Survey, RunError> {
+    let rows = Ledger::of(opts).applied(pool).await?;
+    let mut current = up_to_date(project, opts.chains(), &rows);
+    if current {
+        let sys = super::load::system_project()?;
+        current = up_to_date(&sys, opts.chains(), &Ledger::system().applied(pool).await?);
+    }
+    Ok(Survey {
+        applied: ids_of(&rows),
+        current,
+    })
+}
+
+/// Every row applied and known, and every file of `chains` applied with its
+/// checksum.
+#[cfg(feature = "tenancy")]
+fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
+    let files: HashMap<(&str, &str), &str> = chains
+        .iter()
+        .flat_map(|&c| super::load::chain(project, c, None))
+        .map(|i| {
+            let f = &project.files[i];
+            (
+                (f.file.app.as_str(), f.file.id.as_str()),
+                f.checksum.as_str(),
+            )
+        })
+        .collect();
+    let have: HashMap<(&str, &str), &str> = rows
+        .iter()
+        .map(|r| ((r.app.as_str(), r.id.as_str()), r.checksum.as_str()))
+        .collect();
+    rows.iter().all(|r| {
+        r.state == RowState::Applied
+            && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
+                || project
+                    .replaced
+                    .contains_key(&(r.app.clone(), r.id.clone())))
+    }) && files.iter().all(|(k, sum)| have.get(k) == Some(sum))
+}
+
+/// The fleet's plan: every file of the project and its checksum, hashed,
+/// so a fleet run record names the release that started it (8.3).
+#[cfg(feature = "tenancy")]
+pub(crate) fn plan_hash(project: &Project) -> String {
+    use sha2::Digest as _;
+    let mut parts: Vec<String> = project
+        .files
+        .iter()
+        .map(|f| format!("{}:{}:{}", f.file.app, f.file.id, f.checksum))
+        .collect();
+    parts.sort();
+    super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()))
+}
+
+/// A fast fresh install's event reason: its tip `app:id`, a space, and a
+/// hash of the files it covers in order with their checksums.
+fn fast_cover(project: &Project, order: &[usize]) -> String {
+    use sha2::Digest as _;
+    let parts: Vec<String> = order
+        .iter()
+        .map(|&i| {
+            let f = &project.files[i];
+            format!("{}:{}:{}", f.file.app, f.file.id, f.checksum)
+        })
+        .collect();
+    let tip = order.last().map_or_else(String::new, |&i| {
+        let f = &project.files[i].file;
+        format!("{}:{}", f.app, f.id)
+    });
+    let hash = super::checksum::hex(&sha2::Sha256::digest(parts.join("\n").as_bytes()));
+    format!("{tip} {hash}")
+}
+
+/// The extensions the registry and `every_database` chains create in the
+/// registry database on PG (8.2).
+#[cfg(all(feature = "tenancy", feature = "postgres"))]
+pub(crate) fn registry_extensions(project: &Project) -> std::collections::BTreeSet<String> {
+    project
+        .files
+        .iter()
+        .filter(|f| matches!(f.file.target, Target::Registry | Target::EveryDatabase))
+        .flat_map(|f| &f.file.operations)
+        .filter_map(|env| match &env.op {
+            Op::CreateExtension {
+                name, skipped_on, ..
+            } if !skipped_on.contains(&Backend::Postgres) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `target`'s chain has a contract file not in `done` (8.3).
+#[cfg(feature = "tenancy")]
+pub(crate) fn contract_pending(
+    project: &Project,
+    target: Target,
+    done: &std::collections::BTreeSet<String>,
+) -> bool {
+    project
+        .order
+        .get(&target)
+        .into_iter()
+        .flatten()
+        .map(|&i| &project.files[i].file)
+        .any(|f| f.phase == Phase::Contract && !done.contains(&format!("{}:{}", f.app, f.id)))
+}
+
+/// What a run migrates (8.1). Registry and tenant runs exist under tenancy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) enum RunAs {
+    /// A project without tenancy: one database, every framework table.
+    #[default]
+    Single,
+    /// The registry chain, once, on the registry database.
+    Registry,
+    /// One tenant's chain, on its schema or, `own_database`, its database.
+    Tenant { own_database: bool },
+}
+
+impl RunAs {
+    /// The chains it runs, in order: `every_database` first on a database
+    /// of its own (design item 20); a schema-mode tenant shares the registry's.
+    fn chains(self) -> &'static [Target] {
+        match self {
+            Self::Single | Self::Tenant { own_database: true } => {
+                &[Target::EveryDatabase, Target::Tenant]
+            }
+            Self::Registry => &[Target::EveryDatabase, Target::Registry],
+            Self::Tenant {
+                own_database: false,
+            } => &[Target::Tenant],
+        }
+    }
+
+    /// Whether it also runs the `database` chains: once, never per tenant.
+    fn runs_databases(self) -> bool {
+        matches!(self, Self::Single | Self::Registry)
+    }
+
+    /// The model scopes of its framework system chain and bootstrap tables.
+    fn scopes(self) -> &'static [crate::core::ModelScope] {
+        use crate::core::ModelScope;
+        match self {
+            Self::Single => &[ModelScope::Registry, ModelScope::Tenant],
+            Self::Registry => &[ModelScope::Registry],
+            Self::Tenant { .. } => &[ModelScope::Tenant],
+        }
+    }
+}
+
+/// The lock around `body`, then the framework's bootstrap tables. Without
+/// `write` (a dry run) only `body` runs.
+async fn locked<F, Fut, R>(
+    pool: &Pool,
+    write: bool,
+    scope: &crate::migrate::LockScope,
+    run_as: RunAs,
+    body: F,
+) -> Result<R, RunError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<R, RunError>>,
+{
+    use crate::core::ModelScope;
+    let scopes = run_as.scopes();
+    crate::migrate::with_migrate_lock_held_v2(pool, scope, || async move {
+        let result = body().await;
+        if write && result.is_ok() {
+            if scopes.contains(&ModelScope::Registry) {
+                crate::migrate::manage::ensure_bootstrap_tables(pool).await?;
+            }
+            if scopes.contains(&ModelScope::Tenant) {
+                crate::migrate::manage::ensure_tenant_bootstrap_tables(pool).await?;
+            }
+        }
+        Ok(result)
+    })
+    .await?
+}
+
+/// The system pass of a run: the shipped system apps for this target, on
+/// the system ledger, before the project. Returns them as `app:id`.
+async fn run_system(pool: &Pool, run_id: &str, opts: &Options) -> Result<Vec<String>, RunError> {
+    let project = super::load::system_project()?;
+    if project.files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ledger = Ledger::system();
+    // Only the project's own run knobs stay; failpoints and targets are its.
+    let sys = Options {
+        // A shutdown stops the project pass; the system pass is short.
+        stop: None,
+        up_to: None,
+        stop_before_contract: false,
+        plan: None,
+        fast_fresh: false,
+        #[cfg(test)]
+        crash: None,
+        ..opts.clone()
+    };
+    if !sys.dry_run {
+        ledger.ensure(pool).await?;
+        if let Some(role) = &sys.revoke_from {
+            ledger.revoke(pool, role).await?;
+        }
+    }
+    let done = |rows: Vec<Row>| -> std::collections::BTreeSet<String> {
+        rows.into_iter()
+            .filter(|r| r.state == RowState::Applied)
+            .map(|r| format!("{}:{}", r.app, r.id))
+            .collect()
+    };
+    let before = done(ledger.rows(pool).await?);
+    for &chain in sys.chains() {
+        let mut runner = Runner {
+            pool,
+            ledger: &ledger,
+            run_id,
+            b: backend_of(pool),
+            opts: &sys,
+            chain,
+            units_run: 0,
+            batches_run: 0,
+            warnings: Vec::new(),
+            started: std::time::Instant::now(),
+            planned: Vec::new(),
+            sweep: None,
+            adopted_later: Vec::new(),
+        };
+        runner.apply_project(&project).await?;
+    }
+    Ok(done(ledger.rows(pool).await?)
+        .into_iter()
+        .filter(|k| !before.contains(k))
+        .collect())
+}
+
+/// Apply every pending migration of the engine v2 project around `dir`,
+/// resuming a crashed one from its frozen plan.
+///
+/// # Errors
+/// A load error, a refusal (edited applied file, drift, behind the v1
+/// head, unowned tables), a failed unit, or a lost lock.
+pub(crate) async fn migrate(pool: &Pool, dir: &Path, opts: &Options) -> Result<Report, RunError> {
+    let project = load_project(dir)?;
+    Box::pin(migrate_project(pool, &project, true, opts)).await
+}
+
+/// [`migrate`] over a project loaded once, as a fleet run does.
+///
+/// # Errors
+/// As [`migrate`].
+#[cfg(feature = "tenancy")]
+pub(crate) async fn migrate_loaded(
+    pool: &Pool,
+    project: &Project,
+    opts: &Options,
+) -> Result<Report, RunError> {
+    // Boxed: a fleet nests it deep, past a debug test thread's 2 MiB stack.
+    Box::pin(migrate_project(pool, project, true, opts)).await
+}
+
+/// [`migrate`] for `embed_migrations!` entries: no system chain, as engine
+/// v1's embedded runner.
+///
+/// # Errors
+/// As [`migrate`], and an engine v1 entry.
+pub(crate) async fn migrate_embedded(
+    pool: &Pool,
+    entries: &[(&str, &str)],
+    opts: &Options,
+) -> Result<Report, RunError> {
+    let project = super::load::load_embedded(entries)?;
+    Box::pin(migrate_project(pool, &project, false, opts)).await
+}
+
+async fn migrate_project(
+    pool: &Pool,
+    project: &Project,
+    with_system: bool,
+    opts: &Options,
+) -> Result<Report, RunError> {
+    super::step::refuse_duplicates().map_err(|e| refused(Code::Unresolved, "data steps", e))?;
+    refuse_unknown_target(project, opts)?;
+    // Registry files belong to a tenancy run, never a single database's.
+    if opts.run_as == RunAs::Single {
+        if let Some(f) = project
+            .files
+            .iter()
+            .find(|f| f.file.target == Target::Registry)
+        {
+            return Err(refused(
+                Code::State,
+                &f.at,
+                "a registry migration runs under tenancy: `manage dbmigrate apply` from the \
+                 tenancy CLI migrates the registry, then every tenant",
+            ));
+        }
+    }
+    let ledger = Ledger::of(opts);
+    let b = backend_of(pool);
+    // Every data step the plan needs resolves before the lock and the
+    // system chain, so a miss runs zero statements (5.2). A crashed row
+    // resumes, so its steps count too.
+    let rows = ledger.rows(pool).await?;
+    let done: std::collections::HashSet<(String, String)> = rows
+        .iter()
+        .filter(|r| r.state == RowState::Applied)
+        .map(|r| (r.app.clone(), r.id.clone()))
+        .collect();
+    let misses: Vec<String> = project
+        .files
+        .iter()
+        .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
+        .flat_map(|f| super::data::misses(&f.file, b, false))
+        .collect();
+    super::data::refuse_misses(&misses, "plan")?;
+    let warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    // Before the system chain and the ledger: a refused switch leaves the
+    // database as engine v1 can still migrate it.
+    refuse_behind(pool, project, &done, &rows, opts).await?;
+    let leaked_before = super::step::leaked_bytes();
+    let sweep = sweep_targets(project)?;
+    let run_id = new_run_id();
+    let lock = LockWait::new(opts.stop.as_deref());
+    // A dry run writes nothing: no system chain, no ledger table.
+    // A configured database's run holds none of the framework's tables.
+    let own = opts.database.is_none();
+    let run = locked(
+        pool,
+        !opts.dry_run && own,
+        &opts.lock_scope,
+        opts.run_as,
+        || async {
+            // A shutdown that came while it waited: run nothing (6.11).
+            if lock.took_lock() {
+                return Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    Some(STOPPED_WAITING.to_owned()),
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
+            // Boxed: the run future is large in debug builds.
+            let work = Box::pin(async {
+                // The framework's system apps first, on their own ledger (design
+                // item 23): the project's ledger never holds them.
+                let system = if with_system && own {
+                    run_system(pool, &run_id, opts).await?
+                } else {
+                    Vec::new()
+                };
+                if !opts.dry_run {
+                    ledger.ensure(pool).await?;
+                    if let Some(role) = &opts.revoke_from {
+                        ledger.revoke(pool, role).await?;
+                    }
+                }
+                let (mut applied, mut planned, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+                let mut sweep = Some(sweep);
+                for &chain in opts.chains() {
+                    let mut runner = Runner {
+                        pool,
+                        ledger: &ledger,
+                        run_id: &run_id,
+                        b: backend_of(pool),
+                        opts,
+                        chain,
+                        units_run: 0,
+                        batches_run: 0,
+                        warnings: Vec::new(),
+                        started: std::time::Instant::now(),
+                        planned: Vec::new(),
+                        sweep: sweep.take(),
+                        adopted_later: Vec::new(),
+                    };
+                    let result = runner.apply_project(project).await;
+                    planned.append(&mut runner.planned);
+                    warnings.append(&mut runner.warnings);
+                    sweep = runner.sweep.take();
+                    match result {
+                        Ok(ids) => applied.extend(ids),
+                        Err(RunError::Stopped(why)) => {
+                            return Ok((applied, planned, Some(why), warnings, system))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    // `apply <id>` stops at its file, in whichever chain it is.
+                    let up_to_here = opts.up_to.as_deref().is_some_and(|t| {
+                        super::load::chain(project, chain, opts.database.as_deref()).any(|i| {
+                            let f = &project.files[i].file;
+                            names(t, &f.app, &f.id)
+                        })
+                    });
+                    if up_to_here {
+                        break;
+                    }
+                }
+                // MySQL: the tenant login can use the tables this run made.
+                #[cfg(feature = "tenancy")]
+                if let (false, Some(role)) = (opts.dry_run, &opts.revoke_from) {
+                    Ledger::grant_rows(pool, role, &[&ledger, &Ledger::system()]).await?;
+                }
+                Ok((applied, planned, None, warnings, system))
+            });
+            if opts.dry_run {
+                return work.await;
+            }
+            // From the lock on, every running row's heartbeat stays fresh
+            // (a dead run's too), so boot waiters wait on a live holder.
+            tokio::select! {
+                r = work => r,
+                never = heartbeats(pool, &ledger, opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY)) => match never {},
+            }
+        },
+    );
+    // A boot waiter waits on the holder's heartbeat, never a flat lock timeout (6.11).
+    let wait = async {
+        match opts.stale_after {
+            None => run.await,
+            Some(stale) => tokio::select! {
+                r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, run) => r,
+                e = stale_holder(pool, &ledger, stale, lock.held()) => Err(e),
+            },
+        }
+    };
+    let (applied, planned, stopped, long_moves, system) = match lock.unless_stopped(wait).await {
+        Some(r) => r?,
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Some(STOPPED_WAITING.to_owned()),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    let mut warnings = warnings;
+    warnings.extend(long_moves);
+    let mut applied = applied;
+    let mut planned = planned;
+    let reached = opts.up_to.as_deref().is_some_and(|t| {
+        opts.chains().iter().any(|&c| {
+            super::load::chain(project, c, None).any(|i| {
+                let f = &project.files[i].file;
+                names(t, &f.app, &f.id)
+            })
+        })
+    });
+    // Each configured database's chain, once, after this database's run.
+    if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
+        for db in super::load::databases(project) {
+            let Some(other) = crate::databases::get(db) else {
+                return Err(refused(
+                    Code::State,
+                    db,
+                    format!(
+                        "database `{db}` is not configured: register it with \
+                         `rustango::databases::register(\"{db}\", pool)` before migrating"
+                    ),
+                ));
+            };
+            let one = Options {
+                database: Some(db.to_owned()),
+                lock_scope: crate::migrate::LockScope::Session,
+                revoke_from: None,
+                plan: None,
+                ..opts.clone()
+            };
+            let rep = Box::pin(migrate_project(&other, project, false, &one)).await?;
+            applied.extend(rep.applied);
+            planned.extend(rep.planned);
+            warnings.extend(rep.warnings);
+            if rep.stopped.is_some() {
+                return Ok(Report {
+                    planned,
+                    system,
+                    applied,
+                    rolled_back: Vec::new(),
+                    warnings,
+                    stopped: rep.stopped,
+                });
+            }
+        }
+    }
+    let leaked = super::step::leaked_bytes() - leaked_before;
+    if leaked > 0 {
+        tracing::info!(
+            target: "rustango::migrate",
+            leaked_bytes = leaked,
+            total_bytes = super::step::leaked_bytes(),
+            "historical tables interned this run"
+        );
+    }
+    Ok(Report {
+        planned,
+        system,
+        applied,
+        rolled_back: Vec::new(),
+        warnings,
+        stopped,
+    })
+}
+
+/// The ids `app`'s applied rows stand for: their own, and the files a
+/// recorded squash checkpoint replaced.
+fn ran_ids<'r>(
+    rows: impl Iterator<Item = &'r Row>,
+    app: &str,
+) -> Result<std::collections::HashSet<String>, RunError> {
+    let mut done = std::collections::HashSet::new();
+    for r in rows.filter(|r| r.app == app && r.state == RowState::Applied) {
+        done.insert(r.id.clone());
+        done.extend(super::history::body(r)?.replaces);
+    }
+    Ok(done)
+}
+
+/// For a squash checkpoint `f` not recorded here over files this database
+/// ran only part of: the kept files that bring it to the checkpoint, in
+/// order (an applied older checkpoint first). `None` when it ran none or
+/// all of them, or a missing one is not on disk (refused at the checkpoint).
+fn kept_rest<'p>(
+    project: &'p Project,
+    f: &Loaded,
+    rows: &HashMap<(String, String), Row>,
+) -> Result<Option<Vec<&'p Loaded>>, RunError> {
+    let app = &f.file.app;
+    if f.file.replaces.is_empty() || rows.contains_key(&(app.clone(), f.file.id.clone())) {
+        return Ok(None);
+    }
+    let done = ran_ids(rows.values(), app)?;
+    let touched = |id: &String| done.contains(id) || rows.contains_key(&(app.clone(), id.clone()));
+    if !f.file.replaces.iter().any(touched) || f.file.replaces.iter().all(|r| done.contains(r)) {
+        return Ok(None);
+    }
+    let kept = |id: &str| project.kept.get(&(app.clone(), id.to_owned()));
+    // The widest older checkpoint applied here stands for its own files.
+    let older = project
+        .kept
+        .values()
+        .filter(|l| &l.file.app == app && !l.file.replaces.is_empty())
+        .filter(|l| {
+            rows.get(&(app.clone(), l.file.id.clone()))
+                .is_some_and(|r| r.state == RowState::Applied)
+        })
+        .max_by_key(|l| l.file.replaces.len());
+    let mut out: Vec<&Loaded> = older.into_iter().collect();
+    for id in &f.file.replaces {
+        if older.is_some_and(|o| o.file.replaces.contains(id)) {
+            continue;
+        }
+        match kept(id) {
+            Some(l) => out.push(l),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// `apply <id>`: its file and that file's ancestors in `order` (parents and
+/// `depends_on`); `None` with no target, or a target in another chain.
+fn up_to_files(
+    project: &Project,
+    order: &[usize],
+    target: Option<&str>,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let t = target?;
+    let key = |i: usize| {
+        (
+            project.files[i].file.app.as_str(),
+            project.files[i].file.id.as_str(),
+        )
+    };
+    let at = order.iter().copied().find(|&i| {
+        let (a, id) = key(i);
+        names(t, a, id)
+    })?;
+    let by_key: HashMap<(&str, &str), usize> = order.iter().map(|&i| (key(i), i)).collect();
+    let mut out = std::collections::BTreeSet::new();
+    let mut todo = vec![at];
+    while let Some(i) = todo.pop() {
+        if !out.insert(i) {
+            continue;
+        }
+        let f = &project.files[i].file;
+        let refs = f
+            .parents
+            .iter()
+            .map(|p| (f.app.as_str(), p.as_str()))
+            .chain(f.depends_on.iter().map(|(a, d)| (a.as_str(), d.as_str())));
+        for (a, id) in refs {
+            // A replaced parent stands for its squash checkpoint.
+            let id = project
+                .replaced
+                .get(&(a.to_owned(), id.to_owned()))
+                .map_or(id, String::as_str);
+            if let Some(&j) = by_key.get(&(a, id)) {
+                todo.push(j);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The file `target` names in `project`; a bare id several apps have is
+/// refused, whichever of them a database ran.
+fn named_in(project: &Project, target: &str) -> Result<Option<usize>, LoadError> {
+    named_at(
+        target,
+        project
+            .files
+            .iter()
+            .map(|f| (f.file.app.as_str(), f.file.id.as_str())),
+    )
+}
+
+/// `apply <id>` names a file of this project: a typo never runs everything.
+fn refuse_unknown_target(project: &Project, opts: &Options) -> Result<(), RunError> {
+    let Some(t) = opts.up_to.as_deref() else {
+        return Ok(());
+    };
+    if named_in(project, t)?.is_some() {
+        return Ok(());
+    }
+    let why = match project.replaced.iter().find(|((a, i), _)| names(t, a, i)) {
+        Some(((app, _), by)) => format!("`{t}` is replaced by the squash checkpoint `{app}:{by}`"),
+        None => format!("no migration `{t}` in this project"),
+    };
+    Err(refused(Code::Graph, t, format!("{why}; nothing ran")))
+}
+
+/// The v1 ledger an adopt checkpoint reads (9.2): the run's custom one, else
+/// the default; empty when absent.
+async fn legacy_applied(
+    pool: &Pool,
+    opts: &Options,
+) -> Result<std::collections::HashSet<String>, RunError> {
+    let v1 = opts
+        .ledger
+        .as_deref()
+        .unwrap_or(crate::migrate::LEDGER_TABLE);
+    if crate::migrate::try_table_exists_here(pool, v1).await? {
+        Ok(crate::migrate::applied_set_pool_with_ledger(pool, v1).await?)
+    } else {
+        Ok(Default::default())
+    }
+}
+
+/// How to settle an `adopt_table` that differs: a framework table reaches
+/// the engine v1 head; a project's own table, or its model, is fixed.
+fn adopt_fix(app: &str) -> &'static str {
+    if super::system::is_system_app(app) {
+        "Bring the framework tables to the engine v1 head first: run `manage migrate` from \
+         the commit before `dbmigrate adopt` (it also repairs old FK `on_delete` actions), \
+         then `manage dbmigrate apply` again"
+    } else {
+        "Change the table to match (or the op and the model to match the table), then run \
+         `manage dbmigrate apply` again"
+    }
+}
+
+/// A database whose v1 ledger stops short of an adopt checkpoint's base.
+fn behind(at: &str, legacy: &str) -> RunError {
+    refused(
+        Code::Behind,
+        at,
+        format!(
+            "this database is behind the engine v1 head: run `manage migrate` from the commit \
+             before `dbmigrate adopt` to reach `{legacy}`, then `manage dbmigrate apply`"
+        ),
+    )
+}
+
+/// Each pending adopt checkpoint whose v1 base this database has not
+/// reached, and each fresh checkpoint over existing tables, refused before
+/// anything is written.
+async fn refuse_behind(
+    pool: &Pool,
+    project: &Project,
+    done: &std::collections::HashSet<(String, String)>,
+    rows: &[Row],
+    opts: &Options,
+) -> Result<(), RunError> {
+    let pending: Vec<&Loaded> = opts
+        .chains()
+        .iter()
+        .flat_map(|&c| super::load::chain(project, c, opts.database.as_deref()))
+        .map(|i| &project.files[i])
+        .filter(|f| f.file.kind == Kind::Checkpoint)
+        .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
+        .collect();
+    let (adopts, squashes): (Vec<&Loaded>, Vec<&Loaded>) =
+        pending.into_iter().partition(|f| f.file.base.is_some());
+    let unrecorded = |f: &Loaded| {
+        !rows
+            .iter()
+            .any(|r| r.app == f.file.app && r.id == f.file.id)
+    };
+    for f in squashes.into_iter().filter(|f| unrecorded(f)) {
+        // A database that ran none of what it replaces installs it fresh.
+        let ran = ran_ids(rows.iter(), &f.file.app)?;
+        if !f.file.replaces.iter().any(|id| ran.contains(id)) {
+            let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+            refuse_unowned(pool, f, &checkpoint).await?;
+        }
+    }
+    if adopts.is_empty() {
+        return Ok(());
+    }
+    let legacy = legacy_applied(pool, opts).await?;
+    for f in adopts {
+        let base = f.file.base.as_ref().expect("filtered");
+        if !legacy.is_empty() && !legacy.contains(&base.legacy) {
+            return Err(behind(&f.at, &base.legacy));
+        }
+        // A checkpoint with no row yet: its drift and ownership checks too.
+        if unrecorded(f) {
+            adopt_case(pool, f, &legacy, opts).await?;
+        }
+    }
+    Ok(())
+}
+
+/// How an adopt checkpoint applies here (9.2).
+enum AdoptCase {
+    /// The database is at the checkpoint's v1 head: verified, its
+    /// differences accepted with `--accept-drift` (empty otherwise).
+    Switch(Vec<super::probe::Mismatch>),
+    /// No v1 ledger and none of its tables: installed from its state.
+    Fresh,
+}
+
+/// Decide `f`'s case on `pool` with the v1 ledger's `legacy` ids, or refuse:
+/// drift without `--accept-drift`, a database behind the v1 head, tables no
+/// ledger owns. Reads only, so the refusal comes before any write.
+async fn adopt_case(
+    pool: &Pool,
+    f: &Loaded,
+    legacy: &std::collections::HashSet<String>,
+    opts: &Options,
+) -> Result<AdoptCase, RunError> {
+    let base = f.file.base.as_ref().expect("an adopt checkpoint");
+    let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+    if legacy.contains(&base.legacy) {
+        let diff = drift(pool, &checkpoint).await?;
+        if !diff.is_empty() && opts.accept_drift.is_none() {
+            let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+            return Err(refused(
+                Code::Drift,
+                &f.at,
+                format!(
+                    "the database differs from the checkpoint: {}; fix it, or pass \
+                     --accept-drift <reason>",
+                    list.join("; ")
+                ),
+            ));
+        }
+        return Ok(AdoptCase::Switch(diff));
+    }
+    if !legacy.is_empty() {
+        return Err(behind(&f.at, &base.legacy));
+    }
+    refuse_unowned(pool, f, &checkpoint).await?;
+    Ok(AdoptCase::Fresh)
+}
+
+/// A checkpoint `f` installs `checkpoint` fresh: refused when one of its
+/// tables exists already. Reads only.
+async fn refuse_unowned(pool: &Pool, f: &Loaded, checkpoint: &State) -> Result<(), RunError> {
+    let hint = if f.file.base.is_some() {
+        ""
+    } else {
+        "; a database not yet on engine v2 switches with a release from before the squash"
+    };
+    for t in checkpoint.tables.keys() {
+        if crate::migrate::try_table_exists_here(pool, t).await? {
+            return Err(refused(
+                Code::Unowned,
+                &f.at,
+                format!("table `{t}` exists but no ledger says how it got there{hint}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Roll back the last `steps` applied migrations, newest first, from their
+/// stored bodies. Stops at the adopt checkpoint.
+///
+/// # Errors
+/// A blocker (dropped data, missing `down`, the switch point), a failed
+/// unit, or a lost lock.
+pub(crate) async fn downgrade(
+    pool: &Pool,
+    dir: &Path,
+    steps: usize,
+    opts: &Options,
+) -> Result<Report, RunError> {
+    rollback(pool, dir, Back::Steps(steps), opts).await
+}
+
+/// Roll back every migration the ledger applied after `to` (`<app>:<id>`
+/// or `<id>`), newest first: ledger order, never file order.
+///
+/// # Errors
+/// As [`downgrade`], and a `to` the ledger has not applied.
+pub(crate) async fn downgrade_to(
+    pool: &Pool,
+    dir: &Path,
+    to: &str,
+    opts: &Options,
+) -> Result<Report, RunError> {
+    rollback(pool, dir, Back::To(to), opts).await
+}
+
+/// Whether `target` (`<app>:<id>` or `<id>`) names `(app, id)`.
+pub(crate) fn names(target: &str, app: &str, id: &str) -> bool {
+    match target.split_once(':') {
+        Some((a, i)) => a == app && i == id,
+        None => target == id,
+    }
+}
+
+/// The index of the one `(app, id)` in `ids` that `target` names. A bare
+/// `<id>` several apps have is refused: it never picks one silently.
+///
+/// # Errors
+/// [`Code::Graph`] naming each `<app>:<id>` it could mean.
+pub(crate) fn named_at<'a>(
+    target: &str,
+    ids: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<Option<usize>, LoadError> {
+    let hits: Vec<(usize, String)> = ids
+        .enumerate()
+        .filter(|(_, (a, i))| names(target, a, i))
+        .map(|(n, (a, i))| (n, format!("{a}:{i}")))
+        .collect();
+    let mut apps: Vec<&str> = hits.iter().map(|(_, k)| k.as_str()).collect();
+    apps.sort_unstable();
+    apps.dedup();
+    if apps.len() > 1 {
+        return Err(LoadError::new(
+            Code::Graph,
+            target,
+            format!(
+                "`{target}` names a migration in several apps ({}); write `<app>:<id>`",
+                apps.join(", ")
+            ),
+        ));
+    }
+    Ok(hits.first().map(|(n, _)| *n))
+}
+
+/// For an applied `target`, the rows `down --to <target>` rolls back (its
+/// descendants, newest last); `None` when it is not applied.
+///
+/// # Errors
+/// Driver failures; a load error; a bare id several apps have.
+pub(crate) async fn applied_after(
+    pool: &Pool,
+    dir: &Path,
+    opts: &Options,
+    target: &str,
+) -> Result<Option<Vec<String>>, RunError> {
+    named_in(&load_project(dir)?, target)?;
+    let rows = Ledger::of(opts).rows(pool).await?;
+    Ok(History::read(rows.iter().collect())?.after(target)?)
+}
+
+/// Whether a data op among `earlier` (with a real down) declares that it
+/// restores what `drop` removes: `table.column` for a column, `table` for a
+/// table.
+fn restored(earlier: &[OpEnvelope], drop: &Op) -> bool {
+    let target = match drop {
+        Op::DropColumn { table, column, .. } => format!("{table}.{column}"),
+        Op::DropTable { table, .. } => table.clone(),
+        _ => return false,
+    };
+    earlier.iter().any(|env| match &env.op {
+        Op::DataSql {
+            restores,
+            down: super::format::DataDown::Sql(_),
+            ..
+        }
+        | Op::DataRust {
+            restores,
+            down: super::format::RustDown::Rust,
+            ..
+        } => restores.contains(&target),
+        _ => false,
+    })
+}
+
+/// How far a rollback goes.
+#[derive(Clone, Copy)]
+enum Back<'a> {
+    Steps(usize),
+    To(&'a str),
+}
+
+async fn rollback(
+    pool: &Pool,
+    dir: &Path,
+    back: Back<'_>,
+    opts: &Options,
+) -> Result<Report, RunError> {
+    // A project that does not load is refused before the lock.
+    let project = load_project(dir)?;
+    if let Back::To(t) = back {
+        named_in(&project, t)?;
+    }
+    let ledger = Ledger::of(opts);
+    let run_id = new_run_id();
+    let own = opts.database.is_none();
+    let write = own && !opts.dry_run;
+    let lock = LockWait::new(opts.stop.as_deref());
+    let run = locked(pool, write, &opts.lock_scope, opts.run_as, || async {
+        if lock.took_lock() {
+            return Err(RunError::Stopped(STOPPED_WAITING.to_owned()));
+        }
+        if !opts.dry_run {
+            ledger.ensure(pool).await?;
+        }
+        let mut runner = Runner {
+            pool,
+            ledger: &ledger,
+            run_id: &run_id,
+            b: backend_of(pool),
+            opts,
+            chain: opts.chains().last().copied().unwrap_or_default(),
+            units_run: 0,
+            batches_run: 0,
+            warnings: Vec::new(),
+            started: std::time::Instant::now(),
+            planned: Vec::new(),
+            sweep: None,
+            adopted_later: Vec::new(),
+        };
+        let done = runner.downgrade(back, &project).await?;
+        Ok((done, runner.planned))
+    });
+    let (rolled_back, planned) = lock
+        .unless_stopped(run)
+        .await
+        .unwrap_or_else(|| Err(RunError::Stopped(STOPPED_WAITING.to_owned())))?;
+    Ok(Report {
+        planned,
+        system: Vec::new(),
+        applied: Vec::new(),
+        rolled_back,
+        warnings: Vec::new(),
+        stopped: None,
+    })
+}
+
+/// Data steps whose code hash changed since the ledger recorded it: a
+/// warning for an applied migration; for a partial or failed one, a
+/// refusal unless `--accept-step-change` names the step (5.2).
+async fn step_changes(
+    pool: &Pool,
+    ledger: &Ledger,
+    project: &Project,
+    rows: &[Row],
+    opts: &Options,
+) -> Result<Vec<String>, RunError> {
+    let recorded = ledger.step_hashes(pool).await?;
+    let mut warnings = Vec::new();
+    let mut accepted: Vec<(String, String, String, String, String)> = Vec::new();
+    for f in &project.files {
+        let Some(row) = rows
+            .iter()
+            .find(|r| r.app == f.file.app && r.id == f.file.id)
+        else {
+            continue;
+        };
+        for env in &f.file.operations {
+            let Op::DataRust { id, .. } = &env.op else {
+                continue;
+            };
+            let key = (f.file.app.clone(), id.clone());
+            let (Some(was), Some(now)) = (
+                recorded.get(&key),
+                super::step::registered(&f.file.app, id)
+                    .first()
+                    .map(|s| s.code_hash()),
+            ) else {
+                continue;
+            };
+            if *was == now {
+                continue;
+            }
+            let what = format!(
+                "data step `{}:{id}` changed since it ran in `{}`",
+                f.file.app, f.file.id
+            );
+            if row.state == RowState::Applied {
+                tracing::warn!(target: "rustango::migrate", "{what}");
+                warnings.push(what);
+                continue;
+            }
+            match &opts.accept_step_change {
+                Some((want, reason)) if want == id => accepted.push((
+                    f.file.app.clone(),
+                    f.file.id.clone(),
+                    row.run_id.clone(),
+                    format!("{id} {now}"),
+                    reason.clone(),
+                )),
+                _ => {
+                    return Err(refused(
+                        Code::StepChanged,
+                        &f.at,
+                        format!(
+                            "{what} and did not finish: check the change, then pass \
+                             `--accept-step-change {id} --reason <why>`"
+                        ),
+                    ))
+                }
+            }
+        }
+    }
+    // Only a partial or failed step's change is accepted; an applied one
+    // only warns.
+    if let Some((want, _)) = &opts.accept_step_change {
+        if accepted.is_empty() {
+            return Err(refused(
+                Code::StepChanged,
+                want,
+                format!(
+                    "`--accept-step-change {want}`: no partial or failed migration runs a changed \
+                     `{want}`; an applied one only warns"
+                ),
+            ));
+        }
+    }
+    if !opts.dry_run {
+        for (app, mig, run_id, detail, reason) in &accepted {
+            let k = (app.as_str(), mig.as_str());
+            let why = format!("{detail} {reason}");
+            ledger
+                .event(pool, "step_change_accepted", k, None, run_id, Some(&why))
+                .await?;
+            ledger
+                .event(pool, STEP_HASH, k, None, run_id, Some(detail))
+                .await?;
+        }
+    }
+    Ok(warnings)
+}
+
+/// The ledger event that records a data step's code hash: `"<id> <hash>"`.
+pub(crate) const STEP_HASH: &str = "step_hash";
+
+/// A `data_sql` unit as a step: its one statement.
+fn sql_step<'t>(
+    sql: String,
+    binds: Vec<crate::core::SqlValue>,
+) -> impl for<'a> FnOnce(
+    &'a mut super::step::StepCtx<'t>,
+) -> futures_util::future::BoxFuture<'a, Result<u64, super::step::StepError>> {
+    move |ctx| Box::pin(async move { Ok(ctx.execute(&sql, binds).await?) })
+}
+
+/// A `data_rust` unit or batch: the registered `up` or `down`.
+fn rust_step<'t>(
+    f: super::step::StepFn,
+    batch: super::step::Batch,
+) -> impl for<'a> FnOnce(
+    &'a mut super::step::StepCtx<'t>,
+) -> futures_util::future::BoxFuture<
+    'a,
+    Result<super::step::Progress, super::step::StepError>,
+> {
+    move |ctx| Box::pin(async move { f(ctx, batch).await })
+}
+
+/// How often a data unit that hit a deadlock or lock timeout runs again.
+const DATA_RETRIES: u32 = 5;
+
+/// The event a rollback opens with; its reason is the count of forward ops
+/// it undoes.
+const ROLLBACK_BEGAN: &str = "rollback_began";
+
+/// The event on a fast fresh install's first row; its reason is
+/// [`fast_cover`] of the files the install covers.
+const FAST_FRESH: &str = "fast_fresh";
+
+/// The largest archive a drop makes without `--accept-archive-size`.
+const ARCHIVE_LIMIT: u64 = 256 << 20;
+
+/// Captured changes an undo restore puts back per transaction.
+const UNDO_BATCH: u32 = 500;
+
+/// Jittered backoff: about 100 ms doubled per try, at most 5 s.
+fn backoff(tries: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let base = 100_u64.saturating_mul(1 << tries.min(6)).min(5_000);
+    let rand = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    std::time::Duration::from_millis(base / 2 + rand % (base / 2 + 1))
+}
+
+/// A schema unit's transaction. SQLite checks `DROP`/`RENAME COLUMN` against
+/// the connection's cached schema, never re-read: a schema read reloads it.
+/// The write lock comes first: a deferred tx that read cannot upgrade past
+/// another writer's commit, and busy_timeout does not retry that.
+async fn schema_tx(
+    conn: &mut crate::sql::PoolConn,
+) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
+    let mut tx = conn.begin_write().await?;
+    if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
+        raw_execute_tx(&mut tx, crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new()).await?;
+    }
+    Ok(tx)
+}
+
+/// One attempt of a data unit failed: run it again, or give up.
+enum Attempt {
+    Retry(String),
+    Fatal(RunError),
+}
+
+fn retry_or_fatal(e: RunError) -> Attempt {
+    let retry = match &e {
+        RunError::Db(MigrateError::Driver(d)) => super::step::retryable_driver(d),
+        RunError::Db(MigrateError::Exec(x)) => super::step::retryable(x),
+        _ => false,
+    };
+    if retry {
+        Attempt::Retry(e.to_string())
+    } else {
+        Attempt::Fatal(e)
+    }
+}
+
+/// The key bound of the next batch: the key `size` rows above `lo` (on the
+/// database, so a string key follows its collation), and whether rows lie
+/// beyond it. No row there: this is the last batch.
+async fn keyset(
+    tx: &mut crate::sql::PoolTx<'_>,
+    bp: &super::render::BatchPlan,
+    lo: Option<&crate::core::SqlValue>,
+) -> Result<(Option<crate::core::SqlValue>, bool), RunError> {
+    let keys = batch_keys(
+        tx,
+        bp,
+        lo.map(|v| (">", v)),
+        false,
+        2,
+        bp.size.saturating_sub(1),
+    )
+    .await?;
+    let mut keys = keys.into_iter();
+    let hi = keys.next();
+    let more = keys.next().is_some();
+    Ok((hi.clone(), hi.is_none() || !more))
+}
+
+/// The highest key above `lo`: the cursor a last, open-ended batch leaves,
+/// so a down walk starts above every row it covered.
+async fn top_key(
+    tx: &mut crate::sql::PoolTx<'_>,
+    bp: &super::render::BatchPlan,
+    lo: Option<&crate::core::SqlValue>,
+) -> Result<Option<crate::core::SqlValue>, RunError> {
+    let keys = batch_keys(tx, bp, lo.map(|v| (">", v)), true, 1, 0).await?;
+    Ok(keys.into_iter().next().or_else(|| lo.cloned()))
+}
+
+/// A down batch below `hi`: its exclusive lower key, `None` when the batch
+/// reaches the bottom (the last one).
+async fn keyset_down(
+    tx: &mut crate::sql::PoolTx<'_>,
+    bp: &super::render::BatchPlan,
+    hi: &crate::core::SqlValue,
+) -> Result<Option<crate::core::SqlValue>, RunError> {
+    let keys = batch_keys(tx, bp, Some(("<=", hi)), true, 1, bp.size).await?;
+    Ok(keys.into_iter().next())
+}
+
+/// Keys of the batch table, ordered, filtered by `key <op> value`.
+async fn batch_keys(
+    tx: &mut crate::sql::PoolTx<'_>,
+    bp: &super::render::BatchPlan,
+    filter: Option<(&str, &crate::core::SqlValue)>,
+    desc: bool,
+    limit: u32,
+    offset: u64,
+) -> Result<Vec<crate::core::SqlValue>, RunError> {
+    use crate::core::SqlValue;
+    let d = tx.dialect();
+    let k = d.quote_ident(&bp.key);
+    let t = d.quote_ident(&bp.table);
+    let kind = d.kind();
+    let as_text = match (kind, bp.key_ty.as_str()) {
+        (crate::sql::DialectKind::Postgres, "uuid") => format!("CAST({k} AS TEXT)"),
+        (crate::sql::DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
+        (crate::sql::DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
+        (crate::sql::DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
+        _ => k.clone(),
+    };
+    let mut binds = Vec::new();
+    let mut sql = format!("SELECT {as_text} FROM {t}");
+    if let Some((op, v)) = filter {
+        binds.push(v.clone());
+        sql.push_str(&format!(" WHERE {k} {op} "));
+        d.push_placeholder(&mut sql, 1);
+    }
+    let dir = if desc { " DESC" } else { "" };
+    sql.push_str(&format!(" ORDER BY {k}{dir} LIMIT {limit} OFFSET {offset}"));
+    if super::data::BATCH_KEY_TYPES[..3].contains(&bp.key_ty.as_str()) {
+        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+        Ok(rows.into_iter().map(|r| SqlValue::I64(r.0)).collect())
+    } else {
+        let rows: Vec<(String,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+        rows.into_iter()
+            .map(|r| cursor_value(&serde_json::Value::String(r.0).to_string(), &bp.key_ty))
+            .collect::<Result<_, _>>()
+            .map_err(|e| MigrateError::Validation(e).into())
+    }
+}
+
+/// A cursor as stored in the progress row: JSON typed by the key.
+fn cursor_json(v: &crate::core::SqlValue) -> Result<String, String> {
+    use crate::core::SqlValue as V;
+    let j = match v {
+        V::I16(n) => serde_json::json!(n),
+        V::I32(n) => serde_json::json!(n),
+        V::I64(n) => serde_json::json!(n),
+        V::String(s) => serde_json::json!(s),
+        V::Uuid(u) => serde_json::json!(u.to_string()),
+        other => return Err(format!("{other:?} cannot be a batch cursor")),
+    };
+    Ok(j.to_string())
+}
+
+/// A stored cursor back as the key's type.
+fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let ty = match ty {
+        "i16" | "i32" | "i64" => crate::core::FieldType::I64,
+        other => crate::migrate::snapshot::field_type_from_name(other)
+            .ok_or_else(|| format!("unknown key type `{other}`"))?,
+    };
+    crate::migrate::manage::fixtures::json_to_sql_value_of(&v, ty)
+}
+
+/// `next` is above `prev`: a row in `(prev, next]` puts it there in the key
+/// column's own order (its collation, its type), as the keyset query walks
+/// it; with none left (a batch that deletes what it read), the keys
+/// themselves are compared.
+async fn advances(
+    tx: &mut crate::sql::PoolTx<'_>,
+    bp: &super::render::BatchPlan,
+    prev: &crate::core::SqlValue,
+    next: &crate::core::SqlValue,
+) -> Result<bool, RunError> {
+    let d = tx.dialect();
+    let k = d.quote_ident(&bp.key);
+    // COUNT keeps the result a BIGINT on every backend.
+    let mut sql = "SELECT COUNT(*) FROM (SELECT 1 AS one) one WHERE ".to_owned();
+    d.push_placeholder(&mut sql, 1);
+    sql.push_str(" > ");
+    d.push_placeholder(&mut sql, 2);
+    sql.push_str(&format!(
+        " OR EXISTS (SELECT 1 FROM {} WHERE {k} > ",
+        d.quote_ident(&bp.table)
+    ));
+    d.push_placeholder(&mut sql, 3);
+    sql.push_str(&format!(" AND {k} <= "));
+    d.push_placeholder(&mut sql, 4);
+    sql.push(')');
+    let binds = vec![next.clone(), prev.clone(), prev.clone(), next.clone()];
+    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+    Ok(rows.first().is_some_and(|r| r.0 > 0))
+}
+
+/// Session timeouts of the runner's data connection (5.4); PG sets its own
+/// per transaction.
+async fn session_timeouts(
+    c: &mut crate::sql::PoolConn,
+    b: Backend,
+    lock: std::time::Duration,
+    stmt: std::time::Duration,
+) -> Result<(), RunError> {
+    let sql = match b {
+        Backend::Postgres => return Ok(()),
+        Backend::Mysql => format!(
+            "SET SESSION innodb_lock_wait_timeout = {}, SESSION lock_wait_timeout = {}, \
+             SESSION max_execution_time = {}",
+            lock.as_secs().max(1),
+            lock.as_secs().max(1),
+            stmt.as_millis()
+        ),
+        Backend::Sqlite => format!("PRAGMA busy_timeout = {}", lock.as_millis()),
+    };
+    let mut tx = c.begin().await?;
+    tx.execute_unprepared(&sql)
+        .await
+        .map_err(MigrateError::Driver)?;
+    tx.commit().await.map_err(MigrateError::Driver)?;
+    Ok(())
+}
+
+/// Row estimate above which a batched op is a long move (`MV2-W011`).
+pub(crate) const LONG_MOVE_ROWS: u64 = 1_000_000;
+
+/// How often a run holding the lock refreshes its heartbeat.
+pub(crate) const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Refresh the running rows' heartbeat now, then every `every`; never
+/// returns. Called by the lock holder only.
+async fn heartbeats(
+    pool: &Pool,
+    ledger: &Ledger,
+    every: std::time::Duration,
+) -> std::convert::Infallible {
+    let Some(file) = crate::migrate::runner::sqlite_beat_file(pool).await else {
+        // Display and boot waiters only (6.2).
+        if let Err(e) = ledger.touch(pool).await {
+            tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+        }
+        return beat_every(every, || ledger.touch(pool)).await;
+    };
+    // SQLite: a beat outside the database, which a long unit cannot block.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let mut tmp = self.0.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+    let file = Gone(file);
+    let path = &file.0;
+    let beat = move || async move {
+        crate::migrate::runner::sqlite_beat(path)
+            .map_err(|e| MigrateError::Validation(format!("heartbeat file: {e}")))
+    };
+    // The file first: the ledger beat can wait behind this run's own unit,
+    // and a waiter must not take a holder with no beat yet for a hung one.
+    if let Err(e) = beat().await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    if let Err(e) = ledger.touch(pool).await {
+        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+    }
+    tokio::select! {
+        never = beat_every(every, || ledger.touch(pool)) => never,
+        never = beat_every(every, beat) => never,
+    }
+}
+
+/// Why a run that a shutdown signal caught waiting for the lock ran nothing.
+pub(crate) const STOPPED_WAITING: &str = "a shutdown signal came while it waited for the lock";
+
+fn stopping(opts: &Options) -> bool {
+    opts.stop
+        .as_ref()
+        .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// A run's wait for its lock (6.11): a shutdown signal that comes while it
+/// waits ends the wait, and the run runs nothing. A stop already set when
+/// the run starts keeps its meaning: the run stops after its unit in
+/// flight. The single database, the rollback and the fleet wait with it.
+pub(crate) struct LockWait<'a> {
+    got_lock: std::sync::atomic::AtomicBool,
+    /// The stop flag, when it was clear at the start.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl<'a> LockWait<'a> {
+    pub(crate) fn new(stop: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        Self {
+            got_lock: std::sync::atomic::AtomicBool::new(false),
+            stop: stop.filter(|s| !s.load(SeqCst)),
+        }
+    }
+
+    /// Called first under the lock: whether a shutdown came while it
+    /// waited, so the run must stop before it does anything.
+    pub(crate) fn took_lock(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.got_lock.store(true, SeqCst);
+        self.stop.is_some_and(|s| s.load(SeqCst))
+    }
+
+    /// Whether the lock is held, for the stale-holder watch.
+    pub(crate) fn held(&self) -> &std::sync::atomic::AtomicBool {
+        &self.got_lock
+    }
+
+    /// `wait`, a lock wait and the run behind it; `None` once a shutdown
+    /// comes while the lock is not held yet. Dropping the wait closes its
+    /// connection, so nothing is held.
+    pub(crate) async fn unless_stopped<F: std::future::Future>(
+        &self,
+        wait: F,
+    ) -> Option<F::Output> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Boxed: a run or fleet future is large in debug builds.
+        let wait = Box::pin(wait);
+        let Some(stop) = self.stop else {
+            return Some(wait.await);
+        };
+        let watch = async {
+            loop {
+                if self.got_lock.load(SeqCst) {
+                    return std::future::pending::<()>().await;
+                }
+                if stop.load(SeqCst) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            out = wait => Some(out),
+            () = watch => None,
+        }
+    }
+}
+
+/// Run `beat` every `every`, best effort; never returns. The single
+/// database and the fleet record both refresh their heartbeat with it.
+pub(crate) async fn beat_every<F, Fut>(
+    every: std::time::Duration,
+    beat: F,
+) -> std::convert::Infallible
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<(), MigrateError>>,
+{
+    loop {
+        tokio::time::sleep(every).await;
+        if let Err(e) = beat().await {
+            tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+        }
+    }
+}
+
+/// Resolves with an error once a run holding the lock has a heartbeat older
+/// than `stale`, while this one still waits for the lock; pends after that.
+async fn stale_holder(
+    pool: &Pool,
+    ledger: &Ledger,
+    stale: std::time::Duration,
+    got_lock: &std::sync::atomic::AtomicBool,
+) -> RunError {
+    let probe = || async {
+        // The ledger may not exist yet: keep waiting.
+        let (app, id, age) = ledger.stale_running(pool, stale).await.ok().flatten()?;
+        // On SQLite the holder's own unit blocks its ledger beat: its beat
+        // file says whether it is alive. A hung holder stops beating.
+        // A file that is there but cannot be read (being rewritten, or
+        // locked on Windows) is no sign of a hung holder.
+        if let Some(f) = crate::migrate::runner::sqlite_beat_file(pool).await {
+            match crate::migrate::runner::sqlite_beat_age(&f) {
+                Some(a) if a < stale => return None,
+                None if f.exists() => return None,
+                _ => {}
+            }
+        }
+        Some((format!("`{app}:{id}`"), age))
+    };
+    let (holder, age) = stale_lock_holder(stale, got_lock, probe).await;
+    RunError::Db(MigrateError::Validation(format!(
+        "the migrate lock is held by a run of {holder} whose heartbeat is {age}s old: it looks \
+         hung; stopping instead of waiting on it"
+    )))
+}
+
+/// A waiter's watch on the lock holder (6.11): resolves with `(holder, age)`
+/// once `probe` reports the same holder's heartbeat older than `stale` for
+/// a while (a live holder that just took the lock first takes over a dead
+/// run's row), as long as this run still waits; pends once it holds the
+/// lock. The single database and the fleet both wait with it.
+pub(crate) async fn stale_lock_holder<F, Fut>(
+    stale: std::time::Duration,
+    got_lock: &std::sync::atomic::AtomicBool,
+    probe: F,
+) -> (String, i64)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Option<(String, i64)>>,
+{
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::{Duration, Instant};
+    let every = (stale / 4).clamp(Duration::from_millis(100), Duration::from_secs(5));
+    let confirm = (stale / 2).min(Duration::from_secs(10)).max(every);
+    let mut seen: Option<(String, Instant)> = None;
+    let mut logged = Instant::now();
+    loop {
+        tokio::time::sleep(every).await;
+        if got_lock.load(SeqCst) {
+            return std::future::pending().await;
+        }
+        let found = probe().await;
+        if got_lock.load(SeqCst) {
+            return std::future::pending().await;
+        }
+        match (found, &seen) {
+            (Some((holder, age)), Some((was, since)))
+                if *was == holder && since.elapsed() >= confirm =>
+            {
+                return (holder, age);
+            }
+            (Some((holder, _)), Some((was, _))) if *was == holder => {}
+            (Some((holder, _)), _) => seen = Some((holder, Instant::now())),
+            (None, _) => seen = None,
+        }
+        if logged.elapsed() >= Duration::from_secs(30) {
+            logged = Instant::now();
+            tracing::info!(target: "rustango::migrate", "still waiting for the migrate lock");
+        }
+    }
+}
+
+/// What resume does with a crashed row (6.5), decided before it is taken.
+enum ResumeAt {
+    /// Run from this unit.
+    Unit(usize),
+    /// The probe found this cut-off unit done: mark it, run the next.
+    Done(usize),
+    /// Drop these invalid indexes, then run this unit again.
+    Rebuild(usize, Vec<String>),
+}
+
+/// A cut-off unit whose probe is neither done nor repairable.
+fn half_way(at: &str, unit: usize, diff: &[super::probe::Mismatch]) -> RunError {
+    let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+    refused(
+        Code::State,
+        at,
+        format!(
+            "unit {unit} was cut off and the catalog is half way: {}; the ledger is untouched",
+            list.join("; ")
+        ),
+    )
+}
+
+/// The SQLite datetime sweep's columns for a v2 run: every datetime column
+/// in the replayed state, and the ledgers (5.5, 5.7).
+fn sweep_targets(project: &Project) -> Result<Vec<(String, String)>, RunError> {
+    let mut out: Vec<(String, String)> = crate::migrate::runner::LEDGER_TABLES
+        .iter()
+        .filter_map(|t| t.legacy_datetime.map(|c| (t.name.to_owned(), c.to_owned())))
+        .collect();
+    if let Some(state) = super::load::replay(project)?.states.get(&Target::Tenant) {
+        for t in state.tables.values() {
+            for c in t.columns.iter().filter(|c| c.ty == "datetime") {
+                out.push((t.name.clone(), c.column.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Runner<'a> {
+    pool: &'a Pool,
+    ledger: &'a Ledger,
+    run_id: &'a str,
+    b: Backend,
+    opts: &'a Options,
+    /// The chain this pass runs.
+    chain: Target,
+    /// Units run so far in this run, for the test failpoints.
+    units_run: usize,
+    /// Batches committed in this run, for the test failpoints and stops.
+    batches_run: usize,
+    /// Long moves found while applying.
+    warnings: Vec<String>,
+    started: std::time::Instant,
+    /// What a dry run would execute.
+    planned: Vec<String>,
+    /// SQLite datetime columns to sweep before the first data unit; taken then.
+    sweep: Option<Vec<(String, String)>>,
+    /// `(table, column)` a pending `adopt_column` takes over: an
+    /// `adopt_table` before it accepts that live column (design item 22).
+    adopted_later: Vec<(String, ColumnDef, Vec<super::state::IndexDef>)>,
+}
+
+fn renamed_name(r: &super::probe::Renamed) -> &str {
+    match r {
+        super::probe::Renamed::Index(i) => &i.name,
+        super::probe::Renamed::Check(c) => &c.name,
+        super::probe::Renamed::Fk(f) => &f.name,
+    }
+}
+
+fn key(f: &File) -> (&str, &str) {
+    (&f.app, &f.id)
+}
+
+impl Runner<'_> {
+    fn stopping(&self) -> bool {
+        stopping(self.opts)
+    }
+
+    /// Rows this binary has no file for: a newer one migrated the database
+    /// (7.8). With nothing pending it is ahead: warn and go on. With files
+    /// pending, they would run on a schema this binary cannot replay.
+    fn refuse_unknown_rows(
+        &mut self,
+        project: &Project,
+        order: &[usize],
+        rows: &HashMap<(String, String), Row>,
+    ) -> Result<(), RunError> {
+        let known: std::collections::HashSet<(&str, &str)> = project
+            .files
+            .iter()
+            .map(|f| (f.file.app.as_str(), f.file.id.as_str()))
+            .chain(
+                project
+                    .replaced
+                    .keys()
+                    .map(|(a, i)| (a.as_str(), i.as_str())),
+            )
+            .collect();
+        let mut unknown: Vec<String> = rows
+            .keys()
+            .filter(|(a, i)| !known.contains(&(a.as_str(), i.as_str())))
+            .map(|(a, i)| format!("{a}:{i}"))
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        unknown.sort();
+        let pending: Vec<String> = order
+            .iter()
+            .map(|&i| &project.files[i])
+            .filter(|f| !rows.contains_key(&(f.file.app.clone(), f.file.id.clone())))
+            .map(|f| format!("{}:{}", f.file.app, f.file.id))
+            .collect();
+        if pending.is_empty() {
+            self.warnings.push(format!(
+                "the database is ahead of this binary: it holds {} it does not know",
+                unknown.join(", ")
+            ));
+            return Ok(());
+        }
+        Err(refused(
+            Code::State,
+            "ledger",
+            format!(
+                "the database holds {} that this binary does not know, and {} pending here: roll \
+                 back with the newer binary first",
+                unknown.join(", "),
+                pending.join(", ")
+            ),
+        ))
+    }
+
+    async fn apply_project(&mut self, project: &Project) -> Result<Vec<String>, RunError> {
+        let rows: HashMap<(String, String), Row> = self
+            .ledger
+            .rows(self.pool)
+            .await?
+            .into_iter()
+            .map(|r| ((r.app.clone(), r.id.clone()), r))
+            .collect();
+        let order: Vec<usize> =
+            super::load::chain(project, self.chain, self.opts.database.as_deref()).collect();
+        self.refuse_unknown_rows(project, &order, &rows)?;
+        self.adopted_later = project
+            .files
+            .iter()
+            .filter(|f| !rows.contains_key(&(f.file.app.clone(), f.file.id.clone())))
+            .flat_map(|f| &f.file.operations)
+            .filter_map(|e| match &e.op {
+                Op::AdoptColumn {
+                    table,
+                    column,
+                    indexes,
+                } => Some((table.clone(), column.column.clone(), indexes.clone())),
+                _ => None,
+            })
+            .collect();
+        // Fresh: no row of this chain (an earlier chain's rows may exist).
+        let fresh = order.iter().all(|&i| {
+            let f = &project.files[i].file;
+            !rows.contains_key(&(f.app.clone(), f.id.clone()))
+        }) && !rows.keys().any(|k| project.replaced.contains_key(k));
+        if self.opts.fast_fresh && fresh && self.opts.up_to.is_none() {
+            if let Some(applied) = self.fast_fresh(project, &order).await? {
+                return Ok(applied);
+            }
+        }
+        // A squash over files this database ran only part of runs the rest
+        // from the kept files first, then records its marker (item 30).
+        let mut steps: Vec<(Option<usize>, &Loaded)> = Vec::new();
+        let mut partial: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let wanted = up_to_files(project, &order, self.opts.up_to.as_deref());
+        for &i in &order {
+            let f = &project.files[i];
+            if let Some(rest) = kept_rest(project, f, &rows)? {
+                steps.extend(rest.into_iter().map(|k| (None, k)));
+                partial.insert(i);
+            } else if wanted.as_ref().is_some_and(|w| !w.contains(&i))
+                && !rows.contains_key(&(f.file.app.clone(), f.file.id.clone()))
+            {
+                // `apply <id>` runs its ancestors only, never another app's files.
+                continue;
+            }
+            steps.push((Some(i), f));
+        }
+        let mut state = State::default();
+        let mut memo = HashMemo::default();
+        let mut applied = Vec::new();
+        let applied_set: std::collections::BTreeSet<usize> = order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let f = &project.files[i].file;
+                rows.get(&(f.app.clone(), f.id.clone()))
+                    .is_some_and(|r| r.state == RowState::Applied)
+            })
+            .collect();
+        // Every applied file before every other one: the planner's state
+        // at that set stands for replaying them.
+        let planned = match &self.opts.plan {
+            Some(p)
+                if self.chain == Target::Tenant
+                    && partial.is_empty()
+                    && p.serves(project)
+                    && order
+                        .iter()
+                        .skip_while(|i| applied_set.contains(i))
+                        .all(|i| !applied_set.contains(i)) =>
+            {
+                state = (*p.state_at(project, &applied_set)?).clone();
+                true
+            }
+            _ => false,
+        };
+        // A fast fresh install cut off: its first row holds the whole tip
+        // install, so the files after it up to the one its event names are
+        // recorded with no SQL, as that run would have (item 30).
+        let mut fast_upto: Option<String> = None;
+        if let Some(first) = order.first().map(|&i| &project.files[i].file) {
+            let k0 = (first.app.clone(), first.id.clone());
+            let open = order.iter().any(|&i| {
+                let f = &project.files[i].file;
+                !rows.contains_key(&(f.app.clone(), f.id.clone()))
+            });
+            if rows.contains_key(&k0) && open {
+                fast_upto = self.fast_cut_off(project, &order, (&k0.0, &k0.1)).await?;
+            }
+        }
+        // The state before a partial squash's kept files: its marker's base.
+        let mut before_kept: Option<State> = None;
+        for (i, f) in steps {
+            let k = (f.file.app.clone(), f.file.id.clone());
+            let applied_row = i.is_some_and(|i| applied_set.contains(&i));
+            if i.is_none() && before_kept.is_none() {
+                before_kept = Some(state.clone());
+            }
+            if self.opts.stop_before_contract && f.file.phase == Phase::Contract && !applied_row {
+                break;
+            }
+            match rows.get(&k) {
+                Some(row) => {
+                    if row.checksum != f.checksum {
+                        return Err(refused(
+                            Code::Edited,
+                            &f.at,
+                            format!(
+                                "`{}:{}` changed after it ran (checksum {} in the ledger, {} on \
+                                 disk); put the file back, or roll it back first",
+                                f.file.app, f.file.id, row.checksum, f.checksum
+                            ),
+                        ));
+                    }
+                    match row.state {
+                        RowState::Applied => {}
+                        RowState::RollingBack if self.opts.resume_forward => {
+                            self.resume_forward(f, row, &state).await?;
+                            applied.push(f.file.id.clone());
+                        }
+                        RowState::RollingBack => {
+                            return Err(refused(
+                                Code::State,
+                                &f.at,
+                                "this migration is half rolled back: finish `manage dbmigrate \
+                                 down` first, or `apply --resume-forward` to go forward again",
+                            ))
+                        }
+                        RowState::Running | RowState::Failed if self.opts.dry_run => {
+                            let from = usize::try_from(row.pos + 1).unwrap_or(0);
+                            self.plan(&f.file.id, &row.unit_plan[from.min(row.unit_plan.len())..]);
+                        }
+                        RowState::Running | RowState::Failed => {
+                            self.resume(f, row).await?;
+                            applied.push(f.file.id.clone());
+                        }
+                    }
+                    if !(planned && applied_row) {
+                        apply_file(&mut state, &f.file, &f.at, &self.ctx())?;
+                    }
+                }
+                None if i.is_some_and(|i| partial.contains(&i)) => {
+                    let base = before_kept.take().expect("kept files came first");
+                    if self.opts.dry_run {
+                        // The kept files only planned: the marker has no SQL.
+                        self.plan(&f.file.id, &[]);
+                    } else {
+                        // Recorded over them as a marker; the state is theirs.
+                        self.adopt(f, base, &mut memo).await?;
+                    }
+                    applied.push(f.file.id.clone());
+                }
+                None if f.file.kind == Kind::Checkpoint => {
+                    state = self.adopt(f, state, &mut memo).await?;
+                    applied.push(f.file.id.clone());
+                }
+                None if fast_upto.is_some() => {
+                    state = self.installed(f, state, &mut memo).await?;
+                    applied.push(f.file.id.clone());
+                }
+                None => {
+                    self.check_requires(f)?;
+                    state = self.forward(f, state, &mut memo).await?;
+                    applied.push(f.file.id.clone());
+                }
+            }
+            if fast_upto.as_deref() == Some(format!("{}:{}", f.file.app, f.file.id).as_str()) {
+                fast_upto = None;
+            }
+            if self
+                .opts
+                .up_to
+                .as_deref()
+                .is_some_and(|t| names(t, &f.file.app, &f.file.id))
+            {
+                break;
+            }
+        }
+        Ok(applied)
+    }
+
+    /// The fresh fast path (8.5): `None` when the target is not fresh or a
+    /// fresh data step would run on a shape a later op changes.
+    async fn fast_fresh(
+        &mut self,
+        project: &Project,
+        order: &[usize],
+    ) -> Result<Option<Vec<String>>, RunError> {
+        let order = order.to_vec();
+        if order.is_empty() {
+            return Ok(None);
+        }
+        let mut tip = State::default();
+        let mut memo = HashMemo::default();
+        let mut hashes = Vec::with_capacity(order.len());
+        let mut fresh_ops: Vec<(usize, usize)> = Vec::new();
+        for &i in &order {
+            let f = &project.files[i];
+            // Every file is about to be recorded: each `requires` holds first (8.4).
+            self.check_requires(f)?;
+            for (n, env) in f.file.operations.iter().enumerate() {
+                match &env.op {
+                    // Raw SQL and extensions do more than state says.
+                    Op::RawSql { .. } | Op::CreateExtension { .. } => return Ok(None),
+                    Op::DataSql { on_fresh, .. } | Op::DataRust { on_fresh, .. }
+                        if *on_fresh == super::format::OnFresh::Run =>
+                    {
+                        fresh_ops.push((i, n));
+                    }
+                    _ => {}
+                }
+            }
+            let before = tip.hash(&mut memo);
+            apply_file(&mut tip, &f.file, &f.at, &self.ctx())?;
+            hashes.push((before, tip.hash(&mut memo)));
+        }
+        if !super::squash::fresh_ops_follow_schema(project, &order, &fresh_ops)? {
+            return Ok(None);
+        }
+        let v1 = self
+            .opts
+            .ledger
+            .as_deref()
+            .unwrap_or(crate::migrate::LEDGER_TABLE);
+        if crate::migrate::try_table_exists_here(self.pool, v1).await? {
+            return Ok(None);
+        }
+        for t in tip.tables.keys() {
+            if crate::migrate::try_table_exists_here(self.pool, t).await? {
+                return Ok(None);
+            }
+        }
+        let first = &project.files[order[0]];
+        let mut externs = State::default();
+        externs.externs.clone_from(&tip.externs);
+        let tables = fk_order(&tip, &externs, &first.at)?;
+        let mut units = super::render::render_install(&externs, &tables, &first.at, self.b)?;
+        for &(i, n) in &fresh_ops {
+            let f = &project.files[i];
+            let one = File {
+                kind: Kind::Migration,
+                state: None,
+                replaces: Vec::new(),
+                operations: vec![f.file.operations[n].clone()],
+                ..f.file.clone()
+            };
+            let (more, _) = render_plan(&tip, &one, &f.at, &self.ctx(), self.b)?;
+            let base = units.len();
+            units.extend(more.into_iter().map(|mut u| {
+                u.op += base;
+                u
+            }));
+        }
+        if self.opts.dry_run {
+            self.plan(&first.file.id, &units);
+            return Ok(Some(Vec::new()));
+        }
+        let mut applied = Vec::with_capacity(order.len());
+        let cover = fast_cover(project, &order);
+        for (pos, &i) in order.iter().enumerate() {
+            let f = &project.files[i];
+            let mine: &[Unit] = if pos == 0 { &units } else { &[] };
+            self.insert_running(f, mine, (&hashes[pos].0, &hashes[pos].1))
+                .await?;
+            if pos == 0 {
+                // Names the last file the install covers: a resume records
+                // the rest up to it with no SQL (item 30).
+                self.ledger
+                    .event(
+                        self.pool,
+                        FAST_FRESH,
+                        key(&f.file),
+                        Some(&f.checksum),
+                        self.run_id,
+                        Some(&cover),
+                    )
+                    .await?;
+            }
+            self.finish(f, mine, 0).await?;
+            applied.push(f.file.id.clone());
+        }
+        Ok(Some(applied))
+    }
+
+    /// The tip a cut-off fast fresh install still owes rows up to: only
+    /// while the files up to it are the ones it installed and none of their
+    /// rows was rolled back since (item 30).
+    async fn fast_cut_off(
+        &self,
+        project: &Project,
+        order: &[usize],
+        first: (&str, &str),
+    ) -> Result<Option<String>, RunError> {
+        let Some((event, Some(reason))) =
+            self.ledger.last_event(self.pool, first, FAST_FRESH).await?
+        else {
+            return Ok(None);
+        };
+        let Some((tip, _)) = reason.split_once(' ') else {
+            return Ok(None);
+        };
+        let Some(end) = order.iter().position(|&i| {
+            let f = &project.files[i].file;
+            format!("{}:{}", f.app, f.id) == tip
+        }) else {
+            return Ok(None);
+        };
+        let covered = &order[..=end];
+        if fast_cover(project, covered) != reason {
+            return Ok(None);
+        }
+        let undone = self.ledger.rolled_back_since(self.pool, event).await?;
+        let rolled_back = covered.iter().any(|&i| {
+            let f = &project.files[i].file;
+            undone.iter().any(|(a, m)| *a == f.app && *m == f.id)
+        });
+        Ok((!rolled_back).then(|| tip.to_owned()))
+    }
+
+    /// A file a cut-off fast fresh install already built: recorded with no SQL.
+    async fn installed(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        let mut after = state.clone();
+        apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &[]);
+            return Ok(after);
+        }
+        let hashes = (state.hash(memo), after.hash(memo));
+        self.insert_running(f, &[], (&hashes.0, &hashes.1)).await?;
+        self.finish(f, &[], 0).await?;
+        Ok(after)
+    }
+
+    /// `f`'s ledger row, `running`, with its unit plan and state hashes.
+    async fn insert_running(
+        &self,
+        f: &Loaded,
+        units: &[Unit],
+        hashes: (&str, &str),
+    ) -> Result<(), RunError> {
+        self.ledger
+            .insert(
+                self.pool,
+                key(&f.file),
+                &f.checksum,
+                &f.body,
+                RowState::Running,
+                units,
+                self.run_id,
+                (hashes.0, Some(hashes.1)),
+                false,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `adopt_table` (3.7): a table that exists is verified against the
+    /// op's full definition and runs no DDL; a missing one is created. A
+    /// `create_table` over a table that exists is refused, naming `adopt_table`.
+    async fn adopt_tables(&self, f: &Loaded, state: &State) -> Result<File, RunError> {
+        if !f.file.operations.iter().any(|e| {
+            matches!(
+                e.op,
+                Op::AdoptTable { .. } | Op::AdoptColumn { .. } | Op::CreateTable { .. }
+            )
+        }) {
+            return Ok(f.file.clone());
+        }
+        let mut file = f.file.clone();
+        let mut before = state.clone();
+        let mut replace: Vec<(usize, Vec<Op>)> = Vec::new();
+        for (i, env) in f.file.operations.iter().enumerate() {
+            let at = format!("{}#/operations/{i}", f.at);
+            let mut after = before.clone();
+            apply(&mut after, &env.op, &at, &self.ctx(), &[])?;
+            if let Op::CreateTable { table, .. } = &env.op {
+                // A table the migrations know (dropped and made again here) is theirs.
+                // Only a real run refuses: in a fleet's plan it would block every tenant.
+                if f.file.kind == Kind::Migration
+                    && !self.opts.dry_run
+                    && state.tables.get(table.name.as_str()).is_none()
+                    && crate::migrate::try_table_exists_here(self.pool, &table.name).await?
+                {
+                    return Err(refused(
+                        Code::Unowned,
+                        &at,
+                        format!(
+                            "table `{}` exists already, but no migration made it. To take over a \
+                             table made by hand, write `adopt_table` in place of this \
+                             `create_table` (same fields: it checks the table and runs no DDL), \
+                             or drop the table; this migration did not run",
+                            table.name
+                        ),
+                    ));
+                }
+            }
+            if let Op::AdoptTable {
+                table,
+                indexes,
+                checks,
+            } = &env.op
+            {
+                if crate::migrate::try_table_exists_here(self.pool, &table.name).await? {
+                    let mut one = after.clone();
+                    one.tables.retain(|k, _| **k == *table.name);
+                    // A live column a later `adopt_column` takes over is checked
+                    // with its own definition, not taken for a difference.
+                    let live = super::catalog::read_table(self.pool, &table.name).await?;
+                    let live_has = |c: &str| {
+                        live.as_ref()
+                            .is_some_and(|l| l.columns.iter().any(|x| x.name == c))
+                    };
+                    if let Some(t) = one.tables.get_mut(table.name.as_str()) {
+                        let t = std::sync::Arc::make_mut(t);
+                        let live_index = |n: &str| {
+                            live.as_ref()
+                                .is_some_and(|l| l.indexes.iter().any(|x| x.name == n))
+                        };
+                        for (_, c, ixs) in self
+                            .adopted_later
+                            .iter()
+                            .filter(|(n, _, _)| *n == table.name)
+                        {
+                            if t.column(&c.column).is_none() && live_has(&c.column) {
+                                t.columns.push(c.clone());
+                            }
+                            if t.column(&c.column).is_some() {
+                                let fresh: Vec<_> = ixs
+                                    .iter()
+                                    .filter(|i| {
+                                        live_index(&i.name)
+                                            && !t.indexes.iter().any(|x| x.name == i.name)
+                                    })
+                                    .cloned()
+                                    .collect();
+                                t.indexes.extend(fresh);
+                            }
+                        }
+                    }
+                    let diff = drift(self.pool, &one).await?;
+                    if !diff.is_empty() {
+                        let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
+                        return Err(refused(
+                            Code::Drift,
+                            &at,
+                            format!(
+                                "`{}` differs from the table it adopts: {}. {}",
+                                table.name,
+                                list.join("; "),
+                                adopt_fix(&f.file.app)
+                            ),
+                        ));
+                    }
+                } else {
+                    file.operations[i].op = Op::CreateAdopted {
+                        table: table.clone(),
+                        indexes: indexes.clone(),
+                        checks: checks.clone(),
+                    };
+                }
+            }
+            if let Op::AdoptColumn {
+                table,
+                column,
+                indexes,
+            } = &env.op
+            {
+                let name = &column.column.column;
+                let live = super::catalog::read_table(self.pool, table).await?;
+                let has_col = live
+                    .as_ref()
+                    .is_some_and(|l| l.columns.iter().any(|c| c.name == *name));
+                // A column state holds came with its table: never added here.
+                let in_state = before
+                    .tables
+                    .get(table.as_str())
+                    .is_some_and(|t| t.column(name).is_some());
+                let has_ix = |n: &str| {
+                    live.as_ref()
+                        .is_some_and(|l| l.indexes.iter().any(|x| x.name == n))
+                };
+                // What is there is checked by its own definition.
+                let mut one = after.clone();
+                one.tables.retain(|k, _| **k == **table);
+                if let Some(t) = one.tables.get_mut(table.as_str()) {
+                    let t = std::sync::Arc::make_mut(t);
+                    t.indexes
+                        .retain(|i| !indexes.iter().any(|x| x.name == i.name) || has_ix(&i.name));
+                }
+                let obj = format!("{table}.{name}");
+                let mine: Vec<&str> = indexes.iter().map(|i| i.name.as_str()).collect();
+                let diff: Vec<String> = drift(self.pool, &one)
+                    .await?
+                    .iter()
+                    .filter(|m| {
+                        ((has_col || in_state) && m.object == obj)
+                            || mine.contains(&m.object.as_str())
+                    })
+                    .map(ToString::to_string)
+                    .collect();
+                if !diff.is_empty() {
+                    return Err(refused(
+                        Code::Drift,
+                        &at,
+                        format!(
+                            "`{obj}` differs from the column it adopts: {}",
+                            diff.join("; ")
+                        ),
+                    ));
+                }
+                // What is missing is made: the column, then its indexes.
+                let mut made = Vec::new();
+                if !has_col && !in_state {
+                    made.push(Op::AddColumn {
+                        table: table.clone(),
+                        column: column.clone(),
+                        fill: None,
+                    });
+                }
+                made.extend(
+                    indexes
+                        .iter()
+                        .filter(|i| !has_ix(&i.name))
+                        .map(|i| Op::AddIndex {
+                            table: table.clone(),
+                            index: i.clone(),
+                            concurrently: None,
+                        }),
+                );
+                if !made.is_empty() {
+                    replace.push((i, made));
+                }
+            }
+            before = after;
+        }
+        // An op made of several (a column and its indexes) takes its place.
+        for (i, made) in replace.into_iter().rev() {
+            let env = file.operations.remove(i);
+            for (k, op) in made.into_iter().enumerate() {
+                file.operations.insert(
+                    i + k,
+                    OpEnvelope {
+                        op,
+                        tx: env.tx,
+                        allow: env.allow.clone(),
+                    },
+                );
+            }
+        }
+        Ok(file)
+    }
+
+    /// Render, record `running` with the frozen plan, run its units.
+    async fn forward(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        let file = self.adopt_tables(f, &state).await?;
+        let (units, after) = render_plan(&state, &file, &f.at, &self.ctx(), self.b)?;
+        let moves = self.long_moves(&units).await?;
+        let archives = self.archive_sizes(&f.file, &state, &f.at).await?;
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &units);
+            self.planned.extend(moves);
+            self.planned.extend(archives);
+            return Ok(after);
+        }
+        for m in moves.into_iter().filter(|m| m.contains("MV2-W011")) {
+            tracing::warn!(target: "rustango::migrate", "{m}");
+            self.warnings.push(m);
+        }
+        let hashes = (state.hash(memo), after.hash(memo));
+        self.ledger
+            .insert(
+                self.pool,
+                key(&f.file),
+                &f.checksum,
+                &f.body,
+                RowState::Running,
+                &units,
+                self.run_id,
+                (&hashes.0, Some(&hashes.1)),
+                false,
+            )
+            .await?;
+        self.finish(f, &units, 0).await?;
+        Ok(after)
+    }
+
+    /// Each archived drop's estimated size, as `--plan` prints it. Above
+    /// [`ARCHIVE_LIMIT`] the run refuses before any statement, unless
+    /// `--accept-archive-size` (7.5).
+    async fn archive_sizes(
+        &self,
+        file: &File,
+        before: &State,
+        at: &str,
+    ) -> Result<Vec<String>, RunError> {
+        let mut out = Vec::new();
+        for env in &file.operations {
+            let Op::DropColumn {
+                table,
+                column,
+                was,
+                restore: super::format::Restore::Archive,
+            } = &env.op
+            else {
+                continue;
+            };
+            if !before.tables.contains_key(table.as_str()) {
+                continue;
+            }
+            let rows = super::catalog::estimate_rows(self.pool, table)
+                .await?
+                .unwrap_or(0);
+            let width = u64::from(was.column.max_length.unwrap_or(16)) + 8;
+            let bytes = u64::try_from(rows).unwrap_or(0) * width;
+            if bytes > ARCHIVE_LIMIT && !self.opts.accept_archive_size {
+                return Err(refused(
+                    Code::Blocked,
+                    at,
+                    format!(
+                        "archiving `{table}.{column}` takes ~{} MiB, above {} MiB: pass \
+                         --accept-archive-size, or drop it without `restore: \"archive\"`",
+                        bytes >> 20,
+                        ARCHIVE_LIMIT >> 20
+                    ),
+                ));
+            }
+            out.push(format!(
+                "-- archive of `{table}.{column}` into `{}`: ~{rows} rows, ~{} KiB",
+                super::format::archive_name((&file.app, &file.id), table, column),
+                bytes >> 10
+            ));
+        }
+        Ok(out)
+    }
+
+    fn plan(&mut self, id: &str, units: &[Unit]) {
+        self.planned.push(format!("-- {id}"));
+        self.planned.extend(
+            units
+                .iter()
+                .flat_map(|u| u.sql.iter().map(|s| format!("{s};"))),
+        );
+    }
+
+    /// Run `units` from `from`, then mark the row applied.
+    async fn finish(&mut self, f: &Loaded, units: &[Unit], from: usize) -> Result<(), RunError> {
+        let k = key(&f.file);
+        if let Err(e) = self.run_units(k, units, from).await {
+            if let RunError::Stopped(why) = &e {
+                // A planned stop: failed with class `stopped`, the event says why.
+                self.ledger
+                    .set_state(self.pool, k, self.run_id, RowState::Failed, Some("stopped"))
+                    .await?;
+                self.ledger
+                    .event(self.pool, "stopped", k, None, self.run_id, Some(why))
+                    .await?;
+                return Err(e);
+            }
+            // Best effort: the row stays resumable; the class only, never driver text.
+            let _ = self
+                .ledger
+                .set_state(
+                    self.pool,
+                    k,
+                    self.run_id,
+                    RowState::Failed,
+                    Some(error_class(&e)),
+                )
+                .await;
+            return Err(e);
+        }
+        self.ledger
+            .set_state(self.pool, k, self.run_id, RowState::Applied, None)
+            .await?;
+        self.ledger
+            .event(
+                self.pool,
+                "applied",
+                k,
+                Some(&f.checksum),
+                self.run_id,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `--resume-forward` (7.6): a half rolled back row goes forward again
+    /// from the first forward op its rollback touched; a batched data op the
+    /// rollback walked down continues up from its cursor.
+    async fn resume_forward(
+        &mut self,
+        f: &Loaded,
+        row: &Row,
+        before: &State,
+    ) -> Result<(), RunError> {
+        let k = key(&f.file);
+        if row.started_unit.is_some() {
+            return Err(refused(
+                Code::State,
+                &f.at,
+                "a reverse unit was cut off: run `manage dbmigrate down` to settle it first",
+            ));
+        }
+        let m: usize = self
+            .ledger
+            .last_reason(self.pool, k, ROLLBACK_BEGAN)
+            .await?
+            .and_then(|r| r.parse().ok())
+            .ok_or_else(|| refused(Code::State, &f.at, "no record of where this rollback began"))?;
+        let back = &row.unit_plan;
+        let done = usize::try_from(row.pos + 1).unwrap_or(0).min(back.len());
+        let mut touched: Vec<usize> = back[..done].iter().map(|u| u.op).collect();
+        if let Some(next) = back.get(done) {
+            if next.batch.is_some() {
+                // Its batches may have walked down: it goes up again from the cursor.
+                touched.push(next.op);
+            } else if done > 0 && back[done - 1].op == next.op {
+                return Err(refused(
+                    Code::State,
+                    &f.at,
+                    format!(
+                        "the rollback stopped inside the undo of op {}: run `manage dbmigrate \
+                         down` to finish it, then apply",
+                        next.op
+                    ),
+                ));
+            }
+        }
+        let from_op = touched.into_iter().min().unwrap_or(m);
+        let (units, _) = render_plan(before, &f.file, &f.at, &self.ctx(), self.b)?;
+        let first = units
+            .iter()
+            .position(|u| u.op >= from_op)
+            .unwrap_or(units.len());
+        let pos = i64::try_from(first).expect("unit index fits") - 1;
+        self.ledger
+            .replan(
+                self.pool,
+                k,
+                (&row.run_id, self.run_id),
+                RowState::Running,
+                &units,
+                pos,
+            )
+            .await?;
+        self.ledger
+            .event(
+                self.pool,
+                "resumed_forward",
+                k,
+                Some(&f.checksum),
+                self.run_id,
+                Some(&format!("from op {from_op}")),
+            )
+            .await?;
+        self.finish(f, &units, first).await
+    }
+
+    /// A crashed run's row: take it over, probe a started autocommit unit,
+    /// then run the stored plan from the next unit. Never re-rendered.
+    async fn resume(&mut self, f: &Loaded, row: &Row) -> Result<(), RunError> {
+        let k = key(&f.file);
+        // Decide before taking the row: a refusal leaves the ledger untouched.
+        let at = self.resume_point(row, &f.at).await?;
+        if row.run_id != self.run_id {
+            self.ledger
+                .claim(self.pool, k, &row.run_id, self.run_id)
+                .await?;
+        }
+        self.ledger
+            .event(
+                self.pool,
+                "resumed",
+                k,
+                Some(&f.checksum),
+                self.run_id,
+                None,
+            )
+            .await?;
+        let units = &row.unit_plan;
+        let from = self.take_resume(k, at).await?;
+        self.finish(f, units, from).await
+    }
+
+    /// Where a crashed row goes on: after its last unit, or, for an
+    /// autocommit unit cut off after it started, what its probe says. Ends
+    /// the unit's dead DDL session first; writes nothing to the ledger.
+    async fn resume_point(&self, row: &Row, at: &str) -> Result<ResumeAt, RunError> {
+        let units = &row.unit_plan;
+        let from = usize::try_from(row.pos + 1).unwrap_or(0);
+        let Some(started) = row.started_unit else {
+            return Ok(ResumeAt::Unit(from));
+        };
+        let unit = usize::try_from(started).unwrap_or(0);
+        // A dead client's DDL keeps running: end it before probing (6.5).
+        if let Some(s) = &row.session {
+            let reaped = super::session::reap(
+                self.pool,
+                s,
+                self.lock_timeout(),
+                self.opts.accept_failover.is_some(),
+            )
+            .await
+            .map_err(|e| match e {
+                super::session::ReapError::Db(e) => RunError::Db(e),
+                e => refused(Code::State, at, e.to_string()),
+            })?;
+            if let (super::session::Reaped::Failover(diff), Some(why)) =
+                (reaped, &self.opts.accept_failover)
+            {
+                self.ledger
+                    .event(
+                        self.pool,
+                        "accept_failover",
+                        (&row.app, &row.id),
+                        None,
+                        self.run_id,
+                        Some(&format!("{why}: {diff}")),
+                    )
+                    .await?;
+            }
+        }
+        let expects = units
+            .get(unit)
+            .and_then(|u| u.probe.clone())
+            .unwrap_or_default();
+        Ok(match probe(self.pool, &expects).await? {
+            Verdict::Present => ResumeAt::Done(unit),
+            Verdict::Absent => ResumeAt::Unit(unit),
+            Verdict::Partial(diff) => match super::probe::repair(&diff) {
+                Some(super::probe::Repair::Rerun) => ResumeAt::Unit(unit),
+                Some(super::probe::Repair::DropInvalid(names)) => ResumeAt::Rebuild(unit, names),
+                None => return Err(half_way(at, unit, &diff)),
+            },
+        })
+    }
+
+    /// Act on a [`ResumeAt`] once the row is this run's: the unit to run next.
+    async fn take_resume(&mut self, k: (&str, &str), at: ResumeAt) -> Result<usize, RunError> {
+        match at {
+            ResumeAt::Unit(n) => Ok(n),
+            ResumeAt::Done(n) => {
+                let to = i64::try_from(n).expect("unit index fits");
+                let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, to - 1, to);
+                super::ledger::fenced(raw_execute_pool(self.pool, &sql, binds).await?)?;
+                Ok(n + 1)
+            }
+            ResumeAt::Rebuild(n, names) => {
+                let mut ddl =
+                    super::session::DdlConn::open(self.pool, "", self.lock_timeout()).await?;
+                for name in names {
+                    let sql = format!(
+                        "DROP INDEX CONCURRENTLY {}",
+                        self.pool.dialect().quote_ident(&name)
+                    );
+                    ddl.execute(&sql).await.map_err(MigrateError::Driver)?;
+                }
+                Ok(n)
+            }
+        }
+    }
+
+    /// The runner's own connection for a data unit, closed after the
+    /// attempt: its session settings never reach the app's pool, and an
+    /// in-memory SQLite pool of one is free again for the next unit.
+    async fn unit_conn(&self) -> Result<crate::sql::PoolConn, Attempt> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| Attempt::Fatal(e.into()))?;
+        conn.close_on_drop();
+        session_timeouts(
+            &mut conn,
+            self.b,
+            self.lock_timeout(),
+            self.statement_timeout(),
+        )
+        .await
+        .map_err(Attempt::Fatal)?;
+        Ok(conn)
+    }
+
+    /// A data unit's write transaction, with PG's local timeouts.
+    async fn unit_tx<'c>(
+        &self,
+        conn: &'c mut crate::sql::PoolConn,
+    ) -> Result<crate::sql::PoolTx<'c>, Attempt> {
+        let mut tx = conn
+            .begin_write()
+            .await
+            .map_err(|e| retry_or_fatal(e.into()))?;
+        if self.b == Backend::Postgres {
+            tx.execute_unprepared(&format!(
+                "SET LOCAL lock_timeout = {}; SET LOCAL statement_timeout = {}",
+                self.lock_timeout().as_millis(),
+                self.statement_timeout().as_millis()
+            ))
+            .await
+            .map_err(|e| Attempt::Fatal(MigrateError::Driver(e).into()))?;
+        }
+        Ok(tx)
+    }
+
+    fn statement_timeout(&self) -> std::time::Duration {
+        self.opts
+            .data_statement_timeout
+            .unwrap_or(std::time::Duration::from_secs(300))
+    }
+
+    /// The lock timeout of data and DDL units; also how long a reaped
+    /// session may take to go.
+    /// Replay context of this run's target.
+    fn ctx(&self) -> Ctx<'static> {
+        // On the registry database an `every_database` file renders as a
+        // registry file does: extensions go to their own schema (8.2).
+        let target = match (self.chain, self.opts.run_as) {
+            (Target::EveryDatabase, RunAs::Registry) => Target::Registry,
+            (chain, _) => chain,
+        };
+        Ctx {
+            target,
+            registry: None,
+        }
+    }
+
+    /// A pending file's `requires` (8.4): `registry:<id>` from a tenant run
+    /// needs that registry migration applied; `tenants:<id>` from a registry
+    /// run needs every tenant past it.
+    fn check_requires(&self, f: &Loaded) -> Result<(), RunError> {
+        requires_met(f, self.opts)
+    }
+
+    fn lock_timeout(&self) -> std::time::Duration {
+        self.opts
+            .data_lock_timeout
+            .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Run units `from..`, each committing with its fenced position update.
+    async fn run_units(
+        &mut self,
+        k: (&str, &str),
+        units: &[Unit],
+        from: usize,
+    ) -> Result<(), RunError> {
+        for (n, u) in units.iter().enumerate().skip(from) {
+            if self.units_run > 0 && self.stopping() {
+                return Err(RunError::Stopped(format!(
+                    "a shutdown signal after {} unit(s)",
+                    self.units_run
+                )));
+            }
+            #[cfg(test)]
+            if self.opts.crash == Some(Crash::BeforeUnit(self.units_run)) {
+                return Err(MigrateError::Validation("test crash".into()).into());
+            }
+            let n = i64::try_from(n).expect("unit index fits");
+            match u.kind {
+                UnitKind::Tx => self.tx_unit(k, u, n).await?,
+                UnitKind::Rebuild => self.rebuild_unit(k, u, n).await?,
+                UnitKind::Data => self.data_unit(k, u, n).await?,
+                UnitKind::Autocommit => {
+                    // MySQL units are one statement (6.1 rule 3): the session names it.
+                    let first = u.sql.first().map_or("", String::as_str);
+                    let mut ddl =
+                        super::session::DdlConn::open(self.pool, first, self.lock_timeout())
+                            .await?;
+                    self.ledger
+                        .start_unit(self.pool, k, self.run_id, n, ddl.session.as_ref())
+                        .await?;
+                    #[cfg(test)]
+                    if self.opts.crash == Some(Crash::AfterStart(self.units_run)) {
+                        return Err(MigrateError::Validation("test crash".into()).into());
+                    }
+                    #[cfg(test)]
+                    if self.opts.crash == Some(Crash::DdlLeftRunning(self.units_run)) {
+                        let sql = u.sql.clone();
+                        tokio::spawn(async move {
+                            for s in &sql {
+                                let _ = ddl.execute(s).await;
+                            }
+                        });
+                        return Err(MigrateError::Validation("test crash".into()).into());
+                    }
+                    for s in &u.sql {
+                        ddl.execute(s).await.map_err(MigrateError::Driver)?;
+                    }
+                    drop(ddl);
+                    #[cfg(test)]
+                    if self.opts.crash == Some(Crash::AfterStatement(self.units_run)) {
+                        return Err(MigrateError::Validation("test crash".into()).into());
+                    }
+                    let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
+                    super::ledger::fenced(raw_execute_pool(self.pool, &sql, binds).await?)?;
+                }
+            }
+            self.units_run += 1;
+        }
+        Ok(())
+    }
+
+    /// A data step on the runner's own connection: timeouts set, the escape
+    /// guard on, rolled back when poisoned, the ledger moved in the same tx.
+    async fn data_unit(&mut self, k: (&str, &str), u: &Unit, n: i64) -> Result<(), RunError> {
+        // Only a SQLite pool holds legacy datetime text to sweep.
+        if let Some(targets) = self.sweep.take() {
+            #[cfg(feature = "sqlite")]
+            crate::migrate::sqlite_datetime::normalise_sqlite_datetimes_in(self.pool, targets)
+                .await?;
+            #[cfg(not(feature = "sqlite"))]
+            let _ = targets;
+        }
+        let ui = usize::try_from(n).unwrap_or(0);
+        let mut batches_here = 0_u64;
+        loop {
+            if let Some(bp) = &u.batch {
+                if batches_here > 0 || self.batches_run > 0 {
+                    if self.stopping() {
+                        return Err(RunError::Stopped(format!(
+                            "a shutdown signal between batches of `{}:{}`",
+                            k.0, k.1
+                        )));
+                    }
+                    if self.out_of_time() {
+                        return Err(RunError::Stopped(format!(
+                            "--max-duration reached between batches of `{}:{}`",
+                            k.0, k.1
+                        )));
+                    }
+                    if self.opts.per_run_limits
+                        && bp.max_batches_per_run.is_some_and(|m| batches_here >= m)
+                    {
+                        return Err(RunError::Stopped(format!(
+                            "`{}:{}` ran its {batches_here} batches for this run",
+                            k.0, k.1
+                        )));
+                    }
+                }
+            }
+            let restore = u.step.as_ref().filter(|s| s.reverse && s.undo);
+            let mut tries = 0_u32;
+            let done = loop {
+                let attempt = match restore {
+                    Some(sr) => self.undo_attempt(k, n, sr).await,
+                    None => self.data_attempt(k, u, n, ui).await,
+                };
+                match attempt {
+                    Ok(done) => break done,
+                    Err(Attempt::Retry(why)) if tries < DATA_RETRIES => {
+                        tries += 1;
+                        let pause = backoff(tries);
+                        tracing::warn!(
+                            target: "rustango::migrate",
+                            "`{}:{}` unit {n}: {why}; retry {tries} of {DATA_RETRIES} in {pause:?}",
+                            k.0,
+                            k.1
+                        );
+                        tokio::time::sleep(pause).await;
+                    }
+                    Err(Attempt::Retry(why)) => {
+                        return Err(MigrateError::Validation(format!(
+                            "data step in `{}:{}`: {why} ({DATA_RETRIES} retries)",
+                            k.0, k.1
+                        ))
+                        .into())
+                    }
+                    Err(Attempt::Fatal(e)) => return Err(e),
+                }
+            };
+            if (u.batch.is_none() && restore.is_none()) || done {
+                return Ok(());
+            }
+            batches_here += 1;
+            self.batches_run += 1;
+            if let Some(ms) = u.batch.as_ref().and_then(|b| b.sleep_ms) {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+        }
+    }
+
+    /// Each batched unit's row estimate, as `--plan` prints it, marked
+    /// `MV2-W011` above `long_move_rows`.
+    async fn long_moves(&self, units: &[Unit]) -> Result<Vec<String>, RunError> {
+        let limit = self.opts.long_move_rows.unwrap_or(LONG_MOVE_ROWS);
+        let mut out = Vec::new();
+        for bp in units.iter().filter_map(|u| u.batch.as_ref()) {
+            let est = super::catalog::estimate_rows(self.pool, &bp.table).await?;
+            let rows = est.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+            let long = est.is_some_and(|n| u64::try_from(n).unwrap_or(0) > limit);
+            out.push(format!(
+                "-- batched move over `{}` by `{}`, {} per batch, ~{rows} rows{}",
+                bp.table,
+                bp.key,
+                bp.size,
+                if long {
+                    format!(" [MV2-W011: above {limit}; the app waits until it finishes]")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        Ok(out)
+    }
+
+    fn out_of_time(&self) -> bool {
+        self.opts
+            .max_duration
+            .is_some_and(|d| self.started.elapsed() >= d)
+    }
+
+    /// One transaction of a data unit: the whole unit, or one batch. `Ok(true)`
+    /// when the unit is done (its position moved).
+    #[allow(clippy::too_many_lines)]
+    async fn data_attempt(
+        &mut self,
+        k: (&str, &str),
+        u: &Unit,
+        n: i64,
+        ui: usize,
+    ) -> Result<bool, Attempt> {
+        let fatal = |e: RunError| Attempt::Fatal(e);
+        let mut conn = self.unit_conn().await?;
+        let binds = super::data::bind_values(&u.binds)
+            .map_err(|e| fatal(refused(Code::File, &format!("{}:{}", k.0, k.1), e)))?;
+        let mut tx = self.unit_tx(&mut conn).await?;
+        // A batched unit continues from its cursor, read in this transaction;
+        // a reverse one from the forward op's.
+        let pi = u.batch.as_ref().and_then(|b| b.down_of).unwrap_or(ui);
+        let (lo, rows_done, batches) = match &u.batch {
+            None => (None, 0, 0),
+            Some(bp) => {
+                let got = self
+                    .ledger
+                    .progress_tx(&mut tx, k, pi)
+                    .await
+                    .map_err(|e| fatal(e.into()))?;
+                let (hi, rows, batches) = got.unwrap_or((None, 0, 0));
+                let lo = hi
+                    .map(|j| cursor_value(&j, &bp.key_ty))
+                    .transpose()
+                    .map_err(|e| fatal(refused(Code::State, &format!("{}:{}", k.0, k.1), e)))?;
+                (lo, rows, batches)
+            }
+        };
+        let mut hash = None;
+        // (rows changed, the cursor after this batch, unit done)
+        let (mut tx, r) = match (&u.step, &u.batch) {
+            // Down: nothing in effect, nothing to undo.
+            (_, Some(bp)) if bp.down_of.is_some() && lo.is_none() => (tx, Ok((0, None, true))),
+            (_, Some(bp)) if bp.down_of.is_some() => {
+                let hi = lo.clone().expect("checked above");
+                let next = keyset_down(&mut tx, bp, &hi)
+                    .await
+                    .map_err(retry_or_fatal)?;
+                let last = next.is_none();
+                let (tx, r) = match &u.step {
+                    None => {
+                        let (sql, params) = super::data::expand(
+                            &u.sql.join("\n"),
+                            tx.dialect(),
+                            binds,
+                            &bp.key,
+                            next.as_ref(),
+                            Some(&hi),
+                        );
+                        super::step::run_step(
+                            tx,
+                            super::step::Scope::default(),
+                            sql_step(sql, params),
+                        )
+                        .await
+                    }
+                    Some(sr) => {
+                        let f = super::step::registered(k.0, &sr.id)
+                            .first()
+                            .and_then(|s| s.down)
+                            .ok_or_else(|| {
+                                fatal(refused(
+                                    Code::Unresolved,
+                                    &format!("{}:{}", k.0, k.1),
+                                    format!("data step `{}:{}` has no down here", k.0, sr.id),
+                                ))
+                            })?;
+                        let scope = super::step::Scope {
+                            app: k.0.to_owned(),
+                            footprint: sr.footprint.clone(),
+                            tables: sr.tables.clone(),
+                            undo: None,
+                        };
+                        let batch = super::step::Batch::down(next.clone(), hi.clone(), bp.size);
+                        let (tx, r) = super::step::run_step(tx, scope, rust_step(f, batch)).await;
+                        (tx, r.map(|_| 0))
+                    }
+                };
+                (tx, r.map(|rows| (rows, next, last)))
+            }
+            (None, None) => {
+                let sql = u.sql.join("\n");
+                let (tx, r) =
+                    super::step::run_step(tx, super::step::Scope::default(), sql_step(sql, binds))
+                        .await;
+                (tx, r.map(|rows| (rows, None, true)))
+            }
+            (None, Some(bp)) => {
+                let (hi, last) = keyset(&mut tx, bp, lo.as_ref())
+                    .await
+                    .map_err(retry_or_fatal)?;
+                let upper = if last { None } else { hi.clone() };
+                let (sql, params) = super::data::expand(
+                    &u.sql.join("\n"),
+                    tx.dialect(),
+                    binds,
+                    &bp.key,
+                    lo.as_ref(),
+                    upper.as_ref(),
+                );
+                let (tx, r) =
+                    super::step::run_step(tx, super::step::Scope::default(), sql_step(sql, params))
+                        .await;
+                let (mut tx, r) = (tx, r);
+                // The last batch is open-ended: its cursor is the top key it covered.
+                let cursor = if last && r.is_ok() {
+                    top_key(&mut tx, bp, lo.as_ref())
+                        .await
+                        .map_err(retry_or_fatal)?
+                } else {
+                    hi
+                };
+                (tx, r.map(|rows| (rows, cursor, last)))
+            }
+            (Some(sr), _) => {
+                let found = super::step::registered(k.0, &sr.id);
+                let f = found
+                    .first()
+                    .and_then(|s| if sr.reverse { s.down } else { Some(s.up) })
+                    .ok_or_else(|| {
+                        fatal(refused(
+                            Code::Unresolved,
+                            &format!("{}:{}", k.0, k.1),
+                            format!("data step `{}:{}` is not registered here", k.0, sr.id),
+                        ))
+                    })?;
+                hash = found.first().map(|s| (sr.id.clone(), s.code_hash()));
+                let scope = super::step::Scope {
+                    app: k.0.to_owned(),
+                    footprint: sr.footprint.clone(),
+                    tables: sr.tables.clone(),
+                    undo: (sr.undo && !sr.reverse).then(|| super::step::UndoTarget {
+                        sql: self.ledger.undo_record_sql(tx.dialect()),
+                        app: k.0.to_owned(),
+                        mig: k.1.to_owned(),
+                        op: i32::try_from(ui).unwrap_or(i32::MAX),
+                    }),
+                };
+                let batch = match &u.batch {
+                    Some(bp) => super::step::Batch::range(lo.clone(), bp.size),
+                    None => super::step::Batch::whole(),
+                };
+                let (mut tx, r) = super::step::run_step(tx, scope, rust_step(f, batch)).await;
+                // Strict progress, judged by the database's own key order.
+                let moved = match (&r, &u.batch, &lo) {
+                    (Ok(super::step::Progress::Next(v)), Some(bp), Some(prev)) => {
+                        advances(&mut tx, bp, prev, v).await.map_err(fatal)?
+                    }
+                    _ => true,
+                };
+                let r = match (r, &u.batch) {
+                    (Ok(super::step::Progress::Next(v)), Some(_)) => {
+                        // Strict progress: the cursor moves up, or the step is wrong.
+                        match &lo {
+                            Some(prev) if !moved => Err(super::step::UnitError::Step(
+                                super::step::StepError::Message(format!(
+                                    "the batch ended at {v:?}, not above the last cursor \
+                                         {prev:?}: a batch must advance"
+                                )),
+                            )),
+                            _ => Ok((0, Some(v), false)),
+                        }
+                    }
+                    // Done: the cursor is the top key, so a down walk covers it all.
+                    (Ok(_), Some(bp)) => top_key(&mut tx, bp, lo.as_ref())
+                        .await
+                        .map(|top| (0, top, true))
+                        .map_err(|e| {
+                            super::step::UnitError::Step(super::step::StepError::Message(
+                                e.to_string(),
+                            ))
+                        }),
+                    (Ok(_), None) => Ok((0, None, true)),
+                    (Err(e), _) => Err(e),
+                };
+                (tx, r)
+            }
+        };
+        #[cfg(test)]
+        let r = match r {
+            Ok(v)
+                if self.opts.crash == Some(Crash::AfterData(self.units_run))
+                    || (u.batch.is_some()
+                        && self.opts.crash == Some(Crash::MidBatch(self.batches_run))) =>
+            {
+                let _ = v;
+                Err(super::step::UnitError::Step(
+                    super::step::StepError::Message("test crash".into()),
+                ))
+            }
+            other => other,
+        };
+        let (rows, cursor, done) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                let why = format!("data step in `{}:{}`: {e}", k.0, k.1);
+                return Err(if e.retryable() {
+                    Attempt::Retry(why)
+                } else {
+                    fatal(MigrateError::Validation(why).into())
+                });
+            }
+        };
+        let batches = batches + 1;
+        if u.batch.is_some() {
+            let rows_done = rows_done + i64::try_from(rows).unwrap_or(i64::MAX);
+            let json = cursor
+                .as_ref()
+                .map(cursor_json)
+                .transpose()
+                .map_err(|e| fatal(refused(Code::State, &format!("{}:{}", k.0, k.1), e)))?;
+            self.ledger
+                .put_progress_tx(
+                    &mut tx,
+                    k,
+                    pi,
+                    json.as_deref(),
+                    rows_done,
+                    batches,
+                    if u.batch.as_ref().is_some_and(|b| b.down_of.is_some()) {
+                        super::ledger::Walk::Down
+                    } else {
+                        super::ledger::Walk::Up
+                    },
+                )
+                .await
+                .map_err(|e| fatal(e.into()))?;
+            let detail = format!(
+                "op {} batch {batches} up to {} ({rows} rows{})",
+                u.op,
+                json.as_deref().unwrap_or("the end"),
+                if done { ", last" } else { "" }
+            );
+            let (sql, ev) =
+                self.ledger
+                    .event_stmt(tx.dialect(), "batch", k, None, self.run_id, Some(&detail));
+            raw_execute_tx(&mut tx, &sql, ev)
+                .await
+                .map_err(|e| fatal(e.into()))?;
+        }
+        // Fenced: the unit's position when done, else a heartbeat at `pos`.
+        let (sql, fb) = if done {
+            self.ledger.advance(self.pool, k, self.run_id, n - 1, n)
+        } else {
+            self.ledger.heartbeat(self.pool, k, self.run_id, n - 1)
+        };
+        let moved = raw_execute_tx(&mut tx, &sql, fb)
+            .await
+            .map_err(|e| fatal(e.into()))?;
+        if moved != 1 {
+            let _ = tx.rollback().await;
+            return Err(fatal(
+                super::ledger::fenced(moved)
+                    .expect_err("not one row")
+                    .into(),
+            ));
+        }
+        let committed = self.lose_ack(u.batch.is_some(), tx.commit().await);
+        if let Err(e) = committed {
+            // An unknown outcome (6.3): read what the database holds.
+            let landed = match u.batch {
+                Some(_) => self.batch_committed(k, pi, batches).await?,
+                None => self.unit_committed(k, n).await.map_err(fatal)?,
+            };
+            if !landed {
+                return Err(Attempt::Retry(format!("commit failed: {e}")));
+            }
+            tracing::warn!(
+                target: "rustango::migrate",
+                "`{}:{}` unit {n}: the commit's answer was lost ({e}); it committed",
+                k.0,
+                k.1
+            );
+        }
+        if let Some((id, hash)) = hash {
+            let detail = format!("{id} {hash}");
+            self.ledger
+                .event(self.pool, STEP_HASH, k, None, self.run_id, Some(&detail))
+                .await
+                .map_err(|e| fatal(e.into()))?;
+        }
+        Ok(done)
+    }
+
+    /// Test failpoint: report a commit that went through as lost.
+    fn lose_ack(&self, batched: bool, r: Result<(), sqlx::Error>) -> Result<(), sqlx::Error> {
+        #[cfg(test)]
+        if r.is_ok()
+            && self.opts.crash
+                == Some(if batched {
+                    Crash::LostAck(self.batches_run)
+                } else {
+                    Crash::LostUnitAck(self.units_run)
+                })
+        {
+            return Err(sqlx::Error::Protocol(
+                "test: the commit's answer was lost".into(),
+            ));
+        }
+        let _ = batched;
+        r
+    }
+
+    /// One batch of an undo restore (7.4): up to [`UNDO_BATCH`] captured
+    /// changes, newest first, put back and deleted in one transaction with
+    /// the fenced heartbeat. `Ok(true)` once none are left (the unit is done).
+    async fn undo_attempt(
+        &mut self,
+        k: (&str, &str),
+        n: i64,
+        sr: &super::render::StepRef,
+    ) -> Result<bool, Attempt> {
+        let fatal = |e: RunError| Attempt::Fatal(e);
+        let at = format!("{}:{}", k.0, k.1);
+        let of = sr.undo_of.ok_or_else(|| {
+            fatal(refused(
+                Code::State,
+                &at,
+                "an undo restore without its forward unit",
+            ))
+        })?;
+        let mut conn = self.unit_conn().await?;
+        let mut tx = self.unit_tx(&mut conn).await?;
+        let recs = self
+            .ledger
+            .undo_rows_tx(&mut tx, k, of, UNDO_BATCH)
+            .await
+            .map_err(|e| retry_or_fatal(e.into()))?;
+        let done = recs.is_empty();
+        if !done {
+            let scope = super::step::Scope {
+                app: k.0.to_owned(),
+                footprint: sr.footprint.clone(),
+                tables: sr.tables.clone(),
+                undo: None,
+            };
+            let batch = recs.clone();
+            let (back, r) = super::step::run_step(tx, scope, move |ctx| {
+                Box::pin(async move {
+                    let mut skipped = 0_u64;
+                    for rec in &batch {
+                        if !super::step::restore(ctx, rec).await? {
+                            skipped += 1;
+                        }
+                    }
+                    Ok(skipped)
+                })
+            })
+            .await;
+            tx = back;
+            match r {
+                Ok(skipped) if skipped > 0 => tracing::info!(
+                    target: "rustango::migrate",
+                    "`{at}`: {skipped} captured change(s) left as they are: edited since, or gone"
+                ),
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    let why = format!("undo restore in `{at}`: {e}");
+                    return Err(if e.retryable() {
+                        Attempt::Retry(why)
+                    } else {
+                        fatal(MigrateError::Validation(why).into())
+                    });
+                }
+            }
+            let ids: Vec<i64> = recs.iter().map(|r| r.id).collect();
+            self.ledger
+                .undo_delete_tx(&mut tx, &ids)
+                .await
+                .map_err(|e| fatal(e.into()))?;
+            #[cfg(test)]
+            if self.opts.crash == Some(Crash::MidBatch(self.batches_run)) {
+                let _ = tx.rollback().await;
+                return Err(fatal(MigrateError::Validation("test crash".into()).into()));
+            }
+        }
+        let (sql, fb) = if done {
+            self.ledger.advance(self.pool, k, self.run_id, n - 1, n)
+        } else {
+            self.ledger.heartbeat(self.pool, k, self.run_id, n - 1)
+        };
+        let moved = raw_execute_tx(&mut tx, &sql, fb)
+            .await
+            .map_err(|e| fatal(e.into()))?;
+        if moved != 1 {
+            let _ = tx.rollback().await;
+            return Err(fatal(
+                super::ledger::fenced(moved)
+                    .expect_err("not one row")
+                    .into(),
+            ));
+        }
+        // Restored rows are deleted with the batch, so a redo after a lost
+        // answer finds the next ones; the last batch carries the advance.
+        // Failpoint: a batch's lost answer counts in batches, the last one in units.
+        if let Err(e) = self.lose_ack(!done, tx.commit().await) {
+            if done && self.unit_committed(k, n).await.map_err(fatal)? {
+                return Ok(true);
+            }
+            return Err(Attempt::Retry(format!("commit failed: {e}")));
+        }
+        Ok(done)
+    }
+
+    /// After a lost commit answer on unit `n`: its commit carries the
+    /// ledger advance, so a row at `n` or past it means it committed.
+    async fn unit_committed(&self, k: (&str, &str), n: i64) -> Result<bool, RunError> {
+        let rows = self.ledger.rows(self.pool).await?;
+        Ok(rows
+            .iter()
+            .any(|r| r.app == k.0 && r.id == k.1 && r.run_id == self.run_id && r.pos >= n))
+    }
+
+    /// The outcome of a transactional unit's commit: a lost answer whose
+    /// ledger advance landed is done, never an error.
+    async fn commit_outcome(
+        &self,
+        k: (&str, &str),
+        n: i64,
+        r: Result<(), MigrateError>,
+    ) -> Result<(), RunError> {
+        let r = r.and_then(|()| self.lose_ack(false, Ok(())).map_err(MigrateError::Driver));
+        let Err(e) = r else {
+            return Ok(());
+        };
+        if self.unit_committed(k, n).await? {
+            tracing::warn!(
+                target: "rustango::migrate",
+                "`{}:{}` unit {n}: the commit's answer was lost ({e}); it committed",
+                k.0,
+                k.1
+            );
+            return Ok(());
+        }
+        Err(e.into())
+    }
+
+    /// After a lost commit answer: did batch `batches` of unit `ui` commit?
+    async fn batch_committed(
+        &self,
+        k: (&str, &str),
+        ui: usize,
+        batches: i64,
+    ) -> Result<bool, Attempt> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| Attempt::Fatal(e.into()))?;
+        let mut tx = conn.begin().await.map_err(|e| Attempt::Fatal(e.into()))?;
+        let got = self
+            .ledger
+            .progress_tx(&mut tx, k, ui)
+            .await
+            .map_err(|e| Attempt::Fatal(e.into()))?;
+        let _ = tx.rollback().await;
+        Ok(got.is_some_and(|(_, _, b)| b >= batches))
+    }
+
+    /// The statements and the fenced position update in one transaction.
+    async fn tx_unit(&self, k: (&str, &str), u: &Unit, n: i64) -> Result<(), RunError> {
+        let mut conn = self.pool.acquire().await?;
+        // MySQL session state a raw statement sets (`SET @x`, a temporary
+        // table) ends with the unit: its connection does not go back.
+        if self.b == Backend::Mysql {
+            conn.close_on_drop();
+        }
+        let mut tx = schema_tx(&mut conn).await?;
+        for s in &u.sql {
+            raw_execute_tx(&mut tx, s, Vec::new()).await?;
+        }
+        let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
+        let moved = raw_execute_tx(&mut tx, &sql, binds).await?;
+        if moved != 1 {
+            let _ = tx.rollback().await;
+            return Err(super::ledger::fenced(moved)
+                .expect_err("not one row")
+                .into());
+        }
+        let r = tx.commit().await.map_err(MigrateError::Driver);
+        self.commit_outcome(k, n, r).await
+    }
+
+    /// A SQLite rebuild: FK enforcement off outside, the ledger update inside
+    /// the rebuild transaction (6.1 rule 4).
+    #[cfg(feature = "sqlite")]
+    #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
+    async fn rebuild_unit(&self, k: (&str, &str), u: &Unit, n: i64) -> Result<(), RunError> {
+        let crate::sql::Pool::Sqlite(sq) = self.pool else {
+            return Err(MigrateError::Validation("a rebuild unit is SQLite only".into()).into());
+        };
+        let mut conn = crate::migrate::rebuild::RebuildConn::acquire(sq, true).await?;
+        let result: Result<(), RunError> = async {
+            let mut tx = conn.begin().await?;
+            // As engine v1: triggers come back, views keep compiling.
+            let saved = crate::migrate::rebuild::triggers(&mut tx).await?;
+            let what = format!("a table in `{}:{}`", k.0, k.1);
+            // An older stored plan names no table: check every one.
+            let table = u.rebuilds.as_deref();
+            let before = crate::migrate::rebuild::orphans(&mut tx, table).await?;
+            crate::migrate::rebuild::swap(&mut tx, &what, &u.sql, &saved).await?;
+            let after = crate::migrate::rebuild::orphans(&mut tx, table).await?;
+            crate::migrate::rebuild::refuse_new_orphans(&what, &before, after)?;
+            let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
+            let mut q = crate::sql::sqlx::query(&sql);
+            for b in binds {
+                q = match b {
+                    crate::core::SqlValue::I64(v) => q.bind(v),
+                    crate::core::SqlValue::String(v) => q.bind(v),
+                    other => unreachable!("the ledger binds text and integers: {other:?}"),
+                };
+            }
+            let moved = q.execute(&mut *tx).await?.rows_affected();
+            super::ledger::fenced(moved)?;
+            let r = tx.commit().await;
+            self.commit_outcome(k, n, r).await
+        }
+        .await;
+        let finished = conn.finish().await;
+        result?;
+        finished?;
+        Ok(())
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    async fn rebuild_unit(&self, _k: (&str, &str), _u: &Unit, _n: i64) -> Result<(), RunError> {
+        Err(MigrateError::Validation("a rebuild unit is SQLite only".into()).into())
+    }
+
+    /// The per-database switch (9.2) for an adopt checkpoint.
+    async fn adopt(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        if f.file.base.is_none() {
+            return self.squash_checkpoint(f, state, memo).await;
+        }
+        let mut after = state.clone();
+        apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
+        let doc = f.file.state.clone().unwrap_or_default();
+        let checkpoint = State::from_doc(doc.clone());
+        let legacy = legacy_applied(self.pool, self.opts).await?;
+        let k = key(&f.file);
+        let hashes = (state.hash(memo), after.hash(memo));
+        // Checked before any write too (`refuse_behind`); again under the lock.
+        let case = adopt_case(self.pool, f, &legacy, self.opts).await?;
+        if let AdoptCase::Switch(diff) = case {
+            // Names v1 left to the backend become the checkpoint's: the only
+            // DDL the switch runs, one unit per object.
+            let renames = super::probe::renames(self.pool, &checkpoint).await?;
+            let units: Vec<Unit> = renames
+                .iter()
+                .filter_map(|r| super::render::rename_unit(self.b, r))
+                .collect();
+            if self.opts.dry_run {
+                self.plan(&f.file.id, &units);
+                return Ok(after);
+            }
+            self.ledger
+                .insert(
+                    self.pool,
+                    k,
+                    &f.checksum,
+                    &f.body,
+                    RowState::Running,
+                    &units,
+                    self.run_id,
+                    (&hashes.0, Some(&hashes.1)),
+                    true,
+                )
+                .await?;
+            if !diff.is_empty() {
+                let reason = self.opts.accept_drift.as_deref();
+                self.ledger
+                    .event(
+                        self.pool,
+                        "drift_accepted",
+                        k,
+                        Some(&f.checksum),
+                        self.run_id,
+                        reason,
+                    )
+                    .await?;
+            }
+            for r in &renames {
+                let what = format!("{} -> {}", r.old, renamed_name(&r.to));
+                self.ledger
+                    .event(
+                        self.pool,
+                        "renamed",
+                        k,
+                        Some(&f.checksum),
+                        self.run_id,
+                        Some(&what),
+                    )
+                    .await?;
+            }
+            self.ledger
+                .event(
+                    self.pool,
+                    "adopted",
+                    k,
+                    Some(&f.checksum),
+                    self.run_id,
+                    None,
+                )
+                .await?;
+            self.finish(f, &units, 0).await?;
+            return Ok(after);
+        }
+        // Fresh: create the checkpoint's tables as it holds them, FK targets first.
+        let mut externs = state.clone();
+        externs.externs.extend(checkpoint.externs.clone());
+        let order = fk_order(&checkpoint, &externs, &f.at)?;
+        let units = super::render::render_install(&externs, &order, &f.at, self.b)?;
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &units);
+            return Ok(after);
+        }
+        self.ledger
+            .insert(
+                self.pool,
+                k,
+                &f.checksum,
+                &f.body,
+                RowState::Running,
+                &units,
+                self.run_id,
+                (&hashes.0, Some(&hashes.1)),
+                true,
+            )
+            .await?;
+        self.finish(f, &units, 0).await?;
+        Ok(after)
+    }
+
+    /// A squash checkpoint (9.6): a database that applied every replaced
+    /// id records it with no SQL; a fresh one installs its state and runs
+    /// its kept data ops; a partial set is refused with the missing ids.
+    async fn squash_checkpoint(
+        &mut self,
+        f: &Loaded,
+        state: State,
+        memo: &mut HashMemo,
+    ) -> Result<State, RunError> {
+        let mut after = state.clone();
+        apply_file(&mut after, &f.file, &f.at, &self.ctx())?;
+        let rows = self.ledger.rows(self.pool).await?;
+        let done = ran_ids(rows.iter(), &f.file.app)?;
+        let missing: Vec<&str> = f
+            .file
+            .replaces
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !done.contains(*id))
+            .collect();
+        let k = key(&f.file);
+        let hashes = (state.hash(memo), after.hash(memo));
+        let units = if missing.is_empty() {
+            Vec::new()
+        } else if missing.len() < f.file.replaces.len() {
+            return Err(refused(
+                Code::Behind,
+                &f.at,
+                format!(
+                    "this database ran part of what `{}:{}` replaces; missing {}. This release \
+                     runs them only as that checkpoint: migrate with the last release of your \
+                     app from before `{}` was added (it runs them one by one), then deploy this \
+                     one",
+                    f.file.app,
+                    f.file.id,
+                    missing.join(", "),
+                    f.file.id
+                ),
+            ));
+        } else {
+            let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
+            // Checked before any write too (`refuse_behind`); again under the lock.
+            refuse_unowned(self.pool, f, &checkpoint).await?;
+            let mut externs = state.clone();
+            externs.externs.extend(checkpoint.externs.clone());
+            let order = fk_order(&checkpoint, &externs, &f.at)?;
+            let mut units = super::render::render_install(&externs, &order, &f.at, self.b)?;
+            // The kept data ops run on the installed state, as a fresh file would.
+            if !f.file.operations.is_empty() {
+                let data = File {
+                    kind: Kind::Migration,
+                    replaces: Vec::new(),
+                    state: None,
+                    ..f.file.clone()
+                };
+                let (more, _) = render_plan(&after, &data, &f.at, &self.ctx(), self.b)?;
+                let base = units.len();
+                units.extend(more.into_iter().map(|mut u| {
+                    u.op += base;
+                    u
+                }));
+            }
+            units
+        };
+        if self.opts.dry_run {
+            self.plan(&f.file.id, &units);
+            return Ok(after);
+        }
+        self.ledger
+            .insert(
+                self.pool,
+                k,
+                &f.checksum,
+                &f.body,
+                RowState::Running,
+                &units,
+                self.run_id,
+                (&hashes.0, Some(&hashes.1)),
+                true,
+            )
+            .await?;
+        let kind = if missing.is_empty() {
+            "checkpointed"
+        } else {
+            "installed"
+        };
+        self.ledger
+            .event(self.pool, kind, k, Some(&f.checksum), self.run_id, None)
+            .await?;
+        self.finish(f, &units, 0).await?;
+        Ok(after)
+    }
+
+    /// Plan every rollback first (each inverse and blocker), then run them,
+    /// newest first: a blocker anywhere runs zero statements, and every
+    /// blocker is printed (7.1).
+    #[allow(clippy::too_many_lines)]
+    async fn downgrade(
+        &mut self,
+        back: Back<'_>,
+        project: &Project,
+    ) -> Result<Vec<String>, RunError> {
+        let rows = self.ledger.rows(self.pool).await?;
+        // Applied rows, and a partial one: its forward work in effect rolls back (7.6).
+        let applied: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r.state != RowState::RollingBack)
+            .collect();
+        let mut hist = History::read(applied)?;
+        // A half-finished rollback finishes first and counts as a step.
+        let resuming = rows.len() - hist.len();
+        // The chosen positions, newest first.
+        let chosen: Vec<usize> = match back {
+            Back::Steps(n) => hist.last_steps(n.saturating_sub(resuming)),
+            Back::To(to) => {
+                let pos = hist.position(to)?.ok_or_else(|| {
+                    refused(Code::State, to, format!("`{to}` is not applied here"))
+                })?;
+                let set = hist.descendants(pos);
+                let others: Vec<String> = set
+                    .iter()
+                    .filter(|&&i| hist.rows[i].app != hist.rows[pos].app)
+                    .map(|&i| format!("{}:{}", hist.rows[i].app, hist.rows[i].id))
+                    .collect();
+                if !others.is_empty() && !self.opts.cascade {
+                    return Err(refused(
+                        Code::Blocked,
+                        to,
+                        format!(
+                            "migrations in other apps depend on `{to}`: {}; pass --cascade to \
+                             roll them back too",
+                            others.join(", ")
+                        ),
+                    ));
+                }
+                set.into_iter().rev().collect()
+            }
+        };
+        // What each chosen row has in effect: its whole body, or a partial
+        // row's prefix.
+        for &idx in &chosen {
+            let at = format!("ledger:{}:{}", hist.rows[idx].app, hist.rows[idx].id);
+            hist.bodies[idx] = self
+                .in_effect(hist.rows[idx], hist.bodies[idx].clone(), &at)
+                .await?;
+        }
+        // Static blockers (7.1 step 5): all of them, not the first.
+        let mut blockers: Vec<RunError> = Vec::new();
+        let mut misses = Vec::new();
+        for &idx in &chosen {
+            if hist.bodies[idx].kind != Kind::Checkpoint {
+                misses.extend(super::data::misses(&hist.bodies[idx], self.b, true));
+            }
+        }
+        if let Err(e) = super::data::refuse_misses(&misses, "rollback plan") {
+            blockers.push(e.into());
+        }
+        let mut plan: Vec<(&Row, Vec<Unit>)> = Vec::new();
+        let mut in_effect_ops: Vec<usize> = Vec::new();
+        // Each reverse file, the forward op of each of its ops, its plan entry.
+        let mut downs: Vec<(File, Vec<usize>, usize)> = Vec::new();
+        for &idx in &chosen {
+            let row = hist.rows[idx];
+            let at = format!("ledger:{}:{}", row.app, row.id);
+            let file = hist.bodies[idx].clone();
+            if file.kind == Kind::Checkpoint {
+                // A marker over replaced files still on disk only goes (7.7).
+                let kept = file
+                    .replaces
+                    .iter()
+                    .all(|r| project.kept.contains_key(&(file.app.clone(), r.clone())));
+                if hist.is_marker(idx) && kept {
+                    plan.push((row, Vec::new()));
+                    in_effect_ops.push(0);
+                    continue;
+                }
+                blockers.push(floor(row, &file, hist.is_marker(idx)));
+                continue;
+            }
+            // State before it: the stored bodies before it, in plan order.
+            let state = hist.state_before(idx, &self.ctx())?;
+            let (down, of) = match self.down_file(&file, &state, &at) {
+                Ok(d) => d,
+                Err(e) if blocker(&e) => {
+                    blockers.push(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let mut after = state.clone();
+            apply_file(&mut after, &file, &at, &self.ctx())?;
+            let (mut units, _) = render_plan(&after, &down, &at, &self.ctx(), self.b)?;
+            // A batched reverse walks down the progress its forward unit
+            // left; an undo restore reads that unit's undo rows.
+            for u in &mut units {
+                let fwd_op = of[u.op];
+                if let Some(bp) = u.batch.as_mut() {
+                    bp.down_of = row
+                        .unit_plan
+                        .iter()
+                        .position(|f| f.op == fwd_op && f.batch.is_some());
+                }
+                if let Some(sr) = u.step.as_mut().filter(|s| s.undo) {
+                    sr.undo_of = row
+                        .unit_plan
+                        .iter()
+                        .position(|f| f.op == fwd_op && f.step.is_some());
+                }
+                // From here on a reverse unit names the forward op it undoes.
+                u.op = fwd_op;
+            }
+            downs.push((down, of, plan.len()));
+            plan.push((row, units));
+            in_effect_ops.push(file.operations.len());
+        }
+        // Data probes before any statement (7.1 step 6): every hit is a
+        // blocker; a probe an earlier reverse data step may fix runs after it.
+        let mut hits = Vec::new();
+        let mut late: Vec<Vec<(usize, super::preflight::Need)>> = vec![Vec::new(); plan.len()];
+        if !downs.is_empty() {
+            let now = hist.state_before(hist.len(), &self.ctx())?;
+            let ops: Vec<&OpEnvelope> = downs.iter().flat_map(|d| &d.0.operations).collect();
+            let at: Vec<(usize, usize)> = downs
+                .iter()
+                .flat_map(|(_, of, p)| of.iter().map(move |&o| (*p, o)))
+                .collect();
+            let planned = super::preflight::checkable(&ops, &now);
+            hits = super::preflight::probe(self.pool, &planned.now).await?;
+            blockers.extend(
+                planned
+                    .stuck
+                    .into_iter()
+                    .map(|why| refused(Code::Blocked, "rollback plan", why)),
+            );
+            for (i, need) in planned.later {
+                let (p, fwd) = at[i];
+                late[p].push((fwd, need));
+            }
+        }
+        if blockers.len() == 1 && hits.is_empty() {
+            return Err(blockers.remove(0));
+        }
+        if !blockers.is_empty() || !hits.is_empty() {
+            let list: Vec<String> =
+                blockers
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(hits.iter().map(|h| {
+                        format!("the rows do not fit the schema the rollback restores: {h}")
+                    }))
+                    .map(|l| format!("  - {l}"))
+                    .collect();
+            return Err(refused(
+                Code::Blocked,
+                "rollback plan",
+                format!(
+                    "{} blocker(s); nothing ran:\n{}",
+                    list.len(),
+                    list.join("\n")
+                ),
+            ));
+        }
+        // `--plan`: every blocker above was checked; nothing runs.
+        if self.opts.dry_run {
+            for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
+                self.plan(&row.id, &row.unit_plan);
+            }
+            for (row, units) in &plan {
+                self.plan(&row.id, units);
+            }
+            return Ok(Vec::new());
+        }
+        let mut done = Vec::new();
+        // A half-finished rollback finishes first, from its frozen plan.
+        for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
+            self.finish_rollback(row, &row.unit_plan, None, &[]).await?;
+            done.push(row.id.clone());
+        }
+        for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
+            let k = (row.app.as_str(), row.id.as_str());
+            // How many forward ops were in effect: `--resume-forward` needs it.
+            // Written first, so a rolling_back row never meets an older count.
+            self.ledger
+                .event(
+                    self.pool,
+                    ROLLBACK_BEGAN,
+                    k,
+                    Some(&row.checksum),
+                    self.run_id,
+                    Some(&ops.to_string()),
+                )
+                .await?;
+            #[cfg(test)]
+            if matches!(self.opts.crash, Some(Crash::BeforeRollbackBegins)) {
+                return Err(RunError::Db(MigrateError::Validation("crash".into())));
+            }
+            self.ledger
+                .begin_rollback(self.pool, k, &row.run_id, self.run_id, &units)
+                .await?;
+            let mine = Row {
+                run_id: self.run_id.to_owned(),
+                pos: -1,
+                started_unit: None,
+                ..row.clone()
+            };
+            self.finish_rollback(&mine, &units, Some(0), &late).await?;
+            done.push(row.id.clone());
+        }
+        Ok(done)
+    }
+
+    /// Run a rollback's units from `from`, or, for a cut-off one, from where
+    /// its probe says, then drop its row. Each `late` need (forward op, need)
+    /// is probed right before the first reverse unit of that op.
+    async fn finish_rollback(
+        &mut self,
+        row: &Row,
+        units: &[Unit],
+        from: Option<usize>,
+        late: &[(usize, super::preflight::Need)],
+    ) -> Result<(), RunError> {
+        let k = (row.app.as_str(), row.id.as_str());
+        let at = match from {
+            Some(n) => ResumeAt::Unit(n),
+            None => {
+                let at = format!("ledger:{}:{}", row.app, row.id);
+                self.resume_point(row, &at).await?
+            }
+        };
+        if row.run_id != self.run_id {
+            self.ledger
+                .claim(self.pool, k, &row.run_id, self.run_id)
+                .await?;
+        }
+        let mut from = self.take_resume(k, at).await?;
+        let mut probes: Vec<(usize, &super::preflight::Need)> = late
+            .iter()
+            // Reverse units run newest op first: an op's units start at the
+            // first unit of it or of an older op (none: after the last).
+            .map(|(op, n)| {
+                (
+                    units
+                        .iter()
+                        .position(|u| u.op <= *op)
+                        .unwrap_or(units.len()),
+                    n,
+                )
+            })
+            .filter(|(p, _)| *p >= from)
+            .collect();
+        probes.sort_by_key(|(p, _)| *p);
+        for (p, need) in probes {
+            self.run_units(k, &units[..p], from).await?;
+            from = p;
+            let hits = super::preflight::probe(self.pool, std::slice::from_ref(need)).await?;
+            if let Some(h) = hits.first() {
+                return Err(refused(
+                    Code::Blocked,
+                    &format!("ledger:{}:{}", row.app, row.id),
+                    format!(
+                        "the rows do not fit the schema the rollback restores, after its data \
+                         step: {h}; fix them, then run the rollback again"
+                    ),
+                ));
+            }
+        }
+        self.run_units(k, units, from).await?;
+        self.forget(k, &row.checksum).await
+    }
+
+    /// Drop a rolled-back row with its progress, undo rows and event, all
+    /// or nothing: a crash leaves the row, so no orphan undo row outlives it.
+    async fn forget(&self, k: (&str, &str), checksum: &str) -> Result<(), RunError> {
+        let stmts = self
+            .ledger
+            .remove_stmts(self.pool, k, self.run_id, checksum)
+            .await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = conn.begin_write().await?;
+        for (sql, binds, fenced) in stmts {
+            let n = raw_execute_tx(&mut tx, &sql, binds).await?;
+            if fenced {
+                super::ledger::fenced(n)?;
+                #[cfg(test)]
+                if self.opts.crash == Some(Crash::MidForget) {
+                    return Err(RunError::Db(MigrateError::Validation("crash".into())));
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The inverse of `file`'s ops, newest first, as a file to render.
+    /// The inverse of `file`'s ops, newest first, and for each reverse op the
+    /// index of the forward op it undoes.
+    fn down_file(
+        &self,
+        file: &File,
+        before: &State,
+        at: &str,
+    ) -> Result<(File, Vec<usize>), RunError> {
+        let allow = Allow {
+            data_loss: self.opts.accept_data_loss,
+        };
+        let mut states = vec![before.clone()];
+        for (i, env) in file.operations.iter().enumerate() {
+            let mut next = states.last().expect("seeded").clone();
+            apply(
+                &mut next,
+                &env.op,
+                &format!("{at}#/operations/{i}"),
+                &self.ctx(),
+                &[],
+            )?;
+            states.push(next);
+        }
+        let mut ops = Vec::new();
+        let mut of = Vec::new();
+        for (i, env) in file.operations.iter().enumerate().rev() {
+            let op_at = format!("{at}#/operations/{i}");
+            // A drop that an earlier data op `restores` runs its reverse
+            // down after the re-add: no data is lost (7.5).
+            let allow = Allow {
+                data_loss: allow.data_loss || restored(&file.operations[..i], &env.op),
+            };
+            for op in invert(
+                &env.op,
+                &states[i + 1],
+                allow,
+                &op_at,
+                (&file.app, &file.id),
+            )? {
+                // A raw op keeps its unit kind on the way down.
+                let tx = if matches!(op, Op::RawSql { .. }) {
+                    env.tx
+                } else {
+                    None
+                };
+                ops.push(OpEnvelope {
+                    op,
+                    tx,
+                    allow: Vec::new(),
+                });
+                of.push(i);
+            }
+        }
+        Ok((
+            File {
+                operations: ops,
+                ..file.clone()
+            },
+            of,
+        ))
+    }
+
+    /// What `row` has in effect: an applied row its whole body; a partial
+    /// one the ops its committed units cover, plus a batched op whose
+    /// batches began. A cut inside any other multi-unit op is refused.
+    async fn in_effect(&self, row: &Row, file: File, at: &str) -> Result<File, RunError> {
+        if row.state == RowState::Applied {
+            return Ok(file);
+        }
+        if row.started_unit.is_some() {
+            return Err(refused(
+                Code::State,
+                at,
+                "an autocommit unit was cut off: run `manage dbmigrate apply` to settle it, then \
+                 roll back",
+            ));
+        }
+        let units = &row.unit_plan;
+        let done = usize::try_from(row.pos + 1).unwrap_or(0);
+        let mut ops = units[..done.min(units.len())]
+            .iter()
+            .map(|u| u.op + 1)
+            .max()
+            .unwrap_or(0);
+        if let Some(next) = units.get(done) {
+            let begun = next.batch.is_some() && {
+                let mut conn = self.pool.acquire().await?;
+                let mut tx = conn.begin().await?;
+                let got = self
+                    .ledger
+                    .progress_tx(&mut tx, (&row.app, &row.id), done)
+                    .await?;
+                let _ = tx.rollback().await;
+                got.is_some_and(|(_, _, batches)| batches > 0)
+            };
+            if begun {
+                // An unranged down would undo rows the forward never reached.
+                if let Some(Op::DataSql {
+                    id,
+                    down: super::format::DataDown::Sql(d),
+                    ..
+                }) = file.operations.get(next.op).map(|e| &e.op)
+                {
+                    if d.get(self.b)
+                        .is_some_and(|t| !t.0.contains("{{batch_range}}"))
+                    {
+                        return Err(refused(
+                            Code::Blocked,
+                            at,
+                            format!(
+                                "data_sql `{id}` stopped part way and its `down` has no \
+                                 `{{{{batch_range}}}}`: it would undo rows the forward never \
+                                 reached. Run `manage dbmigrate apply` to finish it, then roll \
+                                 back"
+                            ),
+                        ));
+                    }
+                }
+                ops = next.op + 1;
+            } else if done > 0 && units[done - 1].op == next.op {
+                return Err(refused(
+                    Code::State,
+                    at,
+                    format!(
+                        "the run stopped inside op {} (unit {done} of its units): run `manage \
+                         dbmigrate apply` to finish it, then roll back",
+                        next.op
+                    ),
+                ));
+            }
+        }
+        Ok(File {
+            operations: file.operations[..ops.min(file.operations.len())].to_vec(),
+            ..file
+        })
+    }
+}
+
+/// Why a rollback stops at a checkpoint (7.7): the switch point, or a
+/// squash checkpoint whose replaced files are gone.
+fn floor(row: &Row, file: &File, marker: bool) -> RunError {
+    let at = format!("ledger:{}:{}", row.app, row.id);
+    refused(
+        Code::Floor,
+        &at,
+        match &file.base {
+            Some(base) => format!(
+                "v2 rollback stops at the switch point (`{}:{}`, from v1 `{}`)",
+                row.app, row.id, base.legacy
+            ),
+            None if marker => format!(
+                "v2 rollback stops at the squash checkpoint: squashed at `{}:{}`; its replaced \
+                 files were pruned, so the rows they ran cannot be rolled back with this release",
+                row.app, row.id
+            ),
+            None => format!(
+                "v2 rollback stops at the squash checkpoint: squashed at `{}:{}`",
+                row.app, row.id
+            ),
+        },
+    )
+}
+
+/// Whether a rollback plan error is a blocker, listed with the others.
+fn blocker(e: &RunError) -> bool {
+    matches!(
+        e.code(),
+        Some(Code::Blocked | Code::Floor | Code::NotEnabled | Code::Unresolved)
+    )
+}
+
+/// The class of an error, for the ledger: never driver text or row values.
+pub(crate) fn error_class(e: &RunError) -> &'static str {
+    match e {
+        RunError::Load(l) => l.code.as_str(),
+        RunError::Db(MigrateError::Driver(_) | MigrateError::Exec(_)) => "driver",
+        RunError::Db(MigrateError::Validation(_)) => "refused",
+        RunError::Db(_) => "other",
+        RunError::Stopped(_) => "stopped",
+    }
+}
+
+/// `state`'s tables, FK targets first; a target in `present` (the state
+/// the install builds on, other apps' tables and externs) exists already.
+///
+/// # Errors
+/// FKs among the tables that form a cycle.
+pub(crate) fn fk_order<'s>(
+    state: &'s State,
+    present: &State,
+    at: &str,
+) -> Result<Vec<&'s super::state::TableState>, RunError> {
+    let sorted = super::state::fk_sorted(state.tables.values().map(|t| &**t).collect(), |t| {
+        state.externs.contains_key(t)
+            || present.tables.contains_key(t)
+            || present.externs.contains_key(t)
+    });
+    if sorted.iter().any(|(_, cycle)| *cycle) {
+        return Err(refused(
+            Code::NotEnabled,
+            at,
+            "the checkpoint's FKs form a cycle; a fresh install of it is not enabled yet",
+        ));
+    }
+    Ok(sorted.into_iter().map(|(t, _)| t).collect())
+}
+
+#[cfg(test)]
+#[path = "run_live_tests.rs"]
+pub(crate) mod live_tests;

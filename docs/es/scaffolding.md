@@ -119,7 +119,7 @@ cargo rustango new edge --backend sqlite
 cargo rustango new shop --backend mysql
 ```
 
-`--backend` decide qué usa `cargo run`, y da forma a todo el proyecto en consecuencia — la `DATABASE_URL` de `.env.example`, los servicios de `docker-compose.yml`, la `url` de cada nivel de configuración y las instrucciones de arranque del README. Elige `sqlite` y no hay servicio de base de datos alguno: es un fichero junto al proyecto, creado por el primer `cargo run -- migrate`.
+`--backend` decide qué usa `cargo run`, y da forma a todo el proyecto en consecuencia — la `DATABASE_URL` de `.env.example`, los servicios de `docker-compose.yml`, la `url` de cada nivel de configuración y las instrucciones de arranque del README. Elige `sqlite` y no hay servicio de base de datos alguno: es un fichero junto al proyecto, creado por el primer `cargo run -- dbmigrate apply`.
 
 Los tres backends siguen cableados en los `[features]` generados, así que los otros dos quedan a un flag de distancia:
 
@@ -162,7 +162,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.70", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.71", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -200,13 +200,13 @@ Cada plantilla escribe un proyecto de Cargo autocontenido:
   Dockerfile.dev        # the dev image docker-compose.yml builds
   .dockerignore
   README.md
-  config/
+  config/               # not written by --template api: it reads env vars only
     default.toml        # settings shared across every environment
     dev_settings.toml   # per-tier overrides …
     staging_settings.toml
     prod_settings.toml
-  migrations/           # JSON migration files (committed to git)
-  system/migrations/    # the framework's own tables, generated on first migrate (commit them)
+  migrations/           # JSON migration files, starting with 0001_initial.json (commit them)
+  system/migrations/    # empty on engine v2; MariaDB (engine v1) generates the framework's tables here
   src/
     lib.rs              # the app as a library: `pub mod models; pub mod urls; pub mod views;`
     main.rs             # the single binary — HTTP server + every manage verb
@@ -235,11 +235,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Así que `cargo run` arranca el servidor, y `cargo run -- <verb>` ejecuta migraciones, generadores y lo demás.
 
+### Migraciones: el motor v2 desde el principio
+
+Un proyecto nuevo funciona con el [motor de migraciones v2](migrations-v2.md). `migrations/0001_initial.json` es el archivo
+que `cargo run -- dbmigrate make` escribe para el modelo inicial `Item`, así que el primer `cargo run -- dbmigrate apply`
+crea las tablas del framework (vienen dentro de **Rustango**) e `item`. Tras cambiar un modelo, ejecuta
+`dbmigrate make` y luego `dbmigrate apply`. Un proyecto `--backend mariadb` no recibe `0001_initial.json` y se queda en el
+motor v1 (`makemigrations`, `migrate`), porque el motor v2 necesita MySQL 8.0.16+.
+
 Cómo difieren las plantillas dentro de `main.rs` / `urls.rs`:
 
 - **api** — sin admin; `urls::api()` simplemente agrega tus propias rutas.
 - **fullstack** — el mismo `urls.rs`, más `admin_prefix(&settings)` y un ayudante `admin_router(pool, &settings)` que `main.rs` monta con `Cli::try_nest_with(urls::admin_prefix(&settings), …)`, construido a partir del pool del servidor. El prefijo es `[admin] url_prefix` (o `[routes] admin_url`), si no `/admin`. `main.rs` carga los ajustes una vez y los pasa al `Cli` con `with_loaded_settings`. Recibe un `rustango::sql::Pool`, así que no nombra ningún driver, y queda detrás de un inicio de sesión: crea la cuenta con `cargo run -- create-admin <username> --superuser` (consulta [Primeros pasos, Paso 11](getting-started.md#paso-11-activar-el-auto-admin)).
-- **tenant** — `main.rs` añade `.tenancy()`, sirviendo la consola de operador en el dominio ápice y cada tenant bajo su propio subdominio, y `.with_tenant_provisioning("migrations")` para las páginas **New tenant** y **Database servers** de la consola (bórralo para desactivarlas; guardar un servidor necesita `RUSTANGO_SECRET_KEY`). Las propias tablas del framework se generan en una carpeta **`system/migrations/`** a partir de los modelos compilados en el primer `cargo run -- migrate` — sin JSON de bootstrap entregado a mano, así que la primerísima migración funciona sin configuración adicional.
+- **tenant** — `main.rs` añade `.tenancy()`, sirviendo la consola de operador en el dominio ápice y cada tenant bajo su propio subdominio, y `.with_tenant_provisioning("migrations")` para las páginas **New tenant** y **Database servers** de la consola (bórralo para desactivarlas; guardar un servidor necesita `RUSTANGO_SECRET_KEY`). El primer `cargo run -- dbmigrate apply` migra el registro y las tablas del framework, y luego cada tenant; sin configuración adicional.
 
 ### Configuración por capas
 
@@ -264,8 +272,8 @@ No todas las claves las lee el framework. Las claves sin efecto se eliminaron en
 cd <name>
 cp .env.example .env                     # then change `postgres` -> `localhost` in DATABASE_URL
 docker compose up -d --no-deps postgres  # only the database: the rust service holds 8080
-cargo run -- makemigrations              # generate the framework's (and your) tables
-cargo run -- migrate                     # apply them
+cargo run -- dbmigrate make              # after a model change; 0001_initial already holds `item`
+cargo run -- dbmigrate apply             # apply pending migrations
 cargo run -- create-admin admin --superuser  # fullstack: the admin login (any username)
 cargo run -- create-operator ops              # tenant: the operator console login
 cargo run                                # serve
@@ -282,7 +290,7 @@ Genera un módulo autocontenido de modelos, vistas y rutas relacionados:
 cargo run -- startapp blog
 ```
 
-Escribe `src/blog/` conteniendo `mod.rs`, `models.rs` (un modelo inicial nombrado según la forma singular de la app — `blog` → `Blog`), `views.rs`, `urls.rs` y `tests.rs`, luego declara el módulo en `src/lib.rs` (`pub mod blog;`; `mod blog;` en `src/main.rs` en un proyecto sin `lib.rs`) y fusiona sus rutas en `urls::api()`.
+Escribe `src/blog/` conteniendo `mod.rs`, `models.rs` (un modelo inicial nombrado según la forma singular de la app — `blog` → `Blog`), `views.rs`, `urls.rs` y `tests.rs`, luego declara el módulo en `src/lib.rs` (`pub mod blog;`; `mod blog;` en `src/main.rs` en un proyecto sin `lib.rs`) y fusiona sus rutas en `urls::api()`. Después muestra los siguientes pasos con los verbos de tu motor: `dbmigrate make` y `dbmigrate apply` en el motor v2, `makemigrations` y `migrate` en el motor v1.
 
 Opciones:
 
@@ -323,8 +331,8 @@ cargo rustango new myblog                              # 1. scaffold the project
 cd myblog
 cargo run -- startapp blog                             # 2. add a feature module
 # …rename the starter `Blog` in src/blog/models.rs to `Post`, add fields…
-cargo run -- makemigrations                            # 3. generate a migration
-cargo run -- migrate                                   # 4. apply it
+cargo run -- dbmigrate make                            # 3. generate a migration
+cargo run -- dbmigrate apply                           # 4. apply it
 cargo run -- make:viewset PostViewSet --model Post     # 5. expose a JSON API
 # …add `pub mod post_view_set;` to src/lib.rs and the `.nest_with` line from
 #    the end of src/post_view_set.rs to src/main.rs…

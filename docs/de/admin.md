@@ -232,6 +232,10 @@ FK-Spalten haben drei Bearbeitungsmodi:
 - **`autocomplete_fields`** — eine Ajax-Vervollständigung, die die `search_fields` des
   Zielmodells über `GET /<prefix>/<target>/__autocomplete?q=…` abfragt.
 
+Viele-zu-viele-Felder lassen sich im Admin nicht bearbeiten. Das Formular hat kein Eingabefeld
+für eine `m2m(...)`-Beziehung, ein Speichern lässt ihre Verknüpfungszeilen unverändert. Ändere sie
+im Code über den Accessor der Beziehung, zum Beispiel `product.tags_m2m().set(...)`.
+
 ### Vorbefüllte & schreibgeschützte Felder
 
 `prepopulated_fields = "slug:title"` gibt clientseitiges JS aus, das das Quellfeld beim

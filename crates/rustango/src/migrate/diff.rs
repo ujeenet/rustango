@@ -784,14 +784,12 @@ fn fk_identity(r: &RelationSnapshot) -> (&str, &str, &str) {
 
 /// Same action as the database applies it: no clause is `NO ACTION` on all
 /// three backends, and SQL keywords ignore case (#1573).
-fn same_on_delete(p: &RelationSnapshot, c: &RelationSnapshot) -> bool {
-    fn effective(r: &RelationSnapshot) -> &str {
-        r.on_delete.as_deref().unwrap_or("NO ACTION")
-    }
-    effective(p).eq_ignore_ascii_case(effective(c))
+pub(crate) fn same_on_delete(p: Option<&str>, c: Option<&str>) -> bool {
+    p.unwrap_or("NO ACTION")
+        .eq_ignore_ascii_case(c.unwrap_or("NO ACTION"))
 }
 
-fn push_alter_changes(
+pub(crate) fn push_alter_changes(
     table: &str,
     pf: &FieldSnapshot,
     cf: &FieldSnapshot,
@@ -858,7 +856,9 @@ fn push_alter_changes(
     }
     // Same FK, new action; `None → Some` included, or an upgrade never gets it (#1557).
     if let (Some(p), Some(c)) = (&pf.fk, &cf.fk) {
-        if fk_identity(p) == fk_identity(c) && !same_on_delete(p, c) {
+        if fk_identity(p) == fk_identity(c)
+            && !same_on_delete(p.on_delete.as_deref(), c.on_delete.as_deref())
+        {
             out.push(SchemaChange::AlterFkOnDelete {
                 table: table.to_owned(),
                 column: cf.column.clone(),
@@ -1193,7 +1193,7 @@ fn alter_column_elsewhere(
             out.immediate.push(format!(
                 "ALTER TABLE {} MODIFY COLUMN {}",
                 dialect.quote_ident(table),
-                column_definition(f, dialect)
+                column_definition(f, dialect, DefaultText::Translate)
             ));
         }
     }
@@ -1220,9 +1220,23 @@ pub(crate) fn declared_indexes(current: &SchemaSnapshot, table: &str) -> Vec<Str
         .collect()
 }
 
+/// How a `DEFAULT` reaches DDL: v1 snapshots hold PG spelling; v2 files
+/// hold the backend's own text, which is never translated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultText {
+    Translate,
+    // Engine v2's renderer, wired to the runner in a later phase 1 branch.
+    #[cfg_attr(not(test), allow(dead_code))]
+    AsWritten,
+}
+
 /// `<column> <type> [DEFAULT …] [NOT NULL] [COMMENT …]`, as CREATE TABLE
 /// writes it, for MySQL's `MODIFY COLUMN`; PK and CHECK stay where they are.
-fn column_definition(f: &FieldSnapshot, dialect: &dyn crate::sql::Dialect) -> String {
+pub(crate) fn column_definition(
+    f: &FieldSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+    defaults: DefaultText,
+) -> String {
     let mut sql = format!(
         "{} {}",
         dialect.quote_ident(&f.column),
@@ -1232,7 +1246,10 @@ fn column_definition(f: &FieldSnapshot, dialect: &dyn crate::sql::Dialect) -> St
         dialect.write_generated_column(&mut sql, expr, f.nullable);
     } else {
         if let Some(expr) = &f.default {
-            let rendered = render_column_default(expr, &f.ty, f.max_length, dialect);
+            let rendered = match defaults {
+                DefaultText::Translate => render_column_default(expr, &f.ty, f.max_length, dialect),
+                DefaultText::AsWritten => expr.clone(),
+            };
             let _ = write!(sql, " DEFAULT {rendered}");
         }
         if !f.nullable {
@@ -2676,7 +2693,7 @@ fn field_fk_sql(
 /// expression form `DEFAULT ('')` it requires — MySQL rejects a *literal*
 /// default on those types (error 1101), only the 8.0.13+ expression form is
 /// legal. PG/SQLite leave `''` untouched (#1174).
-fn render_column_default(
+pub(crate) fn render_column_default(
     expr: &str,
     ty: &str,
     max_length: Option<u32>,
@@ -2845,7 +2862,10 @@ fn sql_type(f: &FieldSnapshot) -> String {
 /// `dialect.column_type()`. SQLite's `Auto<i64>` PK becomes
 /// `INTEGER PRIMARY KEY AUTOINCREMENT`; MySQL's becomes `BIGINT NOT NULL
 /// AUTO_INCREMENT`; PG's stays `BIGSERIAL`.
-fn sql_type_with_dialect(f: &FieldSnapshot, dialect: &dyn crate::sql::Dialect) -> String {
+pub(crate) fn sql_type_with_dialect(
+    f: &FieldSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> String {
     use crate::core::FieldType;
     let ty = super::snapshot::field_type_from_name(&f.ty);
     // v0.13.2: `auto = true` historically meant "PK SERIAL/BIGSERIAL"

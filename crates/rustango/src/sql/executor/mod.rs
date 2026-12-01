@@ -481,8 +481,9 @@ pub use row_to_json::row_to_json;
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
+pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use row_to_json::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use row_to_json::{select_rows_as_json_with, CellDecode, OnBadCell};
 
@@ -1088,6 +1089,49 @@ fn generated_pk(
     }
 }
 
+/// Refuse an upsert before the write when `executor` cannot read the
+/// stored PK back, or the struct would keep a key no row has.
+#[doc(hidden)]
+pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
+    executor: &E,
+    model: &'static crate::core::ModelSchema,
+) -> Result<(), ExecError> {
+    if executor.dialect().supports_returning() {
+        return Ok(());
+    }
+    Err(ExecError::UpsertPkUnreadable {
+        table: model.table,
+        column: model.primary_key().map_or("", |pk| pk.column),
+    })
+}
+
+/// The UUID PK a RETURNING row holds: the stored row's, not the one submitted.
+///
+/// # Errors
+/// [`ExecError::GeneratedPkUnreadable`] when the row holds no UUID key.
+#[doc(hidden)]
+pub fn returned_uuid(
+    model: &'static crate::core::ModelSchema,
+    returning: &crate::sql::InsertReturningPool,
+) -> Result<uuid::Uuid, ExecError> {
+    let pk = model
+        .primary_key()
+        .ok_or(ExecError::MissingPrimaryKey { table: model.table })?;
+    match generated_pk(returning, pk, model.table)? {
+        SqlValue::Uuid(u) => Ok(u),
+        SqlValue::String(s) => {
+            uuid::Uuid::parse_str(&s).map_err(|_| ExecError::GeneratedPkUnreadable {
+                table: model.table,
+                column: pk.column,
+            })
+        }
+        _ => Err(ExecError::GeneratedPkUnreadable {
+            table: model.table,
+            column: pk.column,
+        }),
+    }
+}
+
 /// Bound values are BLOBs; a column default may be TEXT. A TEXT
 /// key stays text, so a re-read by it binds what is stored.
 #[cfg(feature = "sqlite")]
@@ -1454,6 +1498,7 @@ pub(crate) fn compile_bulk_update_batches(
     query: Cow<'_, BulkUpdateQuery>,
     max: usize,
 ) -> Result<Vec<super::CompiledStatement>, ExecError> {
+    query.validate()?;
     // Each row binds its PK plus one value per column (#2295).
     let max_rows = rows_per_batch(dialect, query.update_columns.len() + 1, max);
     if query.rows.is_empty() {
@@ -1628,6 +1673,7 @@ pub fn row_saved(n: u64) -> Result<u64, ExecError> {
 /// Run a parameterized statement that returns no rows. Shared by the
 /// non-`FromRow` `_pool` functions.
 async fn execute_pool(pool: &Pool, sql: &str, binds: BindParams) -> Result<u64, ExecError> {
+    refuse_in_migration_step()?;
     // Counts toward `assert_num_queries`; a no-op outside tests.
     crate::test_assertions::query_counter::bump();
     match pool {
@@ -1805,27 +1851,31 @@ pub(crate) async fn bulk_insert_rows_tx(
     let mut out = Vec::with_capacity(query.rows.len());
     let stmts = compile_bulk_insert_batches(tx.dialect(), query)?;
     for stmt in stmts {
-        crate::test_assertions::query_counter::bump();
-        match &mut tx.conn {
-            #[cfg(feature = "postgres")]
-            TxConn::Postgres(t) => out.extend(
-                bind_pg(sqlx::query(&stmt.sql), stmt.params)?
+        // Gated like `execute_tx`: after a rollback this would commit in autocommit.
+        let gate = atomic::gate(tx)?;
+        let ran: Result<Vec<InsertReturningPool>, ExecError> = async {
+            crate::test_assertions::query_counter::bump();
+            match &mut tx.conn {
+                #[cfg(feature = "postgres")]
+                TxConn::Postgres(t) => Ok(bind_pg(sqlx::query(&stmt.sql), stmt.params)?
                     .fetch_all(&mut **t)
                     .await?
                     .into_iter()
-                    .map(InsertReturningPool::PgRow),
-            ),
-            #[cfg(feature = "mysql")]
-            TxConn::Mysql(_) => unreachable!("refused above"),
-            #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(t) => out.extend(
-                bind_sqlite(sqlx::query(&stmt.sql), stmt.params)?
+                    .map(InsertReturningPool::PgRow)
+                    .collect::<Vec<_>>()),
+                #[cfg(feature = "mysql")]
+                TxConn::Mysql(_) => unreachable!("refused above"),
+                #[cfg(feature = "sqlite")]
+                TxConn::Sqlite(t) => Ok(bind_sqlite(sqlx::query(&stmt.sql), stmt.params)?
                     .fetch_all(&mut **t)
                     .await?
                     .into_iter()
-                    .map(InsertReturningPool::SqliteRow),
-            ),
+                    .map(InsertReturningPool::SqliteRow)
+                    .collect::<Vec<_>>()),
+            }
         }
+        .await;
+        out.extend(gate.check(ran)?);
     }
     Ok(out)
 }
@@ -3392,4 +3442,31 @@ mod pool_dispatch_tests {
             vec![("author", "author"), ("authorship", "authorship")],
         );
     }
+}
+
+tokio::task_local! {
+    /// Set while a migration data step runs (5.4).
+    static IN_MIGRATION_STEP: ();
+}
+
+/// Run `f` as a migration data step: every `&Pool` entry point refuses
+/// inside it, so the step writes only through its own unit.
+pub(crate) async fn migration_step<F: std::future::Future>(f: F) -> F::Output {
+    IN_MIGRATION_STEP.scope((), f).await
+}
+
+/// Whether a migration data step is running on this task.
+pub(crate) fn in_migration_step() -> bool {
+    IN_MIGRATION_STEP.try_with(|()| ()).is_ok()
+}
+
+/// The escape guard of the `&Pool` entry points.
+///
+/// # Errors
+/// [`ExecError::InMigrationStep`] inside a migration data step.
+pub(crate) fn refuse_in_migration_step() -> Result<(), ExecError> {
+    if in_migration_step() {
+        return Err(ExecError::InMigrationStep);
+    }
+    Ok(())
 }

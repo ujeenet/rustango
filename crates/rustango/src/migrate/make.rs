@@ -135,6 +135,8 @@ pub fn make_migrations_for_app_with(
     name_override: Option<&str>,
     drops: DropAndAdd,
 ) -> Result<Option<Migration>, MigrateError> {
+    // Project-level: the new app folder must not join an engine v2 project.
+    super::require_v1_project(project_root)?;
     let app_dir = project_root.join(app).join("migrations");
     if !app_dir.exists() {
         std::fs::create_dir_all(&app_dir)?;
@@ -181,6 +183,7 @@ pub fn make_migrations_scoped_with(
     name_override: Option<&str>,
     drops: DropAndAdd,
 ) -> Result<Option<Migration>, MigrateError> {
+    super::require_v1_project(dir)?;
     let prior = file::list_dir(dir)?;
     let Some(mig) = plan_scoped(
         &prior,
@@ -332,6 +335,39 @@ fn write_planned(dir: &Path, mig: &Migration) -> Result<(), MigrateError> {
 }
 
 /// The file [`make_migrations_scoped`] would write after `prior`, unwritten.
+/// The schema a scope's v1 chain ends with: the last snapshot, the side
+/// heads folded in, the framework (`rustango_*`) tables of `current` added,
+/// filtered to `model_scope`. makemigrations diffs against it; engine v2's
+/// `adopt` checkpoints it.
+pub(crate) fn legacy_baseline(
+    prior_scoped: &[&Migration],
+    current: &SchemaSnapshot,
+    model_scope: crate::core::ModelScope,
+) -> SchemaSnapshot {
+    // A table no model owns came from this scope's own chain (framework
+    // tables are re-taken from `current`): it stays, so it drops here.
+    legacy_chain_snapshot(prior_scoped, current).filtered_by_scope(model_scope, model_scope)
+}
+
+/// [`legacy_baseline`] before the scope filter: a tenancy chain's
+/// snapshots hold that scope's tables already.
+pub(crate) fn legacy_chain_snapshot(
+    prior_scoped: &[&Migration],
+    current: &SchemaSnapshot,
+) -> SchemaSnapshot {
+    let mut prev_snapshot = prior_scoped
+        .last()
+        .map_or_else(empty_snapshot, |m| effective_snapshot(prior_scoped, m));
+    let in_chain = chain_membership(prior_scoped);
+    for m in prior_scoped {
+        if !in_chain.contains(m.name.as_str()) {
+            fold_in_missing_tables(&mut prev_snapshot, &m.snapshot);
+        }
+    }
+    fold_in_framework_tables(&mut prev_snapshot, current);
+    prev_snapshot
+}
+
 fn plan_scoped(
     prior: &[Migration],
     current: &SchemaSnapshot,
@@ -361,17 +397,7 @@ fn plan_scoped(
     //   2. Add every `rustango_*` table the registry knows. The
     //      framework owns that prefix, so an app migration must
     //      never create one of those tables.
-    let mut prev_snapshot = prior_scoped
-        .last()
-        .map_or_else(empty_snapshot, |m| effective_snapshot(&prior_scoped, m));
-    let in_chain = chain_membership(&prior_scoped);
-    for m in &prior_scoped {
-        if !in_chain.contains(m.name.as_str()) {
-            fold_in_missing_tables(&mut prev_snapshot, &m.snapshot);
-        }
-    }
-    fold_in_framework_tables(&mut prev_snapshot, current);
-    let prev_snapshot = prev_snapshot.filtered_to_scope(model_scope);
+    let prev_snapshot = legacy_baseline(&prior_scoped, current, model_scope);
     let mut current = current.clone();
     current.keep_unmanaged(&prev_snapshot);
     let current = &current;
@@ -397,7 +423,12 @@ fn plan_scoped(
     if changes.is_empty() {
         return Ok(None);
     }
-    check_drops(&prev_snapshot, current, &changes, drops)?;
+    // `--empty` writes a tenant file unless told the registry chain.
+    let scope_flag = match migration_scope {
+        super::MigrationScope::Registry => " --scope registry",
+        _ => "",
+    };
+    check_drops(&prev_snapshot, current, &changes, drops, scope_flag)?;
 
     let suffix = name_override.map_or_else(
         || auto_name(&changes, prior_scoped.is_empty()),
@@ -437,11 +468,13 @@ fn refuse_unkeyed_composite_fks(
 
 /// Warn for every dropped table and column; refuse a drop beside a matching
 /// add unless `drops` allows it, as it empties what is likely a rename.
+/// `scope_flag` is what `--empty` needs to write into this chain.
 fn check_drops(
     prev: &SchemaSnapshot,
     current: &SchemaSnapshot,
     changes: &[SchemaChange],
     drops: DropAndAdd,
+    scope_flag: &str,
 ) -> Result<(), MigrateError> {
     let tables = super::diff::suspected_table_renames(prev, current, changes);
     if drops == DropAndAdd::Refuse && !tables.is_empty() {
@@ -454,7 +487,7 @@ fn check_drops(
             "makemigrations: refused, a renamed table would lose its data:\n  - {}\n\
              A drop + create deletes every row in the old table. To keep the data, write \
              the rename by hand:\n  \
-             cargo run -- makemigrations --empty rename_{old}\n  \
+             cargo run -- makemigrations --empty rename_{old}{scope_flag}\n  \
              then put {{\"schema\": {{\"RenameTable\": {{\"old_name\": \"{old}\", \
              \"new_name\": \"{new}\"}}}}}} in its `forward` and run makemigrations again.\n\
              To drop the old table and create the new one on purpose, run \
@@ -473,7 +506,7 @@ fn check_drops(
             "makemigrations: refused, a renamed field would lose its data:\n  - {}\n\
              A drop + add deletes every value in the old column. To keep the data, write \
              the rename by hand:\n  \
-             cargo run -- makemigrations --empty rename_{old}\n  \
+             cargo run -- makemigrations --empty rename_{old}{scope_flag}\n  \
              then put {{\"schema\": {{\"RenameColumn\": {{\"table\": \"{t}\", \
              \"old_column\": \"{old}\", \"new_column\": \"{new}\"}}}}}} in its `forward` \
              and run makemigrations again.\n\
@@ -506,6 +539,18 @@ fn check_drops(
 /// As [`make_migrations_from`], plus [`MigrateError::Io`] if the
 /// `system/migrations/` dir can't be created.
 pub fn make_migrations_system(
+    project_root: &Path,
+    scope: crate::core::ModelScope,
+    name_override: Option<&str>,
+) -> Result<Option<Migration>, MigrateError> {
+    // It writes into the project, so the whole project must be engine v1.
+    super::require_v1_project(project_root)?;
+    make_system_step(project_root, scope, name_override)
+}
+
+/// [`make_migrations_system`] without the project check, for the v1 runner's
+/// catch-up step (engine v2 ships its system apps in the crate).
+fn make_system_step(
     project_root: &Path,
     scope: crate::core::ModelScope,
     name_override: Option<&str>,
@@ -577,14 +622,18 @@ pub(crate) fn plan_system_step(
             unsupported.join("\n  - "),
         )));
     }
-    let changes = detect_changes(&prev_snapshot, &current);
+    let mut changes = detect_changes(&prev_snapshot, &current);
+    let repairs = on_delete_repairs(&prior_scoped, &current, &changes);
+    let only_repairs = changes.is_empty() && !repairs.is_empty();
+    changes.extend(repairs);
     if changes.is_empty() {
         return Ok(None);
     }
-    let suffix = name_override.map_or_else(
-        || auto_name(&changes, prior_scoped.is_empty()),
-        str::to_owned,
-    );
+    let suffix = match name_override {
+        Some(n) => n.to_owned(),
+        None if only_repairs => "repair_on_delete".to_owned(),
+        None => auto_name(&changes, prior_scoped.is_empty()),
+    };
     let name = format!("{next_index:04}_{suffix}");
     let created_at = chrono::Utc::now().to_rfc3339();
     Ok(Some(Migration {
@@ -598,6 +647,86 @@ pub(crate) fn plan_system_step(
         snapshot: current,
         forward: changes.into_iter().map(Operation::Schema).collect(),
     }))
+}
+
+/// FKs whose `ON DELETE` the chain's ops never set to what `current` says:
+/// the differ before 0.61.4 moved the snapshot without an op, so databases
+/// kept the action each FK was created with. Not those `changes` alter or drop.
+fn on_delete_repairs(
+    chain: &[&Migration],
+    current: &SchemaSnapshot,
+    changes: &[SchemaChange],
+) -> Vec<SchemaChange> {
+    use std::collections::BTreeMap;
+    type Made = BTreeMap<(String, String), Option<String>>;
+    fn set(t: &str, f: &super::snapshot::FieldSnapshot, made: &mut Made) {
+        if let Some(r) = &f.fk {
+            made.insert((t.to_owned(), f.column.clone()), r.on_delete.clone());
+        }
+    }
+    let mut made = Made::new();
+    for m in chain {
+        for op in &m.forward {
+            let Operation::Schema(c) = op else { continue };
+            match c {
+                SchemaChange::CreateTable(t) => {
+                    for f in m.snapshot.table(t).into_iter().flat_map(|s| &s.fields) {
+                        set(t, f, &mut made);
+                    }
+                }
+                SchemaChange::AddColumn { table, column } => {
+                    if let Some(f) = m.snapshot.table(table).and_then(|s| s.field(column)) {
+                        set(table, f, &mut made);
+                    }
+                }
+                SchemaChange::AlterFkOnDelete {
+                    table, column, to, ..
+                } => {
+                    made.insert((table.clone(), column.clone()), to.clone());
+                }
+                SchemaChange::DropColumn { table, column }
+                | SchemaChange::RenameColumn {
+                    table,
+                    old_column: column,
+                    ..
+                } => {
+                    made.remove(&(table.clone(), column.clone()));
+                }
+                SchemaChange::DropTable(t) | SchemaChange::RenameTable { old_name: t, .. } => {
+                    made.retain(|(table, _), _| table != t);
+                }
+                _ => {}
+            }
+        }
+    }
+    let changed = |t: &str, col: &str| {
+        changes.iter().any(|c| match c {
+            SchemaChange::DropTable(x) => x == t,
+            SchemaChange::DropColumn { table, column }
+            | SchemaChange::AlterFkOnDelete { table, column, .. } => table == t && column == col,
+            _ => false,
+        })
+    };
+    let mut out = Vec::new();
+    for t in &current.tables {
+        for f in &t.fields {
+            let (Some(r), Some(was)) = (&f.fk, made.get(&(t.name.clone(), f.column.clone())))
+            else {
+                continue;
+            };
+            if !super::diff::same_on_delete(was.as_deref(), r.on_delete.as_deref())
+                && !changed(&t.name, &f.column)
+            {
+                out.push(SchemaChange::AlterFkOnDelete {
+                    table: t.name.clone(),
+                    column: f.column.clone(),
+                    from: was.clone(),
+                    to: r.on_delete.clone(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The framework's `system/migrations/` dir and where its files came from.
@@ -654,10 +783,11 @@ impl SystemChain {
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shipped = file::list_dir(&dir).is_ok_and(|m| !m.is_empty());
+        // A refusal (an engine v2 file) must not read as "nothing shipped".
+        let shipped = !file::list_dir(&dir)?.is_empty();
         let generated = scopes
             .iter()
-            .try_for_each(|&scope| make_migrations_system(project_root, scope, None).map(drop));
+            .try_for_each(|&scope| make_system_step(project_root, scope, None).map(drop));
         let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         let origin = if !shipped {
             regenerated.insert(key);
@@ -673,7 +803,7 @@ impl SystemChain {
     }
 
     /// A shipped chain in `dir`, as is: no catch-up step from today's models.
-    #[cfg(all(test, feature = "sqlite"))]
+    #[cfg(test)]
     pub(crate) fn shipped(dir: std::path::PathBuf) -> Self {
         Self {
             dir,
@@ -724,6 +854,7 @@ pub fn make_migrations_from_with(
     name_override: Option<&str>,
     drops: DropAndAdd,
 ) -> Result<Option<Migration>, MigrateError> {
+    super::require_v1_project(dir)?;
     let prior = file::list_dir(dir)?;
     let Some(mig) = plan_from(&prior, current, name_override, drops)? else {
         return Ok(None);
@@ -779,7 +910,7 @@ fn plan_from(
     if changes.is_empty() {
         return Ok(None);
     }
-    check_drops(&prev_snapshot, current, &changes, drops)?;
+    check_drops(&prev_snapshot, current, &changes, drops, "")?;
 
     let suffix = name_override.map_or_else(|| auto_name(&changes, prior.is_empty()), str::to_owned);
     let name = format!("{next_index:04}_{suffix}");
@@ -824,7 +955,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 
 /// The registry checks every `makemigrations` runs: `--squash` runs them
 /// before it deletes the files it regenerates.
-fn check_models() -> Result<(), MigrateError> {
+pub(crate) fn check_models() -> Result<(), MigrateError> {
     super::snapshot::check_registry_junctions()?;
     super::snapshot::check_relation_targets()
 }
@@ -1060,7 +1191,7 @@ fn branched_leaves<'a>(chain: &[&'a Migration]) -> Vec<Vec<&'a Migration>> {
 }
 
 /// Refuse to diff a branched chain: its last file holds one branch only.
-fn refuse_branched(chain: &[&Migration]) -> Result<(), MigrateError> {
+pub(crate) fn refuse_branched(chain: &[&Migration]) -> Result<(), MigrateError> {
     let Some(branch) = branched_leaves(chain).into_iter().next() else {
         return Ok(());
     };
@@ -1263,6 +1394,7 @@ fn auto_name(changes: &[SchemaChange], is_first: bool) -> String {
 /// merged, or [`MigrateError::Io`] / [`MigrateError::Json`] on file
 /// problems.
 pub fn make_merge_migration(dir: &Path) -> Result<Option<Migration>, MigrateError> {
+    super::require_v1_project(dir)?;
     let prior = file::list_dir(dir)?;
     if prior.is_empty() {
         return Err(MigrateError::Validation(
@@ -1344,6 +1476,103 @@ pub fn make_merge_migration(dir: &Path) -> Result<Option<Migration>, MigrateErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused system dir must not be taken for an empty one: that marked
+    /// it regenerated for the rest of the process.
+    #[test]
+    fn prepare_does_not_treat_v2_as_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sys = tmp.path().join("system").join("migrations");
+        std::fs::create_dir_all(&sys).unwrap();
+        let v2 = sys.join("0001_x.json");
+        std::fs::write(&v2, r#"{"engine": 2, "format": 1}"#).unwrap();
+        let scopes = [crate::core::ModelScope::Tenant];
+        let err = SystemChain::prepare(tmp.path(), &scopes).unwrap_err();
+        assert!(matches!(err, MigrateError::EngineV2 { .. }), "{err}");
+        assert_eq!(
+            std::fs::read_dir(&sys).unwrap().count(),
+            1,
+            "nothing written"
+        );
+        std::fs::remove_file(&v2).unwrap();
+        std::fs::write(
+            sys.join("0001_x.json"),
+            r#"{"name": "0001_x", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#,
+        )
+        .unwrap();
+        let chain = SystemChain::prepare(tmp.path(), &scopes).unwrap();
+        assert_eq!(chain.origin(), super::super::runner::ChainOrigin::OnDisk);
+    }
+
+    /// A chain that made its FKs with no action and later moved the
+    /// snapshot to the models' action with no op gets one step that sets
+    /// each such FK, and nothing once that step is in the chain.
+    #[cfg(any(feature = "media", feature = "tenancy"))]
+    #[test]
+    fn system_step_repairs_actions_the_chain_never_set() {
+        use crate::core::ModelScope;
+        let current = SchemaSnapshot::from_registry_system_for_scope(ModelScope::Tenant);
+        let mut old = current.clone();
+        let mut want = Vec::new();
+        for t in &mut old.tables {
+            for f in &mut t.fields {
+                let acts = |r: &super::super::RelationSnapshot| {
+                    r.on_delete
+                        .as_deref()
+                        .is_some_and(|a| !a.eq_ignore_ascii_case("NO ACTION"))
+                };
+                if let Some(r) = f.fk.as_mut().filter(|r| acts(r)) {
+                    r.on_delete = None;
+                    want.push((t.name.clone(), f.column.clone()));
+                }
+            }
+        }
+        assert!(!want.is_empty(), "no framework FK with an action");
+        let step = |name: &str, prev: Option<&str>, snapshot, forward| Migration {
+            name: name.into(),
+            created_at: String::new(),
+            prev: prev.map(Into::into),
+            atomic: true,
+            scope: migration_scope(ModelScope::Tenant),
+            replaces: Vec::new(),
+            merges: Vec::new(),
+            snapshot,
+            forward,
+        };
+        let create = detect_changes(&SchemaSnapshot::default(), &old);
+        let made = step(
+            "0001_initial",
+            None,
+            old,
+            create.into_iter().map(Operation::Schema).collect(),
+        );
+        let moved = step("0002_auto", Some("0001_initial"), current, Vec::new());
+        let repair = plan_system_step(ModelScope::Tenant, None, &[made.clone(), moved.clone()])
+            .unwrap()
+            .expect("a repair step");
+        assert_eq!(repair.name, "0003_repair_on_delete");
+        let mut got: Vec<(String, String)> = repair
+            .forward
+            .iter()
+            .map(|op| match op {
+                Operation::Schema(SchemaChange::AlterFkOnDelete {
+                    table,
+                    column,
+                    from: None,
+                    ..
+                }) => (table.clone(), column.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+        assert!(
+            plan_system_step(ModelScope::Tenant, None, &[made, moved, repair])
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn auto_name_initial_for_first_migration_with_create_tables() {
@@ -1768,6 +1997,55 @@ mod tests {
         }
     }
 
+    /// A renamed registry table: the hint writes the empty file into the
+    /// registry chain, and following it ends the refusal.
+    #[test]
+    fn renamed_registry_table_hint_can_be_followed() {
+        let dir = tempdir();
+        let named = |n: &str| {
+            let mut x = posts_with(&["code"]);
+            (x.name, x.model) = (n.into(), n.into());
+            x
+        };
+        let mut reg = mig_at("0001_initial", None, snap_with(vec![named("rg_plans")]));
+        reg.scope = MigrationScope::Registry;
+        write_mig(&dir, &reg);
+        write_mig(
+            &dir,
+            &mig_at("0002_initial", None, snap_with(vec![t("items")])),
+        );
+        let now = snap_with(vec![named("rg_billing_plans")]);
+        let scoped = |s: &SchemaSnapshot| {
+            make_migrations_scoped(
+                &dir,
+                s,
+                ModelScope::Registry,
+                MigrationScope::Registry,
+                None,
+            )
+        };
+        let e = scoped(&now).unwrap_err().to_string();
+        assert!(
+            e.contains("--empty rename_rg_plans --scope registry"),
+            "{e}"
+        );
+        let mut mig = crate::migrate::manage::make_empty_in_scope(
+            &dir,
+            "rename_rg_plans",
+            MigrationScope::Registry,
+        )
+        .unwrap();
+        assert_eq!(mig.prev.as_deref(), Some("0001_initial"));
+        mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
+            old_name: "rg_plans".into(),
+            new_name: "rg_billing_plans".into(),
+        })];
+        write_mig(&dir, &mig);
+        let next = scoped(&now).unwrap();
+        assert!(next.is_none(), "{:?}", next.map(|m| m.forward));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Two `--empty` renames in a row: both reach the next diff (#2573).
     #[test]
     fn stacked_empty_renames_reach_the_baseline() {
@@ -2068,6 +2346,48 @@ mod tests {
             assert!(!dir.join("0003_merge.json").exists(), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A registry model removed or moved to another table drops its table,
+    /// and a move is refused as a rename that would lose the rows.
+    #[test]
+    fn a_removed_registry_model_drops_its_table() {
+        let root = tempdir();
+        let dir = root.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let prior = Migration {
+            name: "0001_initial".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            prev: None,
+            atomic: true,
+            scope: MigrationScope::Registry,
+            replaces: Vec::new(),
+            merges: Vec::new(),
+            snapshot: snap_with(vec![t("rg_plans")]),
+            forward: vec![],
+        };
+        file::write(&dir.join("0001_initial.json"), &prior).unwrap();
+        let moved = [
+            (ModelScope::Registry, snap_with(vec![t("rg_billing_plans")])),
+            (ModelScope::Tenant, snap_with(vec![])),
+        ];
+        let err = make_tenancy_from(&dir, &moved, None, DropAndAdd::Refuse)
+            .expect_err("the move is refused");
+        assert!(err.to_string().contains("renamed table"), "{err}");
+        let gone = [
+            (ModelScope::Registry, snap_with(vec![])),
+            (ModelScope::Tenant, snap_with(vec![])),
+        ];
+        let run = make_tenancy_from(&dir, &gone, None, DropAndAdd::Refuse).expect("planned");
+        let registry = run.app[0].1.as_ref().expect("a registry file");
+        assert_eq!(registry.scope, MigrationScope::Registry);
+        assert!(
+            format!("{:?}", registry.forward).contains("DropTable"),
+            "{:?}",
+            registry.forward
+        );
+        assert!(run.app[1].1.is_none(), "the tenant scope drops nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A refused tenant scope writes nothing: not the registry file planned

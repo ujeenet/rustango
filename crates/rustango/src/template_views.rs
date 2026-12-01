@@ -618,6 +618,29 @@ macro_rules! cbv_access {
     };
 }
 
+/// What a view's `POST` may do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// No `POST` route.
+    No,
+    /// Create or edit rows.
+    Edits,
+    /// Delete rows: the gate also reads the caller's `delete` codenames on
+    /// the tables a delete cascades into.
+    Deletes,
+}
+
+impl Writes {
+    /// A ListView posts only bulk actions, `delete_selected` among them.
+    fn deletes(bulk: bool) -> Self {
+        if bulk {
+            Self::Deletes
+        } else {
+            Self::No
+        }
+    }
+}
+
 /// Refuse a view nobody decided access for, then check its gate before
 /// every handler. `pool` is `None` on a tenant router: the request's
 /// tenant pool reads the codenames.
@@ -626,24 +649,46 @@ fn guarded(
     surface: &str,
     schema: &'static ModelSchema,
     access: ViewAccess,
-    writes: bool,
+    writes: Writes,
     pool: Option<Pool>,
 ) -> Router<()> {
     let mut routes = vec![("GET", &access.read)];
-    if writes {
+    if writes != Writes::No {
         routes.push(("POST", &access.write));
     }
     crate::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
-    if access.read == Gate::Anonymous && (!writes || access.write == Gate::Anonymous) {
+    if access.read == Gate::Anonymous && (writes == Writes::No || access.write == Gate::Anonymous) {
         return router;
     }
-    let state = Arc::new(GateState { access, pool });
+    let deletes = (writes == Writes::Deletes).then_some(schema);
+    let state = Arc::new(GateState {
+        access,
+        pool,
+        deletes,
+    });
     router.route_layer(axum::middleware::from_fn_with_state(state, gate_request))
 }
 
 struct GateState {
     access: ViewAccess,
     pool: Option<Pool>,
+    /// The model a `POST` may hard-delete rows of.
+    deletes: Option<&'static ModelSchema>,
+}
+
+/// The tables a delete cascades into whose `delete` codename the caller
+/// lacks, set by a codename gate. Absent: the gate named no codenames.
+#[cfg(feature = "admin")]
+#[derive(Clone)]
+struct CascadeDenied(Vec<&'static str>);
+
+/// [`CascadeDenied`] of this request; empty when the gate set none.
+#[cfg(feature = "admin")]
+fn cascade_denied(parts: &Parts) -> &[&'static str] {
+    parts
+        .extensions
+        .get::<CascadeDenied>()
+        .map_or(&[], |d| d.0.as_slice())
 }
 
 async fn gate_request(
@@ -664,7 +709,8 @@ async fn gate_request(
         return next.run(req).await;
     }
     let (mut parts, body) = req.into_parts();
-    let outcome = match view_outcome(gate, &mut parts, g.pool.as_ref()).await {
+    let deletes = g.deletes.filter(|_| !read);
+    let outcome = match view_outcome(gate, &mut parts, g.pool.as_ref(), deletes).await {
         Ok(o) => o,
         Err(resp) => return resp,
     };
@@ -679,11 +725,13 @@ async fn gate_request(
 
 /// The gate's answer for this request: the caller from an auth layer, or
 /// on a tenant route the session cookie; codenames from the pool the view reads.
+/// A codename gate on a request that `deletes` also sets [`CascadeDenied`].
 #[cfg(feature = "tenancy")]
 async fn view_outcome(
     gate: &Gate,
     parts: &mut Parts,
     pool: Option<&Pool>,
+    deletes: Option<&'static ModelSchema>,
 ) -> Result<crate::access::Outcome, Response> {
     use crate::access::Caller;
     use axum::extract::FromRequestParts as _;
@@ -701,10 +749,22 @@ async fn view_outcome(
             (caller, t.pool().clone())
         }
     };
-    Ok(match caller {
-        Ok(caller) => gate.check(caller.as_ref(), &pool).await,
-        Err(refused) => refused,
-    })
+    let caller = match caller {
+        Ok(caller) => caller,
+        Err(refused) => return Ok(refused),
+    };
+    let outcome = gate.check(caller.as_ref(), &pool).await;
+    if let (crate::access::Outcome::Allow, Gate::Codenames(_), Some(model)) =
+        (&outcome, gate, deletes)
+    {
+        match crate::access::lacking_cascade_delete(model, caller.as_ref(), &pool).await {
+            Ok(denied) => {
+                parts.extensions.insert(CascadeDenied(denied));
+            }
+            Err(unavailable) => return Ok(unavailable),
+        }
+    }
+    Ok(outcome)
 }
 
 /// The session cookie's user; a failed read is an outage (503), not anonymous.
@@ -729,6 +789,7 @@ async fn view_outcome(
     _gate: &Gate,
     _parts: &mut Parts,
     _pool: Option<&Pool>,
+    _deletes: Option<&'static ModelSchema>,
 ) -> Result<crate::access::Outcome, Response> {
     Ok(crate::access::Outcome::Forbidden)
 }
@@ -971,6 +1032,8 @@ impl ListView {
     ///
     /// `name` must be url-safe; it's matched against the form's
     /// `action` field at request time. Duplicate names overwrite.
+    /// The handler gets only rows the "view" hook shows; one the "change"
+    /// hook or a hook registered under `name` refuses refuses the action, a 403.
     #[must_use]
     pub fn action(
         mut self,
@@ -1122,7 +1185,14 @@ impl ListView {
             get(handle_list)
         };
         let router = csrf_protected(Router::new().route(prefix, route).with_state(state));
-        guarded(router, "ListView", schema, access, bulk, Some(pool))
+        guarded(
+            router,
+            "ListView",
+            schema,
+            access,
+            Writes::deletes(bulk),
+            Some(pool),
+        )
     }
 
     /// Tenant-aware variant — each request resolves its own
@@ -1144,7 +1214,14 @@ impl ListView {
             get(handle_list_tenant)
         };
         let router = csrf_protected(Router::new().route(prefix, route).with_state(state));
-        guarded(router, "ListView", schema, access, bulk, None)
+        guarded(
+            router,
+            "ListView",
+            schema,
+            access,
+            Writes::deletes(bulk),
+            None,
+        )
     }
 }
 
@@ -1434,7 +1511,8 @@ async fn handle_list_action(
         .find(|a| same_action_name(&a.name, &action))
     {
         let at = (&state.pool, &parts);
-        let pks = match visible_pks_pool(state.vs.schema, pk_field, at, &pks, None).await {
+        let rule = (CUSTOM_ACTION_PERM, Some(action.as_str()));
+        let pks = match visible_pks_pool(state.vs.schema, pk_field, at, &pks, rule).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -1580,7 +1658,7 @@ impl DetailView {
         let router = Router::new()
             .route(&path, get(handle_detail))
             .with_state(state);
-        guarded(router, "DetailView", schema, access, false, Some(pool))
+        guarded(router, "DetailView", schema, access, Writes::No, Some(pool))
     }
 
     /// Tenant-aware variant — see [`ListView::tenant_router`].
@@ -1594,7 +1672,7 @@ impl DetailView {
         let router = Router::new()
             .route(&path, get(handle_detail_tenant))
             .with_state(state);
-        guarded(router, "DetailView", schema, access, false, None)
+        guarded(router, "DetailView", schema, access, Writes::No, None)
     }
 }
 
@@ -1729,7 +1807,14 @@ impl DeleteView {
                 )
                 .with_state(state),
         );
-        guarded(router, "DeleteView", schema, access, true, Some(pool))
+        guarded(
+            router,
+            "DeleteView",
+            schema,
+            access,
+            Writes::Deletes,
+            Some(pool),
+        )
     }
 
     /// Tenant-aware variant — see [`ListView::tenant_router`].
@@ -1749,7 +1834,7 @@ impl DeleteView {
                 )
                 .with_state(state),
         );
-        guarded(router, "DeleteView", schema, access, true, None)
+        guarded(router, "DeleteView", schema, access, Writes::Deletes, None)
     }
 }
 
@@ -1816,6 +1901,12 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
         let now = Some(chrono::Utc::now());
         crate::soft_delete::__mark_query(schema, col, pk_field.column, key, now).visible(parts)
     });
+    if stamp.is_none() {
+        if let Err(resp) = refuse_cascade(&mut tx, parts, schema, row_where.clone()).await {
+            let _ = tx.rollback().await;
+            return resp;
+        }
+    }
     let deleted = crate::audit::remove_rows_tx(&mut tx, schema, (row_where, by_pk), stamp.as_ref());
     let deleted = match deleted.await {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n),
@@ -1997,7 +2088,7 @@ impl CreateView {
             "CreateView",
             self.schema,
             self.access,
-            true,
+            Writes::Edits,
             Some(pool),
         )
     }
@@ -2025,7 +2116,14 @@ impl CreateView {
                 )
                 .with_state(state),
         );
-        guarded(router, "CreateView", self.schema, self.access, true, None)
+        guarded(
+            router,
+            "CreateView",
+            self.schema,
+            self.access,
+            Writes::Edits,
+            None,
+        )
     }
 }
 
@@ -2159,7 +2257,7 @@ impl UpdateView {
             "UpdateView",
             self.schema,
             self.access,
-            true,
+            Writes::Edits,
             Some(pool),
         )
     }
@@ -2187,7 +2285,14 @@ impl UpdateView {
                 )
                 .with_state(state),
         );
-        guarded(router, "UpdateView", self.schema, self.access, true, None)
+        guarded(
+            router,
+            "UpdateView",
+            self.schema,
+            self.access,
+            Writes::Edits,
+            None,
+        )
     }
 }
 
@@ -2512,11 +2617,12 @@ async fn handle_create_post(
     parts: Parts,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
 ) -> Response {
-    let (mut columns, mut values, mut errors) = parse_form(
-        state.schema,
-        &state.fields,
+    let form = canonical_form(state.schema, form);
+    let (mut columns, mut values, mut errors) = parse_request_form(
+        (state.schema, &state.fields),
         &form,
         crate::core::WriteKind::Insert,
+        &parts,
     );
     merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
     if !errors.is_empty() {
@@ -2699,44 +2805,47 @@ async fn hidden_fk(
     (columns, values): (&[&'static str], &[SqlValue]),
     stored: Option<(&'static FieldSchema, &SqlValue)>,
 ) -> Result<(), WriteFailed> {
+    use crate::fk_target::{first_hidden_in, FkTarget, FkWrite};
+    // Scopes and live rows need no hooks; only the "view" hook is admin's.
     #[cfg(feature = "admin")]
-    {
-        use crate::object_permissions::Hooks;
-        use crate::viewset::fk_target::{first_hidden_in, hooked_targets, FkTarget, FkWrite};
-        let written = schema
-            .scalar_fields()
-            .filter(|f| columns.contains(&f.column));
-        let targets = hooked_targets(written, (parts, Hooks::All), |_, _| Vec::new());
-        if targets.is_empty() {
-            return Ok(());
-        }
-        let pairs: Vec<(&'static str, SqlValue)> = columns
-            .iter()
-            .copied()
-            .zip(values.iter().cloned())
-            .collect();
-        let admits =
-            |t: &FkTarget, row: &Value| Hooks::All.allows(t.model.table, "view", parts, Some(row));
-        let owner = (schema, &row_scope(schema, parts)[..]);
-        let writes = [FkWrite {
-            values: &pairs,
-            stored,
-        }];
-        match first_hidden_in(pool, tx, owner, &targets, &writes, admits).await {
-            Ok(None) => Ok(()),
-            Ok(Some((_, field))) => Err(WriteFailed::Refused(HashMap::from([(
-                field.name.to_owned(),
-                "no such object".to_owned(),
-            )]))),
-            Err(e) => Err(WriteFailed::Error(template_error(&format!(
-                "check related rows: {e}"
-            )))),
-        }
-    }
+    let gated = |model: &'static ModelSchema| {
+        crate::object_permissions::Hooks::All.any(model.table, "view")
+    };
     #[cfg(not(feature = "admin"))]
-    {
-        let _ = (pool, tx, parts, schema, columns, values, stored);
-        Ok(())
+    let gated = |_: &'static ModelSchema| false;
+    let targets: Vec<FkTarget> = schema
+        .scalar_fields()
+        .filter(|f| columns.contains(&f.column))
+        .filter_map(|f| FkTarget::of(f, |model| (row_scope(model, parts), gated(model))))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let pairs: Vec<(&'static str, SqlValue)> = columns
+        .iter()
+        .copied()
+        .zip(values.iter().cloned())
+        .collect();
+    #[cfg(feature = "admin")]
+    let admits = |t: &FkTarget, row: &Value| {
+        crate::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
+    };
+    #[cfg(not(feature = "admin"))]
+    let admits = |_: &FkTarget, _: &Value| true;
+    let owner = (schema, &row_scope(schema, parts)[..]);
+    let writes = [FkWrite {
+        values: &pairs,
+        stored,
+    }];
+    match first_hidden_in(pool, tx, owner, &targets, &writes, admits).await {
+        Ok(None) => Ok(()),
+        Ok(Some((_, field))) => Err(WriteFailed::Refused(HashMap::from([(
+            field.name.to_owned(),
+            "no such object".to_owned(),
+        )]))),
+        Err(e) => Err(WriteFailed::Error(template_error(&format!(
+            "check related rows: {e}"
+        )))),
     }
 }
 
@@ -2897,17 +3006,18 @@ async fn handle_update_post(
     parts: Parts,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
 ) -> Response {
+    let form = canonical_form(state.schema, form);
     let Some(pk_field) = state.schema.primary_key() else {
         return template_error(&format!(
             "model `{}` has no primary key — UpdateView can't update by PK",
             state.schema.table
         ));
     };
-    let (columns, values, mut errors) = parse_form(
-        state.schema,
-        &state.fields,
+    let (columns, values, mut errors) = parse_request_form(
+        (state.schema, &state.fields),
         &form,
         crate::core::WriteKind::Update,
+        &parts,
     );
     merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
     if !errors.is_empty() {
@@ -2944,6 +3054,78 @@ fn is_listed(allowed: &[String], f: &FieldSchema) -> bool {
     allowed.iter().any(|n| n == f.name || n == f.column)
 }
 
+/// The submitted form with one key per field: a renamed column's key is
+/// dropped unless a field has that name, so a validator sees what is written.
+fn canonical_form(
+    schema: &'static ModelSchema,
+    mut form: HashMap<String, String>,
+) -> HashMap<String, String> {
+    form.retain(|k, _| {
+        schema.field(k).is_some()
+            || !schema
+                .fields
+                .iter()
+                .any(|f| f.column != f.name && f.column == k)
+    });
+    form
+}
+
+/// The superuser-only fields of `table` this request may not write.
+fn locked_fields(table: &str, kind: crate::core::WriteKind, parts: &Parts) -> Vec<&'static str> {
+    #[cfg(feature = "admin")]
+    {
+        use crate::admin::object_permissions::{locked_for, AdminWrite};
+        let action = match kind {
+            crate::core::WriteKind::Insert => AdminWrite::Add,
+            crate::core::WriteKind::Update => AdminWrite::Change,
+        };
+        locked_for(table, action, parts)
+    }
+    #[cfg(not(feature = "admin"))]
+    {
+        let _ = (table, kind, parts);
+        Vec::new()
+    }
+}
+
+/// The view's allow-list without the `locked` fields.
+fn writable_fields(
+    (schema, fields): (&'static ModelSchema, &[String]),
+    locked: &[&'static str],
+) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|n| {
+            !schema
+                .fields
+                .iter()
+                .any(|f| locked.contains(&f.name) && is_listed(std::slice::from_ref(n), f))
+        })
+        .cloned()
+        .collect()
+}
+
+/// [`parse_form`] over [`writable_fields`]; on create a locked NOT NULL flag
+/// stores `false`, as the admin's form does.
+fn parse_request_form(
+    (schema, fields): (&'static ModelSchema, &[String]),
+    submitted: &HashMap<String, String>,
+    kind: crate::core::WriteKind,
+    parts: &Parts,
+) -> (Vec<&'static str>, Vec<SqlValue>, HashMap<String, String>) {
+    let locked = locked_fields(schema.table, kind, parts);
+    let allowed = writable_fields((schema, fields), &locked);
+    #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
+    let (mut columns, mut values, errors) = parse_form(schema, &allowed, submitted, kind);
+    #[cfg(feature = "admin")]
+    if kind == crate::core::WriteKind::Insert {
+        let mut pairs: Vec<(&'static str, SqlValue)> = columns.into_iter().zip(values).collect();
+        crate::admin::object_permissions::default_locked_flags(schema, &locked, &mut pairs);
+        (columns, values) = pairs.into_iter().unzip();
+    }
+    (columns, values, errors)
+}
+
 /// Walk the form submission and produce `(columns, values, errors)`.
 /// `errors` is non-empty only when at least one field failed to
 /// coerce. Form-level validation (required-field checks) happens
@@ -2962,7 +3144,8 @@ fn parse_form(
         if !takes_input(schema, f, kind) || !is_listed(allowed, f) {
             continue;
         }
-        let raw = submitted.get(f.name).or_else(|| submitted.get(f.column));
+        // By name only: [`canonical_form`] dropped a renamed column's key.
+        let raw = submitted.get(f.name);
         // An unsent field keeps its value on update; an unsent Bool is an unticked box.
         if raw.is_none()
             && kind == crate::core::WriteKind::Update
@@ -3129,7 +3312,10 @@ impl FormPage<'_> {
         parts: &Parts,
     ) -> Response {
         let is_update = matches!(mode, FormMode::Update { .. });
-        let fields = form_fields(self.schema, self.fields, values, write_kind(is_update));
+        let kind = write_kind(is_update);
+        let locked = locked_fields(self.schema.table, kind, parts);
+        let allowed = writable_fields((self.schema, self.fields), &locked);
+        let fields = form_fields(self.schema, &allowed, values, kind);
         let mut ctx = Context::new();
         ctx.insert(
             "form",
@@ -3917,7 +4103,7 @@ async fn fetch_pks_as_objects_pool(
     pks: &[SqlValue],
     listed: Option<&[String]>,
 ) -> Result<Vec<Value>, Response> {
-    let pks = visible_pks_pool(schema, pk_field, (pool, parts), pks, Some("delete")).await?;
+    let pks = visible_pks_pool(schema, pk_field, (pool, parts), pks, ("delete", None)).await?;
     // #810 — IN-list lookup via the `by_pk_in` constructor.
     let q = SelectQuery::by_pk_in(schema, pk_field.column, pks).visible(parts);
     let fields = match listed {
@@ -3929,15 +4115,19 @@ async fn fetch_pks_as_objects_pool(
         .map_err(|e| template_error(&format!("fetch confirm rows: {e}")))
 }
 
+/// The hook a custom bulk action's rows are judged by, besides its own.
+const CUSTOM_ACTION_PERM: &str = "change";
+
 /// `pks` narrowed to the rows the view can see ([`Visible`], the "view"
 /// hook), in submitted order — what a bulk action receives. A visible row
-/// `action`'s hook refuses refuses the whole action with a 403.
+/// that `perm`'s hook or the action's own `named` refuses refuses the whole
+/// action with a 403.
 async fn visible_pks_pool(
     schema: &'static ModelSchema,
     pk_field: &'static crate::core::FieldSchema,
     (pool, parts): (&Pool, &Parts),
     pks: &[SqlValue],
-    action: Option<&'static str>,
+    (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<SqlValue>, Response> {
     let failed = |e: crate::sql::ExecError| template_error(&format!("scope selected rows: {e}"));
     let parsed = |v: &Value| {
@@ -3951,20 +4141,20 @@ async fn visible_pks_pool(
     #[cfg(feature = "admin")]
     {
         use crate::object_permissions::Hooks;
-        if Hooks::All.judges(schema.table, action) {
+        if Hooks::All.judges_bulk(schema.table, (perm, named)) {
             let fields: Vec<_> = schema.scalar_fields().collect();
             let rows = select_rows_as_json(pool, &q, &fields)
                 .await
                 .map_err(failed)?;
             let judged = rows.into_iter().map(|row| {
-                let v = Hooks::All.judge(schema.table, parts, &row, action);
+                let v = Hooks::All.judge(schema.table, parts, &row, Some(perm));
                 (row, v)
             });
-            return admitted_pks(pk_field, pks, judged);
+            return admitted_pks((schema, pk_field), parts, pks, judged, named);
         }
     }
     #[cfg(not(feature = "admin"))]
-    let _ = action;
+    let _ = (perm, named);
     if row_scope(schema, parts).is_empty() {
         return Ok(pks.to_vec());
     }
@@ -3990,26 +4180,26 @@ async fn visible_pks_pool(
 }
 
 /// `pks`, in submitted order, kept where their row is judged allowed. A
-/// hidden row drops out; a refused one refuses the whole action, a 403.
+/// hidden row drops out; a refused one, by its verdict or the action's own
+/// `named` hook, refuses the whole action, a 403.
 #[cfg(feature = "admin")]
 fn admitted_pks(
-    pk_field: &'static crate::core::FieldSchema,
+    (schema, pk_field): (&'static ModelSchema, &'static crate::core::FieldSchema),
+    parts: &Parts,
     pks: &[SqlValue],
     judged: impl IntoIterator<Item = (Value, crate::object_permissions::Verdict)>,
+    named: Option<&str>,
 ) -> Result<Vec<SqlValue>, Response> {
-    use crate::object_permissions::Verdict;
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         crate::forms::parse_pk_string(pk_field, &raw).ok()
     };
-    let mut admitted = Vec::new();
-    for (row, verdict) in judged {
-        match verdict {
-            Verdict::Hidden => {}
-            Verdict::Refused => return Err(refused()),
-            Verdict::Allowed => admitted.extend(row.get(pk_field.name).and_then(parsed)),
-        }
-    }
+    let admitted: Vec<SqlValue> = crate::object_permissions::Hooks::All
+        .admit_rows(schema.table, parts, judged, named)
+        .map_err(|_| refused())?
+        .iter()
+        .filter_map(|row| row.get(pk_field.name).and_then(parsed))
+        .collect();
     // Parsed on both sides: a key stored as other text (case, BLOB) still matches.
     Ok(pks
         .iter()
@@ -4050,6 +4240,12 @@ async fn run_delete_selected_pool(
         let set = vec![crate::core::Assignment::new(col, now)];
         crate::core::UpdateQuery::new(schema, set, rows.where_clause.clone())
     });
+    if stamp.is_none() {
+        if let Err(resp) = refuse_cascade(&mut tx, parts, schema, rows.where_clause.clone()).await {
+            let _ = tx.rollback().await;
+            return Err(resp);
+        }
+    }
     let removed =
         crate::audit::remove_rows_tx(&mut tx, schema, (rows.where_clause, by_pk), stamp.as_ref());
     match removed.await {
@@ -4058,6 +4254,33 @@ async fn run_delete_selected_pool(
             let _ = tx.rollback().await;
             Err(delete_failed(&e))
         }
+    }
+}
+
+/// A 403 naming the table when a hard delete of `rows` would cascade into
+/// rows this request may not delete.
+async fn refuse_cascade(
+    tx: &mut crate::sql::PoolTx<'_>,
+    parts: &Parts,
+    schema: &'static ModelSchema,
+    rows: WhereExpr,
+) -> Result<(), Response> {
+    #[cfg(feature = "admin")]
+    {
+        use crate::object_permissions::{cascade, Hooks};
+        let denied = cascade_denied(parts);
+        match cascade::cascade_refusal(tx, (parts, Hooks::All), schema, rows, denied).await {
+            Ok(None) => Ok(()),
+            Ok(Some(table)) => {
+                Err((StatusCode::FORBIDDEN, cascade::refusal_message(table)).into_response())
+            }
+            Err(e) => Err(template_error(&format!("check cascaded rows: {e}"))),
+        }
+    }
+    #[cfg(not(feature = "admin"))]
+    {
+        let _ = (tx, parts, schema, rows);
+        Ok(())
     }
 }
 
@@ -4079,7 +4302,7 @@ async fn locked_delete_pks(
                 .judge_locked_rows(tx, parts, q, Some("delete"))
                 .await
                 .map_err(|e| template_error(&format!("scope selected rows: {e}")))?;
-            return admitted_pks(pk_field, pks, judged);
+            return admitted_pks((schema, pk_field), parts, pks, judged, None);
         }
     }
     #[cfg(not(feature = "admin"))]
@@ -4685,7 +4908,8 @@ mod tenant {
             .find(|a| super::same_action_name(&a.name, &action))
         {
             let at = (&pool, &parts);
-            let pks = match super::visible_pks_pool(state.vs.schema, pk_field, at, &pks, None).await
+            let rule = (super::CUSTOM_ACTION_PERM, Some(action.as_str()));
+            let pks = match super::visible_pks_pool(state.vs.schema, pk_field, at, &pks, rule).await
             {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -4867,11 +5091,12 @@ mod tenant {
         t: TenantScope,
         crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
     ) -> Response {
-        let (mut columns, mut values, mut errors) = parse_form(
-            state.schema,
-            &state.fields,
+        let form = super::canonical_form(state.schema, form);
+        let (mut columns, mut values, mut errors) = super::parse_request_form(
+            (state.schema, &state.fields),
             &form,
             crate::core::WriteKind::Insert,
+            &parts,
         );
         super::merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
         if !errors.is_empty() {
@@ -4925,17 +5150,18 @@ mod tenant {
         t: TenantScope,
         crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
     ) -> Response {
+        let form = super::canonical_form(state.schema, form);
         let Some(pk_field) = state.schema.primary_key() else {
             return template_error(&format!(
                 "model `{}` has no primary key — UpdateView can't update by PK",
                 state.schema.table
             ));
         };
-        let (columns, values, mut errors) = parse_form(
-            state.schema,
-            &state.fields,
+        let (columns, values, mut errors) = super::parse_request_form(
+            (state.schema, &state.fields),
             &form,
             crate::core::WriteKind::Update,
+            &parts,
         );
         super::merge_validator_errors(state.validator.as_ref(), &form, &mut errors);
         if !errors.is_empty() {

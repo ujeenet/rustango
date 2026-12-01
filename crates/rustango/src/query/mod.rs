@@ -328,7 +328,7 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Distinct on named columns. Emits `DISTINCT ON (col1, col2)` on
+    /// Distinct on named fields; a column name works too. Emits `DISTINCT ON (col1, col2)` on
     /// Postgres. On MySQL / SQLite it lowers to a `ROW_NUMBER() OVER
     /// (PARTITION BY cols ORDER BY <order_by>)` subquery. All three give
     /// "first row per group", and the queryset's `ORDER BY` decides
@@ -362,6 +362,11 @@ impl<T: Model> QuerySet<T> {
     pub fn select_for_update(mut self) -> Self {
         self.lock_mode = Some(crate::core::LockMode::default());
         self
+    }
+
+    /// Whether a row lock (`FOR UPDATE` / `FOR SHARE`) is set.
+    pub(crate) fn is_locking(&self) -> bool {
+        self.lock_mode.is_some()
     }
 
     /// Eloquent `Builder::lockForUpdate()`. Alias of
@@ -1530,7 +1535,7 @@ impl<T: Model> QuerySet<T> {
             .iter()
             .find(|g| g.name == name)
         {
-            return Some(subquery::generic_has_exists(g, T::SCHEMA.table, negated));
+            return Some(subquery::generic_has_exists(g, T::SCHEMA, negated));
         }
         None
     }
@@ -1557,7 +1562,7 @@ impl<T: Model> QuerySet<T> {
         {
             return Some(subquery::generic_has_aggregate(
                 g,
-                T::SCHEMA.table,
+                T::SCHEMA,
                 RelAggKind::Count,
                 None,
             ));
@@ -2077,18 +2082,15 @@ impl<T: Model> QuerySet<T> {
         // `.distinct_on(&[...])` needs its columns at the head of the
         // ORDER BY, so catch a mismatch at compile time.
         // An empty list is rejected: it would just mean `.distinct()`.
-        if let Some(crate::core::DistinctMode::On(cols)) = &self.distinct {
-            if cols.is_empty() {
+        if let Some(crate::core::DistinctMode::On(names)) = &mut self.distinct {
+            if names.is_empty() {
                 return Err(QueryError::DistinctOnEmpty);
             }
-            for col in cols {
-                if model.field_by_column(col).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: (*col).to_owned(),
-                    });
-                }
+            // Field names or columns; the writer emits columns.
+            for name in names.iter_mut() {
+                *name = model.resolve_column(name)?;
             }
+            let cols = &*names;
             // The first `cols.len()` order_by items must be those
             // columns, in order. Only bare `OrderItem::Column` counts;
             // an expression or random cannot be a DISTINCT ON key.
@@ -2785,6 +2787,15 @@ pub(crate) fn date_compare_op(suffix: &str) -> Option<Op> {
         "lte" => Some(Op::Lte),
         _ => None,
     }
+}
+
+/// Whether `seg` starts a lookup suffix (`isnull`, `gt`, `year`, …), read
+/// from [`parse_lookup`]'s own table. A wrong-shaped probe value still counts.
+fn is_lookup_suffix(seg: &str) -> bool {
+    !matches!(
+        parse_lookup(&format!("f__{seg}"), SqlValue::Null),
+        Ok(ParsedLookup::RelationSpan { .. })
+    )
 }
 
 /// Parse a `"field"` or `"field__suffix"` key and its
@@ -3494,6 +3505,12 @@ fn resolve_span_chain(
                         field: format!("{seg} (target table `{to}` not registered)"),
                     }
                 })?;
+                // `parent_id__isnull`: a lookup after the FK column, not a hop.
+                let next = segs[i + 1];
+                if target.field(next).is_none() && is_lookup_suffix(next) {
+                    term_i = i;
+                    break;
+                }
                 // The first hop's alias is the schema's field name; deeper
                 // ones are interned. Same scheme as `lower_select_related`,
                 // so a span and a `select_related` over one path dedupe.
@@ -3755,7 +3772,7 @@ fn validate_expr_columns_in_model(
         }
         // The flat aggregate variants hold raw column names this
         // walker does not visit — a known gap. Window-shaped
-        // aggregates go through `validate_aggregate_expr_columns`.
+        // aggregates go through `resolve_aggregate_expr_columns`.
         Expr::Aggregate(_) => Ok(()),
         // Only a JSON path's `source` is a column expression; the
         // steps are keys and indices, not model columns.
@@ -3801,7 +3818,7 @@ enum Grouping {
 }
 
 impl<T: Model> AggregateBuilder<T> {
-    /// Add a `GROUP BY` column. Call multiple times to group by multiple columns.
+    /// Add a `GROUP BY` field (a column name works too). Call multiple times to group by more.
     ///
     /// An explicit `.group_by(...)` always wins. Paired with
     /// [`Self::values`], the explicit list reaches the writer while
@@ -3923,7 +3940,7 @@ impl<T: Model> AggregateBuilder<T> {
             }
             let expr = AggregateExpr::RelatedAggregate(Box::new(subquery::generic_has_aggregate(
                 g,
-                T::SCHEMA.table,
+                T::SCHEMA,
                 rel_kind(&agg),
                 column,
             )));
@@ -4141,7 +4158,8 @@ impl<T: Model> AggregateBuilder<T> {
         self
     }
 
-    /// Add `ORDER BY` columns. `desc = true` → DESC.
+    /// Add `ORDER BY` keys: an annotation alias, a field or column name, or a
+    /// joined `alias.col`. An unknown name fails `compile()`. `desc = true` → DESC.
     #[must_use]
     pub fn order_by(mut self, items: &[(&'static str, bool)]) -> Self {
         self.order_by.extend_from_slice(items);
@@ -4212,8 +4230,8 @@ impl<T: Model> AggregateBuilder<T> {
         // partition_by, order_by and args of a window aggregate. The
         // flat `Sum("col")` / `Count(Some("col"))` shapes are a known
         // gap and are not checked.
-        for (_alias, expr) in self.aggregates.iter().chain(self.aliases.iter()) {
-            validate_aggregate_expr_columns(model, expr)?;
+        for (_alias, expr) in self.aggregates.iter_mut().chain(self.aliases.iter_mut()) {
+            resolve_aggregate_expr_columns(model, expr)?;
         }
         // `.order_by((name, desc))` uses the same alias registry as
         // `.filter(name, ...)`. On a match, lift the whole aggregate
@@ -4237,18 +4255,24 @@ impl<T: Model> AggregateBuilder<T> {
         let order_by = self
             .order_by
             .into_iter()
-            .map(|(col, desc)| match (alias_for(col), col.split_once('.')) {
-                (Some(agg), _) => {
-                    crate::core::OrderItem::expr(crate::core::Expr::Aggregate(Box::new(agg)), desc)
-                }
-                // A dotted `alias.col` names a joined column.
-                (None, Some((alias, column))) => crate::core::OrderItem::expr(
-                    crate::core::Expr::AliasedColumn { alias, column },
-                    desc,
-                ),
-                (None, None) => crate::core::OrderItem::column(col, desc),
+            .map(|(col, desc)| {
+                Ok(match (alias_for(col), col.split_once('.')) {
+                    (Some(agg), _) => crate::core::OrderItem::expr(
+                        crate::core::Expr::Aggregate(Box::new(agg)),
+                        desc,
+                    ),
+                    // A dotted `alias.col` names a joined column.
+                    (None, Some((alias, column))) => crate::core::OrderItem::expr(
+                        crate::core::Expr::AliasedColumn { alias, column },
+                        desc,
+                    ),
+                    // Unchecked, SQLite reads an unknown quoted name as a string.
+                    (None, None) => {
+                        crate::core::OrderItem::column(model.resolve_column(col)?, desc)
+                    }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, QueryError>>()?;
 
         // GROUP BY inference. `.alias()` entries count here too: an
         // `.alias("c", Count(...))` still needs a GROUP BY even
@@ -4261,14 +4285,11 @@ impl<T: Model> AggregateBuilder<T> {
         let group_by = if !self.group_by.is_empty() {
             // An explicit `.group_by(...)` always wins. Check the
             // columns now, or a typo would only surface at the DB.
-            for col in &self.group_by {
-                // A dotted `alias.col` names a joined table, so the
-                // JOIN validates it, not the base model.
-                if !col.contains('.') && model.field_by_column(col).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: (*col).to_owned(),
-                    });
+            // A field name resolves to its column. A dotted `alias.col`
+            // names a joined table, so the JOIN validates it, not the base model.
+            for col in &mut self.group_by {
+                if !col.contains('.') {
+                    *col = model.resolve_column(col)?;
                 }
             }
             self.group_by
@@ -4371,33 +4392,24 @@ fn project_group_cols(
 /// `&'static str` that no validator visits — a known gap.
 ///
 /// [`AggregateExpr`]: crate::core::AggregateExpr
-fn validate_aggregate_expr_columns(
+fn resolve_aggregate_expr_columns(
     model: &'static ModelSchema,
-    expr: &crate::core::AggregateExpr,
+    expr: &mut crate::core::AggregateExpr,
 ) -> Result<(), QueryError> {
     use crate::core::AggregateExpr;
     match expr {
         AggregateExpr::Filtered { inner, filter } => {
             filter.validate(model)?;
-            validate_aggregate_expr_columns(model, inner)
+            resolve_aggregate_expr_columns(model, inner)
         }
-        AggregateExpr::Coalesced { inner, .. } => validate_aggregate_expr_columns(model, inner),
+        AggregateExpr::Coalesced { inner, .. } => resolve_aggregate_expr_columns(model, inner),
+        // Field names or columns, rewritten to the columns the writer emits.
         AggregateExpr::Window(w) => {
-            for col in &w.partition_by {
-                if model.field_by_column(col).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: (*col).to_owned(),
-                    });
-                }
+            for col in &mut w.partition_by {
+                *col = model.resolve_column(col)?;
             }
-            for o in &w.order_by {
-                if model.field_by_column(o.column).is_none() {
-                    return Err(QueryError::UnknownField {
-                        model: model.name,
-                        field: o.column.to_owned(),
-                    });
-                }
+            for o in &mut w.order_by {
+                o.column = model.resolve_column(o.column)?;
             }
             for arg in &w.args {
                 validate_expr_columns_in_model(model, arg)?;

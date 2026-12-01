@@ -1093,6 +1093,11 @@ fn write_distinct_on_via_window(
         Some(query.model),
     )?;
 
+    // Locks every row the window ranks, not only the survivors: the outer
+    // SELECT reads a derived table and would lock nothing.
+    if let Some(lock) = &query.lock_mode {
+        write_lock_clause(b, lock);
+    }
     b.sql.push_str(") sub WHERE sub.__rn = 1");
 
     // Outer ORDER BY / LIMIT / OFFSET — applied to the survivors, by the
@@ -2422,6 +2427,13 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     if query.set.is_empty() {
         return Err(SqlError::EmptyUpdateSet);
     }
+    // MySQL assigns left to right, so an expression sees columns assigned
+    // before it; the others read the row's old values.
+    let set = if b.d.kind() == DialectKind::Mysql {
+        old_value_order(&query.set, b.d.name())?
+    } else {
+        query.set.iter().collect()
+    };
     b.scope_stack.push(Scope::plain(query.model));
     b.dml_target = Some(query.model.table);
     let r = (|| {
@@ -2430,7 +2442,7 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
         b.sql.push_str(" SET ");
 
         let mut first = true;
-        for assignment in &query.set {
+        for assignment in set {
             if !first {
                 b.sql.push_str(", ");
             }
@@ -2446,6 +2458,82 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     })();
     b.scope_stack.pop();
     r
+}
+
+/// `set` ordered so each column is assigned after every expression that
+/// reads its old value; unchanged when none does.
+fn old_value_order<'a>(
+    set: &'a [crate::core::Assignment],
+    dialect: &'static str,
+) -> Result<Vec<&'a crate::core::Assignment>, SqlError> {
+    let reads: Vec<Vec<&'static str>> = set
+        .iter()
+        .map(|a| {
+            let mut cols = Vec::new();
+            expr_reads(&a.value, &mut cols);
+            cols
+        })
+        .collect();
+    let mut left: Vec<usize> = (0..set.len()).collect();
+    let mut order = Vec::with_capacity(set.len());
+    while !left.is_empty() {
+        // A self-read (`n = n + 1`) is fine: it sees the old value anyway.
+        let next = left.iter().position(|&i| {
+            left.iter()
+                .all(|&j| j == i || !reads[j].contains(&set[i].column))
+        });
+        let Some(pos) = next else {
+            return Err(SqlError::OpNotSupportedInDialect {
+                op: "UPDATE SET expressions that read each other's columns (a swap)",
+                dialect,
+            });
+        };
+        order.push(&set[left.remove(pos)]);
+    }
+    Ok(order)
+}
+
+/// The columns of the updated table `expr` reads.
+fn expr_reads(expr: &crate::core::Expr, out: &mut Vec<&'static str>) {
+    use crate::core::Expr;
+    match expr {
+        Expr::Column(c) => out.push(c),
+        Expr::BinOp { left, right, .. } => {
+            expr_reads(left, out);
+            expr_reads(right, out);
+        }
+        Expr::Function { args, .. } => args.iter().for_each(|a| expr_reads(a, out)),
+        Expr::Cast { expr, .. } => expr_reads(expr, out),
+        Expr::Case { branches, default } => {
+            for br in branches {
+                where_reads(&br.condition, out);
+                expr_reads(&br.then, out);
+            }
+            if let Some(d) = default {
+                expr_reads(d, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn where_reads(w: &WhereExpr, out: &mut Vec<&'static str>) {
+    match w {
+        WhereExpr::Predicate(f) => out.push(f.column),
+        WhereExpr::ColumnCompare(cf) => {
+            out.push(cf.column);
+            expr_reads(&cf.rhs, out);
+        }
+        WhereExpr::ExprCompare { lhs, rhs, .. } => {
+            expr_reads(lhs, out);
+            expr_reads(rhs, out);
+        }
+        WhereExpr::And(v) | WhereExpr::Or(v) | WhereExpr::Xor(v) => {
+            v.iter().for_each(|w| where_reads(w, out));
+        }
+        WhereExpr::Not(inner) => where_reads(inner, out),
+        _ => {}
+    }
 }
 
 /// Write a [`crate::core::Expr`], the right-hand-side form behind
@@ -2589,7 +2677,7 @@ fn write_expr(
                 RelAggKind::Sum => {
                     let bare = format!("SUM({})", col_sql(*column, "SUM")?);
                     // The relation table has no scope frame; find its model by name.
-                    let ty = crate::core::ModelEntry::for_table(table)
+                    let ty = crate::core::ModelEntry::for_base_table(table)
                         .and_then(|e| e.schema.field_by_column((*column)?))
                         .map(|f| f.ty);
                     match sum_cast(ty) {
@@ -4973,9 +5061,16 @@ fn write_rel_correlation(
     // A self relation must not hide the outer row.
     let alias = (table == outer_table).then_some(SELF_ALIAS);
     b.write_table(table, alias);
+    let base_table = table;
     let table = alias.unwrap_or(table);
     b.sql.push_str(" WHERE ");
-    match correlation {
+    // Only a polymorphic child or an M2M target is a model's own rows; a
+    // junction is bookkeeping.
+    let scoped = match correlation {
+        RelCorrelation::Fk { ct, .. } => ct.is_some(),
+        RelCorrelation::Membership { .. } => true,
+    };
+    let written: Result<(), SqlError> = match correlation {
         RelCorrelation::Fk {
             fk_column,
             outer_column,
@@ -5000,9 +5095,13 @@ fn write_rel_correlation(
                 b.sql.push_str(" FROM ");
                 b.write_table(ct.ct_table, None);
                 b.sql.push_str(" WHERE ");
-                b.write_ident(ct.ct_table_col);
+                b.write_ident(ct.ct_app_col);
                 b.sql.push_str(" = ");
-                b.push_param(crate::core::SqlValue::String(ct.parent_table.to_owned()));
+                b.push_param(crate::core::SqlValue::String(ct.app_label.to_owned()));
+                b.sql.push_str(" AND ");
+                b.write_ident(ct.ct_name_col);
+                b.sql.push_str(" = ");
+                b.push_param(crate::core::SqlValue::String(ct.model_name.clone()));
                 b.sql.push(')');
             }
             Ok(())
@@ -5037,7 +5136,36 @@ fn write_rel_correlation(
             b.sql.push(')');
             Ok(())
         }
+    };
+    written?;
+    if scoped {
+        write_rel_scopes(b, base_table)?;
     }
+    Ok(())
+}
+
+/// ` AND <scope>` for each global scope of the model owning `table`: these
+/// nodes carry no [`SelectQuery`], so the writer looks the model up.
+fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
+    let Some(model) = crate::core::ModelEntry::for_base_table(table).map(|e| e.schema) else {
+        return Ok(());
+    };
+    let scopes = model.global_scope_exprs(&[]);
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let frame = b.correlated_scope(model);
+    b.scope_stack.push(frame);
+    let mut r = Ok(());
+    for scope in &scopes {
+        b.sql.push_str(" AND ");
+        r = write_where_expr(b, scope, Some(model));
+        if r.is_err() {
+            break;
+        }
+    }
+    b.scope_stack.pop();
+    r
 }
 
 /// `= NULL` matches no row, so an `Eq` / `Ne` against NULL is written
@@ -5214,12 +5342,20 @@ fn write_expr_compare(
                 .push_str(if *is_null { " IS NULL" } else { " IS NOT NULL" });
             Ok(())
         }
-        // The builder rejects the remaining ops, so reaching this
-        // means an `ExprCompare` was built by hand.
-        _ => Err(SqlError::OpNotSupportedInDialect {
-            op: "non-binary comparison in ExprCompare",
-            dialect: b.d.name(),
-        }),
+        // Regex, trigram, JSON, array and range ops: as on a plain column.
+        _ => {
+            let Expr::Literal(v) = rhs else {
+                return Err(SqlError::OpNotSupportedInDialect {
+                    op: "non-binary comparison with non-literal RHS in ExprCompare",
+                    dialect: b.d.name(),
+                });
+            };
+            let lhs_start = b.sql.len();
+            write_expr(b, lhs, None)?;
+            let lhs_str = b.sql.split_off(lhs_start);
+            let ty = expr_type(b, lhs);
+            write_lhs_op(b, &lhs_str, op, v, ty, None)
+        }
     }
 }
 
@@ -5393,88 +5529,97 @@ fn write_filter(
         return Ok(());
     }
     let cast = model.and_then(|m| null_cast_for(b.d, m, filter.column));
+    let ty = model
+        .and_then(|m| m.field_by_column(filter.column))
+        .map(|f| f.ty);
+    write_lhs_op(b, &qualified_col, filter.op, &filter.value, ty, cast)
+}
 
-    match filter.op {
-        Op::Eq => simple_op(b, &qualified_col, " = ", filter.value.clone(), cast),
-        Op::Ne => simple_op(b, &qualified_col, " <> ", filter.value.clone(), cast),
-        Op::Lt => simple_op(b, &qualified_col, " < ", filter.value.clone(), cast),
-        Op::Lte => simple_op(b, &qualified_col, " <= ", filter.value.clone(), cast),
-        Op::Gt => simple_op(b, &qualified_col, " > ", filter.value.clone(), cast),
-        Op::Gte => simple_op(b, &qualified_col, " >= ", filter.value.clone(), cast),
+/// `<lhs> <op> <value>` for any op, `lhs` being written SQL whose binds are
+/// already in. The one writer behind a plain filter and a relation span.
+fn write_lhs_op(
+    b: &mut Sql<'_>,
+    qualified_col: &str,
+    op: Op,
+    value: &SqlValue,
+    ty: Option<crate::core::FieldType>,
+    cast: Option<BindCast>,
+) -> Result<(), SqlError> {
+    match op {
+        Op::Eq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
+        Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),
+        Op::Lt => simple_op(b, &qualified_col, " < ", value.clone(), cast),
+        Op::Lte => simple_op(b, &qualified_col, " <= ", value.clone(), cast),
+        Op::Gt => simple_op(b, &qualified_col, " > ", value.clone(), cast),
+        Op::Gte => simple_op(b, &qualified_col, " >= ", value.clone(), cast),
         // The value of `LikeEscaped` came from `core::escape_like`, so
         // the ESCAPE clause is required: SQLite has no default escape
         // character. `!` is the portable escape; MySQL eats a backslash
         // as a string escape before LIKE ever sees it.
         Op::Like | Op::NotLike | Op::LikeEscaped => {
-            let ty = model
-                .and_then(|m| m.field_by_column(filter.column))
-                .map(|f| f.ty);
             write_like(
                 b,
                 &qualified_col,
                 ty,
-                filter.value.clone(),
-                matches!(filter.op, Op::NotLike),
-                matches!(filter.op, Op::LikeEscaped),
+                value.clone(),
+                matches!(op, Op::NotLike),
+                matches!(op, Op::LikeEscaped),
             );
         }
         // `ILikeEscaped` is `ILike` with an ESCAPE clause added.
         Op::ILike | Op::NotILike | Op::ILikeEscaped => {
             require_op(
                 b.d,
-                if matches!(filter.op, Op::ILikeEscaped) {
+                if matches!(op, Op::ILikeEscaped) {
                     Op::ILike
                 } else {
-                    filter.op
+                    op
                 },
             )?;
-            b.params.push(filter.value.clone());
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
-            let ty = model
-                .and_then(|m| m.field_by_column(filter.column))
-                .map(|f| f.ty);
             b.d.write_ilike_typed(
                 &mut b.sql,
                 &qualified_col,
                 ty,
                 &p,
-                matches!(filter.op, Op::NotILike),
+                matches!(op, Op::NotILike),
             );
-            if matches!(filter.op, Op::ILikeEscaped) {
+            if matches!(op, Op::ILikeEscaped) {
                 b.sql.push_str(LIKE_ESCAPE_CLAUSE);
             }
         }
         Op::Regex | Op::NotRegex | Op::IRegex | Op::NotIRegex => {
             // The builder already checked the pattern is a string.
-            require_op(b.d, filter.op)?;
-            b.params.push(filter.value.clone());
+            require_op(b.d, op)?;
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_regex(
                 &mut b.sql,
                 &qualified_col,
                 &p,
-                matches!(filter.op, Op::Regex | Op::NotRegex),
-                matches!(filter.op, Op::NotRegex | Op::NotIRegex),
+                matches!(op, Op::Regex | Op::NotRegex),
+                matches!(op, Op::NotRegex | Op::NotIRegex),
             );
         }
         Op::TrigramSimilar | Op::TrigramWordSimilar => {
             // pg_trgm's `%` and `%>`. Postgres only.
-            require_op(b.d, filter.op)?;
-            b.params.push(filter.value.clone());
+            require_op(b.d, op)?;
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_trigram_similar(
                 &mut b.sql,
                 &qualified_col,
                 &p,
-                matches!(filter.op, Op::TrigramWordSimilar),
+                matches!(op, Op::TrigramWordSimilar),
             )?;
         }
         Op::Search => {
             // Postgres full-text search. MySQL and SQLite tie their
             // FTS to the schema, so a bare column cannot be searched
             // and they reject this.
-            require_op(b.d, filter.op)?;
-            b.params.push(filter.value.clone());
+            require_op(b.d, op)?;
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_search(&mut b.sql, &qualified_col, &p)?;
         }
@@ -5483,13 +5628,13 @@ fn write_filter(
             // must be `SqlValue::Array`, which binds as one array
             // parameter; a `List` would expand to separate
             // placeholders, which is the wrong shape here.
-            if !matches!(filter.value, SqlValue::Array(_)) {
+            if !matches!(value, SqlValue::Array(_)) {
                 return Err(SqlError::ArrayOpRequiresArray);
             }
-            require_op(b.d, filter.op)?;
-            b.params.push(filter.value.clone());
+            require_op(b.d, op)?;
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
-            let op_str: &'static str = match filter.op {
+            let op_str: &'static str = match op {
                 Op::ArrayContains => "@>",
                 Op::ArrayContainedBy => "<@",
                 Op::ArrayOverlap => "&&",
@@ -5507,26 +5652,24 @@ fn write_filter(
             // `RangeLiteral`, comparing range to range, or a scalar,
             // asking whether the range contains that element. Both
             // emit `<col> <op> <placeholder>`.
-            require_op(b.d, filter.op)?;
+            require_op(b.d, op)?;
             // A range literal binds as text, and PG will not resolve
             // `int4range @> text`, so cast it to the column's range
             // type. A scalar must stay uncast: that is the
             // element-containment form.
-            let range_cast = if matches!(filter.value, SqlValue::RangeLiteral(_)) {
-                model
-                    .and_then(|m| m.field_by_column(filter.column))
-                    .filter(|f| matches!(f.ty, crate::core::FieldType::Range(_)))
-                    .and_then(|f| b.d.cast_type(f.ty))
+            let range_cast = if matches!(value, SqlValue::RangeLiteral(_)) {
+                ty.filter(|t| matches!(t, crate::core::FieldType::Range(_)))
+                    .and_then(|t| b.d.cast_type(t))
             } else {
                 None
             };
-            b.params.push(filter.value.clone());
+            b.params.push(value.clone());
             let mut p = b.d.placeholder(b.params.len());
             if let Some(ty) = range_cast {
                 p.push_str("::");
                 p.push_str(ty);
             }
-            let op_str: &'static str = match filter.op {
+            let op_str: &'static str = match op {
                 Op::RangeContains => "@>",
                 Op::RangeContainedBy => "<@",
                 Op::RangeOverlap => "&&",
@@ -5538,25 +5681,25 @@ fn write_filter(
             b.d.write_range_op(&mut b.sql, &qualified_col, &p, op_str)?;
         }
         Op::In | Op::NotIn => {
-            let SqlValue::List(elements) = &filter.value else {
+            let SqlValue::List(elements) = value else {
                 return Err(SqlError::InRequiresList);
             };
             if elements.is_empty() {
-                write_empty_in(b, filter.op);
+                write_empty_in(b, op);
             } else {
                 b.sql.push_str(&qualified_col);
-                write_in_list(b, filter.op, elements, cast);
+                write_in_list(b, op, elements, cast);
             }
         }
         Op::Between | Op::NotBetween => {
-            let SqlValue::List(bounds) = &filter.value else {
+            let SqlValue::List(bounds) = value else {
                 return Err(SqlError::BetweenRequiresTwoElementList);
             };
             if bounds.len() != 2 {
                 return Err(SqlError::BetweenRequiresTwoElementList);
             }
             b.sql.push_str(&qualified_col);
-            b.sql.push_str(if matches!(filter.op, Op::NotBetween) {
+            b.sql.push_str(if matches!(op, Op::NotBetween) {
                 " NOT BETWEEN "
             } else {
                 " BETWEEN "
@@ -5566,7 +5709,7 @@ fn write_filter(
             b.push_param_typed(bounds[1].clone(), cast);
         }
         Op::IsNull => {
-            let SqlValue::Bool(is_null) = filter.value else {
+            let SqlValue::Bool(is_null) = *value else {
                 return Err(SqlError::IsNullRequiresBool);
             };
             b.sql.push_str(&qualified_col);
@@ -5574,51 +5717,51 @@ fn write_filter(
                 .push_str(if is_null { " IS NULL" } else { " IS NOT NULL" });
         }
         Op::IsDistinctFrom | Op::IsNotDistinctFrom => {
-            require_op(b.d, filter.op)?;
-            let p = b.bind(filter.value.clone());
+            require_op(b.d, op)?;
+            let p = b.bind(value.clone());
             b.d.write_null_safe_eq(
                 &mut b.sql,
                 &qualified_col,
                 &p,
-                matches!(filter.op, Op::IsDistinctFrom),
+                matches!(op, Op::IsDistinctFrom),
             );
         }
         Op::JsonContains => {
-            require_op(b.d, filter.op)?;
-            let SqlValue::Json(_) = &filter.value else {
+            require_op(b.d, op)?;
+            let SqlValue::Json(_) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            b.params.push(filter.value.clone());
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_json_contains(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonContainedBy => {
-            require_op(b.d, filter.op)?;
-            let SqlValue::Json(_) = &filter.value else {
+            require_op(b.d, op)?;
+            let SqlValue::Json(_) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            b.params.push(filter.value.clone());
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_json_contained_by(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonHasKey => {
-            require_op(b.d, filter.op)?;
-            let SqlValue::String(_) = &filter.value else {
+            require_op(b.d, op)?;
+            let SqlValue::String(_) = value else {
                 return Err(SqlError::JsonKeyRequiresString);
             };
-            b.params.push(filter.value.clone());
+            b.params.push(value.clone());
             let p = b.d.placeholder(b.params.len());
             b.d.write_json_has_key(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonHasAnyKey | Op::JsonHasAllKeys => {
-            require_op(b.d, filter.op)?;
-            let SqlValue::List(keys) = &filter.value else {
+            require_op(b.d, op)?;
+            let SqlValue::List(keys) = value else {
                 return Err(SqlError::JsonKeysRequiresList);
             };
             // Bind one param per key, then let the dialect build the
             // predicate from the placeholders.
             let placeholders = bind_param_list(b, keys);
-            if matches!(filter.op, Op::JsonHasAnyKey) {
+            if matches!(op, Op::JsonHasAnyKey) {
                 b.d.write_json_has_any_keys(&mut b.sql, &qualified_col, &placeholders);
             } else {
                 b.d.write_json_has_all_keys(&mut b.sql, &qualified_col, &placeholders);

@@ -4,6 +4,154 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.71.0] — 2026-12-01
+
+**A major release.** 0.71.0 brings migrations engine v2 (`manage dbmigrate`) and about 190 fixes across migrations, the ORM, tenancy, auth, the admin and the web layer.
+Engine v1 (`manage migrate`) still works, and new projects start on engine v2.
+Read the breaking changes below and the 0.71.0 part of [UPGRADING.md](UPGRADING.md) before you upgrade.
+
+### Breaking changes
+
+- Engine v1 verbs and runner APIs refuse a project with engine v2 files (`MigrateError::EngineV2`, `MixedEngine`, `SystemChainV2`) and a database switched to engine v2 (`SwitchedToV2`).
+- `Settings` has a new field, `migrate` (`MigrateSettings`): a `Settings { .. }` literal needs it.
+- `CsrfConfig` has a new public field, `token_api_prefixes`: a `CsrfConfig { .. }` literal needs it.
+- `WsHub::upgrade` takes the request `&HeaderMap` and refuses a cross-origin handshake (403); open WebSockets count against `RUSTANGO_MAX_CONNECTIONS`.
+- `tenancy::manage::write_help` and `migrate::manage::run_pool_free` take the migrations dir.
+- `sum`, `avg`, `min` and `max` on `QuerySet` and `Model` take `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds.
+- `CtFilter` replaces `parent_table` and `ct_table_col` with `ct_app_col`, `ct_name_col`, `app_label` and `model_name`; `subquery::generic_has_exists` and `generic_has_aggregate` take the parent `&'static ModelSchema`.
+- On MySQL, an engine v1 step that changes an FK's `ON DELETE` runs under `LOCK TABLES`: the migrate user needs that privilege.
+- On engine v1 the next `migrate` writes a system step for the new `ContentType` unique index on `(app_label, model_name)`; `ContentType::upsert` targets that pair.
+- `editable = false` fields stay out of ViewSet bodies, `ModelForm`s, template views and admin inlines; `ModelForm::validate` refuses a `.fields([...])` list that names one.
+- `Media.disk` and `Media.storage_key` are `editable = false`; purge and the orphan sweeps delete only keys the media manager generated.
+- A hard delete that cascades into rows the user may not delete is refused (403) in the admin, ViewSets and template views.
+- `CreateView` and `UpdateView` hide superuser-only fields from other users and read a `column = ...` field by its field name only; a `ListView` custom action checks every selected row.
+- Admin and form writes of a `Cast<EncryptedString>` field are sealed; a row an admin wrote in plain text before fails to read.
+- Audit rows store `[set]` or `[changed]` for a secret column instead of its value.
+- `permissions::has_all_perms_pool` returns `false` for an empty codename list.
+- `forms::csrf::verify_form_token` refuses a POST with no `Origin` header.
+- `CurrentSession::login` and `SessionStore::login` start an empty session when the session belonged to another user.
+- A user's session revocation record is stored as JSON: going back to an older release logs out users revoked since.
+- A ViewSet filter backend must declare its lookup-shaped keys with `filter_backend_params`; any other unknown lookup is a 400.
+- On MySQL, `update().set_expr` reads the row's old values and refuses a swap (`a = b, b = a`).
+- On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`.
+- On MySQL, a Decimal reads back normalised (`12.50` is `12.5`); on SQLite, SUM and AVG over a Decimal column are `SqlValue::Decimal`.
+- `aggregate().order_by` refuses an unknown name (`QueryError::UnknownField`); `distinct_on`, `group_by` and window keys resolve a field name before a column name.
+- Translation rows store the locale normalised (`pt-br`); `upsert_pool` removes other spellings of that locale.
+- Tenancy: `create-tenant` without `--mode` on SQLite or MySQL means database mode.
+- Tenancy: `manage prune` runs tenant prunables on the tenants, not the registry; `sso-deactivate-idle` refuses unknown arguments.
+- Tenancy: `purge-tenant --purge-database` also drops a database the operator brought on MySQL and SQLite.
+- Tenancy: with `max_cached_scoped_pools = 0` and schema tenant roles off, a borrowed registry connection is reset with `DISCARD ALL`.
+
+### Highlights: migrations engine v2
+
+Engine v2 runs on PostgreSQL, MySQL 8.0.16+ and SQLite. It refuses MariaDB (`MigrateError::UnsupportedServer`); MariaDB projects stay on engine v1. Guides: `docs/migrations-v2.md` and the pages it links.
+
+- `manage dbmigrate` verbs: `make`, `apply`, `down`, `status`, `check`, `sql`, `adopt`, `squash`. Every verb refuses a flag it does not know.
+- `adopt` switches an engine v1 project in one step: it writes one checkpoint per folder (one per chain under tenancy) and removes the v1 files.
+- `make` writes the next file from the models: it asks about renames (`--rename`, `--no-rename`), puts drops and renames in a `phase: contract` file of their own (`--no-split` keeps one file), and `make --check` fails when the models have changes no file has.
+- Data steps: `data_sql` with checked `{{t:}}` / `{{c:}}` names and typed binds, and Rust steps registered with `#[rustango::data_step(app = "...", id = "...")]`. `make --data-rust <name>` writes the op, a stub and a test; `migrate::v2::testing` runs one step on its own.
+- Batched data steps walk a unique key in batches, one transaction each, and resume where a killed run stopped.
+- Crash resume: a killed run's DDL session is ended, a cut-off unit is probed and finished, and a planned stop (SIGTERM, `--max-duration`) is recorded as `stopped`.
+- Planned rollback: `down` builds the whole plan first, probes the rows (NULLs, duplicates, orphans, longer values) and lists every blocker before it runs anything. `restore: "archive"` keeps a dropped column's values; a Rust step with `"undo": true` records what it changed.
+- Tenancy fleets: one `dbmigrate apply` migrates the registry, then every tenant, with `--parallel`, `--canary`, `--fail-fast`, `--active-only`, `--phase expand` and a fleet run record. A failed tenant answers 503 until a run applies it; the others go on.
+- Squash and merge: `squash <app> <from>..<to>` writes a checkpoint and `--prune` deletes the replaced files once every database ran it; merge files over branches that conflict are refused (`MV2-E033`), and `make --merge` / `make --rebase` resolve two leaves.
+- `adopt_table` and `adopt_column` take over tables and columns made by hand (no more `--fake`); `check --drift` compares a database with its applied migrations.
+- Framework tables migrate in system apps of their own, on the ledger `__rustango_system_v2`; a project file may not create, alter, drop or rename a `rustango_*` table (`MV2-E034`).
+- Boot of an engine v2 project binds first: `/health` answers 200 and `/ready` 503 until the run ends. A replica waits on the lock while the holder's heartbeat is fresh (`[migrate] boot_stale_after_secs`, 120 s).
+
+### Added
+
+- `cargo rustango new` starts projects on engine v2, with `migrations/0001_initial.json` for the starter model and a README in `dbmigrate` verbs. `--backend mariadb` is a backend of its own: a MariaDB dev server, on engine v1. The deploy Dockerfile copies `system/` only on MariaDB.
+- `embed_migrations!` embeds a folder of engine v2 files; `migrate::migrate_embedded_v2` applies it.
+- `[migrate]` settings (`MigrateSettings`): `boot_stale_after_secs`, `fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only`.
+- Engine v2 targets `every_database` and `database` (`--database <alias>` on `apply`, `down` and `status`).
+- Engine v2 database-mode tenants can migrate as a separate login, `RUSTANGO_TENANT_MIGRATOR`.
+- Engine v2 under tenancy on Postgres keeps extensions in an `extensions` schema.
+- `TenancyError::Maintenance` and `TenantRejection::Maintenance`, for a tenant whose engine v2 migration failed.
+- Engine v1 `migrate` repairs framework FKs that releases before 0.61.4 created without their `ON DELETE CASCADE`.
+- `WsHub::trusted_origins`, `ViewSet::filter_backend_params`, `CsrfConfig::token_api_prefix`.
+- The admin `__autocomplete` endpoint takes `?from=<table>.<field>` and returns the column that FK stores.
+- `manage check --deploy` warns on `RUSTANGO_DISCLOSE_ERRORS` and `RUSTANGO_TEMPLATE_DEBUG`.
+- Docs: engine v2 guides for every operation, data steps, adopting a table made by hand, and rollback, in all four languages.
+
+### Changed
+
+- `Cli::with_csrf*()` lets `JwtAuth` login, refresh and logout through without a token when the call has a JSON body or a Bearer header and no cookie but `rustango_csrf`.
+- `EtagLayer` answers a response that sets a cookie with the full 200, never 304. `cache_page` keys a page by the language an outer `LocaleMiddleware` picked and does not store a page whose session cookie is being set.
+- `dispatch_email` adds a `Message-ID` to a queued email that has none, so a retried job sends the same id.
+- The `Org` and `Operator` admin forms show `created_at` read-only; it is set on insert.
+- `migrate_embedded_pool` parses every entry before it takes the lock, so a bad entry no longer creates the ledger.
+- `migrate --squash` names its file `<n>_squashed` when the generated name is one it replaces.
+- `Cache` has a new `replace` method with a default; a cache that wraps another must forward it, since sessions write back through it.
+
+### Fixed
+
+**Migrations (engine v1)**
+
+- The MySQL migrate lock no longer idles out, and a run that loses its lock stops.
+- Tenancy `makemigrations` drops the table of a removed registry model and refuses a registry table rename that would lose its rows.
+- The rename hint for a registry table writes the empty file with `--scope registry`.
+- A SQLite table rebuild over orphan rows names the FK column and row.
+- Log lines no longer show internal function names.
+
+**ORM**
+
+- A relation lookup such as `author__name__regex` (also `iregex`, JSON `contains`, array and range ops) builds on every backend.
+- A lookup after an FK column, such as `category__parent_id__isnull`, works on that column.
+- `upsert` on a `default_uuid_v7` model writes the row, and a `unique_together` hit reads the stored id back.
+- `where_has`, `where_doesnt_have`, `where_has_count`, `annotate_count` and relation sums apply the child's global scopes.
+- Generic-relation subqueries find the content type by its natural key, so a proxy model sharing the table works.
+- A generic M2M `add` on a pivot with no unique key stays a no-op the second time.
+- On MySQL, `distinct_on(..).select_for_update()` keeps its `FOR UPDATE`.
+- `routed()` sends a locking read to the write pool.
+- `bulk_update` checks max length, choices, validators and ranges like every other write.
+- A serializer's `validate()` runs the model's named validators and refuses `""` on a non-blank `choices` field.
+- On SQLite, a RETURNING `bulk_insert` in an `atomic` block refuses to run after the block was rolled back.
+- `sum::<Decimal>` (and `avg`, `min`, `max`) compiles with the `sqlite` feature on.
+- A typed self-FK (`ForeignKey<Self>`) compiles.
+- An audited model with a plain PK and an `auto_now` field compiles.
+- `loaddata` reloads rows that point at each other through nullable self-FKs.
+
+**Tenancy**
+
+- The tenant change-password form posts to `/change-password` again.
+- The registry admin's New Org and New Operator forms no longer ask for Created at.
+- The operator console lists shared SSO providers when one secret no longer opens, and can delete that row.
+- Purging a schema tenant with tenant roles off no longer needs `CREATEROLE`.
+- A registry connection a schema tenant borrowed goes back with none of the tenant's session state.
+- Two replicas booting together on a fresh Postgres database no longer fail with "tuple concurrently updated".
+- `prune --tenant <slug>` refuses an unknown slug; a build without `sso` says `sso-deactivate-idle` needs that feature.
+- The tenancy `manage` dispatcher uses far less stack in debug builds.
+- Docs: under tenancy, build `DatabaseCache` on the registry pool and scope it per tenant; a schema tenant's role cannot create its table.
+
+**Auth and sessions**
+
+- A request that writes its session no longer brings it back after a concurrent logout.
+- "Sign out other devices" keeps the current session valid while it runs.
+- A user's session revocation state no longer expires or gets evicted from the cache.
+- The admin and tenant login forms need an `Origin` over TLS, as the CSRF layer does.
+- An SSO email link also removes the earlier registrant's passkeys.
+- A right TOTP code clears only the failures wrong codes made, never failed password guesses.
+
+**Admin**
+
+- Inline add rows ignore an untouched select, range or colour input, and mark no input `required`, so an untouched row no longer blocks the save.
+- `autocomplete_fields` fill an FK that stores a column other than the key with that column.
+- An FK cell on `on = "<column>"` links to the target row by its primary key.
+- A translation can be added with "Updated by" left empty.
+- JSON cells wrap, so the audit log list fits the page.
+
+**Web and REST**
+
+- A WebSocket message over `max_message_bytes` gets Close 1009 before the connection closes.
+- ViewSet OpenAPI marks `count` and `last_page` nullable under `count(false)`, lists the list 400 when it can happen, and documents the key-only body a write returns to a caller without retrieve permission.
+- Template views built without `admin` refuse an FK to a soft-deleted or scoped-out row.
+- `Accept-Language` and translation lookup drop one subtag at a time (`zh-Hant-TW` finds `zh-Hant`).
+- `save_uploads` with `randomize_filename(false)` puts back a file it replaced when the request is refused.
+- MCP `resources/list` pages skill resources in id order.
+- `manage make:test` works in a project built with `test-client` and no `admin`.
+- `#[rustango::main]` names a bad `.env` line by number and never quotes it.
+
 ## [0.70.0] — 2026-11-22
 
 ### Changed

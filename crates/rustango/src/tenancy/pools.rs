@@ -673,7 +673,26 @@ pub struct TenantPools<DB: Database = DefaultTenantDb> {
     /// The registry's `current_database()`, part of each tenant role's name.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     database_name: Arc<tokio::sync::OnceCell<String>>,
+    /// Tenants whose migrations failed: they answer 503 until a run fixes
+    /// them (8.3 `require_head`), with the registry cache run id they were
+    /// parked at. Per pools, never process-global.
+    maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
 }
+
+/// A tenant in maintenance: the cache run id it was parked at, and when its
+/// cache row was last read (each tenant on its own timer).
+#[derive(Debug, Default)]
+struct Parked {
+    run: Option<String>,
+    checked: Option<std::time::Instant>,
+}
+
+/// How often a parked tenant's registry cache row is read again.
+const MAINTENANCE_RECHECK: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_secs(5)
+};
 
 /// Warns once a cache passes 80% of its cap, so the operator hears
 /// about it while it is still headroom and not an incident.
@@ -769,7 +788,36 @@ impl<DB: Database> TenantPools<DB> {
             #[cfg(feature = "postgres")]
             role_secret: Arc::default(),
             database_name: Arc::default(),
+            maintenance: std::sync::RwLock::default(),
         }
+    }
+
+    /// Put exactly `slugs` in maintenance, each with the registry cache run
+    /// id it was parked at: their requests answer 503 until a later run,
+    /// from any process, records them applied.
+    pub(crate) fn set_maintenance(
+        &self,
+        slugs: impl IntoIterator<Item = (String, Option<String>)>,
+    ) {
+        let mut set = self
+            .maintenance
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *set = slugs
+            .into_iter()
+            .map(|(slug, run)| (slug, Parked { run, checked: None }))
+            .collect();
+    }
+
+    /// Tenants in maintenance after a failed migration, for the console banner.
+    #[must_use]
+    pub fn tenants_in_maintenance(&self) -> Vec<String> {
+        self.maintenance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Next LRU stamp. Relaxed is enough: the value only has to be
@@ -905,8 +953,9 @@ pub(crate) async fn boot_checks<DB: Database>(pools: &TenantPools<DB>) -> Result
             ));
         }
         let mut conn = pg.registry().acquire().await?;
-        super::schema_role::revoke_public_writes(&mut conn).await?;
-        super::schema_role::refuse_writable(&mut conn, "public").await?;
+        super::schema_role::revoke_public_writes_beside_others(&mut conn).await?;
+        super::schema_role::refuse_writable(&mut conn, "public", "then `ensure-tenant-roles`")
+            .await?;
     }
     Ok(())
 }
@@ -1003,6 +1052,106 @@ where
     #[must_use]
     pub fn registry_pool(&self) -> crate::sql::Pool {
         crate::sql::Pool::from(self.registry.clone())
+    }
+
+    /// Match maintenance to the registry cache, whichever process ran the
+    /// fleet: a tenant a run left failed, stopped or rolled back is parked
+    /// at its run id; one a later run applied is freed.
+    ///
+    /// # Errors
+    /// Reading the registry cache.
+    pub(crate) async fn sync_maintenance(&self) -> Result<(), crate::migrate::MigrateError> {
+        let rows = crate::migrate::v2::ledger::cache_runs(&self.registry_pool()).await?;
+        let mut set = self
+            .maintenance
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slug, state, run) in rows {
+            match state.as_str() {
+                "applied" => {
+                    if set.get(&slug).is_some_and(|p| p.run != run) {
+                        set.remove(&slug);
+                    }
+                }
+                // Mid-run: the run decides.
+                "running" => {}
+                _ => {
+                    set.entry(slug).or_insert(Parked { run, checked: None });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::sync_maintenance`] every few seconds while the pools live,
+    /// so a tenant a CLI run leaves behind answers 503 here too.
+    pub(crate) fn watch_maintenance(self: &Arc<Self>)
+    where
+        DB: 'static,
+    {
+        // Weak: the watcher never keeps the pools (and their connections) open.
+        let pools = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
+            loop {
+                tick.tick().await;
+                let Some(pools) = pools.upgrade() else { return };
+                if let Err(e) = pools.sync_maintenance().await {
+                    tracing::warn!(
+                        target: "rustango::tenancy",
+                        error = %e,
+                        "reading tenant migration states failed; maintenance unchanged"
+                    );
+                }
+            }
+        });
+    }
+
+    /// Refuse a request pool for a tenant in maintenance. At most every few
+    /// seconds the registry cache is read for it: a newer applied run frees it.
+    pub(crate) async fn refuse_maintenance(&self, slug: &str) -> Result<(), TenancyError> {
+        // Hot path: a tenant not parked takes only the read lock.
+        if !self
+            .maintenance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(slug)
+        {
+            return Ok(());
+        }
+        // Its own timer: a busy parked tenant never takes another's recheck.
+        let (parked, due) = {
+            let mut set = self
+                .maintenance
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(p) = set.get_mut(slug) else {
+                return Ok(());
+            };
+            let due = p.checked.is_none_or(|t| t.elapsed() >= MAINTENANCE_RECHECK);
+            if due {
+                p.checked = Some(std::time::Instant::now());
+            }
+            (p.run.clone(), due)
+        };
+        if due {
+            let row = crate::migrate::v2::ledger::cache_one(&self.registry_pool(), slug)
+                .await
+                .ok()
+                .flatten();
+            if let Some((state, run)) = row {
+                if state == "applied" && run != parked {
+                    self.maintenance
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(slug);
+                    return Ok(());
+                }
+            }
+        }
+        Err(TenancyError::Maintenance {
+            slug: slug.to_owned(),
+        })
     }
 }
 
@@ -1137,6 +1286,11 @@ pub trait TenantPoolInvalidator: Send + Sync {
         >,
     >;
 
+    /// Tenants whose migrations failed at boot, for the console banner.
+    fn tenants_in_maintenance(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// How tenant URLs are opened and stored, so an edit can check a new
     /// reference before it is written. No default: a fallback would drop
     /// the deployment's `require_sealed_secrets()`.
@@ -1206,6 +1360,10 @@ impl<DB: Database> TenantPoolInvalidator for TenantPools<DB>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    fn tenants_in_maintenance(&self) -> Vec<String> {
+        TenantPools::<DB>::tenants_in_maintenance(self)
+    }
+
     fn invalidate<'a>(
         &'a self,
         slug: &'a str,
@@ -1290,6 +1448,16 @@ impl<DB: Database> TenantPools<DB> {
             ))
         })?;
         self.resolve_secret(reference).await
+    }
+
+    /// The URL the migration engine opens a database-mode tenant with for
+    /// one step: resolved and tagged as its pools are, so a purge ends it too.
+    ///
+    /// # Errors
+    /// As [`Self::resolved_database_url`].
+    pub(crate) async fn tagged_database_url(&self, org: &Org) -> Result<String, TenancyError> {
+        let url = self.resolved_database_url(org).await?;
+        Ok(tag_org_url(org, &url).into_owned())
     }
 
     /// A `database_url` value (literal or secret reference) as a literal URL.
@@ -1393,8 +1561,7 @@ impl<DB: Database> TenantPools<DB> {
                 "secrets resolver resolved tenant URL",
             );
             let connect_start = std::time::Instant::now();
-            let tag = org.id.get().map(|id| tenant_session_tag(*id));
-            let url = tag_postgres_url(&url, tag.as_deref());
+            let url = tag_org_url(org, &url);
             // Held connections keep no idle ones: `min` is the queries' pool's.
             let min = match of {
                 PoolUse::Queries => self.config.database_pool_min_connections,
@@ -1467,6 +1634,14 @@ where
     /// # Errors
     /// As [`Self::database_pool_for_org`].
     pub async fn scoped_pool_dyn(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+        // Every request path comes here: a tenant behind its code answers 503.
+        self.refuse_maintenance(&org.slug).await?;
+        self.tenant_pool_dyn(org).await
+    }
+
+    /// [`Self::scoped_pool_dyn`] without the maintenance gate, which is for
+    /// requests: an operator still reaches a parked tenant.
+    async fn tenant_pool_dyn(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         let mode = org.storage_mode;
         match mode {
             StorageMode::Schema => {
@@ -1502,8 +1677,9 @@ where
 
     /// The tenant's pool for manage verbs: [`Self::scoped_pool_dyn`], but a
     /// SQLite file is opened with `mode=rw`, which never creates it (#2393,
-    /// #2569), and a schema tenant logs in as the registry, not its role, so
-    /// verbs can change its tables. `true` when the pool is this call's own, to close.
+    /// #2569), a schema tenant logs in as the registry, not its role, so
+    /// verbs can change its tables, and a tenant in maintenance is reached.
+    /// `true` when the pool is this call's own, to close.
     pub(crate) async fn operator_pool_dyn(
         &self,
         org: &Org,
@@ -1525,7 +1701,7 @@ where
                 return Ok((pool, true));
             }
         }
-        Ok((self.scoped_pool_dyn(org).await?, false))
+        Ok((self.tenant_pool_dyn(org).await?, false))
     }
 
     /// A pool on `org`'s tables for DDL at runtime, such as
@@ -1537,6 +1713,8 @@ where
     /// # Errors
     /// As [`Self::scoped_pool_dyn`].
     pub async fn ddl_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+        // Runtime app code: a parked tenant stays refused.
+        self.refuse_maintenance(&org.slug).await?;
         Ok(self.operator_pool_dyn(org).await?.0)
     }
 
@@ -1655,8 +1833,9 @@ impl TenantPools<sqlx::Postgres> {
     /// options, separate from [`Self::scoped_pool`]'s, so one busy
     /// tenant can block neither the others nor its own `t.pool()`.
     /// With `max_cached_scoped_pools = 0` and tenant roles off it is a
-    /// registry connection with `SET search_path`, reset on release; with
-    /// roles on, boot refuses that cap (a login per request).
+    /// registry connection with `SET search_path`, reset with `DISCARD ALL`
+    /// on release (session `SET`s made after connect go too); with roles
+    /// on, boot refuses that cap (a login per request).
     /// For database mode it comes from the tenant's second pool, apart
     /// from the one `t.pool()` uses, for the same reason.
     ///
@@ -2080,11 +2259,14 @@ impl TenantSearchPath {
         check: FallThrough,
         timeout: std::time::Duration,
     ) -> Result<Self, TenancyError> {
-        let unchecked = tokio::time::timeout(timeout, Self::resolve(registry, schema))
-            .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+        let unchecked = tokio::time::timeout(
+            timeout,
+            Self::resolve_ruled(registry, schema, check.public_rule()),
+        )
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
         match check {
-            FallThrough::Refuse => unchecked.strict(),
+            FallThrough::Refuse | FallThrough::V2Unit => unchecked.strict(),
             FallThrough::OpenPool => unchecked.warn_skipped().strict(),
             FallThrough::CheckAfterMigrate => unchecked.before_migrate(),
             FallThrough::BeforeCreate => {
@@ -2098,6 +2280,14 @@ impl TenantSearchPath {
     /// `public` and schemas holding nothing but extension-owned objects qualify,
     /// and never one an org names, so another tenant's schema never joins the path.
     async fn resolve(registry: &PgPool, schema: &str) -> Result<UncheckedPath, TenancyError> {
+        Self::resolve_ruled(registry, schema, PublicRule::Admit).await
+    }
+
+    async fn resolve_ruled(
+        registry: &PgPool,
+        schema: &str,
+        rule: PublicRule,
+    ) -> Result<UncheckedPath, TenancyError> {
         use crate::core::Model as _;
         use crate::sql::Dialect as _;
         let orgs = crate::sql::Postgres.quote_ident(Org::SCHEMA.table);
@@ -2106,10 +2296,10 @@ impl TenantSearchPath {
             "AND n.nspname NOT IN (SELECT slug FROM {orgs} \
              UNION ALL SELECT schema_name FROM {orgs} WHERE schema_name IS NOT NULL)"
         );
-        match Self::resolve_with(registry, schema, &named_by_org).await {
+        match Self::resolve_with(registry, schema, &named_by_org, rule).await {
             // No orgs table (orgs came from elsewhere): the objects check alone guards the path.
             Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => {
-                Ok(Self::resolve_with(registry, schema, "").await?)
+                Ok(Self::resolve_with(registry, schema, "", rule).await?)
             }
             other => Ok(other?),
         }
@@ -2119,11 +2309,16 @@ impl TenantSearchPath {
         registry: &PgPool,
         schema: &str,
         org_filter: &str,
+        rule: PublicRule,
     ) -> Result<UncheckedPath, sqlx::Error> {
+        let public = match rule {
+            PublicRule::Admit => "n.nspname = 'public' OR",
+            PublicRule::LikeAnyOther => "",
+        };
         // A class row is the extension's when it or its row type is a member.
         let sql = format!(
             "WITH ext AS (SELECT DISTINCT n.oid, n.nspname::text AS name, \
-                   (n.nspname = 'public' OR (TRUE {org_filter} \
+                   ({public} (TRUE {org_filter} \
                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
                      WHERE c.relnamespace = n.oid \
                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S', 'c') \
@@ -2190,7 +2385,7 @@ impl TenantSearchPath {
             .join(", ")
     }
 
-    fn set_sql(&self) -> String {
+    pub(crate) fn set_sql(&self) -> String {
         format!("SET search_path TO {}", self.list())
     }
 
@@ -2283,6 +2478,30 @@ pub(crate) enum FallThrough {
     CheckAfterMigrate,
     /// Before `CREATE SCHEMA`: only the name.
     BeforeCreate,
+    /// Engine v2's unit connection (8.2): every check, and `public` joins
+    /// only when it holds nothing but extension objects.
+    V2Unit,
+}
+
+/// Whether `public` joins a tenant path as an extension schema.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublicRule {
+    /// Always (engine v1, the app's pools).
+    Admit,
+    /// Judged like any other schema: only with no objects of its own (8.2).
+    LikeAnyOther,
+}
+
+#[cfg(feature = "postgres")]
+impl FallThrough {
+    fn public_rule(self) -> PublicRule {
+        if self == Self::V2Unit {
+            PublicRule::LikeAnyOther
+        } else {
+            PublicRule::Admit
+        }
+    }
 }
 
 /// [`TenantSearchPath::open`] through a one-connection registry pool.
@@ -2434,6 +2653,12 @@ pub(crate) fn tenant_session_tag(org_id: i64) -> String {
     format!("rustango-tenant:{org_id}")
 }
 
+/// `url` with `org`'s session tag, as every tenant connection carries it.
+fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, str> {
+    let tag = org.id.get().map(|id| tenant_session_tag(*id));
+    tag_postgres_url(url, tag.as_deref())
+}
+
 /// Add `application_name=<tag>` to a Postgres URL: a startup parameter, not
 /// a session `SET`, so it never leaks. Last in the query, so it wins.
 fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a, str> {
@@ -2458,7 +2683,7 @@ fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a,
 /// has no explicit `mode=` setting. sqlx-sqlite honors this exactly
 /// like `create_if_missing(true)`. `:memory:`, URIs that already
 /// pin `mode=`, and non-SQLite URLs pass through unchanged.
-fn ensure_sqlite_creates(url: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn ensure_sqlite_creates(url: &str) -> std::borrow::Cow<'_, str> {
     // SQLite scheme is `sqlite:` or `sqlite://`; PG is `postgres:`/
     // `postgresql:`; MySQL is `mysql:`/`mariadb:`. Match strictly so
     // we don't accidentally rewrite a non-SQLite URL that happens to
@@ -2633,33 +2858,41 @@ impl<DB: Database> Drop for TenantConn<DB> {
 /// be reused.
 #[cfg(feature = "postgres")]
 fn reset_pg_search_path(
-    mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(async move {
-        match sqlx::query("RESET search_path").execute(&mut *conn).await {
-            Ok(_) => drop(conn),
-            Err(error) => {
-                tracing::warn!(
-                    target: "rustango::tenancy::pools",
-                    %error,
-                    "could not reset search_path on release; closing the connection \
-                     rather than returning it to its pool",
-                );
-                let _ = conn.close().await;
-            }
-        }
-    })
+    Box::pin(reset_or_close(conn, "RESET search_path"))
 }
 
-/// [`reset_pg_search_path`] for a registry connection a tenant borrowed:
-/// also drops the statements it prepared in the tenant's schema.
+/// Run `reset` on a released connection; close it when that fails.
+#[cfg(feature = "postgres")]
+async fn reset_or_close(mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>, reset: &'static str) {
+    match sqlx::query(reset).execute(&mut *conn).await {
+        Ok(_) => drop(conn),
+        Err(error) => {
+            tracing::warn!(
+                target: "rustango::tenancy::pools",
+                %error,
+                reset,
+                "could not reset a connection on release; closing it rather than \
+                 returning it to its pool",
+            );
+            let _ = conn.close().await;
+        }
+    }
+}
+
+/// The reset of a registry connection a tenant borrowed: it goes back to the
+/// shared pool, so nothing of the tenant's session may stay. `DISCARD ALL`
+/// drops temp tables, `SET`s and `SET ROLE`, advisory locks and prepared
+/// statements in the one round trip `RESET search_path` took.
 #[cfg(feature = "postgres")]
 fn reset_pg_registry_conn(
     mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
+        // sqlx's own cache must forget the statements `DISCARD ALL` drops.
         match sqlx::Connection::clear_cached_statements(&mut *conn).await {
-            Ok(()) => reset_pg_search_path(conn).await,
+            Ok(()) => reset_or_close(conn, "DISCARD ALL").await,
             Err(error) => {
                 tracing::warn!(
                     target: "rustango::tenancy::pools",

@@ -259,6 +259,25 @@ pub(crate) async fn check_codenames(
     }
 }
 
+/// The tables a hard delete of `model` cascades into on which the caller
+/// lacks `<table>.delete`. `Err` only for a failed permission read.
+#[cfg(feature = "admin")]
+pub(crate) async fn lacking_cascade_delete(
+    model: &crate::core::ModelSchema,
+    caller: Option<&Caller>,
+    pool: &Pool,
+) -> Result<Vec<&'static str>, Outcome> {
+    let mut lacking = Vec::new();
+    for table in crate::object_permissions::cascade::cascade_tables(model) {
+        match check_codenames(&[format!("{table}.delete")], caller, pool).await {
+            Outcome::Allow => {}
+            Outcome::Unavailable(e) => return Err(Outcome::Unavailable(e)),
+            _ => lacking.push(table),
+        }
+    }
+    Ok(lacking)
+}
+
 /// Refuse to mount `surface` over `table` while any of its `(action, gate)`
 /// routes is undecided, or gated on users a build without `tenancy` cannot
 /// read. `fix` names the builder calls this build has.

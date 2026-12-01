@@ -361,7 +361,8 @@ impl CurrentSession {
     }
 
     /// Bind the session to `user` under a new id, so an id fixed before login
-    /// is worthless. Keeps the data; drops the CSRF token so a new one is minted.
+    /// is worthless. Keeps the data unless another user held the session;
+    /// drops the CSRF token so a new one is minted.
     ///
     /// # Errors
     /// A cache or serialization error.
@@ -421,6 +422,13 @@ impl CurrentSession {
         self.lock().session.get(CSRF_KEY)
     }
 
+    /// The layer will answer this request with a session `Set-Cookie`.
+    #[cfg(feature = "cache-page")]
+    pub(crate) fn will_set_cookie(&self) -> bool {
+        let st = self.lock();
+        st.ended || st.rotate || st.issued || st.session.is_dirty()
+    }
+
     /// Save what changed; the `Set-Cookie` value to send, if any.
     async fn finish(
         &self,
@@ -450,13 +458,16 @@ impl CurrentSession {
             {
                 Ok(had_cookie.then(|| cookie.remove()).flatten())
             }
-            Some(old) if rotate => {
-                let new = self.store.reissue(&old, &session).await?;
-                Ok(cookie.issue(&new, ttl))
-            }
+            Some(old) if rotate => match self.store.reissue(&old, &session).await? {
+                Some(new) => Ok(cookie.issue(&new, ttl)),
+                None => Ok(had_cookie.then(|| cookie.remove()).flatten()),
+            },
             Some(id) if session.is_dirty() => {
-                self.store.save_with_id(&id, &session).await?;
-                Ok(cookie.issue(&id, ttl))
+                if self.store.save_live(&id, &session).await? {
+                    Ok(cookie.issue(&id, ttl))
+                } else {
+                    Ok(had_cookie.then(|| cookie.remove()).flatten())
+                }
             }
             Some(id) if issued => Ok(cookie.issue(&id, ttl)),
             Some(id) if cookie.rolling => {
@@ -517,6 +528,12 @@ mod tests {
                 "/login",
                 post(
                     |s: CurrentSession| async move { s.login("u1").await.map(|()| "in").unwrap() },
+                ),
+            )
+            .route(
+                "/login-u2",
+                post(
+                    |s: CurrentSession| async move { s.login("u2").await.map(|()| "in").unwrap() },
                 ),
             )
             .route(
@@ -635,6 +652,29 @@ mod tests {
         );
     }
 
+    /// Another user signing in on a session keeps none of the first user's
+    /// data; the same user signing in again keeps it.
+    #[tokio::test]
+    async fn login_as_another_user_starts_clean() {
+        let app = app(store());
+        let (_, set) = send(&app, "POST", "/login", None).await;
+        let first = sid(&set.unwrap());
+        send(&app, "GET", "/set", Some(&first)).await;
+        let (_, set) = send(&app, "POST", "/login", Some(&first)).await;
+        let again = sid(&set.unwrap());
+        assert_eq!(
+            send(&app, "GET", "/get", Some(&again)).await.0,
+            "Some(1) Some(\"u1\")"
+        );
+        let (_, set) = send(&app, "POST", "/login-u2", Some(&again)).await;
+        let other = sid(&set.unwrap());
+        assert_eq!(
+            send(&app, "GET", "/get", Some(&other)).await.0,
+            "None Some(\"u2\")",
+            "u1's session data moved to u2"
+        );
+    }
+
     /// Logout deletes the session and expires the cookie.
     #[tokio::test]
     async fn logout_ends_the_session_and_cookie() {
@@ -687,6 +727,109 @@ mod tests {
         let (_, set) = send(&app, "POST", "/set-after-end", Some(&id)).await;
         assert!(set.expect("no removal cookie").contains("Max-Age=0"));
         assert_eq!(send(&app, "GET", "/get", Some(&id)).await.0, "None None");
+    }
+
+    /// A logout landing inside a session read (armed by the handler).
+    struct LogoutMidRead {
+        inner: InMemoryCache,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for LogoutMidRead {
+        async fn get(&self, key: &str) -> Result<Option<String>, crate::cache::CacheError> {
+            let v = self.inner.get(key).await?;
+            if key.starts_with("session:")
+                && !key.contains("gen:")
+                && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.inner.delete(key).await?;
+            }
+            Ok(v)
+        }
+        async fn set(
+            &self,
+            k: &str,
+            v: &str,
+            t: Option<std::time::Duration>,
+        ) -> Result<(), crate::cache::CacheError> {
+            self.inner.set(k, v, t).await
+        }
+        async fn touch(
+            &self,
+            k: &str,
+            t: Option<std::time::Duration>,
+        ) -> Result<bool, crate::cache::CacheError> {
+            self.inner.touch(k, t).await
+        }
+        async fn replace(
+            &self,
+            k: &str,
+            v: &str,
+            t: Option<std::time::Duration>,
+        ) -> Result<bool, crate::cache::CacheError> {
+            self.inner.replace(k, v, t).await
+        }
+        async fn delete(&self, key: &str) -> Result<(), crate::cache::CacheError> {
+            self.inner.delete(key).await
+        }
+        async fn exists(&self, key: &str) -> Result<bool, crate::cache::CacheError> {
+            self.inner.exists(key).await
+        }
+        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+            self.inner.clear().await
+        }
+    }
+
+    /// A logout between a dirty request's liveness check and its write wins:
+    /// the session stays gone and the cookie is not sent back.
+    #[tokio::test]
+    async fn a_logout_racing_a_dirty_save_wins() {
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cache: BoxedCache = Arc::new(LogoutMidRead {
+            inner: InMemoryCache::new(),
+            armed: armed.clone(),
+        });
+        let store = SessionStore::new(cache);
+        let routes = |armed: Arc<std::sync::atomic::AtomicBool>| {
+            let arm = move |s: CurrentSession| {
+                let armed = armed.clone();
+                async move {
+                    s.set("n", 2);
+                    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    "dirty"
+                }
+            };
+            axum::Router::new()
+                .route("/dirty", post(arm.clone()))
+                .route(
+                    "/rotate",
+                    post(move |s: CurrentSession| {
+                        let arm = arm.clone();
+                        async move {
+                            s.cycle_id();
+                            arm(s).await
+                        }
+                    }),
+                )
+        };
+        let app = app(store.clone())
+            .merge(routes(armed).layer(SessionLayer::new(store.clone()).allow_global()));
+        for route in ["/dirty", "/rotate"] {
+            let (_, set) = send(&app, "POST", "/login", None).await;
+            let id = sid(&set.unwrap());
+            let (_, set) = send(&app, "POST", route, Some(&id)).await;
+            assert!(
+                set.as_deref().is_none_or(|c| c.contains("Max-Age=0")),
+                "{route}: cookie sent back: {set:?}"
+            );
+            assert_eq!(
+                send(&app, "GET", "/get", Some(&id)).await.0,
+                "None None",
+                "{route}: revived"
+            );
+            assert!(store.sessions_of("u1").await.unwrap().is_empty(), "{route}");
+        }
     }
 
     /// A user keeps at most `MAX_SESSIONS_PER_USER`; the oldest ends first.

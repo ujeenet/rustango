@@ -141,11 +141,11 @@ pub struct Post {
 
 ### Step 3 — Migrate
 
-Generate and apply the migration (same as `makemigrations` + `migrate`):
+Generate and apply the migration (engine v2; a MariaDB project on engine v1 runs `makemigrations` + `migrate`):
 
 ```bash
-cargo run -- makemigrations
-cargo run -- migrate
+cargo run -- dbmigrate make
+cargo run -- dbmigrate apply
 ```
 
 ### Step 4 — Scaffold the serializer

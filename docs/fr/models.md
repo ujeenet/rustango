@@ -126,8 +126,13 @@ pub struct Gadget {
 > `DECIMAL(65,28)` (toute valeur `rust_decimal` y tient) ; SQLite
 > utilise l'affinité `NUMERIC`, qui garde environ 15 chiffres significatifs : une valeur
 > plus longue (`12345678901234567.89`) est arrondie à l'écriture, sans erreur. Les zéros
-> finaux sont aussi perdus : `12.50` est relu comme `12.5`, `100.00` comme `100`. Pour des
+> finaux sont aussi perdus : `12.50` est relu comme `12.5`, `100.00` comme `100`. MySQL relit
+> de même : sa colonne complète à 28 décimales, que rustango retire. PostgreSQL garde l'échelle
+> écrite ; formatez avec `round_dp` ou `{:.2}` là où les chiffres comptent. Pour des
 > valeurs plus larges, utilisez PostgreSQL ou MySQL. Utilisez `rust_decimal::Decimal` pour l'argent, jamais `f64`.
+>
+> Un champ `Decimal` demande `rust_decimal` dans votre propre `Cargo.toml`
+> (`rust_decimal = "1"`) : rustango ne le réexporte pas.
 
 ### Types spécifiques à PostgreSQL
 
@@ -257,19 +262,27 @@ Recherchez les lignes avec `.where_(LineItem::invoice_id.eq(..)).where_(LineItem
 
 ## Relations
 
-Une clé étrangère est une colonne `_id` plus un accesseur typé optionnel :
+Une colonne de clé étrangère porte le nom de son champ, sans suffixe ajouté. Un champ simple
+`author_id: i64` donne la colonne `author_id` ; un champ typé
+`author: ForeignKey<Author>` donne la colonne `author` :
 
 ```rust
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
 
-// Typed FK — lazy-loads the parent on demand:
+// Typed FK — lazy-loads the parent on demand. The column is `author`:
 pub author: ForeignKey<Author>,
 ```
 
+Utilisez le nom de la colonne partout où vous nommez des colonnes, par exemple
+`unique_together = "author, slug"` pour le champ typé. Mettez `column = "author_id"`
+sur le champ si vous voulez le suffixe. Les querysets prennent le nom du champ : `filter("author", 1)`,
+`order_by`, `distinct_on` (voir [Noms de champ et noms de colonne](orm.md#noms-de-champ-et-noms-de-colonne)).
+
 `ForeignKey<T>` prend par défaut `i64` comme type de clé ; si la PK du parent est d'un
-type différent, précisez-le : `ForeignKey<User, String>`. Le un-à-un utilise
+type différent, précisez-le : `ForeignKey<User, String>`. Un modèle peut pointer vers lui-même :
+`parent: Option<ForeignKey<Self>>` (ou son propre nom). Le un-à-un utilise
 `#[rustango(o2o = "parent_table")]` ; le plusieurs-à-plusieurs est une table séparée — voir
 [cookbook ORM → Plusieurs-à-plusieurs](orm.md#plusieurs-à-plusieurs). Chargez les lignes liées de manière anticipée avec
 `select_related` (également dans le guide ORM).

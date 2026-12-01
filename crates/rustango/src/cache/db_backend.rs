@@ -54,6 +54,9 @@
 //! [`DatabaseCache::ensure_table`] runs the right
 //! `CREATE TABLE IF NOT EXISTS` at boot; `manage createcachetable`
 //! does the same from the CLI.
+//!
+//! Under tenancy, put it on the registry pool and scope it per tenant with
+//! [`super::CacheScope::for_tenant`]: a schema tenant's role creates nothing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -690,6 +693,36 @@ impl Cache for DatabaseCache {
     /// One `UPDATE` of a live row, so a racing `delete` stays deleted (#2300).
     /// Inside a block on the cache's pool: whether the row is live now, and
     /// the `UPDATE` queued.
+    /// One `UPDATE` of a live row, so a racing `delete` stays deleted.
+    async fn replace(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        super::check_text(value)?;
+        self.refuse_in_block("DatabaseCache::replace")?;
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|i| dialect.placeholder(i));
+        let sql = format!(
+            "UPDATE {table} SET value = {p1}, expires = {p2} \
+             WHERE cache_key = {p3} AND (expires = 0 OR expires >= {p4})"
+        );
+        // Binds in text order: MySQL and SQLite are positional.
+        let binds = vec![
+            SqlValue::String(value.to_owned()),
+            SqlValue::I64(Self::expires_for(ttl)),
+            StoredKey::new(key).into_value(),
+            SqlValue::I64(Self::now_unix_ms()),
+        ];
+        let n = crate::sql::raw_execute_pool(&self.pool, &sql, binds)
+            .await
+            .map_err(|e| CacheError::Connection(format!("replace: {e}")))?;
+        self.after_write().await;
+        Ok(n == 1)
+    }
+
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         let live = crate::sql::in_block(&self.pool) && self.get(key).await?.is_some();
         let dialect = self.pool.dialect();

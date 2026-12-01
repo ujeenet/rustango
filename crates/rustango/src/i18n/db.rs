@@ -66,7 +66,7 @@ pub struct Translation {
     #[rustango(help_text = "The translated text. Overrides the file translation for this key.")]
     #[rustango(verbose_name = "Value")]
     pub value: String,
-    #[rustango(max_length = 200, default = "")]
+    #[rustango(blank, max_length = 200, default = "")]
     #[rustango(help_text = "Who last changed it. Empty when unknown.")]
     #[rustango(verbose_name = "Updated by")]
     pub updated_by: String,
@@ -252,7 +252,80 @@ async fn case_sensitive_keys(pool: &Pool) -> Result<(), ExecError> {
 /// As the ORM fetch path ([`ExecError`]).
 pub async fn all_pool(pool: &Pool) -> Result<Vec<Translation>, ExecError> {
     use crate::sql::FetcherPool as _;
-    Translation::objects().fetch(pool).await
+    // Oldest first: where spellings of one locale collide, the newest row wins.
+    Translation::objects()
+        .order_by(&[("id", false)])
+        .fetch(pool)
+        .await
+}
+
+/// `rows` as `(locale, key, value)` with each locale normalized like the
+/// translator's: `pt-BR` and `pt-br` are one locale, and the last row wins.
+#[cfg(feature = "admin")]
+#[must_use]
+pub(crate) fn effective_rows(rows: Vec<Translation>) -> Vec<(String, String, String)> {
+    let mut at: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for t in rows {
+        let locale = crate::i18n::Locale::new(t.locale).as_str().to_owned();
+        match at.entry((locale.clone(), t.key.clone())) {
+            std::collections::hash_map::Entry::Occupied(e) => out[*e.get()].2 = t.value,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(out.len());
+                out.push((locale, t.key, t.value));
+            }
+        }
+    }
+    out
+}
+
+/// Ids of `key`'s rows whose locale is `locale` in some spelling, other than
+/// the normalized one when `keep_normalized`.
+async fn spelling_ids(
+    pool: &Pool,
+    locale: &str,
+    key: &str,
+    keep_normalized: bool,
+) -> Result<Vec<i64>, ExecError> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    let rows = Translation::objects()
+        .where_(Translation::key.eq(key.to_owned()))
+        .fetch(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|t| {
+            crate::i18n::Locale::new(t.locale.as_str()).as_str() == locale
+                && !(keep_normalized && t.locale == locale)
+        })
+        .filter_map(|t| match t.id {
+            Auto::Set(id) => Some(id),
+            Auto::Unset => None,
+        })
+        .collect())
+}
+
+async fn delete_ids(pool: &Pool, ids: &[i64]) -> Result<u64, ExecError> {
+    use crate::core::Model as _;
+    use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
+    let mut n = 0;
+    for id in ids {
+        n += crate::sql::delete_pool(
+            pool,
+            &DeleteQuery {
+                model: Translation::SCHEMA,
+                where_clause: WhereExpr::and_predicates(vec![Filter {
+                    column: "id",
+                    op: Op::Eq,
+                    value: SqlValue::from(*id),
+                }]),
+            },
+        )
+        .await?;
+    }
+    Ok(n)
 }
 
 /// Insert-or-update the editable value for `(locale, key)` — the
@@ -270,6 +343,9 @@ pub async fn upsert_pool(
     value: &str,
     updated_by: &str,
 ) -> Result<(), ExecError> {
+    // One locale, one row per key: store it normalized and drop the other spellings.
+    let locale = crate::i18n::Locale::new(locale).as_str().to_owned();
+    let locale = locale.as_str();
     let row = Translation {
         id: Auto::Unset,
         locale: locale.to_owned(),
@@ -288,7 +364,10 @@ pub async fn upsert_pool(
         &["value", "updated_by", "updated_at"],
         pool,
     )
-    .await
+    .await?;
+    let stale = spelling_ids(pool, locale, key, true).await?;
+    delete_ids(pool, &stale).await?;
+    Ok(())
 }
 
 /// Seed the DB layer from a [`Translator`]'s file catalogs. Existing
@@ -354,32 +433,14 @@ pub async fn delete_key_pool(pool: &Pool, key: &str) -> Result<u64, ExecError> {
 }
 
 /// Delete one locale's override for `key`, so that locale falls back to
-/// the file catalog (#2091). Returns the rows removed (0 or 1).
+/// the file catalog (#2091). Every spelling of `locale` goes; returns the rows removed.
 ///
 /// # Errors
 /// As the ORM delete path ([`ExecError`]).
 pub async fn delete_override(pool: &Pool, locale: &str, key: &str) -> Result<u64, ExecError> {
-    use crate::core::Model as _;
-    use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
-    crate::sql::delete_pool(
-        pool,
-        &DeleteQuery {
-            model: Translation::SCHEMA,
-            where_clause: WhereExpr::and_predicates(vec![
-                Filter {
-                    column: "locale",
-                    op: Op::Eq,
-                    value: SqlValue::from(locale),
-                },
-                Filter {
-                    column: "key",
-                    op: Op::Eq,
-                    value: SqlValue::from(key),
-                },
-            ]),
-        },
-    )
-    .await
+    let locale = crate::i18n::Locale::new(locale);
+    let ids = spelling_ids(pool, locale.as_str(), key, false).await?;
+    delete_ids(pool, &ids).await
 }
 
 /// Translators the admin translations editor refreshes after each save.

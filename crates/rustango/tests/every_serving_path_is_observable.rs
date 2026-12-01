@@ -46,8 +46,13 @@
 
 #![cfg(feature = "config")]
 
+#[path = "support/test_mods.rs"]
+mod test_mods;
+use test_mods::without_test_mods;
+
+/// `manage.rs` without its test modules: a server a test builds serves nothing.
 fn manage_src() -> String {
-    include_str!("../src/manage.rs").to_owned()
+    without_test_mods(include_str!("../src/manage.rs").to_owned())
 }
 
 fn builder_src() -> String {

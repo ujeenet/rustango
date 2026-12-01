@@ -190,13 +190,19 @@ pub enum FormError {
 
     #[error("PK field `{field}` of type {ty} is not supported in URL paths")]
     UnsupportedPk { field: String, ty: &'static str },
+
+    /// The value of a sealed field could not be encrypted; it is never echoed.
+    #[error("field `{field}` could not be sealed: {detail}")]
+    Seal { field: String, detail: String },
 }
 
 impl From<FormError> for FormErrors {
     fn from(e: FormError) -> Self {
         let mut errors = FormErrors::default();
         match &e {
-            FormError::Missing { field } | FormError::Parse { field, .. } => {
+            FormError::Missing { field }
+            | FormError::Parse { field, .. }
+            | FormError::Seal { field, .. } => {
                 errors.add(field.clone(), e.to_string());
             }
             FormError::UnsupportedPk { field, .. } => {
@@ -377,7 +383,38 @@ pub fn parse_form_value(field: &FieldSchema, raw: Option<&str>) -> Result<SqlVal
 
 /// [`parse_form_value`] for a body of `encoding`. JSON spells NULL as
 /// `null`, so there an empty string on a String field stays `""`.
+/// A sealed field comes back sealed, as the ORM writes it: every writer parses here.
 pub(crate) fn parse_body_value(
+    field: &FieldSchema,
+    raw: Option<&str>,
+    encoding: Encoding,
+) -> Result<SqlValue, FormError> {
+    seal_input(field, parse_plain(field, raw, encoding)?)
+}
+
+/// `value` sealed when `field` is a sealed cast (`Cast<EncryptedString>`).
+#[cfg(feature = "casts")]
+fn seal_input(field: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
+    match value {
+        SqlValue::String(plain) if field.cast == Some(crate::core::FieldCast::Sealed) => {
+            crate::casts::encrypt(plain.as_bytes())
+                .map(SqlValue::String)
+                .map_err(|e| FormError::Seal {
+                    field: field.name.to_owned(),
+                    detail: e.to_string(),
+                })
+        }
+        other => Ok(other),
+    }
+}
+
+/// Without `casts` no model field is sealed.
+#[cfg(not(feature = "casts"))]
+fn seal_input(_: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
+    Ok(value)
+}
+
+fn parse_plain(
     field: &FieldSchema,
     raw: Option<&str>,
     encoding: Encoding,
@@ -819,7 +856,8 @@ impl ModelForm {
     }
 
     /// Restrict the form to only the named fields. By default all
-    /// non-PK, non-auto scalar fields are included.
+    /// non-PK, non-auto scalar fields are included. Naming an
+    /// `editable = false` field makes `validate` refuse the form.
     pub fn fields(mut self, fields: &[&str]) -> Self {
         self.include_fields = Some(fields.iter().map(|&s| s.to_owned()).collect());
         self
@@ -894,6 +932,23 @@ impl ModelForm {
     /// Validate form data against the schema. Returns all errors.
     pub fn validate(&self) -> FormErrors {
         let mut errors = FormErrors::default();
+        // Naming a field the form never writes is a mistake, not a no-op.
+        for field in self.schema.scalar_fields().filter(|f| !f.editable) {
+            if self
+                .include_fields
+                .as_ref()
+                .is_some_and(|l| l.iter().any(|n| n == field.name))
+            {
+                errors.add(
+                    field.name,
+                    format!(
+                        "`{}` is `editable = false`, so a form never writes it: remove it from \
+                         `.fields([...])`",
+                        field.name
+                    ),
+                );
+            }
+        }
         for field in self.schema.scalar_fields() {
             if !self.should_include(field) {
                 continue;

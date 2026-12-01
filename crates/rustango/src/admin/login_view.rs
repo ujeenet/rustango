@@ -253,6 +253,7 @@ struct LoginInput {
 async fn login_submit(
     State(state): State<AppState>,
     ip: crate::login_throttle::ClientIp,
+    uri: axum::http::Uri,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     Form(form): Form<LoginInput>,
@@ -276,7 +277,7 @@ async fn login_submit(
     // password check. A cross-site POST cannot read the SameSite=Lax
     // cookie to echo the token back, so it fails here.
     if !crate::forms::csrf::verify_form_token_under_layer(
-        &headers,
+        (&uri, &headers),
         &extensions,
         form.csrf_token.as_deref(),
     ) {
@@ -850,15 +851,11 @@ async fn totp_enroll_form(State(state): State<AppState>) -> Response {
     .into_response()
 }
 
-/// Report a code check to the login gate. Only a wrong, non-empty code
-/// counts; `None` (no check made) gives the tokens back.
+/// Report an account page's code check: it never clears password failures.
 #[cfg(feature = "totp")]
 async fn settle_code(attempt: crate::login_throttle::LoginAttempt, ok: Option<bool>, code: &str) {
-    match (ok, code.is_empty()) {
-        (Some(true), _) => attempt.succeeded().await,
-        (Some(false), false) => attempt.failed().await,
-        _ => attempt.prompted().await,
-    }
+    use crate::login_throttle::CodeStep;
+    attempt.settle_code(ok, code, CodeStep::Account).await;
 }
 
 /// Re-enroll: a current code first, then stage a fresh secret.
