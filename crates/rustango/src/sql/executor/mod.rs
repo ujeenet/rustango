@@ -1089,8 +1089,8 @@ fn generated_pk(
     }
 }
 
-/// Refuse before the write when `executor` cannot read the PK back, or
-/// the row would land with its id lost.
+/// Refuse an upsert before the write when `executor` cannot read the
+/// stored PK back, or the struct would keep a key no row has.
 #[doc(hidden)]
 pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
     executor: &E,
@@ -1099,7 +1099,7 @@ pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
     if executor.dialect().supports_returning() {
         return Ok(());
     }
-    Err(ExecError::GeneratedPkUnreadable {
+    Err(ExecError::UpsertPkUnreadable {
         table: model.table,
         column: model.primary_key().map_or("", |pk| pk.column),
     })

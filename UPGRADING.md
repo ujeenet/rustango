@@ -240,6 +240,13 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `make --data-rust` stubs call the new `testing::at_url(&url, ...)`, which builds each test on a scratch database (needs `CREATE DATABASE` on servers); `testing::at(&pool, ...)` still takes an empty database.
 - Admin and form writes of a `Cast<EncryptedString>` field are now sealed. A row an admin wrote in plain text before fails to read; re-enter its value. `FormError` has a new `Seal` variant, and `AdminError` a new `CascadeForbidden`.
 - Tenancy `startapp --with-bootstrap-migration` is refused on an engine v2 project; drop the flag.
+- `dbmigrate make` now creates `generic_m2m` pivots. If you made the pivot yourself, add `auto_create = false` to the relation (or `make` writes a `create_table` that fails on the existing table). Owners sharing a pivot must declare the same columns. `GenericM2MEntry::new` (hidden) takes the related column and `auto_create` through builder calls.
+- `aggregate().order_by` refuses a name that is no annotation alias, field, column or joined `alias.col` with `QueryError::UnknownField`.
+- `distinct_on`, `group_by` and window keys resolve a field name before a column name: where one field's name is another field's column, the field wins.
+- On MySQL a Decimal from a model column (or a SUM over one) reads back normalised: `12.50` is `12.5`. A column with a declared scale below 28 keeps it.
+- `QuerySet::sum`/`avg`/`min`/`max` and `Model::sum`/`avg`/`min`/`max` take `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds. On SQLite a SUM or AVG over a Decimal column in `fetch_aggregate_dict` is `SqlValue::Decimal`.
+- The MySQL refusal of `upsert` on a `default_uuid_v7` model with a `unique_together` target is now `ExecError::UpsertPkUnreadable`, not `GeneratedPkUnreadable`.
+- `purge-tenant --purge-database` (and the console purge) now drops a MySQL database or deletes a SQLite file the operator brought, after refusing one the registry or another tenant uses. To keep such a database, deactivate the tenant instead of purging it. The URL's login needs the right to drop it.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
 

@@ -148,13 +148,33 @@ async fn purge_deletes_the_tenants_media_objects() {
             slug
         }
     };
-    let purge = |slug: String, config: TenantPoolsConfig| {
+    let try_purge = |slug: String, config: TenantPoolsConfig| {
         let pools = TenantPools::new(registry.clone()).config(config);
         async move {
             let action = Action::Purge {
                 purge_database: true,
             };
-            decommission(&pools, &slug, action).await.unwrap()
+            decommission(&pools, &slug, action).await
+        }
+    };
+    let purge = |slug: String, config: TenantPoolsConfig| async move {
+        try_purge(slug, config).await.unwrap()
+    };
+    // A refused purge changes nothing; its org row is removed by hand here.
+    let refused = |slug: String, what: &'static str| {
+        let (reg, try_purge, with) = (reg.clone(), &try_purge, storage.clone());
+        async move {
+            let config = TenantPoolsConfig {
+                media_storage: Some(with),
+                ..TenantPoolsConfig::default()
+            };
+            let err = try_purge(slug.clone(), config).await.expect_err("refused");
+            assert!(err.to_string().contains(what), "{err}");
+            let row = Org::objects()
+                .where_(Org::slug.eq(slug))
+                .compile_delete()
+                .unwrap();
+            rustango::sql::delete_pool(&reg, &row).await.unwrap();
         }
     };
     let with_storage = || TenantPoolsConfig {
@@ -194,28 +214,15 @@ async fn purge_deletes_the_tenants_media_objects() {
     }
     all_exist(kept).await;
 
-    // The registry's own database, and one two tenants share, are left alone.
+    // The registry's own database, and one two tenants share, are refused:
+    // neither the file nor its media goes.
     let reg_keys = upload(&reg, &storage).await;
-    let report = purge(org_on("onreg", url("reg.db")).await, with_storage()).await;
-    assert_eq!(report.media_deleted, 0, "{:?}", report.notes);
-    assert!(
-        report
-            .notes
-            .iter()
-            .any(|n| n.contains("it is the registry's")),
-        "{:?}",
-        report.notes
-    );
+    refused(org_on("onreg", url("reg.db")).await, "it is the registry's").await;
     all_exist(reg_keys).await;
     let twin_keys = upload(&Pool::connect(&url("twin.db")).await.unwrap(), &storage).await;
     org_on("twin-a", url("twin.db")).await;
-    let report = purge(org_on("twin-b", url("twin.db")).await, with_storage()).await;
-    assert_eq!(report.media_deleted, 0, "{:?}", report.notes);
-    assert!(
-        report.notes.iter().any(|n| n.contains("uses it too")),
-        "{:?}",
-        report.notes
-    );
+    refused(org_on("twin-b", url("twin.db")).await, "uses it too").await;
+    assert!(path("twin.db").exists(), "a shared file was deleted");
     all_exist(twin_keys).await;
 
     // A missing tenant file is not created by the purge.
@@ -227,7 +234,8 @@ async fn purge_deletes_the_tenants_media_objects() {
 }
 
 /// #2569 — MySQL identity is the live server, so a host alias of the
-/// registry's or another tenant's database is still refused.
+/// registry's or another tenant's database is still refused; the
+/// tenant's own brought database is dropped.
 #[cfg(all(feature = "mysql", feature = "media"))]
 #[tokio::test]
 #[allow(irrefutable_let_patterns)]
@@ -292,30 +300,50 @@ async fn mysql_purge_sees_through_a_host_alias() {
             let action = Action::Purge {
                 purge_database: true,
             };
-            decommission(pools, &slug, action).await.unwrap()
+            decommission(pools, &slug, action).await
         }
     };
-    let notes_say = |report: &Report, what: &str| {
-        assert_eq!(report.media_deleted, 0, "{:?}", report.notes);
-        assert!(
-            report.notes.iter().any(|n| n.contains(what)),
-            "{:?}",
-            report.notes
-        );
+    // A refused purge changes nothing; its org row is removed by hand here.
+    let refused = |slug: String, what: &'static str| {
+        let (pool, purge) = (pool.clone(), &purge);
+        async move {
+            let err = purge(slug.clone()).await.expect_err("refused").to_string();
+            assert!(err.contains(what), "{err}");
+            let row = Org::objects()
+                .where_(Org::slug.eq(slug))
+                .compile_delete()
+                .unwrap();
+            rustango::sql::delete_pool(&pool, &row).await.unwrap();
+        }
+    };
+    let exists = |db: String| {
+        let my = my.clone();
+        async move {
+            rustango::sql::sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
+            )
+            .bind(db)
+            .fetch_one(&my)
+            .await
+            .unwrap()
+                == 1
+        }
     };
 
     let reg_keys = upload(&pool, &storage).await;
-    notes_say(
-        &purge(org_on("onreg", alias(&base)).await).await,
-        "it is the registry's",
-    );
+    refused(org_on("onreg", alias(&base)).await, "it is the registry's").await;
     let tenant = Pool::connect(&db_url(&shared)).await.unwrap();
     let twin_keys = upload(&tenant, &storage).await;
     tenant.close().await;
     org_on("twin-a", db_url(&shared)).await;
-    notes_say(
-        &purge(org_on("twin-b", alias(&db_url(&shared))).await).await,
+    refused(
+        org_on("twin-b", alias(&db_url(&shared))).await,
         "uses it too",
+    )
+    .await;
+    assert!(
+        exists(shared.clone()).await,
+        "a shared database was dropped"
     );
     for key in reg_keys.iter().chain(&twin_keys) {
         assert!(disk.exists(key).await.unwrap(), "{key} was deleted");
@@ -323,11 +351,14 @@ async fn mysql_purge_sees_through_a_host_alias() {
     let tenant = Pool::connect(&db_url(&own)).await.unwrap();
     let keys = upload(&tenant, &storage).await;
     tenant.close().await;
-    let report = purge(org_on("own", db_url(&own)).await).await;
+    let report = purge(org_on("own", db_url(&own)).await).await.unwrap();
     assert_eq!(report.media_deleted, 2, "{:?}", report.notes);
     for key in &keys {
         assert!(!disk.exists(key).await.unwrap(), "{key} survived the purge");
     }
+    // A database the operator brought is dropped, as on Postgres.
+    assert!(report.database_dropped.is_some(), "{:?}", report.notes);
+    assert!(!exists(own.clone()).await, "the brought database survived");
 
     let twin_a = format!("purge-my-twin-a-{pid}");
     decommission(
@@ -350,6 +381,57 @@ async fn mysql_purge_sees_through_a_host_alias() {
             .await
             .unwrap();
     }
+}
+
+/// A SQLite file the operator brought is deleted with its side files, as a
+/// brought Postgres database is dropped; one another tenant names is kept.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_purge_deletes_a_brought_file() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let pool = rustango::testkit::matrix::Backend::Sqlite
+        .pool()
+        .await
+        .expect("sqlite pool");
+    setup(&pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("brought.db");
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let tenant = Pool::connect(&url).await.unwrap();
+    rustango::sql::raw_execute_pool(&tenant, "CREATE TABLE t (id INTEGER)", Vec::new())
+        .await
+        .unwrap();
+    tenant.close().await;
+    let wal = dir.path().join("brought.db-wal");
+    std::fs::write(&wal, b"").unwrap();
+    let pid = std::process::id();
+    let org_on = |tag: &str| {
+        let (pool, url, slug) = (pool.clone(), url.clone(), format!("purge-lite-{tag}-{pid}"));
+        async move {
+            let mut org = rustango::testkit::org_with(|o| {
+                o.slug = slug.clone();
+                o.display_name = slug.clone();
+                o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+                o.database_url = Some(url);
+            });
+            org.save(&pool).await.unwrap();
+            slug
+        }
+    };
+    let (a, b) = (org_on("a").await, org_on("b").await);
+    let err = purge_on(&pool, &b).await.expect_err("shared file");
+    assert!(err.to_string().contains("uses it too"), "{err}");
+    assert!(file.exists(), "a shared file was deleted");
+    let row = Org::objects()
+        .where_(Org::slug.eq(b))
+        .compile_delete()
+        .unwrap();
+    rustango::sql::delete_pool(&pool, &row).await.unwrap();
+
+    let report = purge_on(&pool, &a).await.expect("purge");
+    assert!(report.database_dropped.is_some(), "{:?}", report.notes);
+    assert!(!file.exists(), "the brought file survived");
+    assert!(!wal.exists(), "its -wal file survived");
 }
 
 /// An in-memory media disk and a registry holding it as `default`.

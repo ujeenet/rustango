@@ -491,9 +491,9 @@ async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
     env.clean(&[&a, &b]).await;
 }
 
-/// A database the operator brought has no record, so a purge never drops
-/// it through a server: off Postgres it stays, as before.
-async fn a_brought_database_is_left_off_postgres(pool: &Pool) {
+/// A database the operator brought has no record: off Postgres too a purge
+/// drops it through its own URL, never through a server's admin.
+async fn a_brought_database_is_dropped_off_postgres(pool: &Pool) {
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -517,11 +517,12 @@ async fn a_brought_database_is_left_off_postgres(pool: &Pool) {
     assert!(env.records(&a).await.is_empty());
 
     let out = env.purge(&a).await.expect("purge");
-    assert!(out.contains("drop_database ... skipped"), "{out}");
+    assert!(out.contains("drop_database ... ok"), "{out}");
+    assert!(out.contains("drop_login ... skipped"), "{out}");
     assert!(env.org(&a).await.is_none());
     assert!(
-        env.database_exists(&a).await,
-        "a brought database was dropped"
+        !env.database_exists(&a).await,
+        "a brought database survived the purge"
     );
     env.clean(&[&a]).await;
 }
@@ -886,7 +887,7 @@ tri_dialect_test! {
         purge_drops_a_server_tenant_as_the_admin,
         purge_ends_the_tenants_sessions_on_other_pods,
         a_moved_tenant_is_refused_before_anything_changes,
-        a_brought_database_is_left_off_postgres,
+        a_brought_database_is_dropped_off_postgres,
         rotation_gives_the_login_a_new_password,
         rotation_refuses_a_brought_database,
         a_replaced_admin_is_told_what_it_lacks,

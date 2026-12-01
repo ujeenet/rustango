@@ -667,7 +667,7 @@ mod decimal {
         let want_sum = rustango::by_dialect! { pool,
             postgres => SqlValue::Decimal(v), because "SUM over NUMERIC is NUMERIC",
             mysql => SqlValue::Decimal(v), because "SUM over DECIMAL is DECIMAL",
-            sqlite => SqlValue::F64(12.34), because "SQLite's SUM over NUMERIC is REAL",
+            sqlite => SqlValue::Decimal(v), because "SUM over a Decimal column reads back as Decimal",
         };
         assert_eq!(sum[0]["s"], want_sum.value, "{}", want_sum.why);
 

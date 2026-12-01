@@ -221,6 +221,15 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A tenancy build without `sso` says `sso-deactivate-idle` needs that feature.
 - Tenancy `prune --tenant <slug>` refuses an unknown slug even when no prunable matches.
 - Purging a SQLite tenant database deletes the lock and beat files migrations made beside it.
+- `dbmigrate make` creates `generic_m2m` pivot tables (the three columns as the key; `to` adds a typed `CASCADE` FK), so owner deletes and `add` work; `auto_create = false` leaves a pivot the project owns.
+- A relation-span lookup after an FK column, such as `category__parent_id__isnull`, is a lookup on that column, not an unknown field.
+- `distinct_on`, `aggregate().group_by` and a window's `partition_by` / `order_by` take field names, as `order_by` and `filter` do; column names still work.
+- `aggregate().order_by` refuses an unknown name at `compile()`; SQLite used to sort by it as a string.
+- MySQL reads a Decimal back without its column's 28 padded zeros, as SQLite does, so values and JSON output no longer show `12.500…0`.
+- SQLite `SUM` / `AVG` over a Decimal column read back as `Decimal`, not `F64`, and `sum::<Decimal>` (`avg`, `min`, `max`) compiles with the sqlite feature on.
+- A typed self-FK `ForeignKey<Self>` (or the model's own name) compiles; it hit a const cycle.
+- On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`, which says why and what to do.
+- `purge-tenant --purge-database` drops a database the operator brought on MySQL and SQLite too, as on Postgres, after the same shared-database refusals.
 
 ## [0.70.0] — 2026-11-22
 

@@ -130,7 +130,9 @@ pub struct Gadget {
 > `DECIMAL(65,28)` (cabe cualquier valor `rust_decimal`); SQLite
 > usa afinidad `NUMERIC`, que guarda unos 15 dígitos significativos: un valor más largo
 > (`12345678901234567.89`) se redondea al escribir, sin error. También pierde los ceros
-> finales: `12.50` se lee como `12.5` y `100.00` como `100`. Para valores más anchos,
+> finales: `12.50` se lee como `12.5` y `100.00` como `100`. MySQL lee igual: su columna
+> rellena hasta 28 decimales, que rustango recorta. PostgreSQL conserva la escala escrita;
+> formatea con `round_dp` o `{:.2}` donde importen los dígitos. Para valores más anchos,
 > usa PostgreSQL o MySQL. Usa `rust_decimal::Decimal` para dinero, nunca `f64`.
 >
 > Un campo `Decimal` necesita `rust_decimal` en tu propio `Cargo.toml`
@@ -281,10 +283,12 @@ pub author: ForeignKey<Author>,
 
 Usa el nombre de la columna donde nombres columnas, por ejemplo
 `unique_together = "author, slug"` para el campo tipado. Pon `column = "author_id"`
-en el campo si quieres el sufijo.
+en el campo si quieres el sufijo. Los querysets toman el nombre del campo: `filter("author", 1)`,
+`order_by`, `distinct_on` (ver [Nombres de campo y de columna](orm.md#nombres-de-campo-y-de-columna)).
 
 `ForeignKey<T>` toma por defecto `i64` como tipo de clave; si la PK del padre es de un
-tipo distinto, nómbralo: `ForeignKey<User, String>`. Uno-a-uno usa `#[rustango(o2o = "parent_table")]`;
+tipo distinto, nómbralo: `ForeignKey<User, String>`. Un modelo puede apuntar a sí mismo:
+`parent: Option<ForeignKey<Self>>` (o su propio nombre). Uno-a-uno usa `#[rustango(o2o = "parent_table")]`;
 muchos-a-muchos es una tabla separada — consulta
 [Recetario del ORM → Muchos-a-muchos](orm.md#muchos-a-muchos). Carga de forma anticipada las
 filas relacionadas con `select_related` (también en la guía del ORM).

@@ -21,14 +21,14 @@ Ein paar Rust-Begriffe tauchen durchgehend auf. `&pool` ist eine geteilte Refere
 Jüngste Releases haben eine Reihe von Features hinzugefügt, die noch nicht in jeden Abschnitt weiter unten eingearbeitet sind. Kurze Hinweise:
 
 - **`Q!`-Makro + `query::Q`-Laufzeit-Builder** — kompilierzeitsichere Filter. `User::objects().where_(Q!(User.email__icontains = "alice"))` lässt sich bei einem falsch geschriebenen Feldnamen nicht bauen. Laufzeit-komponierbare Variante für Admin-Filter-Chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
-- **`.distinct_on(&["author_id"])`** — PG-nativ; portabler Fallback per Fensterfunktion auf MySQL / SQLite. Muster nach dem Schema "Neuestes pro Gruppe".
+- **`.distinct_on(&["author"])`** — PG-nativ; portabler Fallback per Fensterfunktion auf MySQL / SQLite. Muster nach dem Schema "Neuestes pro Gruppe".
 - **`bulk_upsert_pool(rows, unique_fields, update_fields, &pool)`** — viele Zeilen in einem Statement einfügen oder bei Konflikt aktualisieren. Tri-dialektisches ON CONFLICT / ON DUPLICATE KEY UPDATE. Wiederholt sich ein Schlüssel, gewinnt die letzte Zeile.
 - **`explain_pool()`** — tri-dialektisches EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
 - **DB-Funktionsbibliothek** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Emission pro Dialekt mit klaren Fehlern dort, wo SQLite die Funktion nicht hat.
 - **Feldtypen** — `rust_decimal::Decimal` (PG/MySQL-nativ, SQLite über einen Decode-Shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) werden jetzt von `#[derive(Model)]` akzeptiert (v0.42).
 - **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42) — validieren, ohne sofort zu schreiben. Jetzt validieren, das vorbereitete Schreib-Set mutieren, committen, wenn bereit.
 - **`#[rustango(unique_when(columns = "...", condition = "..."))]`** — partielle Unique-Constraints. "Eindeutige E-Mail pro nicht-gelöschter Zeile" / "Eindeutiger Slug pro Mandant".
-- **`manage makemigrations --merge`** (v0.42) — Merge-Knoten für divergente Branch-Ketten. Siehe [`docs/manage.md`](manage.md#makemigrations---merge).
+- **`manage dbmigrate make --merge`** — eine Merge-Datei über zwei Blätter des Migrationsgraphen. Siehe [Migrations-Engine v2](migrations-v2.md#flags).
 
 Das CHANGELOG führt den vollständigen Ticket-Index für jedes Release.
 
@@ -169,6 +169,10 @@ Post::objects()
 Verwende `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, um die Platzierung festzunageln; andernfalls gilt der native Standard der Datenbank. Auf MySQL emittiert der Writer `<col> IS NULL <asc|desc>` vor der eigentlichen Sortierung, um das nachzubilden; das emittierte SQL hat zwei ORDER-BY-Terme pro festgenagelter Spalte, aber die Semantik entspricht PG/SQLite.
 
 **Kettenkomposition.** `.order_by(...)`, `.order_by_with_nulls(...)` und `.order_by_expr(...)` sammeln sich in **Registrierungsreihenfolge** zu einer einheitlichen Liste. `.replace_order_by(&[...])` löscht jeden vorherigen Order-by-Aufruf. `.flip_order_by()` invertiert jede Richtung UND tauscht `NullsOrder::First` ↔ `NullsOrder::Last`, sodass die Semantik "NULLs am selben Ende" eine Invertierung übersteht (für explizites `First` / `Last`; das Dialekt-Standardverhalten unter `Default` folgt weiterhin der Richtung).
+
+### Feldnamen und Spaltennamen
+
+`filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` sowie `partition_by` / `order_by` eines Fensters nehmen den Rust-Feldnamen: `author` für `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` und die Fensterschlüssel nehmen wie bisher auch den Spaltennamen. Ein unbekannter Name ist `QueryError::UnknownField` bei `compile()`. `aggregate().order_by` nimmt außerdem einen Annotations-Alias oder ein gejointes `alias.col`.
 
 ### Zufällige Sortierung
 
@@ -1256,6 +1260,16 @@ Für eine Liste von Eltern lädt `fetch_with_prefetch_related` eine Many-to-many
 
 Um statt über den Relationsnamen über ein FK-Feld vorab zu laden, funktioniert `fetch_with_prefetch_pool(Author::objects(), "author", &pool)` weiterhin genauso.
 
+### Über Relationen filtern und zählen
+
+`where_has(name)` behält Zeilen mit mindestens einer verwandten Zeile, `where_doesnt_have(name)` Zeilen ohne, und `where_has_count(name, Op::Gt, 3)` vergleicht die Anzahl. `name` ist eine `reverse_has`-, `m2m`- oder `generic_has`-Relation; jede wird zu einer `EXISTS`- / `COUNT`-Unterabfrage, gleich auf PostgreSQL, MySQL und SQLite. Globale Scopes und Soft Delete des verwandten Models gelten, und eine generische Relation prüft auch den Content-Type.
+
+`annotate_count(name)` fügt eine Spalte `<name>_count` hinzu; `annotate_sum(name, "column")`, `annotate_avg`, `annotate_max` und `annotate_min` fügen `<name>_sum_<column>` usw. hinzu. Sie machen das Queryset zu einem `AggregateBuilder`, Zeilen sind also `HashMap<String, SqlValue>`, und sie lassen sich verketten: `Author::objects().annotate_count("posts").annotate_sum("comments", "score")`. Ohne verwandte Zeilen ergibt ein Count `0`, die anderen `NULL`. Eine unbekannte Relation ist `QueryError::UnknownField` bei `compile()`.
+
+### Lesereplikate und Routing
+
+Registriere jeden Pool beim Start einmal unter einem Namen: `rustango::databases::register("default", primary)` und `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` läuft auf diesem Pool. `.routed()` fragt stattdessen die Router: Implementiere `DatabaseRouter` (`db_for_read` / `db_for_write` geben einen Alias oder `None` zurück), füge ihn mit `databases::register_router` hinzu, und der erste Router, der antwortet, gewinnt; ohne Antwort gilt `"default"`. Beide bieten nur Lese-Terminals (`fetch`, `first`, `count`, `exists`), damit ein Schreibvorgang nie versehentlich auf einem Replikat landet; schreibe mit `&rustango::databases::write_pool_for(Post::SCHEMA)`. Ein sperrender Lesevorgang (`select_for_update`) über `.routed()` geht an den Schreib-Pool, wo die Sperre hält.
+
 ### Benutzerdefinierte Joins
 
 Wenn der Join nicht von einem Foreign Key getrieben wird — ein benutzerdefiniertes Prädikat, ein Non-Equi-Join, INNER statt LEFT, ein Self-Join oder ein Join auf einer Nicht-PK-Spalte — verwende `.join(Join { … })`. Sein `on`-Feld nimmt jedes `WhereExpr`, sodass `and()` / `or()` / `Not` / Funktionsaufrufe / Spalte-gegen-Spalte / Literalfilter alle frei komponieren.
@@ -1401,16 +1415,22 @@ Senkt intern zu `save_partial` ab — gleiche Audit-Verengung, gleiche `Auto::Un
 > `bulk_insert(rows, &pool)` und `upsert(&pool)` laufen auf jedem Backend;
 > `bulk_insert_on` / `upsert_on` nehmen jeden `SqlExecutor`. Jenseits der
 > Bind-Grenze schreibt ein Bulk-Insert in Blöcken innerhalb einer Transaktion.
-> MySQL hat kein `RETURNING`, daher lässt `bulk_insert` die `Auto`-Felder dort leer.
+> MySQL hat kein `RETURNING`, daher lässt `bulk_insert` die `Auto`-Felder dort leer,
+> und auf einem auditierten Model werden `bulk_insert` und `upsert` dort mit
+> `ExecError::AuditUnsupported` abgelehnt (nichts wird geschrieben).
 
 
-> **Fallstrick — Massenoperationen überspringen Per-Zeile-Hooks.** `bulk_insert`, Queryset
+> **Fallstrick — Massenoperationen überspringen Per-Zeile-Hooks.** `bulk_insert`, `bulk_update`, Queryset
 > `.update().execute_pool()` und Mengen-Deletes (`delete_where`, `destroy`) laufen als mengenbasiertes SQL: sie feuern **keine**
-> Signale, routen nicht durch Soft-Delete und führen
-> keine Per-Zeile-Validierung aus. Verwende sie für Geschwindigkeit; wechsle zu Per-Zeile-`save()` /
-> `delete()`, wenn du diese Seiteneffekte brauchst.
+> Signale und routen nicht durch Soft-Delete. `bulk_insert` und `bulk_update` prüfen
+> trotzdem `choices`, `max_length`, `min` / `max` und benannte Validatoren jeder Zeile und
+> schreiben nichts, wenn eine scheitert. Wechsle zu Per-Zeile-`save()` / `delete()`, wenn du die Signale brauchst.
 
 **Eine Tabelle leeren.** `Model::truncate(&pool)` führt auf jedem Backend `DELETE FROM` aus und gibt die gelöschten Zeilen zurück. Das `on_delete` jedes FK gilt: Solange eine `restrict`-Zeile auf die Tabelle zeigt, schlägt es mit `ExecError::TruncateReferenced` fehl und ändert nichts. `Model::truncate_cascade(&pool)` leert zusätzlich jede Tabelle, die auf sie verweist, transitiv und unabhängig von ihrem `on_delete`: `TRUNCATE … CASCADE` auf PostgreSQL, ein `DELETE` pro Tabelle mit abgeschalteten (MySQL) bzw. aufgeschobenen (SQLite) FK-Prüfungen. Keines von beiden setzt IDs zurück. Auf MySQL und SQLite kann eine Tabelle, die mit `restrict` auf sich selbst verweist, ein einfaches truncate ablehnen; nutze dann `truncate_cascade`. Die Kaskade von PostgreSQL erreicht auch verweisende Tabellen in anderen Schemas, etwa Schema-Mandanten, die auf eine gemeinsame Tabelle zeigen; MySQL und SQLite bleiben in der aktuellen Datenbank.
+
+**Andere Werte pro Zeile.** `Post::bulk_update(&posts, &["title", "status"], &pool)` schreibt die eigenen Werte jedes Objekts für die genannten Spalten in einem Statement, per Primärschlüssel zugeordnet, und gibt die geänderten Zeilen zurück. Der Primärschlüssel darf keine dieser Spalten sein (`QueryError::BulkUpdatePrimaryKey`); jenseits der Bind-Grenze schreibt es in Blöcken innerhalb einer Transaktion.
+
+**Zuweisungen, die andere Spalten lesen.** `.update().set_expr("x", F("y")).set_expr("y", F("x"))` liest auf PostgreSQL und SQLite die alten Werte und tauscht also. MySQL wendet `SET` von links nach rechts an, daher ordnet das ORM die Zuweisungen dort so, dass sie alte Werte lesen, und lehnt ab, was es nicht ordnen kann: Zwei Ausdrücke, die gegenseitig ihre Spalten lesen, wie dieser Tausch, scheitern mit "UPDATE SET expressions that read each other's columns (a swap)" und schreiben nichts.
 
 Füge viele Zeilen in einem Statement ein, aktualisiere oder lösche sie, statt eine Anweisung pro Zeile abzusetzen. Der `as _`-Import bringt die Methoden eines Traits in Scope, ohne den Trait direkt zu benennen.
 
@@ -1447,6 +1467,8 @@ Das Einzelinstanz-`.upsert_on(executor)` kollidiert auf dem ersten `unique_toget
 // PK already exists.
 post.upsert_on(&pool).await?;
 ```
+
+Auf MySQL wird `upsert` bei einem Model, dessen Schlüssel Rust füllt (`default_uuid_v7`) und das ein `unique_together` hat, vor dem Schreiben mit `ExecError::UpsertPkUnreadable` abgelehnt: Bei einem Konflikt behält die Zeile ihren gespeicherten Schlüssel, und MySQL kann ihn nicht zurückgeben. Suche die Zeile über ihre eindeutigen Felder und `save()` sie, oder `insert` eine neue.
 
 Um auf einem beliebigen Unique-Schlüssel zu upserten, verwende den Bulk-Helper — er nimmt die Zeilen, die Konfliktziel-Spalten, die bei Konflikt zu aktualisierenden Spalten und den Pool ZULETZT:
 
@@ -1524,7 +1546,19 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` liefert `i64`-IDs; für `String`- oder `Uuid`-Schlüssel verwende `all::<K>(&pool)`.
 
-Die Verknüpfungstabelle (`post_tags`) wird von `make_migrations` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. Derzeit hat die Verknüpfungstabelle nur die zwei FK-Spalten — für zusätzliche Spalten (added_by, order, created_at) definierst du ein separates Model und traversierst manuell, bis "custom through model" landet.
+Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. Derzeit hat die Verknüpfungstabelle nur die zwei FK-Spalten — für zusätzliche Spalten (added_by, order, created_at) definierst du ein separates Model und traversierst manuell, bis "custom through model" landet.
+
+### Polymorphes Many-to-many
+
+`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` lässt mehrere Models (`Post`, `Video`) eine Pivot-Tabelle und eine verwandte Menge teilen. `post.labels_m2m()` hat dieselben `all` / `add` / `remove` / `set` / `clear` / `contains` wie oben, beschränkt auf den Content-Type des Besitzers, und das Löschen eines Besitzers löscht seine Pivot-Zeilen. `dbmigrate make` legt die Pivot-Tabelle an: die drei Spalten, alle NOT NULL und zusammen der Primärschlüssel; `to` (die verwandte Tabelle) gibt `related_column` deren Schlüsseltyp und einen `CASCADE`-FK, sonst ist sie ein `BIGINT`. Besitzer, die eine Pivot-Tabelle teilen, müssen dieselben Spalten deklarieren und denselben Schlüsseltyp haben. Wenn dir die Tabelle selbst gehört (ein eigenes Model oder rohes SQL), setze `auto_create = false`. Die Content-Types müssen gesät sein: Rufe beim Start `rustango::contenttypes::ensure_seeded(&pool)` auf (`migrate-tenants` tut es pro Mandant), sonst scheitert `add` mit `ExecError::ContentTypeNotRegistered`.
+
+### Proxy-Models
+
+`#[rustango(proxy)]` deklariert ein zweites Model über der Tabelle eines anderen Models: dieselben Felder, keine eigene Tabelle oder Migration. Gib ihm eigene `global_scope`s oder Methoden, etwa ein `PublishedPost`, das nur veröffentlichte Zeilen sieht; Inserts darüber landen in derselben Tabelle. Es bekommt eine eigene Content-Type-Zeile, sodass generische Relationen es unterscheiden.
+
+### Generische Relationen
+
+Ein Kind, das auf ein beliebiges Model zeigen kann, trägt eine Content-Type-ID und einen Schlüssel: `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` auf einem Struct mit den Feldern `content_type_id: i64` und `object_pk: i64`. Ein Elternobjekt deklariert die Gegenseite mit `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, die `where_has` und `annotate_count` nutzen. Der Content-Type eines Models kommt aus `rustango_content_types`; säe ihn beim Start mit `rustango::contenttypes::ensure_seeded(&pool)` (idempotent; `migrate-tenants` führt es pro Mandant aus) und lies einen mit `ContentType::get_for_model::<Post>(&pool)`.
 
 ---
 
@@ -1537,10 +1571,12 @@ Speichere und frage ein JSON-Dokument in einer Spalte ab. Deklariere das Feld al
 pub struct Event {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(default = r#"'{}'::jsonb"#)]
+    #[rustango(default = "'{}'")]
     pub data: serde_json::Value,
 }
 ```
+
+Der Default wird unverändert geschrieben; auf MySQL wird daraus `('{}')`, der Ausdrucks-Default, den eine JSON-Spalte braucht.
 
 JSON-Inhalte abfragen:
 
@@ -1671,7 +1707,7 @@ let posts: Vec<Post> = sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE comp
 sqlx::query("VACUUM").execute(db).await?;
 ```
 
-Für programmatisches rohes SQL innerhalb der **Rustango**-Query-Schicht (tri-dialektisch; nimmt das SQL, ein `Vec<SqlValue>` von Binds, dann den Pool ZULETZT, und gibt `Vec<T>` zurück):
+Für programmatisches rohes SQL innerhalb der **Rustango**-Query-Schicht (tri-dialektisch; nimmt das SQL, ein `Vec<SqlValue>` von Binds, dann den Pool ZULETZT, und gibt `Vec<T>` zurück). Sein Schreib-Gegenstück nimmt den Pool **zuerst**: `raw_execute_pool(&pool, sql, binds)` gibt die betroffenen Zeilen zurück.
 
 ```rust
 use rustango::sql::raw_query_pool;

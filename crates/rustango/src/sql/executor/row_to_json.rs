@@ -140,7 +140,7 @@ where
     chrono::NaiveTime: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     chrono::DateTime<chrono::Utc>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     serde_json::Value: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
-    rust_decimal::Decimal: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    super::values::DecimalCell: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     Vec<u8>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     use crate::core::FieldType;
@@ -174,8 +174,8 @@ where
                 .try_get::<serde_json::Value, _>(field.column)
                 .map(decode.json),
             FieldType::Decimal => row
-                .try_get::<rust_decimal::Decimal, _>(field.column)
-                .map(|d| json!(d.to_string())),
+                .try_get::<super::values::DecimalCell, _>(field.column)
+                .map(|d| json!(d.0.to_string())),
             FieldType::Binary => row
                 .try_get::<Vec<u8>, _>(field.column)
                 .map(|b| json!(hex_encode(&b))),

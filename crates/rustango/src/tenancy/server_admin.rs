@@ -1162,7 +1162,12 @@ fn create_sqlite(dir: &Path, name: &DatabaseName) -> Result<Created, TenantDbErr
 }
 
 async fn drop_sqlite(dir: &Path, name: &DatabaseName) -> Result<(), TenantDbError> {
-    let path = sqlite_file(dir, name);
+    drop_sqlite_file(&sqlite_file(dir, name)).await
+}
+
+/// Delete a SQLite database file and its side files; a missing one is fine.
+pub(crate) async fn drop_sqlite_file(path: &Path) -> Result<(), TenantDbError> {
+    let path = path.to_path_buf();
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut file = path.clone().into_os_string();
         file.push(suffix);

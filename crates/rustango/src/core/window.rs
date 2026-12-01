@@ -171,8 +171,8 @@ impl WindowBuilder {
         }
     }
 
-    /// Add a `PARTITION BY` column. Call it again for more columns;
-    /// they keep call order.
+    /// Add a `PARTITION BY` field (a column name works too). Call it again
+    /// for more; they keep call order. Resolved by `AggregateBuilder::compile`.
     pub fn partition_by(mut self, column: &'static str) -> Self {
         self.inner.partition_by.push(column);
         self

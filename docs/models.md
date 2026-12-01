@@ -126,8 +126,10 @@ pub struct Gadget {
 > `DECIMAL(65,28)` (every `rust_decimal` value fits); SQLite
 > uses `NUMERIC` affinity, which keeps about 15 significant digits: a longer value
 > (`12345678901234567.89`) is rounded on write, with no error. It also drops trailing
-> zeros: `12.50` reads back as `12.5`, `100.00` as `100`. Use PostgreSQL or MySQL
-> for wider values. Use `rust_decimal::Decimal` for money, never `f64`.
+> zeros: `12.50` reads back as `12.5`, `100.00` as `100`. MySQL reads back the same
+> way: its column pads to 28 places, which rustango trims. PostgreSQL keeps the scale
+> written, so format with `round_dp` or `{:.2}` where the digits matter. Use
+> PostgreSQL or MySQL for wider values. Use `rust_decimal::Decimal` for money, never `f64`.
 >
 > A `Decimal` field needs `rust_decimal` in your own `Cargo.toml`
 > (`rust_decimal = "1"`): rustango does not re-export it.
@@ -275,10 +277,12 @@ pub author: ForeignKey<Author>,
 
 Use the column name wherever you name columns, for example
 `unique_together = "author, slug"` for the typed field. Set `column = "author_id"`
-on the field if you want the suffix.
+on the field if you want the suffix. Querysets take the field name: `filter("author", 1)`,
+`order_by`, `distinct_on` (see [Field names and column names](orm.md#field-names-and-column-names)).
 
 `ForeignKey<T>` defaults its key type to `i64`; if the parent's PK is a
-different type, name it: `ForeignKey<User, String>`. One-to-one uses
+different type, name it: `ForeignKey<User, String>`. A model can point at itself:
+`parent: Option<ForeignKey<Self>>` (or the model's own name). One-to-one uses
 `#[rustango(o2o = "parent_table")]`; many-to-many is a separate table — see
 [ORM cookbook → Many-to-many](orm.md#many-to-many). Eager-load related rows with
 `select_related` (also in the ORM guide).
