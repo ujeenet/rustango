@@ -85,8 +85,8 @@ pub struct WsConfig {
     /// `Some(reply)` to answer, `None` to ignore. Default: `None`,
     /// meaning server-push only.
     pub on_message: Option<fn(&str) -> Option<String>>,
-    /// Close the connection if a message is larger than this.
-    /// Default: 1 MiB. Only [`WsHub::upgrade`] enforces it before the
+    /// Close the connection with code 1009 if a message is larger than
+    /// this. Default: 1 MiB. Only [`WsHub::upgrade`] enforces it before the
     /// message is buffered; a bare `on_upgrade` checks it afterwards.
     pub max_message_bytes: usize,
 }
@@ -308,7 +308,7 @@ where
                 match incoming {
                     Some(Ok(Message::Text(t))) => {
                         if t.len() > max_bytes {
-                            let _ = send(&mut socket, Message::Close(None), send_limit).await;
+                            let _ = send(&mut socket, too_big(), send_limit).await;
                             return;
                         }
                         if let Some(handler) = on_message {
@@ -322,7 +322,7 @@ where
                     }
                     Some(Ok(Message::Binary(b))) => {
                         if b.len() > max_bytes {
-                            let _ = send(&mut socket, Message::Close(None), send_limit).await;
+                            let _ = send(&mut socket, too_big(), send_limit).await;
                             return;
                         }
                         // Binary frames are dropped; wrap ws_handler to handle them.
@@ -336,6 +336,9 @@ where
                     Some(Ok(Message::Close(_))) | None => return,
                     Some(Err(e)) => {
                         tracing::debug!(error = %e, "ws: recv error, closing");
+                        if is_too_big(&e) {
+                            let _ = send(&mut socket, too_big(), send_limit).await;
+                        }
                         return;
                     }
                 }
@@ -363,6 +366,22 @@ enum Step<T> {
     Bus(Result<T, RecvError>),
     Peer(Option<Result<Message, axum::Error>>),
     Tick,
+}
+
+/// The Close frame for a message over `max_message_bytes`.
+fn too_big() -> Message {
+    Message::Close(Some(CloseFrame {
+        code: close_code::SIZE,
+        reason: "message too big".into(),
+    }))
+}
+
+/// Whether the reader refused a frame or message over its size cap; the
+/// socket can still send the Close frame then.
+fn is_too_big(e: &axum::Error) -> bool {
+    std::error::Error::source(e)
+        .and_then(|inner| inner.downcast_ref::<tungstenite::Error>())
+        .is_some_and(|inner| matches!(inner, tungstenite::Error::Capacity(_)))
 }
 
 /// Longest keepalive; a larger one (`Duration::MAX` for "no pings") is cut to it.
@@ -444,6 +463,71 @@ mod tests {
             closed.is_ok(),
             "the server kept waiting for the oversized payload"
         );
+    }
+
+    /// A message over `max_message_bytes` gets Close 1009 (too big), not a
+    /// dropped connection: one frame past the cap, a message whose frames
+    /// add up past it, and, with no reader cap, a message read in full.
+    #[tokio::test]
+    async fn an_oversized_message_gets_close_1009() {
+        use tokio::io::AsyncWriteExt as _;
+        let capped = WsHub::new(EventBus::<String>::new(4)).max_message_bytes(1024);
+        // One masked frame announcing 2 KiB; no payload follows.
+        let mut big_frame = vec![0x82, 0x80 | 126];
+        big_frame.extend_from_slice(&2048u16.to_be_bytes());
+        big_frame.extend_from_slice(&[1, 2, 3, 4]);
+        // Two 600-byte fragments: each under the frame cap, together over.
+        let fragments = [masked(0x02, &[b'a'; 600]), masked(0x80, &[b'a'; 600])].concat();
+        for bytes in [big_frame, fragments] {
+            let mut tcp = open(capped.clone()).await;
+            tcp.write_all(&bytes).await.unwrap();
+            assert_eq!(close_code(&mut tcp).await, Some(close_code::SIZE));
+        }
+
+        // A bare `on_upgrade` reads the message, then the handler checks it.
+        let uncapped = WsHub::new(EventBus::<String>::new(4)).max_message_bytes(16);
+        let app =
+            axum::Router::new().route(
+                "/ws",
+                axum::routing::get(move |ws: axum::extract::WebSocketUpgrade| {
+                    let hub = uncapped.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| ws_handler(socket, hub, Shutdown::default()))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for opcode in [0x81, 0x82] {
+            let (head, mut tcp) = handshake(addr).await;
+            assert!(head.starts_with(b"HTTP/1.1 101"));
+            tcp.write_all(&masked(opcode, &[b'a'; 32])).await.unwrap();
+            assert_eq!(close_code(&mut tcp).await, Some(close_code::SIZE));
+        }
+    }
+
+    /// A client frame: `first` (FIN + opcode) and `payload` under a zero mask.
+    fn masked(first: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(payload.len()).unwrap();
+        let mut frame = vec![first, 0x80 | 126];
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.extend_from_slice(&[0, 0, 0, 0]);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    /// The code of the Close frame the server sends first; `None` when the
+    /// connection ends without one or the frame has no code.
+    async fn close_code(tcp: &mut tokio::net::TcpStream) -> Option<u16> {
+        use tokio::io::AsyncReadExt as _;
+        let mut got = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut got)).await;
+        assert!(read.is_ok(), "the server kept the socket open");
+        match got.as_slice() {
+            [0x88, len, hi, lo, ..] if *len >= 2 => Some(u16::from_be_bytes([*hi, *lo])),
+            _ => None,
+        }
     }
 
     /// Serve `hub` on a loopback port and finish the client handshake.

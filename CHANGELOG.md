@@ -230,6 +230,10 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A typed self-FK `ForeignKey<Self>` (or the model's own name) compiles; it hit a const cycle.
 - On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`, which says why and what to do.
 - `purge-tenant --purge-database` drops a database the operator brought on MySQL and SQLite too, as on Postgres, after the same shared-database refusals.
+- The tenant change-password form posts to `/change-password` again; its action was HTML-escaped twice, so a browser posted to `/&`.
+- `Cli::with_csrf()` takes `JwtAuth` login, refresh and logout from a client with a JSON body or a Bearer header and no cookie but `rustango_csrf`; a call with another cookie or a form body still needs the token. `CsrfConfig::token_api_prefix` adds another prefix.
+- In an engine v2 project, `--help` (single-database and tenancy) and the tenancy menu offer the `dbmigrate` verbs instead of the engine v1 verbs that refuse it.
+- A WebSocket message over `max_message_bytes` gets Close 1009 (too big) before the connection closes, instead of a dropped connection (1006).
 
 ## [0.70.0] — 2026-11-22
 

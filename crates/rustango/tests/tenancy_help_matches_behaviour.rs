@@ -47,9 +47,52 @@ fn feature_summary() {
 
 #[cfg(all(feature = "tenancy", feature = "manage"))]
 fn help() -> String {
+    let project = tempfile::tempdir().expect("tempdir");
+    help_in(&project.path().join("migrations"))
+}
+
+/// The help of the project whose migrations dir is `dir`.
+#[cfg(all(feature = "tenancy", feature = "manage"))]
+fn help_in(dir: &std::path::Path) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    write_help(&mut buf).expect("write_help");
+    write_help(&mut buf, dir).expect("write_help");
     String::from_utf8(buf).expect("help is utf-8")
+}
+
+/// An engine v2 project lists the `dbmigrate` verbs it runs, not the
+/// engine v1 ones that refuse it; an engine v1 project keeps `migrate`.
+#[cfg(all(feature = "tenancy", feature = "manage"))]
+#[test]
+fn migration_help_follows_the_project_engine() {
+    let project = tempfile::tempdir().expect("tempdir");
+    let dir = project.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let v1 = help_in(&dir);
+    assert!(v1.contains("cargo run -- migrate\n"), "{v1}");
+
+    std::fs::write(
+        dir.join("0001_initial.json"),
+        r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "operations": []}"#,
+    )
+    .unwrap();
+    let v2 = help_in(&dir);
+    assert!(v2.contains("cargo run -- dbmigrate apply\n"), "{v2}");
+    assert!(v2.contains("  dbmigrate make"), "{v2}");
+    assert!(v2.contains("applied by `dbmigrate apply`"), "{v2}");
+    for v1_verb in [
+        "makemigrations",
+        "migrate ",
+        "migrate-registry",
+        "migrate-tenants",
+        "showmigrations",
+        "downgrade",
+    ] {
+        assert!(
+            !v2.lines().any(|l| l.trim_start().starts_with(v1_verb)),
+            "engine v2 help lists `{v1_verb}`:\n{v2}"
+        );
+    }
+    assert!(!v2.contains("cargo run -- migrate"), "{v2}");
 }
 
 /// `init_tenancy_with` takes `_dir`, touches no filesystem, and returns

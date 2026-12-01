@@ -140,6 +140,12 @@ impl ProjectEngine {
         Self::detect(super::file::project_migration_dirs(dir))
     }
 
+    /// Whether the project around the migrations dir `dir` is on engine v2,
+    /// which picks the migration verbs every help and menu offers.
+    pub(crate) fn is_v2_project(dir: &Path) -> bool {
+        matches!(Self::of_project(dir), Ok(Self::V2 { .. }))
+    }
+
     /// Refuse anything but [`Self::V1`], as every engine v1 entry does.
     ///
     /// # Errors

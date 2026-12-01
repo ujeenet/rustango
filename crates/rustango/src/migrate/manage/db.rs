@@ -745,7 +745,7 @@ mod db_cmd_tests {
     #[tokio::test]
     async fn cache_verbs_follow_the_cache_feature() {
         let mut help = Vec::new();
-        print_help(&mut help).unwrap();
+        print_help(&mut help, Path::new("/nonexistent")).unwrap();
         let help = String::from_utf8(help).unwrap();
         assert_eq!(help.contains("clear-cache"), cfg!(feature = "cache"));
         let pool = Pool::connect("sqlite::memory:").await.unwrap();

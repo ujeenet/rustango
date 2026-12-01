@@ -214,6 +214,18 @@ async fn tenant_req(
     uri: &str,
     body: &str,
 ) -> axum::response::Response {
+    tenant_req_with(admin, host, method, uri, body, "rustango_csrf=t").await
+}
+
+/// [`tenant_req`] with this `Cookie` header.
+async fn tenant_req_with(
+    admin: &axum::Router,
+    host: &str,
+    method: &str,
+    uri: &str,
+    body: &str,
+    cookie: &str,
+) -> axum::response::Response {
     admin
         .clone()
         .oneshot(
@@ -221,7 +233,7 @@ async fn tenant_req(
                 .method(method)
                 .uri(uri)
                 .header(header::HOST, host)
-                .header(header::COOKIE, "rustango_csrf=t")
+                .header(header::COOKIE, cookie)
                 .header("x-csrf-token", "t")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(body.to_owned()))
@@ -231,8 +243,14 @@ async fn tenant_req(
         .unwrap()
 }
 
-/// Set a password through `link`, check it works once, then sign in with it.
-async fn redeem_and_sign_in(admin: &axum::Router, host: &str, link: &str, username: &str) {
+/// Set a password through `link`, check it works once, then sign in with
+/// it. Returns the tenant session cookie, `name=value`.
+async fn redeem_and_sign_in(
+    admin: &axum::Router,
+    host: &str,
+    link: &str,
+    username: &str,
+) -> String {
     let uri = path_and_query(link);
     let form = tenant_req(admin, host, "GET", &uri, "").await;
     assert_eq!(form.status(), StatusCode::OK);
@@ -268,14 +286,8 @@ async fn redeem_and_sign_in(admin: &axum::Router, host: &str, link: &str, userna
         let status = login.status();
         panic!("login failed: {status}: {}", body_of(login).await);
     }
-    assert!(
-        login
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .any(|v| v.to_str().unwrap().starts_with(COOKIE_NAME)),
-        "no tenant session cookie"
-    );
+    let session = set_cookie(&login, COOKIE_NAME).expect("no tenant session cookie");
+    format!("{COOKIE_NAME}={session}")
 }
 
 async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool) -> String {
@@ -734,6 +746,41 @@ async fn a_set_password_link_holds_up_over_http() {
     assert!(dead(
         &body_of(tenant_req(&admin, &host, "GET", &uri, "").await).await
     ));
+}
+
+/// The change-password form posts to its own page once a browser decodes
+/// the action, and the password changes there.
+#[tokio::test]
+async fn the_change_password_form_posts_to_its_page() {
+    let _suite = SUITE.lock().await;
+    let env = Env::new().await;
+    let secret = SessionSecret::from_bytes(b"first-admin-http-secret-32-byte!".to_vec());
+    let (slug, link) = tenant_with_admin(&env, &FirstAdminHandover::new(&secret)).await;
+    let host = format!("{slug}.app.test");
+    let admin = env.tenant_admin(&secret);
+    let session = redeem_and_sign_in(&admin, &host, &link, "ann").await;
+    let cookies = format!("{session}; rustango_csrf=t");
+
+    let page = tenant_req_with(&admin, &host, "GET", "/change-password", "", &cookies).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = body_of(page).await;
+    let raw = html
+        .split("<form")
+        .nth(1)
+        .and_then(|f| f.split("action=\"").nth(1))
+        .and_then(|a| a.split('"').next())
+        .expect("a form action");
+    let action = unescape(raw);
+    assert_eq!(action, "/change-password", "raw attribute: {raw}");
+
+    let before = env.user(&slug, "ann").await.unwrap().password_hash;
+    let fresh = "An0ther-Horse-Battery";
+    let form = format!(
+        "current_password={NEW_PASSWORD}&new_password={fresh}&confirm_password={fresh}&_csrf=t"
+    );
+    let done = tenant_req_with(&admin, &host, "POST", &action, &form, &cookies).await;
+    assert!(done.status().is_redirection(), "{}", done.status());
+    assert_ne!(env.user(&slug, "ann").await.unwrap().password_hash, before);
 }
 
 /// `set-password-link` refuses an inactive user.

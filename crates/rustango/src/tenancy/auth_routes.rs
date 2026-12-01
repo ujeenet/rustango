@@ -129,10 +129,13 @@ impl std::fmt::Debug for Config {
     }
 }
 
+/// The mount prefix when [`Config::prefix`] is left alone.
+pub(crate) const DEFAULT_PREFIX: &str = "/api/auth";
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            prefix: "/api/auth".to_owned(),
+            prefix: DEFAULT_PREFIX.to_owned(),
             access_ttl_secs: 900,
             refresh_ttl_secs: 7 * 86400,
             refresh_absolute_ttl_secs: 30 * 86400,

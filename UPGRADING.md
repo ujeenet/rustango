@@ -247,6 +247,8 @@ On MySQL an engine v1 step that changes an FK's `ON DELETE` (the repair above in
 - `QuerySet::sum`/`avg`/`min`/`max` and `Model::sum`/`avg`/`min`/`max` take `Option<U>: FlatScalar` instead of the `(Option<U>,)` row bounds. On SQLite a SUM or AVG over a Decimal column in `fetch_aggregate_dict` is `SqlValue::Decimal`.
 - The MySQL refusal of `upsert` on a `default_uuid_v7` model with a `unique_together` target is now `ExecError::UpsertPkUnreadable`, not `GeneratedPkUnreadable`.
 - `purge-tenant --purge-database` (and the console purge) now drops a MySQL database or deletes a SQLite file the operator brought, after refusing one the registry or another tenant uses. To keep such a database, deactivate the tenant instead of purging it. The URL's login needs the right to drop it.
+- `CsrfConfig` has a new public field, `token_api_prefixes`: a struct literal without `..Default::default()` needs it. `Cli::with_csrf*()` puts `/api/auth` there, so a JSON or Bearer call under it with no cookie but `rustango_csrf` skips the token check.
+- `tenancy::manage::write_help` and `migrate::manage::run_pool_free` take the migrations dir; help lists the verbs of that project's engine.
 
 On MySQL, `update().set_expr` now reads old values: it reorders assignments, and refuses a set whose expressions read each other's columns (a swap). `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused on MySQL, which cannot read the stored id back.
 

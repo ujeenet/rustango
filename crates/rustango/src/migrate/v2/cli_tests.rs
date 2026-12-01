@@ -329,8 +329,9 @@ fn help_lists_the_dbmigrate_verbs() {
     for v in VERBS {
         assert!(HELP.contains(&format!("\n  {v} ")), "{v}");
     }
+    let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    crate::migrate::manage::run_pool_free(&["--help".to_owned()], &mut out)
+    crate::migrate::manage::run_pool_free(&["--help".to_owned()], tmp.path(), &mut out)
         .unwrap()
         .unwrap();
     assert!(String::from_utf8(out).unwrap().contains("dbmigrate <verb>"));
