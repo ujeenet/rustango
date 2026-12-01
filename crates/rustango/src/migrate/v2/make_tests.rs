@@ -413,9 +413,11 @@ mod scope_split {
             [dir.join("0004_add_column_mk_author_bio.json")]
         );
         assert_eq!(target_of(&made.path), "tenant");
-        let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
-            .unwrap()
-            .states;
+        let state = crate::migrate::v2::load::replay(
+            &crate::migrate::v2::load::load_project(&dir).unwrap(),
+        )
+        .unwrap()
+        .states;
         assert!(state[&Target::Registry].tables.contains_key("mk_plan"));
         assert!(!state[&Target::Tenant].tables.contains_key("mk_plan"));
     }
