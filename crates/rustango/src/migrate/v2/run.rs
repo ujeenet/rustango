@@ -165,6 +165,38 @@ pub(crate) enum RunError {
 /// How status, boot and the CLI name a planned stop.
 pub(crate) const STOPPED: &str = "stopped, resumes on the next run";
 
+/// The database a boot run applied migrations on, for its log lines.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AppliedOn<'a> {
+    /// The single database.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    Database,
+    /// The tenancy registry.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    Registry,
+    /// One tenant, by slug.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    Tenant(&'a str),
+}
+
+/// One INFO line per applied id: what an operator reads in the deploy log.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn log_applied(on: AppliedOn<'_>, ids: &[String]) {
+    for id in ids {
+        match on {
+            AppliedOn::Database => {
+                tracing::info!(target: "rustango::migrate", migration = %id, "applied");
+            }
+            AppliedOn::Registry => {
+                tracing::info!(target: "rustango::migrate", registry = true, migration = %id, "applied");
+            }
+            AppliedOn::Tenant(slug) => {
+                tracing::info!(target: "rustango::migrate", tenant = %slug, migration = %id, "applied");
+            }
+        }
+    }
+}
+
 impl From<crate::sql::ExecError> for RunError {
     fn from(e: crate::sql::ExecError) -> Self {
         Self::Db(e.into())

@@ -813,6 +813,13 @@ impl<DB: Database> Builder<DB> {
             &self.fleet,
         )
         .await?;
+        {
+            use crate::migrate::v2::run::{log_applied, AppliedOn};
+            log_applied(AppliedOn::Registry, &report.registry);
+            for t in &report.tenants {
+                log_applied(AppliedOn::Tenant(&t.slug), &t.applied);
+            }
+        }
         // A shutdown during the run never opens the gate; the next start resumes.
         if let Some(e) = report.stop_error() {
             return Err(e);

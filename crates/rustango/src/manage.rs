@@ -98,9 +98,10 @@ async fn boot_migrate_v2(
         ..crate::migrate::v2::run::Options::default()
     };
     let report = crate::migrate::v2::run::migrate(pool, dir, &opts).await?;
-    for id in &report.applied {
-        tracing::info!(target: "rustango::migrate", migration = %id, "applied");
-    }
+    crate::migrate::v2::run::log_applied(
+        crate::migrate::v2::run::AppliedOn::Database,
+        &report.applied,
+    );
     for w in &report.warnings {
         tracing::warn!(target: "rustango::migrate", "{w}");
     }

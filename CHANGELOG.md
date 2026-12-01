@@ -230,6 +230,8 @@ Migrations engine v2: `manage dbmigrate`, data steps, batched moves with resume,
 - A typed self-FK `ForeignKey<Self>` (or the model's own name) compiles; it hit a const cycle.
 - On MySQL, `upsert` on a `default_uuid_v7` model with a `unique_together` target is refused with `ExecError::UpsertPkUnreadable`, which says why and what to do.
 - `purge-tenant --purge-database` drops a database the operator brought on MySQL and SQLite too, as on Postgres, after the same shared-database refusals.
+- Under tenancy `dbmigrate make` writes registry models to a registry file and tenant models to a tenant file; it used to put registry tables in the tenant chain, so `apply` created them in every tenant and `check` failed right after `adopt`. A table the wrong chain already has is refused with the file named, never dropped.
+- Boot of a v2 tenancy project logs each migration it applied, for the registry and per tenant, as a single-database boot does.
 - The tenant change-password form posts to `/change-password` again; its action was HTML-escaped twice, so a browser posted to `/&`.
 - `Cli::with_csrf()` takes `JwtAuth` login, refresh and logout from a client with a JSON body or a Bearer header and no cookie but `rustango_csrf`; a call with another cookie or a form body still needs the token. `CsrfConfig::token_api_prefix` adds another prefix.
 - In an engine v2 project, `--help` (single-database and tenancy) and the tenancy menu offer the `dbmigrate` verbs instead of the engine v1 verbs that refuse it.

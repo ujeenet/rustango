@@ -154,7 +154,10 @@ async fn models_ahead_of_the_chain_is_a_finding() {
     let found = check(
         &dir,
         &[Backend::Postgres],
-        Some(&[(dir.clone(), models)]),
+        Some(&Models {
+            folders: vec![(dir.clone(), models)],
+            tenancy: false,
+        }),
         None,
     )
     .await

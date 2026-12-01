@@ -902,6 +902,52 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
 }
 
 /// The same tenant file, with `phase`.
+/// Boot logs what the fleet applied: the registry's ids and each tenant's,
+/// as a single-database boot logs its own.
+#[cfg(all(feature = "sqlite", feature = "runtime"))]
+#[tokio::test]
+async fn boot_logs_what_the_fleet_applied() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let root = tmp.path().join("project");
+    let dir = root.join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let builder =
+        || crate::server::Builder::from_pool(registry.clone(), registry_url.clone(), "localhost");
+    let first = builder().migrate(&root).await.unwrap();
+    let mut o = Org::new("acme".to_owned());
+    o.storage_mode = StorageMode::Database;
+    o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+    o.database_url = Some(url("acme.db"));
+    o.insert(&first.pools().registry_pool()).await.unwrap();
+    put(
+        &dir,
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let buf = crate::testkit::CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(buf.clone()),
+    );
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    builder().migrate(&root).await.unwrap();
+    drop(guard);
+    let out = buf.contents();
+    assert!(
+        out.lines().any(|l| l.contains("applied")
+            && l.contains("tenant=acme")
+            && l.contains("migration=0001_items")),
+        "{out}"
+    );
+}
+
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
@@ -1658,6 +1704,310 @@ async fn upgrade_from_0_69_db_mode_sqlite() {
     let dir = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
     upgrade_from_0_69_db_mode::<sqlx::Sqlite>(
+        url("registry.db"),
+        [url("a.db"), url("b.db")],
+        crate::tenancy::BackendKind::Sqlite,
+    )
+    .await;
+}
+
+/// A registry-scoped model the scope-split tests adopt and change.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug)]
+#[rustango(table = "rs_plan", scope = "registry")]
+pub struct RsPlan {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub seats: i32,
+}
+
+/// The models of the scope-split project: `rs_plan` (registry) and
+/// `rs_invoice` (tenant).
+fn rs_models() -> crate::migrate::snapshot::SchemaSnapshot {
+    use crate::core::Model as _;
+    let mut m: crate::migrate::snapshot::SchemaSnapshot = serde_json::from_value(json!({
+        "tables": [{"name": "rs_invoice", "model": "RsInvoice", "fields": [
+            {"name": "id", "column": "id", "ty": "i64", "nullable": false,
+             "primary_key": true, "auto": true}]}]}))
+    .unwrap();
+    m.tables
+        .push(crate::migrate::snapshot::TableSnapshot::from_schema(
+            RsPlan::SCHEMA,
+        ));
+    m
+}
+
+/// A v1 tenancy folder: `rs_plan` in the registry chain, `rs_invoice` in
+/// the tenant chain.
+fn rs_v1_project(dir: &Path) {
+    let m = rs_models();
+    let (invoice, plan) = (&m.tables[0], &m.tables[1]);
+    put(
+        dir,
+        "0001_plan",
+        &json!({"name": "0001_plan", "created_at": "", "scope": "registry",
+            "snapshot": {"tables": [plan]},
+            "forward": [{"schema": {"CreateTable": "rs_plan"}}]}),
+    );
+    put(
+        dir,
+        "0002_invoice",
+        &json!({"name": "0002_invoice", "created_at": "",
+            "snapshot": {"tables": [invoice]},
+            "forward": [{"schema": {"CreateTable": "rs_invoice"}}]}),
+    );
+}
+
+/// Where the scope-split test's tenants keep their tables.
+enum TenantsAt {
+    #[cfg(feature = "postgres")]
+    Schemas(Vec<String>),
+    Databases(Vec<String>),
+}
+
+/// Each tenant's columns of `table`, empty where it has no such table.
+async fn tenant_columns(registry: &Pool, at: &TenantsAt, table: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    match at {
+        #[cfg(feature = "postgres")]
+        TenantsAt::Schemas(schemas) => {
+            for s in schemas {
+                let rows: Vec<(String,)> = raw_query_pool(
+                    &format!(
+                        "SELECT column_name::text FROM information_schema.columns \
+                         WHERE table_schema = '{s}' AND table_name = '{table}' \
+                         ORDER BY ordinal_position"
+                    ),
+                    Vec::new(),
+                    registry,
+                )
+                .await
+                .unwrap();
+                out.push(rows.into_iter().map(|r| r.0).collect());
+            }
+        }
+        TenantsAt::Databases(urls) => {
+            let _ = registry;
+            for url in urls {
+                let c = Pool::connect(url).await.unwrap();
+                out.push(live_columns(&c, table).await);
+                c.close().await;
+            }
+        }
+    }
+    out
+}
+
+async fn live_columns(pool: &Pool, table: &str) -> Vec<String> {
+    crate::migrate::v2::catalog::read_table(pool, table)
+        .await
+        .unwrap()
+        .map(|l| l.columns.into_iter().map(|c| c.name).collect())
+        .unwrap_or_default()
+}
+
+/// After `adopt` of a v1 tenancy folder: `check` is clean, a registry
+/// change goes to a registry file and alters only the registry, a tenant
+/// change goes to a tenant file, and no tenant ever has the registry table.
+async fn registry_models_stay_in_the_registry<DB: sqlx::Database>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    tenants: &TenantsAt,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    use crate::migrate::v2::{check, make};
+    let registry = pools.registry_pool();
+    let b = run::backend_of(&registry);
+    crate::migrate::v2::adopt::adopt(dir, b).unwrap();
+    let state_of = |id: &str| -> Value {
+        serde_json::from_str::<Value>(
+            &std::fs::read_to_string(dir.join(format!("{id}.json"))).unwrap(),
+        )
+        .unwrap()["state"]["tables"]
+            .clone()
+    };
+    assert!(state_of("0003_adopt_registry").get("rs_plan").is_some());
+    assert!(state_of("0003_adopt_tenant").get("rs_plan").is_none());
+    let check = |m: crate::migrate::snapshot::SchemaSnapshot| async move {
+        let models = check::Models {
+            folders: vec![(dir.to_path_buf(), m)],
+            tenancy: false,
+        };
+        check::check(dir, &[b], Some(&models), None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.severity == check::Severity::Error)
+            .map(|f| f.to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut m = rs_models();
+    assert_eq!(check(m.clone()).await, Vec::<String>::new());
+    let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let col = |name: &str| -> crate::migrate::snapshot::FieldSnapshot {
+        serde_json::from_value(json!({"name": name, "column": name, "ty": "i32",
+            "nullable": true, "primary_key": false}))
+        .unwrap()
+    };
+    m.tables[1].fields.push(col("label"));
+    m.tables[0].fields.push(col("note"));
+    let opts = make::MakeOptions {
+        backends: vec![b],
+        name: Some("extra".into()),
+        tenancy: true,
+        ..make::MakeOptions::default()
+    };
+    let made = make::make(dir, dir, &m, &opts).unwrap().unwrap();
+    assert_eq!(
+        made.written,
+        [dir.join("0004_extra.json"), dir.join("0005_extra.json")]
+    );
+    let file_of = |n: usize| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&made.written[n]).unwrap()).unwrap()
+    };
+    let (reg, ten) = (file_of(0), file_of(1));
+    assert_eq!(reg["target"], "registry", "{reg}");
+    assert_eq!(ten["target"], "tenant", "{ten}");
+    assert!(!ten.to_string().contains("rs_plan"), "{ten}");
+    let rep = run_fleet(pools, dir, registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    assert_eq!(rep.registry, ["0004_extra"], "{rep:?}");
+    assert!(
+        rep.tenants.iter().all(|t| t.applied == ["0005_extra"]),
+        "{rep:?}"
+    );
+    assert_eq!(
+        live_columns(&registry, "rs_plan").await,
+        ["id", "seats", "label"]
+    );
+    for cols in tenant_columns(&registry, tenants, "rs_plan").await {
+        assert!(cols.is_empty(), "a tenant has rs_plan: {cols:?}");
+    }
+    for cols in tenant_columns(&registry, tenants, "rs_invoice").await {
+        assert_eq!(cols, ["id", "note"]);
+    }
+    assert_eq!(check(m).await, Vec::<String>::new());
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn registry_models_stay_in_the_registry_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("rsplit").await else {
+        return;
+    };
+    let dir = f.dir();
+    rs_v1_project(&dir);
+    let pools = f.pools();
+    crate::tenancy::migrate::migrate_registry(&pools, &dir)
+        .await
+        .unwrap();
+    for slug in ["t1", "t2"] {
+        f.add_org(slug).await;
+    }
+    crate::tenancy::migrate::migrate_tenants(&pools, &dir, &f.db.url)
+        .await
+        .unwrap();
+    let at = TenantsAt::Schemas(vec!["s_t1".into(), "s_t2".into()]);
+    registry_models_stay_in_the_registry(&pools, &f.db.url, &dir, &at).await;
+}
+
+/// [`registry_models_stay_in_the_registry`] with database-mode tenants.
+async fn registry_models_stay_db_mode<DB: sqlx::Database>(
+    registry_url: String,
+    tenants: [String; 2],
+    kind: crate::tenancy::BackendKind,
+) where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    rs_v1_project(&dir);
+    crate::tenancy::migrate::migrate_registry(&pools, &dir)
+        .await
+        .unwrap();
+    for (i, url) in tenants.iter().enumerate() {
+        let slug = format!("r{i}");
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.clone();
+            o.display_name = slug.clone();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    let v1 = crate::tenancy::migrate::migrate_tenants_dyn(&pools, &dir, &registry_url)
+        .await
+        .unwrap();
+    assert!(v1.tenants.iter().all(|t| t.error.is_none()), "{v1:?}");
+    let at = TenantsAt::Databases(tenants.to_vec());
+    registry_models_stay_in_the_registry(&pools, &registry_url, &dir, &at).await;
+    registry.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn registry_models_stay_in_the_registry_db_mode_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "rsr").await,
+        Scratch::create(&admin, "rsa").await,
+        Scratch::create(&admin, "rsb").await,
+    );
+    registry_models_stay_db_mode::<sqlx::Postgres>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::tenancy::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn registry_models_stay_in_the_registry_db_mode_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "rsr").await,
+        Scratch::create(&admin, "rsa").await,
+        Scratch::create(&admin, "rsb").await,
+    );
+    registry_models_stay_db_mode::<sqlx::MySql>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::tenancy::BackendKind::MySql,
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn registry_models_stay_in_the_registry_db_mode_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    registry_models_stay_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
         crate::tenancy::BackendKind::Sqlite,

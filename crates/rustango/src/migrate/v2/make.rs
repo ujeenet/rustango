@@ -74,15 +74,11 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
 pub(crate) struct Made {
     pub(crate) path: PathBuf,
     pub(crate) lines: Vec<String>,
+    /// Every file written, `path` first: a contract split or, under
+    /// tenancy, a registry file and a tenant file.
+    pub(crate) written: Vec<PathBuf>,
 }
 
-/// Write the next v2 file of the app folder `folder` in the project around
-/// `dir`, from `models`. `Ok(None)` when the models match the chain.
-///
-/// # Errors
-/// Load and replay errors, two leaves, a default with no one spelling on
-/// the configured backends, a NOT NULL column with no default or fill, an
-/// op v2 does not generate yet, or an internal mismatch of the self-check.
 /// A tenant model with an FK to a registry model: refused, as replay
 /// refuses it (decision 4, 3.2), in both tenancy modes.
 fn refuse_registry_fks(models: &SchemaSnapshot, at: &str) -> Result<(), LoadError> {
@@ -115,6 +111,17 @@ fn refuse_registry_fks(models: &SchemaSnapshot, at: &str) -> Result<(), LoadErro
     Ok(())
 }
 
+/// Write the next v2 file of the app folder `folder` in the project around
+/// `dir`, from `models`. `Ok(None)` when the models match the chain. Under
+/// tenancy registry models go to a registry file, tenant models to a
+/// tenant file.
+///
+/// # Errors
+/// Load and replay errors, two leaves, a default with no one spelling on
+/// the configured backends, a NOT NULL column with no default or fill, an
+/// op v2 does not generate yet, a table one target's chain owns whose
+/// model now has the other scope, or an internal mismatch of the
+/// self-check.
 pub(crate) fn make(
     dir: &Path,
     folder: &Path,
@@ -122,26 +129,151 @@ pub(crate) fn make(
     opts: &MakeOptions,
 ) -> Result<Option<Made>, LoadError> {
     let project = super::load::load_project(dir)?;
-    if opts.tenancy || project.order.contains_key(&Target::Registry) {
-        refuse_registry_fks(models, &folder.display().to_string())?;
+    let at = folder.display().to_string();
+    let tenancy = opts.tenancy || project.order.contains_key(&Target::Registry);
+    if tenancy {
+        refuse_registry_fks(models, &at)?;
     }
     let replayed = super::load::replay(&project)?;
-    let old = replayed
-        .states
-        .get(&Target::Tenant)
-        .cloned()
-        .unwrap_or_default();
     let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
-    let mine: Vec<&super::load::Loaded> =
-        project
-            .order
-            .get(&Target::Tenant)
-            .map_or_else(Vec::new, |idx| {
-                idx.iter()
-                    .map(|&i| &project.files[i])
-                    .filter(|f| f.file.app == app)
-                    .collect()
-            });
+    // Ids stay unique in the app across every target.
+    let mut next = project
+        .files
+        .iter()
+        .filter(|f| f.file.app == app)
+        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
+        .max()
+        .map_or(1, |n| n + 1);
+    let parts: Vec<(Target, SchemaSnapshot)> = if tenancy {
+        [Target::Registry, Target::Tenant]
+            .into_iter()
+            .map(|t| (t, models.filtered_to_scope(scope_of_target(t))))
+            .collect()
+    } else {
+        vec![(Target::Tenant, models.clone())]
+    };
+    if tenancy {
+        refuse_moved_tables(&project, &app, &parts, &at)?;
+    }
+    let mut out: Option<Made> = None;
+    for (target, part) in &parts {
+        let o = opts_for(opts, *target, &parts);
+        let Some((made, used)) =
+            make_target(&project, &replayed, &app, folder, part, &o, *target, next)?
+        else {
+            continue;
+        };
+        next += used;
+        out = Some(match out {
+            None => made,
+            Some(mut m) => {
+                m.lines.extend(made.lines);
+                m.written.extend(made.written);
+                m
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// The model scope whose tables a target's chain holds.
+fn scope_of_target(t: Target) -> crate::core::ModelScope {
+    match t {
+        Target::Registry => crate::core::ModelScope::Registry,
+        _ => crate::core::ModelScope::Tenant,
+    }
+}
+
+/// `opts` for one target: a `--fill` or `--rename` goes to the target whose
+/// models have its table; one no target has stays with the tenant run,
+/// which refuses it.
+fn opts_for(opts: &MakeOptions, target: Target, parts: &[(Target, SchemaSnapshot)]) -> MakeOptions {
+    let mine = |table: &str| {
+        let home = parts
+            .iter()
+            .find(|(_, p)| p.tables.iter().any(|t| t.name == table))
+            .map_or(Target::Tenant, |(t, _)| *t);
+        home == target
+    };
+    let mut o = opts.clone();
+    o.fills
+        .retain(|k, _| mine(k.split_once('.').map_or(k.as_str(), |(t, _)| t)));
+    o.table_renames.retain(|(_, to)| mine(to));
+    o.renames.retain(|(t, _, _)| mine(t));
+    o
+}
+
+/// A table cannot move between the registry and the tenants: one a
+/// target's chain owns whose model has the other scope is refused, never
+/// dropped from one side and created on the other.
+fn refuse_moved_tables(
+    project: &super::load::Project,
+    app: &str,
+    parts: &[(Target, SchemaSnapshot)],
+    at: &str,
+) -> Result<(), LoadError> {
+    for (target, _) in parts {
+        let files: Vec<&super::load::Loaded> = app_chain(project, *target, app);
+        let owned = owned_tables(&files);
+        for (other, part) in parts.iter().filter(|(t, _)| t != target) {
+            let names = part
+                .tables
+                .iter()
+                .map(|t| &t.name)
+                .chain(part.m2m_tables.iter().map(|m| &m.through));
+            if let Some(name) = names.into_iter().find(|n| owned.contains(*n)) {
+                let file = files
+                    .iter()
+                    .find(|f| owned_tables(&[*f]).contains(name))
+                    .map_or_else(|| at.to_owned(), |f| f.at.clone());
+                return Err(err(
+                    Code::CrossTarget,
+                    at,
+                    format!(
+                        "`{name}` is a {o} model, but the {t} chain has the table (from {file}). \
+                         A table never moves between the registry and the tenants. If no \
+                         database applied that file, delete it and run make again; otherwise \
+                         write a {t} migration that drops `{name}` after moving its rows, or \
+                         give the model back its old scope",
+                        o = other.as_str(),
+                        t = target.as_str(),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files of `app` in `target`'s chain, in canonical order.
+fn app_chain<'p>(
+    project: &'p super::load::Project,
+    target: Target,
+    app: &str,
+) -> Vec<&'p super::load::Loaded> {
+    project.order.get(&target).map_or_else(Vec::new, |idx| {
+        idx.iter()
+            .map(|&i| &project.files[i])
+            .filter(|f| f.file.app == app)
+            .collect()
+    })
+}
+
+/// [`make`] for one target's chain, numbering from `next`: the file it
+/// wrote and how many numbers it used.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn make_target(
+    project: &super::load::Project,
+    replayed: &super::load::Replayed,
+    app: &str,
+    folder: &Path,
+    models: &SchemaSnapshot,
+    opts: &MakeOptions,
+    target: Target,
+    next: u32,
+) -> Result<Option<(Made, u32)>, LoadError> {
+    let old = replayed.states.get(&target).cloned().unwrap_or_default();
+    let mine = app_chain(project, target, app);
     // One leaf per app: the loader refuses two.
     let leaves: Vec<&str> = mine
         .last()
@@ -165,7 +297,10 @@ pub(crate) fn make(
         }
     }
     let mut new = state_of(models, &known, &backends, &at)?;
-    let others = other_apps(&project, &app);
+    for t in new.tables.values_mut() {
+        t.scope = target;
+    }
+    let others = other_apps(project, app, target);
     // Another app's models are diffed into its own folder (`make --app`).
     let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
     new.tables.retain(|t, _| {
@@ -174,7 +309,7 @@ pub(crate) fn make(
     });
     refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
     // The differ starts from the chain with the table renames done.
-    let (renamed, owned_now, rename_ops) = table_renames(&old, &owned, &new, opts, &at)?;
+    let (renamed, owned_now, rename_ops) = table_renames(&old, &owned, &new, opts, target, &at)?;
     let new = keep_names(&renamed, &owned_now, keep_skips(&renamed, new));
     let mut plan = diff(&renamed, &owned_now, new, &others, opts, &at)?;
     for (o, line) in rename_ops.into_iter().rev() {
@@ -184,11 +319,6 @@ pub(crate) fn make(
     if plan.ops.is_empty() {
         return Ok(None);
     }
-    let next = mine
-        .iter()
-        .filter_map(|f| crate::migrate::file::extract_index(&f.file.id))
-        .max()
-        .map_or(1, |n| n + 1);
     let slug = opts
         .name
         .clone()
@@ -197,7 +327,7 @@ pub(crate) fn make(
     let path = folder.join(format!("{id}.json"));
     let file = |id: &str, parents: Vec<String>, ops: &[Value], contract: bool| {
         let mut body = json!({
-            "engine": 2, "format": 1, "id": id, "app": app, "target": "tenant",
+            "engine": 2, "format": 1, "id": id, "app": app, "target": target.as_str(),
             "parents": parents,
             "operations": ops,
         });
@@ -275,11 +405,11 @@ pub(crate) fn make(
         let split_ok = super::load::load_file(&path, &t1).ok().and_then(|l| {
             let mut mid = old.clone();
             let ctx = Ctx {
-                target: Target::Tenant,
+                target,
                 registry: None,
             };
             super::replay::apply_file(&mut mid, &l.file, &l.at, &ctx).ok()?;
-            verify(&mid, &owned, &plan.new, &path2, &t2).ok()
+            verify(&mid, &owned, &plan.new, target, &path2, &t2).ok()
         });
         if split_ok.is_some() {
             lines.push(format!("contract ops split into {}", path2.display()));
@@ -289,7 +419,7 @@ pub(crate) fn make(
     }
     if files.is_empty() {
         let text = with_deps(file(&id, leaves, &plan.ops, any_contract));
-        verify(&old, &owned, &plan.new, &path, &text)?;
+        verify(&old, &owned, &plan.new, target, &path, &text)?;
         files.push((path.clone(), text));
     }
     if !opts.dry_run {
@@ -305,7 +435,16 @@ pub(crate) fn make(
                 .map_err(|e| err(Code::Io, p.display().to_string(), e.to_string()))?;
         }
     }
-    Ok(Some(Made { path, lines }))
+    let used = u32::try_from(files.len()).unwrap_or(1);
+    let written = files.into_iter().map(|(p, _)| p).collect();
+    Ok(Some((
+        Made {
+            path,
+            lines,
+            written,
+        },
+        used,
+    )))
 }
 
 /// One op of a file being written, decoded on its own.
@@ -441,6 +580,7 @@ mod tests {{
         std::fs::write(&mod_rs, mods).map_err(io)?;
     }
     Ok(Made {
+        written: vec![path.clone()],
         path,
         lines: vec![
             format!("+ data_rust {app}:{step}"),
@@ -461,9 +601,14 @@ fn mod_line(root: &Path) -> String {
     }
 }
 
-/// Tables other apps own, each mapped to `<app>:<leaf>` for `depends_on`.
-fn other_apps(project: &super::load::Project, app: &str) -> BTreeMap<String, String> {
-    let Some(idx) = project.order.get(&Target::Tenant) else {
+/// Tables other apps own in `target`'s chain, each mapped to
+/// `<app>:<leaf>` for `depends_on`.
+fn other_apps(
+    project: &super::load::Project,
+    app: &str,
+    target: Target,
+) -> BTreeMap<String, String> {
+    let Some(idx) = project.order.get(&target) else {
         return BTreeMap::new();
     };
     let mut by_app: BTreeMap<&str, Vec<&super::load::Loaded>> = BTreeMap::new();
@@ -519,13 +664,14 @@ fn verify(
     old: &State,
     owned: &BTreeSet<String>,
     new: &StateDoc,
+    target: Target,
     path: &Path,
     text: &str,
 ) -> Result<(), LoadError> {
     let loaded = super::load::load_file(path, text)?;
     let mut after = old.clone();
     let ctx = Ctx {
-        target: Target::Tenant,
+        target,
         registry: None,
     };
     super::replay::apply_file(&mut after, &loaded.file, &loaded.at, &ctx)?;
@@ -598,13 +744,14 @@ fn table_renames(
     owned: &BTreeSet<String>,
     new: &StateDoc,
     opts: &MakeOptions,
+    target: Target,
     at: &str,
 ) -> Result<(State, BTreeSet<String>, Vec<(Value, String)>), LoadError> {
     let mut state = old.clone();
     let mut owned = owned.clone();
     let mut ops = Vec::new();
     let ctx = Ctx {
-        target: Target::Tenant,
+        target,
         registry: None,
     };
     for (from, to) in &opts.table_renames {
@@ -1483,7 +1630,7 @@ fn diff(
                 }
             }
         }
-        let mut table = json!({"name": t.name, "scope": "tenant", "fields": fields});
+        let mut table = json!({"name": t.name, "scope": t.scope.as_str(), "fields": fields});
         if let Some(c) = &t.comment {
             table["comment"] = json!(c);
         }

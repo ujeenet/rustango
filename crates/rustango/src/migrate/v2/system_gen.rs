@@ -41,10 +41,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
         {
             continue;
         }
-        let target = match e.schema.scope {
-            crate::core::ModelScope::Registry => Target::Registry,
-            crate::core::ModelScope::Tenant => Target::Tenant,
-        };
+        let target = Target::from(e.schema.scope);
         let mut app = e.module_path.replace("::", "_");
         if target == Target::Registry {
             app.push_str("_registry");

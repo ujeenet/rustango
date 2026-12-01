@@ -259,7 +259,7 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
             f.drift(dir, rest, w).await
         }
-        ("check", _) => check(pool, dir, rest, w).await,
+        ("check", _) => check(pool, matches!(route, Route::Fleet(_)), dir, rest, w).await,
         ("sql", _) => {
             // `--dialect` reads nothing; the fleet's backends need the registry.
             let defaults = match route {
@@ -367,7 +367,9 @@ fn make<W: Write>(
             made.lines.join("; ")
         ))),
         Some(made) => {
-            writeln!(w, "Wrote {}", made.path.display()).map_err(io)?;
+            for p in &made.written {
+                writeln!(w, "Wrote {}", p.display()).map_err(io)?;
+            }
             for l in &made.lines {
                 writeln!(w, "  {l}").map_err(io)?;
             }
@@ -878,6 +880,7 @@ pub(crate) async fn status_lines(
 
 async fn check<W: Write>(
     pool: &Pool,
+    tenancy: bool,
     dir: &Path,
     args: &[String],
     w: &mut W,
@@ -909,6 +912,10 @@ async fn check<W: Write>(
         }
     }
     let online = (!args.iter().any(|a| a == "--offline")).then_some(pool);
+    let models = super::check::Models {
+        folders: models,
+        tenancy,
+    };
     let found = super::check::check(dir, &backends(args, pool)?, Some(&models), online)
         .await
         .map_err(load)?;

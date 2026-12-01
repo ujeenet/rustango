@@ -79,6 +79,11 @@ registry database and each database-mode tenant database (schema-mode tenants sh
 extensions a database-mode tenant needs. `database` runs once on the configured database named by `"database"`:
 register it with `rustango::databases::register` before migrating; an app's files name one database.
 
+Under tenancy `make` writes `scope = "registry"` models to a `registry` file and the other models to a `tenant` file. A
+table never moves between the two: `make` and `check` refuse a chain that has a table whose model now has the other
+scope, and name the file. If no database applied it, delete the file and run `make` again; otherwise write a migration
+that drops the table from the wrong chain after moving its rows.
+
 ## Under tenancy
 
 Run `dbmigrate` from the tenancy CLI (`Cli::tenancy()`). There `apply`, `down`, `status`, `check --drift` and `sql`

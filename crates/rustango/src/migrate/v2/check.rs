@@ -35,9 +35,17 @@ impl std::fmt::Display for Finding {
 
 const DOCS: &str = "see the defaults table in the migrations docs";
 
-/// Check the v2 project around `dir` for `backends`. `models` (each app
-/// folder with its models) adds the "models match the chain" check; `pool`
-/// adds the defaults probe on the connected backend.
+/// The models `check` compares with the chains: each app folder with its
+/// models, and whether the project runs under tenancy.
+#[derive(Debug)]
+pub(crate) struct Models {
+    pub(crate) folders: Vec<(std::path::PathBuf, SchemaSnapshot)>,
+    pub(crate) tenancy: bool,
+}
+
+/// Check the v2 project around `dir` for `backends`. `models` adds the
+/// "models match the chain" check; `pool` adds the defaults probe on the
+/// connected backend.
 ///
 /// # Errors
 /// The first load, replay or render error.
@@ -45,7 +53,7 @@ const DOCS: &str = "see the defaults table in the migrations docs";
 pub(crate) async fn check(
     dir: &Path,
     backends: &[Backend],
-    models: Option<&[(std::path::PathBuf, SchemaSnapshot)]>,
+    models: Option<&Models>,
     pool: Option<&Pool>,
 ) -> Result<Vec<Finding>, LoadError> {
     let project = super::load::load_project(dir)?;
@@ -194,10 +202,12 @@ pub(crate) async fn check(
     out.extend(step_findings(&project, dir, pool).await?);
     out.extend(batch_findings(&project, pool).await?);
     out.extend(contract_findings(&project, pool).await?);
-    for (folder, models) in models.unwrap_or_default() {
+    let (folders, tenancy) = models.map_or((&[][..], false), |m| (&m.folders[..], m.tenancy));
+    for (folder, models) in folders {
         let opts = super::make::MakeOptions {
             backends: backends.to_vec(),
             dry_run: true,
+            tenancy,
             ..super::make::MakeOptions::default()
         };
         if let Some(made) = super::make::make(dir, folder, models, &opts)? {
