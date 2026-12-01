@@ -803,6 +803,9 @@ pub(crate) fn state_of(
         let state = junction_of(m, snap, known, &mut externs, at)?;
         doc.tables.insert(state.name.clone(), state);
     }
+    for state in generic_pivots(snap, known, &mut externs, at)? {
+        doc.tables.insert(state.name.clone(), state);
+    }
     doc.externs = externs;
     Ok(doc)
 }
@@ -878,20 +881,7 @@ fn junction_of(
                 )
             })?;
         extern_end(externs, table, &pk.column, &pk.ty);
-        columns.push(ColumnDef {
-            column: col.clone(),
-            ty: pk.ty.clone(),
-            nullable: false,
-            max_length: pk.max_length,
-            primary_key: true,
-            auto: false,
-            default: None,
-            portable_default: None,
-            generated_as: None,
-            comment: None,
-            case_insensitive: false,
-            sealed: false,
-        });
+        columns.push(key_column(col, &pk.ty, pk.max_length));
         fks.push(FkDef {
             name: crate::migrate::ddl::fk_constraint_name(&m.through, col),
             columns: vec![col.clone()],
@@ -912,6 +902,126 @@ fn junction_of(
         pg_pkey: Some(pg_object_name(&m.through, None, "pkey", |_| false)),
         pg_sequence: None,
     })
+}
+
+/// A NOT NULL primary-key part of a junction or pivot.
+fn key_column(column: &str, ty: &str, max_length: Option<u32>) -> ColumnDef {
+    ColumnDef {
+        column: column.to_owned(),
+        ty: ty.to_owned(),
+        nullable: false,
+        max_length,
+        primary_key: true,
+        auto: false,
+        default: None,
+        portable_default: None,
+        generated_as: None,
+        comment: None,
+        case_insensitive: false,
+        sealed: false,
+    }
+}
+
+/// The `generic_m2m` pivots of the models in `snap`: owner pk, content type
+/// and related pk, all three the primary key, so a link is stored once. The
+/// related end gets a CASCADE FK when `to` names its table; the owner end
+/// cannot, as it points at several tables.
+fn generic_pivots(
+    snap: &SchemaSnapshot,
+    known: &State,
+    externs: &mut BTreeMap<String, ExternTable>,
+    at: &str,
+) -> Result<Vec<TableState>, LoadError> {
+    use crate::core::{inventory, GenericM2MEntry, Model as _};
+    let pk_of = |table: &str| -> Option<(String, String, Option<u32>)> {
+        let from_models = snap.tables.iter().find(|t| t.name == table).and_then(|t| {
+            let pk = t.fields.iter().find(|f| f.primary_key)?;
+            Some((pk.column.clone(), pk.ty.clone(), pk.max_length))
+        });
+        from_models.or_else(|| {
+            let t = known.tables.get(table)?;
+            let mut pk = t.columns.iter().filter(|c| c.primary_key);
+            let c = pk.next().filter(|_| pk.next().is_none())?;
+            Some((c.column.clone(), c.ty.clone(), c.max_length))
+        })
+    };
+    let mut by_through: BTreeMap<&str, Vec<&GenericM2MEntry>> = BTreeMap::new();
+    for e in inventory::iter::<GenericM2MEntry> {
+        // A pivot the project models itself is that model's table.
+        let modelled = crate::core::ModelEntry::for_table(e.through).is_some()
+            || snap.tables.iter().any(|t| t.name == e.through);
+        if e.auto_create && !modelled && snap.tables.iter().any(|t| t.name == e.owner.table) {
+            by_through.entry(e.through).or_default().push(e);
+        }
+    }
+    let ct_ty = crate::contenttypes::ContentType::SCHEMA
+        .primary_key()
+        .map_or("i64".into(), |f| {
+            crate::migrate::snapshot::field_type_name(f.ty).into_owned()
+        });
+    let mut out = Vec::new();
+    for (through, entries) in by_through {
+        let first = entries[0];
+        let shape = |e: &GenericM2MEntry| (e.pk_col, e.ct_col, e.related_col, e.to);
+        let bad = |msg: String| err(Code::State, at, format!("generic pivot `{through}`: {msg}"));
+        if let Some(e) = entries.iter().find(|e| shape(e) != shape(first)) {
+            return Err(bad(format!(
+                "`{}` and `{}` declare it with different columns; give each its own `through`",
+                first.owner.name, e.owner.name
+            )));
+        }
+        let mut owner_ty: Option<(String, Option<u32>)> = None;
+        for e in &entries {
+            let (_, ty, len) = pk_of(e.owner.table)
+                .ok_or_else(|| bad(format!("`{}` has no primary key", e.owner.name)))?;
+            match &owner_ty {
+                Some(prev) if *prev != (ty.clone(), len) => {
+                    return Err(bad(format!(
+                        "its owners' primary keys differ in type (`{}` is {ty}); give each \
+                         its own `through`",
+                        e.owner.name
+                    )))
+                }
+                _ => owner_ty = Some((ty, len)),
+            }
+        }
+        let (owner_ty, owner_len) = owner_ty.unwrap_or_else(|| ("i64".into(), None));
+        let mut fks = Vec::new();
+        let (dst_ty, dst_len) = match first.to {
+            Some(to) => {
+                let (on, ty, len) = pk_of(to).ok_or_else(|| {
+                    bad(format!("`to = \"{to}\"` has no primary key in the models"))
+                })?;
+                extern_end(externs, to, &on, &ty);
+                fks.push(FkDef {
+                    name: crate::migrate::ddl::fk_constraint_name(through, first.related_col),
+                    columns: vec![first.related_col.to_owned()],
+                    to: to.to_owned(),
+                    on: vec![on],
+                    on_delete: OnDelete::Cascade,
+                    to_ty: None,
+                });
+                (ty, len)
+            }
+            None => ("i64".into(), None),
+        };
+        out.push(TableState {
+            name: through.to_owned(),
+            scope: Target::Tenant,
+            columns: vec![
+                key_column(first.pk_col, &owner_ty, owner_len),
+                key_column(first.ct_col, &ct_ty, None),
+                key_column(first.related_col, &dst_ty, dst_len),
+            ],
+            indexes: Vec::new(),
+            checks: Vec::new(),
+            fks,
+            comment: None,
+            pg_pkey: Some(pg_object_name(through, None, "pkey", |_| false)),
+            pg_sequence: None,
+        });
+    }
+    Ok(out)
 }
 
 fn on_delete(raw: Option<&str>, at: &str) -> Result<OnDelete, LoadError> {

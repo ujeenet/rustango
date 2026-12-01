@@ -996,7 +996,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .unwrap_or_else(|| to_snake_case(&struct_name.to_string()));
     let model_name = struct_name.to_string();
 
-    let collected = collect_fields(named, &table)?;
+    let collected = collect_fields(named, &table, struct_name)?;
     // An explicit `self_pk_column` must name a column of this model.
     let explicit_pks = container
         .reverse_has_relations
@@ -1993,6 +1993,12 @@ fn generic_m2m_accessor_tokens(
         let through = rel.through.as_str();
         let pk_col = rel.pk_column.as_str();
         let ct_col = rel.ct_column.as_str();
+        let related_col = rel.related_column.as_str();
+        let to = match &rel.to {
+            Some(t) => quote!(::core::option::Option::Some(#t)),
+            None => quote!(::core::option::Option::None),
+        };
+        let auto_create = rel.auto_create;
         quote! {
             #root::core::inventory::submit! {
                 #root::core::GenericM2MEntry::new(
@@ -2001,6 +2007,8 @@ fn generic_m2m_accessor_tokens(
                     #pk_col,
                     #ct_col,
                 )
+                .related(#related_col, #to)
+                .auto_create(#auto_create)
             }
         }
     });
@@ -2520,7 +2528,12 @@ struct FkRelation {
     related_name: Option<String>,
 }
 
-fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<CollectedFields> {
+fn collect_fields(
+    named: &syn::FieldsNamed,
+    table: &str,
+    struct_name: &syn::Ident,
+) -> syn::Result<CollectedFields> {
+    let model = OwnModel::of(named, table, struct_name);
     let root = rustango_root();
     let cap = named.named.len();
     let mut out = CollectedFields {
@@ -2560,7 +2573,7 @@ fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<Collecte
     };
 
     for field in &named.named {
-        let info = process_field(field, table)?;
+        let info = process_field(field, &model)?;
         out.field_names.push(ident_name(info.ident));
         out.field_schemas.push(info.schema);
         out.from_row_inits.push(info.from_row_init);
@@ -2569,6 +2582,12 @@ fn collect_fields(named: &syn::FieldsNamed, table: &str) -> syn::Result<Collecte
         out.from_aliased_row_inits_my
             .push(info.from_aliased_row_init_my);
         if let Some(parent_ty) = info.fk_inner.clone() {
+            // `impl Self { … }` is not valid: name the model instead.
+            let parent_ty = if model.is_self(&parent_ty) {
+                syn::parse_quote!(#struct_name)
+            } else {
+                parent_ty
+            };
             out.fk_relations.push(FkRelation {
                 parent_type: parent_ty,
                 field_ident: info.ident.clone(),
@@ -4474,11 +4493,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .sum::<U>(col, pool)
@@ -4502,11 +4517,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .avg::<U>(col, pool)
@@ -4530,11 +4541,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .min::<U>(col, pool)
@@ -4558,11 +4565,7 @@ fn inherent_impl_tokens(
                     #root::sql::ExecError,
                 >
                 where
-                    (::core::option::Option<U>,): #root::sql::MaybePgFromRow
-                        + #root::sql::MaybeMyFromRow
-                        + #root::sql::MaybeSqliteFromRow
-                        + ::core::marker::Send
-                        + ::core::marker::Unpin,
+                    ::core::option::Option<U>: #root::sql::FlatScalar,
                 {
                     #root::query::QuerySet::<Self>::default()
                         .max::<U>(col, pool)
@@ -8903,6 +8906,10 @@ struct GenericM2MAttr {
     ct_column: String,
     /// Junction column holding the related model PK (e.g. `"tag_id"`).
     related_column: String,
+    /// The related model's table, for a typed and FK'd `related_column`.
+    to: Option<String>,
+    /// `make` creates the pivot. `false` when the project owns it.
+    auto_create: bool,
 }
 
 /// Parsed shape of `#[rustango(audit(track = "name, body", source =
@@ -10647,6 +10654,8 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
                     pk_column: String::new(),
                     ct_column: String::new(),
                     related_column: String::new(),
+                    to: None,
+                    auto_create: true,
                 };
                 meta.parse_nested_meta(|inner| {
                     let field = |inner: &syn::meta::ParseNestedMeta| -> syn::Result<String> {
@@ -10673,7 +10682,16 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
                         gm.related_column = field(&inner)?;
                         return Ok(());
                     }
-                    Err(inner.error("unknown generic_m2m attribute (supported: `name`, `through`, `pk_column`, `ct_column`, `related_column`)"))
+                    if inner.path.is_ident("to") {
+                        gm.to = Some(field(&inner)?);
+                        return Ok(());
+                    }
+                    if inner.path.is_ident("auto_create") {
+                        let lit: syn::LitBool = inner.value()?.parse()?;
+                        gm.auto_create = lit.value;
+                        return Ok(());
+                    }
+                    Err(inner.error("unknown generic_m2m attribute (supported: `name`, `through`, `pk_column`, `ct_column`, `related_column`, `to`, `auto_create`)"))
                 })?;
                 for (val, label) in [
                     (&gm.name, "name"),
@@ -11675,7 +11693,45 @@ fn validate_sql_identifier(name: &str, kind: &str, span: proc_macro2::Span) -> s
     Ok(())
 }
 
-fn process_field<'a>(field: &'a syn::Field, table: &str) -> syn::Result<FieldInfo<'a>> {
+/// The model a field belongs to, so a `ForeignKey<Self>` can name its own
+/// table and key as literals: `Self::SCHEMA` inside `SCHEMA` is a const cycle.
+struct OwnModel<'a> {
+    table: &'a str,
+    name: &'a syn::Ident,
+    /// The primary key's column, if a field declares one.
+    pk_column: Option<String>,
+}
+
+impl<'a> OwnModel<'a> {
+    fn of(named: &syn::FieldsNamed, table: &'a str, name: &'a syn::Ident) -> Self {
+        let pk_column = named.named.iter().find_map(|f| {
+            let attrs = parse_field_attrs(f).ok()?;
+            attrs.primary_key.then(|| {
+                attrs
+                    .column
+                    .unwrap_or_else(|| f.ident.as_ref().map(ident_name).unwrap_or_default())
+            })
+        });
+        Self {
+            table,
+            name,
+            pk_column,
+        }
+    }
+
+    /// `ForeignKey<Self>` or `ForeignKey<TheModel>`.
+    fn is_self(&self, ty: &syn::Type) -> bool {
+        let syn::Type::Path(p) = ty else {
+            return false;
+        };
+        p.qself.is_none()
+            && p.path.segments.len() == 1
+            && p.path.segments[0].arguments.is_empty()
+            && (p.path.segments[0].ident == "Self" || p.path.segments[0].ident == *self.name)
+    }
+}
+
+fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result<FieldInfo<'a>> {
     let root = rustango_root();
     let attrs = parse_field_attrs(field)?;
     let ident = field
@@ -11823,7 +11879,7 @@ fn process_field<'a>(field: &'a syn::Field, table: &str) -> syn::Result<FieldInf
             ));
         }
     }
-    let relation = relation_tokens(field, &attrs, fk_inner, table)?;
+    let relation = relation_tokens(field, &attrs, fk_inner, model)?;
     let column_lit = column.as_str();
     // pgvector (#824): the `vector(dims = N)` attribute supplies the
     // dimension that the bare `Vector` Rust type can't carry, so emit
@@ -12297,9 +12353,10 @@ fn relation_tokens(
     field: &syn::Field,
     attrs: &FieldAttrs,
     fk_inner: Option<&syn::Type>,
-    table: &str,
+    model: &OwnModel<'_>,
 ) -> syn::Result<TokenStream2> {
     let root = rustango_root();
+    let table = model.table;
     if let Some(inner) = fk_inner {
         if attrs.fk.is_some() || attrs.o2o.is_some() {
             return Err(syn::Error::new_spanned(
@@ -12307,6 +12364,22 @@ fn relation_tokens(
                 "`ForeignKey<T>` already declares the FK target via the type parameter — \
                  remove the `fk = \"…\"` / `o2o = \"…\"` attribute.",
             ));
+        }
+        if model.is_self(inner) {
+            let on = attrs
+                .on
+                .clone()
+                .or_else(|| model.pk_column.clone())
+                .ok_or_else(|| {
+                    syn::Error::new_spanned(
+                        inner,
+                        "a self-referencing `ForeignKey<Self>` needs a `#[rustango(primary_key)]` \
+                         field, or `on = \"<column>\"`",
+                    )
+                })?;
+            return Ok(quote! {
+                ::core::option::Option::Some(#root::core::Relation::fk(#table, #on))
+            });
         }
         // No `on`: the target's PK column, which may be renamed.
         let on = match attrs.on.as_deref() {

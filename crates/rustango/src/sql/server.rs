@@ -25,6 +25,37 @@ const LOGIN_MAX_LEN: usize = 32;
 #[error("{0}")]
 pub struct InvalidName(String);
 
+/// A database an operator named in a tenant URL, to drop on purge: any
+/// name but a system database's. Unlike [`DatabaseName`] it need not be a slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(all(feature = "tenancy", feature = "mysql"))]
+pub(crate) struct BroughtDatabase(String);
+
+#[cfg(all(feature = "tenancy", feature = "mysql"))]
+impl BroughtDatabase {
+    pub(crate) fn new(name: &str) -> Result<Self, InvalidName> {
+        let lower = name.to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(InvalidName(
+                "the tenant's database URL names no database".into(),
+            ));
+        }
+        if PG_SYSTEM_DATABASES
+            .iter()
+            .chain(MYSQL_SYSTEM_DATABASES)
+            .any(|s| *s == lower)
+        {
+            return Err(InvalidName(format!("`{name}` is a system database")));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// `DROP DATABASE IF EXISTS`, the name quoted by `dialect`.
+    pub(crate) fn drop_sql(&self, dialect: &dyn super::Dialect) -> String {
+        format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
+    }
+}
+
 /// A tenant database name: a tenant slug (`[a-z0-9-]`, at most 63
 /// characters, no hyphen at either end), never a system database.
 ///

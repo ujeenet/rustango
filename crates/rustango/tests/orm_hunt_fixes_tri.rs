@@ -172,8 +172,35 @@ pub struct Rec {
     pub email: String,
 }
 
+/// A self-FK tree, spanned through from [`Entry`].
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "q12_cat", app = "q12")]
+pub struct Cat {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(fk = "self", on = "id")]
+    pub parent_id: Option<i64>,
+}
+
+/// FKs whose columns differ from their field names, and a decimal.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "q12_entry", app = "q12")]
+pub struct Entry {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(column = "author_id")]
+    pub author: ForeignKey<Author>,
+    #[rustango(column = "cat_id")]
+    pub cat: Option<ForeignKey<Cat>>,
+    pub views: i64,
+    pub amount: rust_decimal::Decimal,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
+    for t in [Entry::SCHEMA, Cat::SCHEMA] {
+        drop_table(pool, t.table).await;
+    }
     for t in [Book::SCHEMA, AuthorTag::SCHEMA] {
         drop_table(pool, t.table).await;
     }
@@ -189,6 +216,8 @@ async fn setup(pool: &Pool) {
     fresh_table::<Doc>(pool).await;
     fresh_table::<Job>(pool).await;
     fresh_table::<Rec>(pool).await;
+    fresh_table::<Cat>(pool).await;
+    fresh_table::<Entry>(pool).await;
     rustango::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
@@ -359,8 +388,14 @@ async fn upsert_reads_back_the_pk_of_a_unique_together_hit(pool: &Pool) {
         // MySQL cannot read a UUID back from an upsert: refused before it writes.
         let err = first.upsert(pool).await.expect_err("refused on MySQL");
         assert!(
-            matches!(err, ExecError::GeneratedPkUnreadable { .. }),
+            matches!(err, ExecError::UpsertPkUnreadable { .. }),
             "{err:?}"
+        );
+        // It says why and what to do instead.
+        let msg = err.to_string();
+        assert!(
+            msg.contains("upsert") && msg.contains("MySQL") && msg.contains("insert"),
+            "{msg}"
         );
         assert!(Slot::objects().fetch(pool).await.unwrap().is_empty());
         return;
@@ -731,6 +766,174 @@ async fn bulk_update_checks_field_rules(pool: &Pool) {
     assert_eq!(stored().await.email, "new@y.co");
 }
 
+fn dec(s: &str) -> rust_decimal::Decimal {
+    s.parse().unwrap()
+}
+
+/// Two authors, a two-level `Cat` tree, and three entries.
+async fn entries(pool: &Pool) {
+    for (id, name) in [(1, "ann"), (2, "bob")] {
+        author(id, name, "x").insert(pool).await.unwrap();
+    }
+    for (id, parent) in [(1, None), (2, Some(1))] {
+        Cat {
+            id,
+            parent_id: parent,
+        }
+        .insert(pool)
+        .await
+        .unwrap();
+    }
+    for (id, a, cat, views, amount) in [
+        (1, 1, Some(2), 10, "12.50"),
+        (2, 1, Some(1), 30, "0.25"),
+        (3, 2, None, 20, "100.00"),
+    ] {
+        Entry {
+            id,
+            author: ForeignKey::unloaded(a),
+            cat: cat.map(ForeignKey::unloaded),
+            views,
+            amount: dec(amount),
+        }
+        .insert(pool)
+        .await
+        .unwrap();
+    }
+}
+
+fn ids(rows: &[Entry]) -> Vec<i64> {
+    let mut v: Vec<i64> = rows.iter().map(|e| e.id).collect();
+    v.sort_unstable();
+    v
+}
+
+/// A lookup after an FK column at the end of a span is a lookup, not a hop.
+async fn span_lookup_after_an_fk_column(pool: &Pool) {
+    entries(pool).await;
+    let q = |key: &str, v: SqlValue| Entry::objects().filter(key, v).fetch(pool);
+    let got = q("cat__parent_id__isnull", SqlValue::Bool(false)).await;
+    assert_eq!(ids(&got.expect("isnull")), [1]);
+    let got = q("cat__parent_id__gt", SqlValue::I64(0)).await;
+    assert_eq!(ids(&got.expect("gt")), [1]);
+    // The exact form and a typo keep their meaning.
+    assert_eq!(
+        ids(&q("cat__parent_id", SqlValue::I64(1)).await.unwrap()),
+        [1]
+    );
+    let err = q("cat__parent_id__bogus", SqlValue::I64(1))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("bogus"), "{err}");
+}
+
+/// `distinct_on`, `group_by` and `partition_by` take field names, as
+/// `order_by` does, and still take the column names they took before.
+async fn builders_take_field_names(pool: &Pool) {
+    use rustango::core::aggregates::count_all;
+    use rustango::core::window::row_number;
+    entries(pool).await;
+    for key in ["author", "author_id"] {
+        let top = Entry::objects()
+            .order_by(&[("author", false), ("views", true)])
+            .distinct_on(&[key])
+            .fetch(pool)
+            .await
+            .unwrap_or_else(|e| panic!("distinct_on({key}): {e}"));
+        assert_eq!(ids(&top), [2, 3], "distinct_on({key})");
+        let q = Entry::objects()
+            .aggregate()
+            .group_by(key)
+            .annotate("n", count_all().into())
+            .order_by(&[(key, false)])
+            .compile()
+            .unwrap_or_else(|e| panic!("group_by({key}): {e}"));
+        let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+        let n: Vec<_> = rows.iter().map(|r| r["n"].clone()).collect();
+        assert_eq!(n, [SqlValue::I64(2), SqlValue::I64(1)], "group_by({key})");
+    }
+    for key in ["author", "author_id"] {
+        let q = Entry::objects()
+            .aggregate()
+            .annotate(
+                "rn",
+                row_number()
+                    .partition_by(key)
+                    .order_by(&[("views", true)])
+                    .into(),
+            )
+            .order_by(&[("author", false), ("views", true)])
+            .compile()
+            .unwrap_or_else(|e| panic!("partition_by({key}): {e}"));
+        let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+        let rn: Vec<_> = rows.iter().map(|r| r["rn"].clone()).collect();
+        assert_eq!(
+            rn,
+            [SqlValue::I64(1), SqlValue::I64(2), SqlValue::I64(1)],
+            "partition_by({key})"
+        );
+    }
+}
+
+/// `aggregate().order_by` names are checked at compile, as `group_by`'s are:
+/// SQLite would read an unknown quoted name as a string and sort by it.
+async fn aggregate_order_by_is_checked(pool: &Pool) {
+    use rustango::core::aggregates::count_all;
+    let base = || {
+        Entry::objects()
+            .aggregate()
+            .group_by("author")
+            .annotate("n", count_all().into())
+    };
+    let err = base()
+        .order_by(&[("nope_typo", false)])
+        .compile()
+        .unwrap_err();
+    assert!(
+        matches!(&err, QueryError::UnknownField { field, .. } if field == "nope_typo"),
+        "{err:?}"
+    );
+    entries(pool).await;
+    let q = base().order_by(&[("n", true)]).compile().unwrap();
+    let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+    assert_eq!(rows[0]["n"], SqlValue::I64(2));
+}
+
+/// A decimal reads back with the scale it was written with, at most: MySQL
+/// pads its `DECIMAL(65, 28)` column, and SQLite's SUM is REAL.
+async fn decimals_read_back_alike(pool: &Pool) {
+    use rustango::core::aggregates::sum;
+    entries(pool).await;
+    let e = Entry::objects()
+        .filter("id", 1_i64)
+        .fetch(pool)
+        .await
+        .unwrap();
+    let a = e[0].amount;
+    assert_eq!(a, dec("12.50"));
+    assert!(a.scale() <= 2, "{a} has scale {}", a.scale());
+    let vals = Entry::objects()
+        .filter("id", 1_i64)
+        .values_dict(&["amount"])
+        .fetch(pool)
+        .await
+        .unwrap();
+    match &vals[0]["amount"] {
+        SqlValue::Decimal(d) => assert!(*d == dec("12.5") && d.scale() <= 2, "{d}"),
+        other => panic!("not a Decimal: {other:?}"),
+    }
+    let q = Entry::objects()
+        .aggregate()
+        .annotate("s", sum("amount").into())
+        .compile()
+        .unwrap();
+    let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+    match &rows[0]["s"] {
+        SqlValue::Decimal(d) => assert!(*d == dec("112.75") && d.scale() <= 2, "{d}"),
+        other => panic!("SUM over a Decimal is not a Decimal: {other:?}"),
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -744,5 +947,9 @@ tri_dialect_test! {
         distinct_on_keeps_the_row_lock,
         routed_locking_read_uses_the_write_pool,
         bulk_update_checks_field_rules,
+        span_lookup_after_an_fk_column,
+        builders_take_field_names,
+        aggregate_order_by_is_checked,
+        decimals_read_back_alike,
     ],
 }

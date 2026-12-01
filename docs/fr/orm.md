@@ -21,14 +21,14 @@ Quelques termes Rust reviennent tout au long du document. `&pool` est une réfé
 Les versions récentes ont ajouté un lot de fonctionnalités qui ne sont pas encore intégrées à toutes les sections ci-dessous. Repères rapides :
 
 - **Macro `Q!` + builder d'exécution `query::Q`** — filtres sûrs à la compilation. `User::objects().where_(Q!(User.email__icontains = "alice"))` échoue à la compilation si un nom de champ comporte une faute de frappe. Variante composable à l'exécution pour les puces de filtre de l'admin : `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
-- **`.distinct_on(&["author_id"])`** — natif sur PG ; repli portable via fonction de fenêtrage sur MySQL / SQLite. Modèles « le plus récent par groupe ».
+- **`.distinct_on(&["author"])`** — natif sur PG ; repli portable via fonction de fenêtrage sur MySQL / SQLite. Modèles « le plus récent par groupe ».
 - **`bulk_upsert_pool(rows, unique_fields, update_fields, &pool)`** — insère de nombreuses lignes en une instruction, ou les met à jour en cas de conflit. `ON CONFLICT` / `ON DUPLICATE KEY UPDATE` tri-dialecte. Si une clé se répète, la dernière ligne gagne.
 - **`explain_pool()`** — EXPLAIN tri-dialecte. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
 - **Bibliothèque de fonctions SQL** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Émission par dialecte avec des erreurs claires là où SQLite ne dispose pas de la fonction.
 - **Types de champ** — `rust_decimal::Decimal` (natif sur PG/MySQL, via un shim Decode sur SQLite), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) sont désormais acceptés par `#[derive(Model)]` (v0.42).
 - **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42) — valider sans écrire tout de suite. Validez maintenant, modifiez l'ensemble d'écriture préparé, puis validez quand vous êtes prêt.
 - **`#[rustango(unique_when(columns = "...", condition = "..."))]`** — contraintes d'unicité partielles. « E-mail unique par ligne non supprimée » / « Slug unique par tenant ».
-- **`manage makemigrations --merge`** (v0.42) — nœud de fusion pour les chaînes de branches divergentes. Voir [`docs/manage.md`](manage.md#makemigrations---merge).
+- **`manage dbmigrate make --merge`** — un fichier de fusion sur deux feuilles du graphe de migrations. Voir [Moteur de migrations v2](migrations-v2.md#options).
 
 Le CHANGELOG contient l'index complet des tickets pour chaque version.
 
@@ -169,6 +169,10 @@ Post::objects()
 Utilisez `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)` pour fixer le placement ; sinon, le défaut natif de la base de données s'applique. Sur MySQL, le writer émet `<col> IS NULL <asc|desc>` avant le tri réel pour l'émuler ; le SQL émis comporte deux clauses ORDER BY par colonne fixée, mais la sémantique correspond à PG/SQLite.
 
 **Composition de la chaîne.** `.order_by(...)`, `.order_by_with_nulls(...)` et `.order_by_expr(...)` s'accumulent en une seule liste unifiée dans l'**ordre d'enregistrement**. `.replace_order_by(&[...])` efface tous les appels de tri précédents. `.flip_order_by()` inverse chaque direction ET échange `NullsOrder::First` ↔ `NullsOrder::Last` afin que la sémantique « NULL du même côté » survive à une inversion (pour les `First` / `Last` explicites ; le comportement par défaut du dialecte sous `Default` continue de suivre la direction).
+
+### Noms de champ et noms de colonne
+
+`filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` et le `partition_by` / `order_by` d'une fenêtre prennent le nom du champ Rust : `author` pour `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` et les clés de fenêtre prennent aussi le nom de colonne, comme avant. Un nom inconnu donne `QueryError::UnknownField` au `compile()`. `aggregate().order_by` accepte aussi un alias d'annotation ou un `alias.col` joint.
 
 ### Tri aléatoire
 
@@ -1256,6 +1260,16 @@ Pour une liste de parents, `fetch_with_prefetch_related` charge par son nom une 
 
 Pour précharger par champ FK plutôt que par nom de relation, `fetch_with_prefetch_pool(Author::objects(), "author", &pool)` fonctionne toujours de la même façon.
 
+### Filtrer et compter à travers les relations
+
+`where_has(name)` garde les lignes ayant au moins une ligne liée, `where_doesnt_have(name)` celles qui n'en ont aucune, et `where_has_count(name, Op::Gt, 3)` compare le nombre. `name` est une relation `reverse_has`, `m2m` ou `generic_has` ; chacune devient une sous-requête `EXISTS` / `COUNT`, identique sur PostgreSQL, MySQL et SQLite. Les scopes globaux et la suppression logique du modèle lié s'appliquent, et une relation générique vérifie aussi le content type.
+
+`annotate_count(name)` ajoute une colonne `<name>_count` ; `annotate_sum(name, "column")`, `annotate_avg`, `annotate_max` et `annotate_min` ajoutent `<name>_sum_<column>` et ainsi de suite. Elles transforment le queryset en `AggregateBuilder`, donc les lignes sont des `HashMap<String, SqlValue>`, et elles s'enchaînent : `Author::objects().annotate_count("posts").annotate_sum("comments", "score")`. Sans ligne liée, un compte donne `0` et les autres `NULL`. Une relation inconnue donne `QueryError::UnknownField` au `compile()`.
+
+### Réplicas de lecture et routage
+
+Enregistrez chaque pool sous un nom une fois au démarrage : `rustango::databases::register("default", primary)` et `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` s'exécute sur ce pool. `.routed()` interroge plutôt les routeurs : implémentez `DatabaseRouter` (`db_for_read` / `db_for_write` renvoient un alias ou `None`), ajoutez-le avec `databases::register_router`, et le premier routeur qui répond l'emporte ; sans réponse, `"default"` est utilisé. Les deux n'offrent que des terminaux de lecture (`fetch`, `first`, `count`, `exists`), pour qu'une écriture n'aille jamais sur un réplica par erreur ; écrivez avec `&rustango::databases::write_pool_for(Post::SCHEMA)`. Une lecture verrouillante (`select_for_update`) via `.routed()` va au pool d'écriture, où le verrou tient.
+
 ### Jointures personnalisées
 
 Lorsque la jointure n'est pas pilotée par une clé étrangère — un prédicat personnalisé, une non-équi-jointure, INNER au lieu de LEFT, une auto-jointure, ou une jointure sur une colonne non-PK — utilisez `.join(Join { … })`. Son champ `on` prend n'importe quel `WhereExpr`, donc `and()` / `or()` / `Not` / appels de fonction / colonne-contre-colonne / filtres littéraux se composent tous librement.
@@ -1401,16 +1415,22 @@ Se ramène en interne à `save_partial` — même restriction d'audit, même con
 > `bulk_insert(rows, &pool)` et `upsert(&pool)` fonctionnent sur chaque backend ;
 > `bulk_insert_on` / `upsert_on` prennent n'importe quel `SqlExecutor`. Au-delà
 > de la limite de binds, une insertion en masse écrit par blocs dans une seule
-> transaction. MySQL n'a pas de `RETURNING` : `bulk_insert` y laisse les champs `Auto` vides.
+> transaction. MySQL n'a pas de `RETURNING` : `bulk_insert` y laisse les champs `Auto` vides,
+> et sur un modèle audité `bulk_insert` et `upsert` y sont refusés avec
+> `ExecError::AuditUnsupported` (rien n'est écrit).
 
 
-> **Piège — les opérations en masse sautent les hooks par ligne.** `bulk_insert`, le
+> **Piège — les opérations en masse sautent les hooks par ligne.** `bulk_insert`, `bulk_update`, le
 > `.update().execute_pool()` sur un queryset et les suppressions en masse (`delete_where`, `destroy`) s'exécutent comme du SQL basé sur des ensembles : ils ne
-> déclenchent **pas** de signaux, ne passent pas par la suppression logique, et n'exécutent pas
-> la validation par ligne. Utilisez-les pour la vitesse ; passez au `save()` / `delete()` par ligne
-> quand vous avez besoin de ces effets de bord.
+> déclenchent **pas** de signaux et ne passent pas par la suppression logique. `bulk_insert` et
+> `bulk_update` vérifient quand même les `choices`, `max_length`, `min` / `max` et validateurs nommés
+> de chaque ligne, et n'écrivent rien si l'un échoue. Passez au `save()` / `delete()` par ligne quand vous avez besoin des signaux.
 
 **Vider une table.** `Model::truncate(&pool)` exécute `DELETE FROM` sur chaque backend et renvoie le nombre de lignes supprimées. Le `on_delete` de chaque FK s'applique : tant qu'une ligne `restrict` pointe vers la table, l'appel échoue avec `ExecError::TruncateReferenced` et ne change rien. `Model::truncate_cascade(&pool)` vide aussi chaque table qui la référence, de proche en proche et quel que soit son `on_delete` : `TRUNCATE … CASCADE` sur PostgreSQL, un `DELETE` par table avec les contrôles de FK désactivés (MySQL) ou différés (SQLite). Aucun des deux ne remet les ids à zéro. Sur MySQL et SQLite, une table qui se référence elle-même en `restrict` peut refuser un truncate simple ; utilisez `truncate_cascade`. La cascade de PostgreSQL atteint aussi les tables qui la référencent dans d'autres schémas, comme des tenants en mode schéma pointant vers une table partagée ; MySQL et SQLite restent dans la base courante.
+
+**Des valeurs différentes par ligne.** `Post::bulk_update(&posts, &["title", "status"], &pool)` écrit les valeurs propres de chaque objet pour les colonnes nommées en une instruction, appariées par clé primaire, et renvoie les lignes modifiées. La clé primaire ne peut pas être l'une de ces colonnes (`QueryError::BulkUpdatePrimaryKey`) ; au-delà de la limite de binds, elle écrit par lots dans une seule transaction.
+
+**Affectations qui lisent d'autres colonnes.** `.update().set_expr("x", F("y")).set_expr("y", F("x"))` lit les anciennes valeurs sur PostgreSQL et SQLite, donc échange. MySQL applique `SET` de gauche à droite : l'ORM y ordonne les affectations pour qu'elles lisent les anciennes valeurs, et refuse ce qu'il ne peut pas ordonner : deux expressions qui lisent chacune la colonne de l'autre, comme cet échange, échouent avec "UPDATE SET expressions that read each other's columns (a swap)" et n'écrivent rien.
 
 Insère, met à jour ou supprime de nombreuses lignes en une seule instruction au lieu d'en émettre une par ligne. L'import `as _` amène les méthodes d'un trait dans la portée sans nommer directement le trait.
 
@@ -1447,6 +1467,8 @@ Le `.upsert_on(executor)` d'instance unique entre en conflit sur le premier `uni
 // PK already exists.
 post.upsert_on(&pool).await?;
 ```
+
+Sur MySQL, `upsert` sur un modèle dont Rust remplit la clé (`default_uuid_v7`) et qui a un `unique_together` est refusé avec `ExecError::UpsertPkUnreadable` avant d'écrire : en cas de conflit, la ligne garde sa clé stockée, et MySQL ne peut pas la renvoyer. Retrouvez la ligne par ses champs uniques et faites `save()`, ou `insert` une nouvelle.
 
 Pour faire un upsert sur une clé unique arbitraire, utilisez l'assistant en masse — il prend les lignes, les colonnes cibles du conflit, les colonnes à mettre à jour en cas de conflit, et le pool en DERNIER :
 
@@ -1524,7 +1546,19 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` renvoie des ids `i64` ; pour des clés `String` ou `Uuid`, utilisez `all::<K>(&pool)`.
 
-La table de jonction (`post_tags`) est créée automatiquement par `make_migrations` avec une PK composite + deux FK `ON DELETE CASCADE`. Actuellement, la jonction n'a que les deux colonnes FK — pour des colonnes supplémentaires (added_by, order, created_at), vous définirez un modèle séparé et le parcourrez manuellement jusqu'à ce que le « modèle through personnalisé » arrive.
+La table de jonction (`post_tags`) est créée automatiquement par `dbmigrate make` avec une PK composite + deux FK `ON DELETE CASCADE`. Actuellement, la jonction n'a que les deux colonnes FK — pour des colonnes supplémentaires (added_by, order, created_at), vous définirez un modèle séparé et le parcourrez manuellement jusqu'à ce que le « modèle through personnalisé » arrive.
+
+### Plusieurs-à-plusieurs polymorphe
+
+`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` permet à plusieurs modèles (`Post`, `Video`) de partager une table pivot et un ensemble lié. `post.labels_m2m()` a les mêmes `all` / `add` / `remove` / `set` / `clear` / `contains` que ci-dessus, limités au content type du propriétaire, et supprimer un propriétaire supprime ses lignes du pivot. `dbmigrate make` crée le pivot : les trois colonnes, toutes NOT NULL et ensemble la clé primaire ; `to` (la table liée) donne à `related_column` le type de clé de cette table et une FK `CASCADE`, sinon c'est un `BIGINT`. Les propriétaires qui partagent un pivot doivent déclarer les mêmes colonnes et avoir le même type de clé. Si la table vous appartient (un modèle à elle, ou du SQL brut), mettez `auto_create = false`. Les content types doivent être semés : appelez `rustango::contenttypes::ensure_seeded(&pool)` au démarrage (`migrate-tenants` le fait par tenant), sinon `add` échoue avec `ExecError::ContentTypeNotRegistered`.
+
+### Modèles proxy
+
+`#[rustango(proxy)]` déclare un second modèle sur la table d'un autre : les mêmes champs, sans table ni migration propres. Donnez-lui ses propres `global_scope` ou méthodes, comme un `PublishedPost` qui ne voit que les lignes publiées ; les insertions à travers lui vont dans la même table. Il reçoit sa propre ligne de content type, donc les relations génériques le distinguent.
+
+### Relations génériques
+
+Un enfant qui peut pointer vers n'importe quel modèle porte un id de content type et une clé : `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` sur un struct avec les champs `content_type_id: i64` et `object_pk: i64`. Un parent déclare le côté inverse avec `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, qu'utilisent `where_has` et `annotate_count`. Le content type d'un modèle vient de `rustango_content_types` ; semez-le au démarrage avec `rustango::contenttypes::ensure_seeded(&pool)` (idempotent ; `migrate-tenants` l'exécute par tenant) et lisez-en un avec `ContentType::get_for_model::<Post>(&pool)`.
 
 ---
 
@@ -1537,10 +1571,12 @@ Stocke et interroge un document JSON dans une colonne. Déclarez le champ comme 
 pub struct Event {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(default = r#"'{}'::jsonb"#)]
+    #[rustango(default = "'{}'")]
     pub data: serde_json::Value,
 }
 ```
+
+Le défaut est écrit tel quel ; sur MySQL il devient `('{}')`, le défaut d'expression qu'exige une colonne JSON.
 
 Interroger le contenu JSON :
 
@@ -1673,7 +1709,7 @@ let posts: Vec<Post> = sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE comp
 sqlx::query("VACUUM").execute(db).await?;
 ```
 
-Pour du SQL brut programmatique au sein de la couche de requêtes **Rustango** (tri-dialecte ; prend le SQL, un `Vec<SqlValue>` de valeurs à lier, puis le pool en DERNIER, et renvoie `Vec<T>`) :
+Pour du SQL brut programmatique au sein de la couche de requêtes **Rustango** (tri-dialecte ; prend le SQL, un `Vec<SqlValue>` de valeurs à lier, puis le pool en DERNIER, et renvoie `Vec<T>`). Son jumeau d'écriture prend le pool **en premier** : `raw_execute_pool(&pool, sql, binds)` renvoie le nombre de lignes touchées.
 
 ```rust
 use rustango::sql::raw_query_pool;

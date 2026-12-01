@@ -290,6 +290,20 @@ pub enum ExecError {
         column: &'static str,
     },
 
+    /// `upsert` on a Rust-filled primary key with a `unique_together`
+    /// target, on a backend with no RETURNING: a conflict keeps the stored
+    /// row's key, which it cannot report. Refused before the write.
+    #[error(
+        "upsert on `{table}` is refused: on a conflict the row keeps its stored `{column}`, \
+         and this backend (MySQL) cannot return it, so the struct would hold a key no row has. \
+         Nothing was written. Find the row by its unique fields and `save()` it, or `insert` \
+         a new one; PostgreSQL and SQLite return the stored key"
+    )]
+    UpsertPkUnreadable {
+        table: &'static str,
+        column: &'static str,
+    },
+
     /// A write keyed on the primary key of a row never saved (#2467).
     #[error("{}", super::auto::UnsavedRow { table: *table })]
     UnsavedRow { table: &'static str },

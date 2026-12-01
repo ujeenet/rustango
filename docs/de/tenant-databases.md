@@ -260,9 +260,13 @@ Sitzungen dieses Tenants auf jedem Pod beendet), `drop_login`, `remove_org`,
 überspringt, was schon weg ist. SQLite löscht die Datei des Tenants und ihre
 Dateien `-wal`, `-shm` und `-journal`.
 
-Eine Datenbank, die der Operator mitgebracht hat, hat keinen Eintrag und
-behält das alte Verhalten: Auf Postgres wird sie über ihre eigene URL
-gelöscht; anderswo bleibt sie stehen, und das Löschen sagt das.
+Eine Datenbank, die der Operator mitgebracht hat, hat keinen Eintrag. Sie wird
+auf jedem Backend über ihre eigene URL gelöscht: Postgres und MySQL löschen die
+Datenbank, SQLite löscht die Datei und ihre Nebendateien. Zuerst gelten dieselben
+Ablehnungen: die Datenbank der Registry, eine, die die URL eines anderen Mandanten
+nennt (geprüft am laufenden Server bzw. an der Datei), und auf Postgres eine fremde
+Sitzung. Der Login der URL braucht das Recht, sie zu löschen. Eine
+In-Memory-SQLite-Datenbank hat nichts zu löschen.
 
 `migrate-tenant-storage` weg von einer erfassten Datenbank löscht deren
 Eintrag mit dem Umzug. Die alte Datenbank und ihr Login bleiben auf dem Server;

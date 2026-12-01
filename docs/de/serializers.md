@@ -300,7 +300,9 @@ struct WidgetSerializer {
 
 Die Meldungen lauten: `"Ensure this value has at most N
 characters."`, `"Ensure this value has at least N characters."`, `"Ensure this
-value is ≥ N."` / `"≤ N"` und `"Select a valid choice."`. (`min_length` gibt es
+value is ≥ N."` / `"≤ N"` und `"Select a valid choice."` für einen nicht leeren Wert
+außerhalb von `choices`. Ein leerer String auf einem Choice-Feld, das nicht `blank` ist,
+scheitert stattdessen an der Prüfung des Models: ``"`` is not one of: draft, published"``. (`min_length` gibt es
 nur im Serializer; `choices` wird vom Modell geerbt — es gibt kein
 `choices`-Attribut.)
 

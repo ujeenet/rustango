@@ -53,7 +53,8 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
 /// An aggregate's group columns, then its aggregates, as projected. A
 /// joined `alias.col` comes back as `alias__col`, typed by the joined
 /// model (#2322). MAX / MIN / ANY_VALUE take their column's type, as PG
-/// and MySQL report it (dialects-001); other aggregates stay untyped.
+/// and MySQL report it (dialects-001); SUM / AVG over a Decimal stay
+/// Decimal, which SQLite would read as REAL; other aggregates stay untyped.
 fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
     let model = query.model;
     let ty = |col: &str| match col.split_once('.') {
@@ -80,14 +81,26 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
         };
         (label, ty(col))
     });
-    let aggregates = query.aggregates.iter().map(|(alias, expr)| {
-        use crate::core::AggregateExpr;
-        let declared = match expr {
+    fn declared(
+        expr: &crate::core::AggregateExpr,
+        ty: &dyn Fn(&str) -> Option<crate::core::FieldType>,
+    ) -> Option<crate::core::FieldType> {
+        use crate::core::{AggregateExpr, FieldType};
+        match expr {
             AggregateExpr::Max(c) | AggregateExpr::Min(c) | AggregateExpr::AnyValue(c) => ty(c),
+            AggregateExpr::Sum(c) | AggregateExpr::Avg(c) => {
+                ty(c).filter(|t| *t == FieldType::Decimal)
+            }
+            AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
+                declared(inner, ty)
+            }
             _ => None,
-        };
-        (alias.clone(), declared)
-    });
+        }
+    }
+    let aggregates = query
+        .aggregates
+        .iter()
+        .map(|(alias, expr)| (alias.clone(), declared(expr, &ty)));
     groups.chain(aggregates).collect()
 }
 
@@ -370,7 +383,7 @@ impl<'r> sqlx::Decode<'r, sqlx::Sqlite> for UuidCell {
 /// The one place a `Decimal` cell is decoded. sqlx-sqlite has no `Decimal`,
 /// and a SQLite `NUMERIC` cell holds INTEGER, REAL or TEXT.
 #[doc(hidden)]
-pub struct DecimalCell(rust_decimal::Decimal);
+pub struct DecimalCell(pub(crate) rust_decimal::Decimal);
 
 #[cfg(feature = "postgres")]
 impl sqlx::Type<sqlx::Postgres> for DecimalCell {
@@ -399,7 +412,8 @@ impl sqlx::Type<sqlx::MySql> for DecimalCell {
 #[cfg(feature = "mysql")]
 impl<'r> sqlx::Decode<'r, sqlx::MySql> for DecimalCell {
     fn decode(v: sqlx::mysql::MySqlValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
-        <rust_decimal::Decimal as sqlx::Decode<sqlx::MySql>>::decode(v).map(Self)
+        let text = <&str as sqlx::Decode<sqlx::MySql>>::decode(v)?;
+        Ok(Self(crate::sql::mysql::decimal_from_text(text)?))
     }
 }
 #[cfg(feature = "sqlite")]
@@ -679,6 +693,23 @@ pub(crate) async fn fetch_values_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     .await
 }
 
+/// [`fetch_values_flat_on`] for a one-column [`AggregateQuery`].
+async fn fetch_aggregate_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
+    exec: E,
+    query: &AggregateQuery,
+) -> Result<Vec<U>, ExecError> {
+    let stmt = exec.dialect().compile_aggregate(query)?;
+    run_on(exec, &stmt.sql, stmt.params, |row| match row {
+        #[cfg(feature = "postgres")]
+        RowRef::Postgres(r) => decode_flat(r),
+        #[cfg(feature = "mysql")]
+        RowRef::Mysql(r) => decode_flat(r),
+        #[cfg(feature = "sqlite")]
+        RowRef::Sqlite(r) => decode_flat(r),
+    })
+    .await
+}
+
 /// Run a two-column [`SelectQuery`] and decode each row into
 /// `(K, V)`. Backs [`crate::query::QuerySet::pluck_pairs`].
 ///
@@ -934,11 +965,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// has no such column.
     pub async fn sum<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
     where
-        (Option<U>,): crate::sql::MaybePgFromRow
-            + crate::sql::MaybeMyFromRow
-            + crate::sql::MaybeSqliteFromRow
-            + Send
-            + Unpin,
+        Option<U>: FlatScalar,
     {
         self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Sum, pool)
             .await
@@ -987,11 +1014,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn avg<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
     where
-        (Option<U>,): crate::sql::MaybePgFromRow
-            + crate::sql::MaybeMyFromRow
-            + crate::sql::MaybeSqliteFromRow
-            + Send
-            + Unpin,
+        Option<U>: FlatScalar,
     {
         self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Avg, pool)
             .await
@@ -1003,11 +1026,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn min<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
     where
-        (Option<U>,): crate::sql::MaybePgFromRow
-            + crate::sql::MaybeMyFromRow
-            + crate::sql::MaybeSqliteFromRow
-            + Send
-            + Unpin,
+        Option<U>: FlatScalar,
     {
         self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Min, pool)
             .await
@@ -1019,11 +1038,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::sum`].
     pub async fn max<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
     where
-        (Option<U>,): crate::sql::MaybePgFromRow
-            + crate::sql::MaybeMyFromRow
-            + crate::sql::MaybeSqliteFromRow
-            + Send
-            + Unpin,
+        Option<U>: FlatScalar,
     {
         self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Max, pool)
             .await
@@ -1039,11 +1054,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         pool: &Pool,
     ) -> Result<Option<U>, ExecError>
     where
-        (Option<U>,): crate::sql::MaybePgFromRow
-            + crate::sql::MaybeMyFromRow
-            + crate::sql::MaybeSqliteFromRow
-            + Send
-            + Unpin,
+        Option<U>: FlatScalar,
     {
         let col_static = crate::sql::model_shortcuts::resolve_col::<T>(col)?;
         let Some(select_q) = self.compile_unless_none()? else {
@@ -1054,8 +1065,9 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
             select_q,
             vec![("v".into(), build(col_static))],
         );
-        let rows: Vec<(Option<U>,)> = crate::sql::fetch_aggregate_pool(pool, &aggregate_q).await?;
-        Ok(rows.into_iter().next().and_then(|t| t.0))
+        // Decoded as `FlatScalar`: sqlx-sqlite has no `Decimal`.
+        let rows: Vec<Option<U>> = fetch_aggregate_flat_on(pool, &aggregate_q).await?;
+        Ok(rows.into_iter().next().flatten())
     }
 
     /// [`Self::to_sql`] plus the bound parameters, as a

@@ -26,6 +26,26 @@ use crate::query::{DateKind, DateTimeKind};
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
 pub(crate) const SKIPPED_INSERT_ID: u64 = u64::MAX;
 
+/// The scale of a model's `DECIMAL(65, 28)` column: `rust_decimal`'s 28
+/// fractional digits.
+const DECIMAL_SCALE: usize = 28;
+
+/// A decimal MySQL sent as text. It pads to the column's scale, so the 28
+/// zeros of a model column (or a SUM over one) are dropped; a narrower
+/// declared scale, such as `DECIMAL(10, 2)`, is kept.
+#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+pub(crate) fn decimal_from_text(text: &str) -> Result<rust_decimal::Decimal, rust_decimal::Error> {
+    let d: rust_decimal::Decimal = text.trim().parse()?;
+    let scale = text
+        .split_once('.')
+        .map_or(0, |(_, frac)| frac.trim().len());
+    Ok(if scale >= DECIMAL_SCALE {
+        d.normalize()
+    } else {
+        d
+    })
+}
+
 /// SQL that MySQL and MariaDB spell differently, picked by the server
 /// itself: MySQL 8 runs `/*!80000 …*/`, which MariaDB skips, and MariaDB
 /// runs `/*M! …*/`, which MySQL skips. Both sides bind the same
@@ -496,7 +516,7 @@ impl Dialect for MySql {
             // A bare `DECIMAL` is `(10, 0)`, which has no fraction.
             // `rust_decimal` holds 29 integer and 28 fractional digits;
             // `(65, 28)` stores all of them.
-            FieldType::Decimal => "DECIMAL(65, 28)".into(),
+            FieldType::Decimal => format!("DECIMAL(65, {DECIMAL_SCALE})"),
             // `BLOB` caps at 64 KiB, too small here; `LONGBLOB` at
             // 4 GiB.
             FieldType::Binary => "LONGBLOB".into(),
@@ -1457,6 +1477,16 @@ mod tests {
     #[test]
     fn name_is_mysql() {
         assert_eq!(MySql.name(), "mysql");
+    }
+
+    /// The model column's 28 padded zeros go; a narrower column keeps its scale.
+    #[test]
+    fn decimal_text_drops_only_the_model_columns_padding() {
+        let d = |s: &str| decimal_from_text(s).unwrap().to_string();
+        assert_eq!(d("12.5000000000000000000000000000"), "12.5");
+        assert_eq!(d("1499950.0000000000000000000000000000"), "1499950");
+        assert_eq!(d("12.50"), "12.50");
+        assert_eq!(d("7"), "7");
     }
 
     #[test]

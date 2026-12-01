@@ -1179,6 +1179,66 @@ async fn a_range_check_on_a_reserved_name(b: B) {
     insert(pool, "rank", 10).await.expect_err("out of range");
 }
 
+/// The owner of `rg_taggables`, a `generic_m2m` pivot to `rg_tag`.
+const RG_POST: &crate::core::ModelSchema = &{
+    const FIELDS: &[crate::core::FieldSchema] = &[{
+        let mut f = crate::core::FieldSchema::new("id", "id", crate::core::FieldType::I64);
+        f.primary_key = true;
+        f
+    }];
+    let mut s = crate::core::ModelSchema::new("RgPost", "rg_post");
+    s.fields = FIELDS;
+    s
+};
+
+crate::core::inventory::submit! {
+    crate::core::GenericM2MEntry::new(RG_POST, "rg_taggables", "taggable_id", "taggable_type")
+        .related("tag_id", Some("rg_tag"))
+        .auto_create(true)
+}
+
+/// `make` writes a `generic_m2m` pivot that applies, stores a link once,
+/// and rolls back with its owner.
+async fn a_generic_pivot_applies_and_rolls_back(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let id = || {
+        v1_field(
+            "id",
+            "i64",
+            json!({"primary_key": true, "auto": true, "nullable": false}),
+        )
+    };
+    let m: crate::migrate::snapshot::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "rg_post", "model": "RgPost", "fields": [id()]},
+        {"name": "rg_tag", "model": "RgTag", "fields": [id()]},
+    ]}))
+    .unwrap();
+    super::super::make::make(&dir, &dir, &m, &all_backends())
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(
+        columns(pool, "rg_taggables").await,
+        ["taggable_id", "taggable_type", "tag_id"]
+    );
+    raw_execute_pool(pool, "INSERT INTO rg_tag (id) VALUES (1)", Vec::new())
+        .await
+        .unwrap();
+    let link = "INSERT INTO rg_taggables (taggable_id, taggable_type, tag_id) VALUES (7, 3, 1)";
+    raw_execute_pool(pool, link, Vec::new()).await.unwrap();
+    raw_execute_pool(pool, link, Vec::new())
+        .await
+        .expect_err("a link is stored once");
+    downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert!(
+        columns(pool, "rg_taggables").await.is_empty(),
+        "pivot dropped"
+    );
+}
+
 /// `make --rename` keeps the rows; `--no-rename` writes drop and add.
 async fn a_rename_keeps_the_data(b: B) {
     let Some(db) = fresh(b).await else { return };
@@ -5372,6 +5432,7 @@ per_backend!(
     two_apps_two_ledgers,
     project_owns_a_framework_table,
     a_range_check_on_a_reserved_name,
+    a_generic_pivot_applies_and_rolls_back,
     a_rename_keeps_the_data,
     example_a_upgrade_downgrade_fresh,
     a_failure_after_the_data_write_rolls_back,

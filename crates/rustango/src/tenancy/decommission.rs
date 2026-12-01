@@ -400,8 +400,7 @@ async fn schema_has_table(
 }
 
 /// `Ok` when no other tenant and not the registry use this database-mode
-/// tenant's database. The Postgres purge refuses that; for a brought
-/// database elsewhere only the media step needs the proof.
+/// tenant's database. The purge refuses that before a drop; media checks again.
 #[cfg(feature = "media")]
 async fn exclusive_database<DB: Database>(
     pools: &TenantPools<DB>,
@@ -504,8 +503,26 @@ enum DropPlan {
     /// Brought by the operator, on Postgres: dropped through its own URL.
     #[cfg(feature = "postgres")]
     Brought(PgDropTarget),
-    /// Brought, elsewhere: left in place.
+    /// Brought by the operator, on MySQL or SQLite: dropped the same way.
+    #[cfg(any(feature = "mysql", feature = "sqlite"))]
+    BroughtElsewhere(BroughtDrop),
+    /// Brought, with nothing to drop: an in-memory or missing SQLite file.
     Left,
+}
+
+/// A database the operator brought on MySQL or SQLite, checked before the
+/// org is touched.
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
+enum BroughtDrop {
+    /// Dropped through a connection on the tenant's own URL.
+    #[cfg(feature = "mysql")]
+    Server {
+        pool: crate::sql::Pool,
+        database: crate::sql::server::BroughtDatabase,
+    },
+    /// The file, with its `-wal`, `-shm` and `-journal` files.
+    #[cfg(feature = "sqlite")]
+    File(std::path::PathBuf),
 }
 
 /// A recorded tenant database, checked and with its admin connected.
@@ -536,8 +553,11 @@ where
     rep.ok(Step::Check).await;
     let mut plan = plan;
     let result = destroy(pools, registry, org, mode, id, &mut plan, report, rep).await;
-    if let DropPlan::Server(s) = plan {
-        s.admin.close().await;
+    match plan {
+        DropPlan::Server(s) => s.admin.close().await,
+        #[cfg(feature = "mysql")]
+        DropPlan::BroughtElsewhere(BroughtDrop::Server { pool, .. }) => pool.close().await,
+        _ => {}
     }
     result
 }
@@ -601,8 +621,68 @@ where
         }
         return Ok((mode, id, DropPlan::Brought(target)));
     }
-    Ok((mode, id, DropPlan::Left))
+    check_brought(pools, registry, org, &url)
+        .await
+        .map(|plan| (mode, id, plan))
 }
+
+/// A brought MySQL database or SQLite file: refused when the registry or
+/// another tenant may use it, as identified by the live server or file.
+async fn check_brought<DB: Database>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+    url: &str,
+) -> Result<DropPlan, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let refused = |why: String| {
+        TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
+    };
+    let me = DbIdentity::of_url(url).await.map_err(|e| {
+        refused(format!(
+            "it cannot be identified ({})",
+            crate::sql::connect_diagnosis::redact(&e)
+        ))
+    })?;
+    let Some(me) = me else {
+        return Ok(DropPlan::Left);
+    };
+    refuse_twins(pools, registry, org, &me, false)
+        .await
+        .map_err(refused)?;
+    #[allow(unreachable_patterns)]
+    match org.backend_kind {
+        #[cfg(feature = "mysql")]
+        BackendKind::MySql => {
+            let DbIdentity::Server { database, .. } = &me else {
+                return Ok(DropPlan::Left);
+            };
+            let database = crate::sql::server::BroughtDatabase::new(database)
+                .map_err(|e| refused(e.to_string()))?;
+            let pool = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
+                .await
+                .map_err(|d| refused(d.summary()))?;
+            Ok(DropPlan::BroughtElsewhere(BroughtDrop::Server {
+                pool,
+                database,
+            }))
+        }
+        #[cfg(feature = "sqlite")]
+        BackendKind::Sqlite => {
+            let opts = <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(url)
+                .map_err(|e| refused(e.to_string()))?;
+            let path = super::provision::sqlite_file(opts.get_filename());
+            Ok(DropPlan::BroughtElsewhere(BroughtDrop::File(path)))
+        }
+        _ => Ok(DropPlan::Left),
+    }
+}
+
+/// How long the drop of a brought MySQL database waits to connect.
+#[cfg(feature = "mysql")]
+const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The refusals for a database rustango made: no other tenant names it,
 /// the admin may drop it and its login, and no foreign session is open.
@@ -823,17 +903,22 @@ where
             rep.ok(Step::DropDatabase).await;
             leave_login_and_record(rep).await;
         }
+        #[cfg(any(feature = "mysql", feature = "sqlite"))]
+        DropPlan::BroughtElsewhere(target) => {
+            rep.started(Step::DropDatabase).await;
+            if let Err(e) = target.drop().await {
+                return rep.fail(Step::DropDatabase, e).await;
+            }
+            let url = pools.resolved_database_url(org).await.unwrap_or_default();
+            report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
+            rep.ok(Step::DropDatabase).await;
+            leave_login_and_record(rep).await;
+        }
         DropPlan::Left => {
-            let url = pools.resolved_database_url(org).await?;
-            report.notes.push(format!(
-                "delete the tenant database at {} by hand — rustango did not create it, \
-                 and dropping a brought `{}` database is not wired up",
-                crate::sql::connect_diagnosis::redact(&url),
-                org.backend_kind
-            ));
             rep.skipped(
                 Step::DropDatabase,
-                "rustango did not create this database; delete it by hand",
+                "the tenant's database is not found (in-memory SQLite, or a file already gone); \
+                 nothing to drop",
             )
             .await;
             leave_login_and_record(rep).await;
@@ -1224,6 +1309,24 @@ impl PgDropTarget {
                 Err(self.in_use())
             }
             Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
+impl BroughtDrop {
+    async fn drop(&self) -> Result<(), TenancyError> {
+        match self {
+            #[cfg(feature = "mysql")]
+            Self::Server { pool, database } => {
+                let sql = database.drop_sql(pool.dialect());
+                crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await?;
+                Ok(())
+            }
+            #[cfg(feature = "sqlite")]
+            Self::File(path) => super::server_admin::drop_sqlite_file(path)
+                .await
+                .map_err(Into::into),
         }
     }
 }

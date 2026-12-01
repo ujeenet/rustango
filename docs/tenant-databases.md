@@ -250,9 +250,12 @@ own sessions on every pod first), `drop_login`, `remove_org`,
 `delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 
-A database the operator brought has no record and keeps the old behaviour:
-on Postgres it is dropped through its own URL; elsewhere it is left in place
-and the purge says so.
+A database the operator brought has no record. It is dropped through its own
+URL on every backend: Postgres and MySQL drop the database, SQLite deletes the
+file and its side files. The same refusals apply first: the registry's database,
+one another tenant's URL names (checked on the live server or file), and, on
+Postgres, a foreign session. The URL's login needs the right to drop it. An
+in-memory SQLite database has nothing to drop.
 
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command

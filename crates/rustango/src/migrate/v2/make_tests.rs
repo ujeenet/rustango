@@ -714,3 +714,57 @@ fn plain_make_leaves_another_apps_tables_alone() {
     );
     assert!(make(&dir, &dir, &all, &opts()).unwrap().is_none());
 }
+
+/// The owner of `mk_taggables`, a `generic_m2m` pivot to `mk_gtag`.
+const MK_GPOST: &crate::core::ModelSchema = &{
+    const FIELDS: &[crate::core::FieldSchema] = &[{
+        let mut f = crate::core::FieldSchema::new("id", "id", crate::core::FieldType::I64);
+        f.primary_key = true;
+        f
+    }];
+    let mut s = crate::core::ModelSchema::new("MkGpost", "mk_gpost");
+    s.fields = FIELDS;
+    s
+};
+
+crate::core::inventory::submit! {
+    crate::core::GenericM2MEntry::new(MK_GPOST, "mk_taggables", "taggable_id", "taggable_type")
+        .related("tag_id", Some("mk_gtag"))
+        .auto_create(true)
+}
+
+/// A `generic_m2m` pivot is made with its owner: the three columns are the
+/// key, the related end cascades, and dropping the owner drops it.
+#[test]
+fn a_generic_m2m_pivot_is_made_with_its_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let tables = |owner: bool| -> SchemaSnapshot {
+        let mut t = vec![json!({"name": "mk_gtag", "model": "MkGtag", "fields": [id()]})];
+        if owner {
+            t.push(json!({"name": "mk_gpost", "model": "MkGpost", "fields": [id()]}));
+        }
+        serde_json::from_value(json!({"tables": t})).unwrap()
+    };
+    let made = make(&dir, &dir, &tables(true), &opts()).unwrap().unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"mk_taggables\""), "{text}");
+    let state = super::super::load::replay(&super::super::load::load_project(&dir).unwrap())
+        .unwrap()
+        .states
+        .remove(&Target::Tenant)
+        .unwrap();
+    let p = state.tables.get("mk_taggables").expect("the pivot");
+    let pk: Vec<&str> = p.primary_key().collect();
+    assert_eq!(pk, ["taggable_id", "taggable_type", "tag_id"]);
+    assert_eq!(p.fks.len(), 1, "{:?}", p.fks);
+    assert_eq!(
+        (p.fks[0].to.as_str(), p.fks[0].on_delete),
+        ("mk_gtag", OnDelete::Cascade)
+    );
+    assert!(make(&dir, &dir, &tables(true), &opts()).unwrap().is_none());
+    let made = make(&dir, &dir, &tables(false), &opts()).unwrap().unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    assert!(text.contains("\"mk_taggables\""), "{text}");
+    assert!(ops_of(&made.path).iter().all(|o| o == "drop_table"));
+}
