@@ -23,7 +23,9 @@ manage dbmigrate down 3      # the last three
 
 N cuenta migraciones aplicadas en el orden en que las registró el ledger, entre todas las apps, no en el orden de los archivos. Un checkpoint de
 squash registrado sobre archivos que ya se ejecutaron no cuenta como un paso propio, ni tampoco un checkpoint
-de adopt: `down` toma archivos de otras apps a ambos lados de él, y solo se detiene ahí cuando no queda nada más.
+de adopt: `down` toma archivos de otras apps a ambos lados de él. Un `down N` que llega más allá, hasta un checkpoint
+de adopt, se rechaza entero (`MV2-E022`): no se revierte nada. `down --to <id de adopt>` deshace todo lo que viene
+después.
 
 ## Retroceder hasta una migración con nombre
 
@@ -55,8 +57,9 @@ Lo que obtienes:
   se quedan: tienen su propia cadena.
 - Una base de datos con datos suele tener bloqueos. El plan lista cada uno (ver abajo). `--accept-data-loss` despeja los
   relativos a tablas y columnas borradas recreándolas vacías. No despeja los demás.
-- Se detiene en un checkpoint de adopt (`MV2-E022`: el motor v2 nunca revierte hacia el motor v1) y, tras
-  `squash --prune`, en el checkpoint de squash.
+- Un `down` que alcanza un checkpoint de adopt (el motor v2 nunca revierte hacia el motor v1) o, tras
+  `squash --prune`, el checkpoint de squash se rechaza entero (`MV2-E022`) y no revierte nada. En un proyecto así
+  usa `down --to <id del checkpoint>`: deshace todo lo que viene después del checkpoint.
 - Con tenancy `down` necesita `--registry`, `--tenant <slug>` o `--all-tenants`; consulta
   [el motor v2](migrations-v2.md).
 

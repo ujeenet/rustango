@@ -233,6 +233,12 @@ cache.ensure_table().await?;
 let boxed: BoxedCache = std::sync::Arc::new(cache);
 ```
 
+Unter Mandantenfähigkeit baust du es auf dem Registry-Pool (`pools.registry_pool()`), nicht
+auf dem Pool eines Mandanten, und gibst jedem Mandanten eine Sicht mit `CacheScope::for_tenant`
+(siehe unten). Die Login-Rolle eines Schema-Mandanten legt nichts an: `ensure_table` auf ihrem
+Pool schlägt fehl, und eine Migration kann keine `rustango_*`-Tabelle anlegen (`MV2-E034`).
+Der Registry-Login legt die Tabelle einmal an, auf jedem Backend und in jedem Speichermodus.
+
 In der Produktion richtest du es auf Redis (über alle deine Replicas geteilt):
 
 ```rust

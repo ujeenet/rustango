@@ -54,6 +54,9 @@
 //! [`DatabaseCache::ensure_table`] runs the right
 //! `CREATE TABLE IF NOT EXISTS` at boot; `manage createcachetable`
 //! does the same from the CLI.
+//!
+//! Under tenancy, put it on the registry pool and scope it per tenant with
+//! [`super::CacheScope::for_tenant`]: a schema tenant's role creates nothing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

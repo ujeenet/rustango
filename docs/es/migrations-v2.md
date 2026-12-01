@@ -225,10 +225,16 @@ Las apps del sistema se ejecutan antes que tu proyecto, en su propio ledger `__r
 ## Pasar del motor v1
 
 1. Lleva cada base de datos al head del motor v1 con `manage migrate` en 0.71.0. También repara las FK del framework que
-   versiones anteriores crearon sin su `ON DELETE CASCADE`.
-2. Ejecuta `manage dbmigrate adopt` una vez y haz commit del resultado.
+   las versiones anteriores a 0.61.4 crearon sin su `ON DELETE CASCADE`.
+2. Ejecuta `manage dbmigrate adopt` una vez y haz commit del resultado. Escribe un checkpoint por carpeta de app y
+   destino, y borra allí los archivos v1 (git los guarda). Lista las operaciones de datos y callbacks v1 que descarta:
+   no se ejecutan en una instalación nueva tras el cambio.
 3. Ejecuta `manage dbmigrate apply` en cada base de datos (con tenancy, una vez: cubre el registro y todos los tenants).
 
-El cambio es de un solo sentido: la reversión v2 se detiene en el checkpoint de adopt. Una base de datos por detrás del head v1 se rechaza antes de que
-se escriba nada; migra con `manage migrate` desde el commit anterior a `adopt` y aplica de nuevo. Tras
-`adopt`, la carpeta `system/migrations` y la tabla de ledger v1 quedan como estaban; el motor v2 no las lee.
+El paso 1 no cambia nada en una base de datos que ya está en ese head, así que mantenlo como opción segura. La
+reparación de FK solo importa para una base de datos cuya cadena del sistema empezó antes de 0.61.4. Una base de datos
+cuyos archivos del proyecto o tablas del framework van por detrás del head se rechaza antes de que se escriba nada;
+migra con `manage migrate` desde el commit anterior a `adopt` y aplica de nuevo.
+
+El cambio es de un solo sentido: la reversión v2 se detiene en el checkpoint de adopt. Tras `adopt`, la carpeta
+`system/migrations` y la tabla de ledger v1 quedan como estaban; el motor v2 no las lee.

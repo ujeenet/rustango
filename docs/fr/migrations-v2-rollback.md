@@ -23,7 +23,9 @@ manage dbmigrate down 3      # the last three
 
 N compte les migrations appliquées dans l'ordre où le ledger les a enregistrées, toutes apps confondues, et non dans l'ordre des fichiers. Un checkpoint de
 squash enregistré par-dessus des fichiers déjà exécutés ne compte pas comme une étape à lui seul, pas plus qu'un
-checkpoint d'adopt : `down` prend les fichiers des autres apps de part et d'autre, et ne s'y arrête que s'il ne reste rien d'autre.
+checkpoint d'adopt : `down` prend les fichiers des autres apps de part et d'autre. Un `down N` qui va au-delà jusqu'à un
+checkpoint d'adopt est refusé en entier (`MV2-E022`) : rien n'est annulé. `down --to <id d'adopt>` annule tout ce qui
+vient après.
 
 ## Revenir à une migration nommée
 
@@ -55,8 +57,9 @@ Ce que vous obtenez :
   restent : elles ont leur propre chaîne.
 - Une base avec des données a généralement des bloquants. Le plan les liste un par un (voir plus bas). `--accept-data-loss` lève ceux
   qui concernent des tables et colonnes supprimées en les recréant vides. Il ne lève pas les autres.
-- Il s'arrête à un checkpoint d'adopt (`MV2-E022` : le moteur v2 n'annule jamais vers le moteur v1) et, après
-  `squash --prune`, au checkpoint de squash.
+- Un `down` qui atteint un checkpoint d'adopt (le moteur v2 n'annule jamais vers le moteur v1) ou, après
+  `squash --prune`, le checkpoint de squash est refusé en entier (`MV2-E022`) et n'annule rien. Sur un tel projet,
+  utilisez `down --to <id du checkpoint>` : il annule tout ce qui vient après le checkpoint.
 - Avec tenancy, `down` demande `--registry`, `--tenant <slug>` ou `--all-tenants` ; voir
   [le moteur v2](migrations-v2.md).
 

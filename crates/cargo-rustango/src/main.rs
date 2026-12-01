@@ -220,6 +220,26 @@ pub enum Backend {
     Mariadb,
 }
 
+/// The migrations engine of a generated project, which picks the folders
+/// its image ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// MariaDB: the framework's tables live in `system/migrations/`.
+    V1,
+    /// The framework's tables ship in rustango; `system/` is never read.
+    V2,
+}
+
+impl Engine {
+    /// The project folders `manage` reads at run time, so the image copies them.
+    pub fn runtime_dirs(self) -> &'static [&'static str] {
+        match self {
+            Self::V1 => &["migrations", "system"],
+            Self::V2 => &["migrations"],
+        }
+    }
+}
+
 impl Backend {
     /// What `new` picks when `--backend` is absent.
     const DEFAULT: Self = Self::Postgres;
@@ -278,7 +298,15 @@ impl Backend {
     /// Whether a new project starts on migrations engine v2. Engine v2
     /// needs MySQL 8.0.16+, so a MariaDB project stays on engine v1.
     pub fn engine_v2(self) -> bool {
-        self != Self::Mariadb
+        self.engine() == Engine::V2
+    }
+
+    /// The migrations engine a new project on this backend starts on.
+    pub fn engine(self) -> Engine {
+        match self {
+            Self::Mariadb => Engine::V1,
+            _ => Engine::V2,
+        }
     }
 
     /// Compose service name, or `None` when the backend needs no server.
@@ -920,7 +948,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "Dockerfile",
-        &templates::dockerfile_prod(name, template),
+        &templates::dockerfile_prod(name, template, backend.engine()),
     )?;
     write(root, "Dockerfile.dev", templates::dockerfile_dev())?;
     write(root, ".dockerignore", templates::DOCKERIGNORE)?;
@@ -996,9 +1024,9 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         &dep.apply(&templates::urls_rs_for(template, &args.features)),
     )?;
 
-    // Every project gets a `system/migrations/` folder, which the image
-    // copies. Engine v1 (MariaDB) generates the framework's tables there with
-    // `makemigrations`; engine v2 ships them in rustango and leaves it empty.
+    // Every project gets a `system/migrations/` folder. Engine v1 (MariaDB)
+    // generates the framework's tables there and the image copies it; engine
+    // v2 ships them in rustango, leaves it empty and the image skips it.
     write(root, "system/migrations/.gitkeep", "")?;
 
     Ok(())
@@ -1051,7 +1079,7 @@ mod tests {
         // `Secure`; the release image must not fall back to the dev tier.
         let dev = templates::config_dev_settings_toml("demo", Backend::Postgres);
         assert!(dev.contains("secure_cookies    = false"), "{dev}");
-        let image = templates::dockerfile_prod("demo", Template::Fullstack);
+        let image = templates::dockerfile_prod("demo", Template::Fullstack, Engine::V2);
         assert!(image.contains("ENV RUSTANGO_ENV=prod"), "{image}");
     }
 
@@ -1165,6 +1193,13 @@ mod tests {
                 }
             }
             let tuned = PROD_TUNED.contains(&name.as_str());
+            // An engine v1 project's first `makemigrations` fills `system/migrations/`.
+            let system_json = fs::read_dir(root.join("system/migrations"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .any(|e| e.path().extension().is_some_and(|x| x == "json"));
+            let engine = if system_json { Engine::V1 } else { Engine::V2 };
             let rendered = |(backend, template)| {
                 let mut files = vec![
                     (
@@ -1187,7 +1222,10 @@ mod tests {
                         "docker-compose.yml",
                         templates::docker_compose(&name, backend),
                     ),
-                    ("Dockerfile", templates::dockerfile_prod(&name, template)),
+                    (
+                        "Dockerfile",
+                        templates::dockerfile_prod(&name, template, engine),
+                    ),
                     ("Dockerfile.dev", templates::dockerfile_dev().to_owned()),
                     (".dockerignore", templates::DOCKERIGNORE.to_owned()),
                     (".gitignore", templates::GITIGNORE.to_owned()),
@@ -1380,37 +1418,53 @@ mod tests {
             .any(|e| holds_a_file(&e.path()))
     }
 
-    /// #1988, #2396 — the image must carry `system/migrations/`, and every path
-    /// it copies must exist in a fresh project, or `docker build` fails.
+    /// #1988, #2396 — the image carries the folders its engine reads, and
+    /// every path it copies exists in a fresh project, or `docker build`
+    /// fails. Only engine v1 (MariaDB) reads `system/migrations/`; the
+    /// README says the same.
     #[test]
-    fn image_ships_system_migrations_on_every_template() {
-        for template in ["api", "fullstack", "tenant"] {
-            let root = std::env::temp_dir().join(format!(
-                "cargo_rustango_image_{template}_{}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&root);
-            let args = parse(&["demo", "--template", template]).expect("args");
-            write_project(&root, &args).expect("scaffold");
-            let image = fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile");
-            let sources: Vec<&str> = image
-                .lines()
-                .filter_map(|l| l.strip_prefix("COPY "))
-                .filter(|l| !l.starts_with("--from") && !l.starts_with(". "))
-                .filter_map(|l| l.split_whitespace().next())
-                .collect();
-            // git keeps no empty dir, so a fresh clone has only what holds a file.
-            for src in &sources {
-                assert!(
-                    holds_a_file(&root.join(src)),
-                    "{template}: COPY {src} is missing from a clone"
+    fn image_ships_the_folders_of_its_engine() {
+        for backend in ["postgres", "mysql", "sqlite", "mariadb"] {
+            for template in ["api", "fullstack", "tenant"] {
+                let root = std::env::temp_dir().join(format!(
+                    "cargo_rustango_image_{backend}_{template}_{}",
+                    std::process::id()
+                ));
+                let _ = fs::remove_dir_all(&root);
+                let args =
+                    parse(&["demo", "--template", template, "--backend", backend]).expect("args");
+                write_project(&root, &args).expect("scaffold");
+                let image = fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile");
+                let sources: Vec<&str> = image
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("COPY "))
+                    .filter(|l| !l.starts_with("--from") && !l.starts_with(". "))
+                    .filter_map(|l| l.split_whitespace().next())
+                    .collect();
+                // git keeps no empty dir, so a fresh clone has only what holds a file.
+                for src in &sources {
+                    assert!(
+                        holds_a_file(&root.join(src)),
+                        "{backend} {template}: COPY {src} is missing from a clone"
+                    );
+                }
+                let v1 = !args.backend.engine_v2();
+                assert!(sources.contains(&"migrations"), "{backend}: {sources:?}");
+                assert_eq!(
+                    sources.contains(&"system"),
+                    v1,
+                    "{backend} {template}: system/ in the image: {sources:?}"
                 );
+                // Only engine v1 has a `migrate` that reads `system/`.
+                assert_eq!(image.contains("`migrate`"), v1, "{backend}: {image}");
+                let readme = fs::read_to_string(root.join("README.md")).expect("README");
+                assert_eq!(
+                    readme.contains("the image ships them"),
+                    v1,
+                    "{backend}: {readme}"
+                );
+                let _ = fs::remove_dir_all(&root);
             }
-            assert!(
-                sources.contains(&"system"),
-                "{template}: the image drops system/migrations: {sources:?}"
-            );
-            let _ = fs::remove_dir_all(&root);
         }
     }
 
@@ -1421,7 +1475,10 @@ mod tests {
     /// The deploy image probes `/health`, so every template must mount it.
     #[test]
     fn every_template_mounts_the_dockerfile_health_path() {
-        assert!(templates::dockerfile_prod("myapp", Template::Fullstack).contains("8080/health "));
+        assert!(
+            templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2)
+                .contains("8080/health ")
+        );
         for template in [Template::Api, Template::Fullstack, Template::Tenant] {
             let main = templates::main_rs(template, "myapp");
             assert!(main.contains(".with_health()"), "{template:?}: {main}");
@@ -1430,7 +1487,7 @@ mod tests {
 
     #[test]
     fn dockerfile_builds_a_release_binary_and_drops_root() {
-        let body = templates::dockerfile_prod("myapp", Template::Fullstack);
+        let body = templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2);
         assert!(
             body.contains("AS builder") && body.matches("FROM ").count() >= 2,
             "the deploy image must be multi-stage, or the toolchain ships with it: {body}"
@@ -1919,7 +1976,7 @@ mod tests {
     #[test]
     fn the_prod_dockerfile_names_the_required_keys() {
         for template in [Template::Api, Template::Fullstack, Template::Tenant] {
-            let docker = templates::dockerfile_prod("app", template);
+            let docker = templates::dockerfile_prod("app", template, Engine::V2);
             // The api template mounts no session.
             let sessions = template != Template::Api;
             assert_eq!(
@@ -2239,7 +2296,7 @@ mod tests {
     fn images_use_their_own_toolchain() {
         for body in [
             templates::dockerfile_dev().to_owned(),
-            templates::dockerfile_prod("myapp", Template::Fullstack),
+            templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2),
         ] {
             assert!(
                 body.contains("ENV RUSTUP_TOOLCHAIN=$RUST_VERSION"),
@@ -2251,7 +2308,7 @@ mod tests {
     /// A fresh project has no `Cargo.lock` until cargo runs once.
     #[test]
     fn dockerfile_locks_only_when_a_lockfile_exists() {
-        let body = templates::dockerfile_prod("myapp", Template::Fullstack);
+        let body = templates::dockerfile_prod("myapp", Template::Fullstack, Engine::V2);
         assert!(!body.contains("flags=\"--release --locked\""), "{body}");
         assert!(
             body.contains("if [ -f Cargo.lock ]; then flags=\"$flags --locked\"; fi"),
