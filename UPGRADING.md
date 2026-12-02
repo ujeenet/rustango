@@ -163,6 +163,8 @@ untouched.
 - Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).
 - `OrgResolver` gains `resolve_shared_in`, with a default: custom resolvers need no change.
 - `tenancy::SchemaName` is new. Tenant migrate (both engines) checks a schema-mode row's stored name before it creates the schema, so a row naming `public` or a `pg_*` schema is refused instead of migrated into it.
+- Engine v1 refuses to create a `hash` index on MySQL, where InnoDB built a btree. Declare it `btree` to run on MySQL.
+- Engine v1 on MySQL drops the index a composite FK's drop used to leave behind, unless another FK leads with its column.
 
 ---
 

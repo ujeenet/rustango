@@ -4190,6 +4190,19 @@ macro_rules! step_statements {
                         .iter()
                         .filter_map(|n| dialect.drop_foreign_key_sql(super::diff::target(schema, &fk.table), n)),
                 );
+                // The index MySQL made for the FK outlives it; no snapshot has it.
+                if let Some(ix_sql) = dialect.foreign_key_index_sql() {
+                    for n in &names {
+                        let index: Option<String> = sqlx::query_scalar(ix_sql)
+                            .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
+                            .bind(n)
+                            .fetch_optional(&mut *$conn)
+                            .await?;
+                        out.extend(index.and_then(|i| {
+                            dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), &i)
+                        }));
+                    }
+                }
             }
         }
         out.extend(step.batch.immediate.iter().cloned());

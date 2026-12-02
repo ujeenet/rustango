@@ -623,6 +623,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// Query for the index named after an FK on `table`, binding `(table,
+    /// name)`, while no other FK leads with its first column. MySQL makes it
+    /// for an FK on unindexed columns and keeps it when the FK is dropped.
+    fn foreign_key_index_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Query for the names of the single-column UNIQUE indexes on one
     /// column, binding `(table, column)`. `Some` where an `AlterColumnUnique`
     /// drops the index by that name (MySQL) (#1676).
@@ -642,8 +649,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// Drop the UNIQUE index `name` from `table`, for
-    /// [`Self::unique_index_names_sql`]'s names.
+    /// Drop the index `name` from `table`, for
+    /// [`Self::unique_index_names_sql`]'s and [`Self::foreign_key_index_sql`]'s names.
     fn drop_unique_index_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String> {
         let _ = (table, name);
         None

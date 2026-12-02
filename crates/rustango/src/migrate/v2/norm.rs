@@ -765,20 +765,16 @@ mod tests {
         }
     }
 
-    /// Existing inspectdb turns a MySQL expression default into SQL
-    /// that does not parse: the catalog's escapes and introducer stay.
+    /// inspectdb reads a MySQL expression default as this module does.
     #[cfg(feature = "mysql")]
     #[test]
-    fn existing_inspectdb_mysql_default_keeps_catalog_escapes() {
+    fn inspectdb_mysql_default_undoes_catalog_escapes() {
         let got = crate::migrate::inspectdb::mysql_default_sql(
             r"_utf8mb4\'{}\'",
             "json",
             "DEFAULT_GENERATED",
         );
-        assert_eq!(
-            got, r"(_utf8mb4\'{}\')",
-            "the bug this test documents is fixed; update the report"
-        );
+        assert_eq!(got, "('{}')");
         assert_eq!(
             mysql_catalog_default_sql(r"_utf8mb4\'{}\'", "json", "DEFAULT_GENERATED"),
             "(_utf8mb4'{}')"

@@ -24,6 +24,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The error-page layer keeps only the request's cookies on an HTML or htmx request, not every header, unless it must resolve the tenant again.
 - `translate`, `translate_plural` and `ngettext` allocate only their result for a normalized locale (about six allocations before); the Tera `translate` tags borrow their string arguments.
 - `dictsort` no longer copies each key it compares; `Session::get`, `jwt::Claims::get` and `JwtClaims::get_custom` decode the stored value without copying it first.
+- `inspectdb` on MySQL writes an expression default as SQL that parses: the catalog's backslash escapes and the `_utf8mb4` introducer are gone.
+- Engine v1 refuses a `hash` index on MySQL: InnoDB took `USING HASH` and built a btree.
+- Engine v1 drops the index MySQL made for a composite FK when it drops that FK, instead of leaving it behind.
 
 ## [0.71.0] — 2026-12-01
 

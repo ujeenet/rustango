@@ -237,7 +237,8 @@ pub id: Auto<uuid::Uuid>,
 ```
 
 A raw `INSERT` that omits an `auto_uuid` column gets its DB `DEFAULT`: a v4 on Postgres and SQLite,
-but MySQL's `UUID()` is a v1 (time and host based).
+but MySQL's `UUID()` is a v1 (time and host based). So are the values a MySQL migration
+fills in when it adds such a column. Use `default_uuid_v7` for ids generated in Rust on every backend.
 
 ### Composite primary keys
 

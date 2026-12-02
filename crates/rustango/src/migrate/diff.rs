@@ -1859,6 +1859,14 @@ fn render_changes_split_inner(
                     .map(|c| dialect.quote_ident(c))
                     .collect::<Vec<_>>()
                     .join(", ");
+                // InnoDB takes `USING HASH` and builds a btree, so the
+                // index would not be what the migration says.
+                if dialect.kind() == DialectKind::Mysql && method.eq_ignore_ascii_case("hash") {
+                    return Err(format!(
+                        "index {name:?} on `{table}` uses method `hash`, which MySQL's InnoDB \
+                         silently builds as a btree; declare it `btree` to run on MySQL"
+                    ));
+                }
                 // `USING <method>` — emit only when non-default and
                 // the dialect honours the keyword. Backends that
                 // don't support the method silently fall through to
@@ -4010,6 +4018,31 @@ mod sql_type_tests {
     /// green test defending it: `makemigrations` generated `DropIndex`
     /// for every index of a dropped model, and the result was
     /// un-appliable on MySQL straight out of the generator.
+    /// InnoDB builds `USING HASH` as a btree, so MySQL refuses it; PG builds it.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn hash_index_is_refused_on_mysql() {
+        let snap = empty_snap();
+        let changes = vec![SchemaChange::CreateIndex {
+            name: "ix_t_a".into(),
+            table: "t".into(),
+            columns: vec!["a".into()],
+            unique: false,
+            method: "hash".into(),
+            where_clause: None,
+            include: Vec::new(),
+        }];
+        let err = render_changes_split_with_dialect(&changes, &snap, &crate::sql::MySql)
+            .expect_err("MySQL refuses a hash index");
+        assert!(
+            err.contains("ix_t_a") && err.contains("hash") && err.contains("btree"),
+            "{err}"
+        );
+        let pg = render_changes_split_with_dialect(&changes, &snap, &crate::sql::Postgres)
+            .expect("PG builds a hash index");
+        assert!(pg.immediate[0].contains("USING hash"), "{:?}", pg.immediate);
+    }
+
     #[cfg(feature = "mysql")]
     #[test]
     fn drop_index_mysql_names_the_table() {
