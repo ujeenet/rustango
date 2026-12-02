@@ -3504,10 +3504,8 @@ mod validation_tests {
     fn the_default_host_pattern_reads_the_apex_setting() {
         // Under the lock: another test sets RUSTANGO_APEX_DOMAIN while holding it.
         let _g = crate::tenancy::server::APEX_TEST_LOCK.blocking_lock();
-        assert!(
-            std::env::var("RUSTANGO_APEX_DOMAIN").is_err(),
-            "unset RUSTANGO_APEX_DOMAIN to run this test; env wins over the setting"
-        );
+        let mut env = crate::error::test_env::lock();
+        env.remove("RUSTANGO_APEX_DOMAIN"); // env wins over the setting
         crate::tenancy::server::reset_apex_domain_setting();
         crate::tenancy::server::set_apex_domain_setting("apex.test");
         let req = ProvisionRequest::database("acme", "postgres://h/tenant");
@@ -4063,7 +4061,8 @@ mod apex_tests {
     #[tokio::test]
     async fn the_run_server_apex_names_a_blank_host() {
         let _g = crate::tenancy::server::APEX_TEST_LOCK.lock().await;
-        std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_APEX_DOMAIN", "localhost");
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
@@ -4099,7 +4098,7 @@ mod apex_tests {
         for req in [tenant("acme"), own, pre] {
             p.provision(&req, None, None).await.unwrap();
         }
-        std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+        env.remove("RUSTANGO_APEX_DOMAIN");
         let hosts: Vec<Option<String>> = crate::query::QuerySet::<super::super::Org>::new()
             .order_by(&[("slug", false)])
             .values_list_flat("host_pattern")

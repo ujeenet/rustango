@@ -3611,6 +3611,8 @@ mod tests {
     fn with_settings_sets_the_tenancy_apex() {
         use crate::tenancy::server as srv;
         let _g = srv::APEX_TEST_LOCK.blocking_lock();
+        let mut env = crate::error::test_env::lock();
+        env.remove("RUSTANGO_APEX_DOMAIN");
         srv::reset_apex_domain_setting();
         let mut s = crate::config::Settings::default();
         s.tenancy.apex_domain = Some("apex.example.com".into());
@@ -3620,14 +3622,10 @@ mod tests {
             srv::apex_domain_setting().as_deref(),
             Some("apex.example.com")
         );
-        if std::env::var("RUSTANGO_APEX_DOMAIN").is_err() {
-            assert_eq!(
-                srv::ServerConfig::from_env().apex_domain,
-                "apex.example.com"
-            );
-        } else {
-            eprintln!("RUSTANGO_APEX_DOMAIN is set: skipping the from_env half");
-        }
+        assert_eq!(
+            srv::ServerConfig::from_env().apex_domain,
+            "apex.example.com"
+        );
         srv::reset_apex_domain_setting();
     }
 

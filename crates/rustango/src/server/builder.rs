@@ -2294,21 +2294,19 @@ mod secrets_tests {
     /// with, and a bad value stops it instead of running on the default.
     #[tokio::test]
     async fn impersonation_ttl_env_is_read_and_checked() {
-        // Every test that sets this var holds the lock.
-        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         const VAR: &str = crate::tenancy::routes::IMPERSONATION_TTL_ENV;
-        let _g = LOCK.lock().await;
+        let mut g = crate::error::test_env::lock();
         for bad in ["abc", "0", "-5"] {
-            std::env::set_var(VAR, bad);
+            g.set(VAR, bad);
             let err = builder().into_router().await.err().map(|e| e.to_string());
             assert!(
                 err.as_deref().is_some_and(|e| e.contains(VAR)),
                 "{bad}: {err:?}"
             );
         }
-        std::env::set_var(VAR, "900");
+        g.set(VAR, "900");
         let routes = crate::tenancy::RouteConfig::default().with_env_overrides();
-        std::env::remove_var(VAR);
+        g.remove(VAR);
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 900);
         let routes = crate::tenancy::RouteConfig::default().with_env_overrides();
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 60 * 60);
@@ -2406,14 +2404,11 @@ mod from_env_tests {
     /// A bad database env is the error, not a connect to a built-in URL.
     #[tokio::test]
     async fn a_bad_database_env_is_the_error() {
-        let saved = std::env::var("DATABASE_URL").ok();
-        std::env::remove_var("DATABASE_URL");
-        std::env::set_var("DB_DRIVER", "oracle");
+        let mut g = crate::error::test_env::lock();
+        g.remove("DATABASE_URL");
+        g.set("DB_DRIVER", "oracle");
         let got = Builder::<sqlx::Postgres>::from_env().await;
-        std::env::remove_var("DB_DRIVER");
-        if let Some(url) = saved {
-            std::env::set_var("DATABASE_URL", url);
-        }
+        drop(g);
         let Err(e) = got else {
             panic!("connected despite DB_DRIVER=oracle");
         };
@@ -2531,17 +2526,9 @@ mod prefix_tests {
     /// The logo the prefix tenant's sign-in page links loads on the apex.
     #[tokio::test]
     async fn a_path_prefix_tenants_logo_loads_on_the_apex() {
-        /// Unsets the root even if the test panics.
-        struct UnsetRoot;
-        impl Drop for UnsetRoot {
-            fn drop(&mut self) {
-                std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
-            }
-        }
-        let _env = branding::env_guard();
+        let mut env = crate::error::test_env::lock();
         let brand = tempfile::tempdir().unwrap();
-        std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, brand.path());
-        let unset = UnsetRoot;
+        env.set(branding::BRAND_STORAGE_ROOT_ENV, brand.path());
         let logo = branding::save_brand_asset(
             "pfx-acme",
             branding::BrandAssetKind::Logo,
@@ -2552,7 +2539,7 @@ mod prefix_tests {
         .await
         .expect("save logo");
         let (app, _registry, _tmp) = prefix_app(Some(logo)).await;
-        drop(unset);
+        drop(env);
 
         let resp = get(&app, "/acme/login").await;
         let html = axum::body::to_bytes(resp.into_body(), 1 << 20)

@@ -666,37 +666,30 @@ mod tests {
         assert_eq!(hint(None), Some(LevelFilter::INFO));
     }
 
-    /// The suite-wide env lock, shared with `error` and
-    /// `template_debug`. Lib tests share one process, so a private
-    /// mutex here would not serialize against those modules.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        crate::error::test_env::lock()
-    }
+    use crate::error::test_env::lock as env_lock;
 
     #[test]
     fn should_use_json_for_prod_env() {
-        let _g = env_lock();
-        std::env::set_var("RUSTANGO_ENV", "prod");
+        let mut g = env_lock();
+        g.set("RUSTANGO_ENV", "prod");
         assert!(should_use_json_for_env());
-        std::env::set_var("RUSTANGO_ENV", "production");
+        g.set("RUSTANGO_ENV", "production");
         assert!(should_use_json_for_env());
-        std::env::remove_var("RUSTANGO_ENV");
     }
 
     #[test]
     fn should_not_use_json_for_other_envs() {
-        let _g = env_lock();
-        std::env::set_var("RUSTANGO_ENV", "local");
+        let mut g = env_lock();
+        g.set("RUSTANGO_ENV", "local");
         assert!(!should_use_json_for_env());
-        std::env::set_var("RUSTANGO_ENV", "staging");
+        g.set("RUSTANGO_ENV", "staging");
         assert!(!should_use_json_for_env());
-        std::env::remove_var("RUSTANGO_ENV");
     }
 
     #[test]
     fn should_not_use_json_when_unset() {
-        let _g = env_lock();
-        std::env::remove_var("RUSTANGO_ENV");
+        let mut g = env_lock();
+        g.remove("RUSTANGO_ENV");
         assert!(!should_use_json_for_env());
     }
 
@@ -755,21 +748,16 @@ mod tests {
         // `Auto` is not asserted against a fixed value: it asks whether
         // fd 1 is a terminal, which differs between a local run and CI.
         // Only the `NO_COLOR` contract is deterministic.
-        let _guard = env_lock();
-        let previous = std::env::var_os("NO_COLOR");
-        std::env::set_var("NO_COLOR", "1");
+        let mut guard = env_lock();
+        guard.set("NO_COLOR", "1");
         assert!(
             !Color::Auto.should_colour(),
             "NO_COLOR=1 must suppress colour regardless of tty state"
         );
-        std::env::set_var("NO_COLOR", "");
+        guard.set("NO_COLOR", "");
         // An empty NO_COLOR does not mean "no colour", so Auto falls
         // through to the tty question. Not asserted, see above.
         let _ = Color::Auto.should_colour();
-        match previous {
-            Some(v) => std::env::set_var("NO_COLOR", v),
-            None => std::env::remove_var("NO_COLOR"),
-        }
     }
 
     #[cfg(feature = "runtime")]
