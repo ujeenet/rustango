@@ -2547,6 +2547,19 @@ pub(crate) fn column_fk<'a>(
     })
 }
 
+/// The `(table, column)` the FK `table.column` has in `snap` points at, a model's or a junction's.
+pub(crate) fn column_fk_target(
+    snap: &SchemaSnapshot,
+    table: &str,
+    column: &str,
+    dialect: &dyn crate::sql::Dialect,
+) -> Option<(String, String)> {
+    column_fk(snap, table, column).map(|fk| match fk {
+        ColumnFk::Field(rel) => (rel.to.clone(), rel.on.clone()),
+        ColumnFk::Junction(to) => (to.to_owned(), m2m_end(snap, to, dialect).1.to_owned()),
+    })
+}
+
 /// The `ADD CONSTRAINT … FOREIGN KEY` of `table.column` in `snap`, a model's or a junction's.
 pub(crate) fn column_fk_sql(
     snap: &SchemaSnapshot,
