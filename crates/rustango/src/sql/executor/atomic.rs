@@ -1288,32 +1288,6 @@ fn setting_binds(settings: &[TxSetting]) -> Vec<crate::core::SqlValue> {
         .collect()
 }
 
-/// Set `setting` on the open [`atomic`] block on `pool` until its outermost
-/// transaction ends, such as `app.account_id` once a POST under
-/// [`AtomicRequestLayer`](crate::atomic_request::AtomicRequestLayer) knows
-/// the account. A rollback of a nested block it ran in undoes it. One
-/// statement with no savepoint: a value PG refuses aborts the block.
-///
-/// Only a block on `pool` itself counts: one on the registry pool sets
-/// nothing on a tenant pool.
-///
-/// # Errors
-/// [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect)
-/// on MySQL and SQLite, before any block lookup; [`ExecError::InAtomic`] with
-/// no open block on `pool`; the driver's error.
-pub async fn set_in_atomic(pool: &Pool, setting: &TxSetting) -> Result<(), ExecError> {
-    let sql = settings_sql(pool, 1)?;
-    if !in_block(pool) {
-        return Err(ExecError::InAtomic {
-            op: "set_in_atomic",
-            reason: "there is no open block on this pool to set it on",
-        });
-    }
-    super::raw_execute_pool(pool, &sql, setting_binds(std::slice::from_ref(setting)))
-        .await
-        .map(drop)
-}
-
 async fn outermost<F, T>(
     pool: &Pool,
     id: PoolId,

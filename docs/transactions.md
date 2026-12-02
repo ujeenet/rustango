@@ -281,32 +281,6 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Nested blocks** cannot change these: `atomic_with` with options inside a
   block on the same pool returns `ExecError::InAtomic`.
 
-### A setting inside an open block
-
-`set_in_atomic(&pool, &setting)` sets one on the block already open on `pool`,
-for example in a POST handler under `atomic_requests` once it knows the account:
-
-```rust
-use rustango::sql::{set_in_atomic, TxSetting};
-
-set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
-```
-
-- It lasts until the outermost transaction ends. A nested block that rolls
-  back undoes it; one that commits keeps it.
-- One round trip, with no savepoint: a value PostgreSQL refuses aborts the
-  block.
-- Only a block on `pool` itself counts: a block on the registry pool sets
-  nothing on a tenant pool.
-- Outside a block it returns `ExecError::InAtomic`. On MySQL and SQLite it
-  returns `OperatorNotSupportedInDialect` first, with no query: MySQL
-  variables would outlive the transaction on a pooled connection.
-
-After a block, `current_setting('app.account_id', true)` reads `''` on a reused
-connection (`NULL` on a fresh one). Write policies that fail closed:
-`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
-never `... IS NULL OR ...`. Never build a setting name from request data.
-
 ## Is this code in a block?
 
 `rustango::sql::in_atomic(&pool)` is `true` while the running task is inside a

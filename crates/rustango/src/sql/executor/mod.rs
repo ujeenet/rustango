@@ -729,8 +729,8 @@ pub(crate) use atomic::lock_on;
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
 pub use atomic::{
-    atomic, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic, set_in_atomic,
-    AtomicOptions, AtomicTx, Isolation, TxGuard, TxSetting,
+    atomic, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic, AtomicOptions,
+    AtomicTx, Isolation, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
 

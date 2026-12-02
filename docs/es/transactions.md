@@ -293,35 +293,6 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Los bloques anidados** no pueden cambiarlos: `atomic_with` con opciones
   dentro de un bloque sobre el mismo pool devuelve `ExecError::InAtomic`.
 
-### Un ajuste dentro de un bloque abierto
-
-`set_in_atomic(&pool, &setting)` fija uno en el bloque ya abierto sobre `pool`,
-por ejemplo en un handler POST bajo `atomic_requests` cuando ya conoce la
-cuenta:
-
-```rust
-use rustango::sql::{set_in_atomic, TxSetting};
-
-set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
-```
-
-- Dura hasta que termina la transacción más externa. Un bloque anidado que
-  hace rollback lo deshace; uno que hace commit lo conserva.
-- Un viaje de ida y vuelta, sin savepoint: un valor que PostgreSQL rechaza
-  aborta el bloque.
-- Solo cuenta un bloque sobre el propio `pool`: un bloque sobre el pool del
-  registro no fija nada en un pool de tenant.
-- Fuera de un bloque devuelve `ExecError::InAtomic`. En MySQL y SQLite devuelve
-  primero `OperatorNotSupportedInDialect`, sin consulta: las variables de MySQL
-  sobrevivirían a la transacción en una conexión del pool.
-
-Tras un bloque, `current_setting('app.account_id', true)` lee `''` en una
-conexión reutilizada (`NULL` en una nueva). Escriba políticas que cierren por
-defecto:
-`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
-nunca `... IS NULL OR ...`. Nunca construya un nombre de ajuste con datos de la
-petición.
-
 ## ¿Este código está en un bloque?
 
 `rustango::sql::in_atomic(&pool)` es `true` mientras la tarea en curso está

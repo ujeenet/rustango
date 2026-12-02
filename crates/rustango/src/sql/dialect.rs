@@ -1287,12 +1287,6 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// One query naming each table or sequence in the search path the
-    /// current login cannot use for DML. `None` skips the check.
-    fn missing_dml_privileges_sql(&self) -> Option<&'static str> {
-        None
-    }
-
     /// The suffix for a `SELECT` that takes shared row locks until the
     /// transaction ends. `None` where there are no row locks (SQLite).
     fn share_lock_suffix(&self) -> Option<&'static str> {

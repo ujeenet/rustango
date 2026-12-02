@@ -294,35 +294,6 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Les blocs imbriqués** ne peuvent pas les changer : `atomic_with` avec des
   options dans un bloc sur le même pool renvoie `ExecError::InAtomic`.
 
-### Un paramètre dans un bloc ouvert
-
-`set_in_atomic(&pool, &setting)` en fixe un sur le bloc déjà ouvert sur `pool`,
-par exemple dans un handler POST sous `atomic_requests` une fois le compte
-connu :
-
-```rust
-use rustango::sql::{set_in_atomic, TxSetting};
-
-set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
-```
-
-- Il dure jusqu'à la fin de la transaction la plus externe. Un bloc imbriqué
-  qui est annulé le défait ; un bloc qui committe le garde.
-- Un aller-retour, sans savepoint : une valeur refusée par PostgreSQL fait
-  avorter le bloc.
-- Seul un bloc sur `pool` lui-même compte : un bloc sur le pool du registre ne
-  fixe rien sur un pool de tenant.
-- Hors d'un bloc il renvoie `ExecError::InAtomic`. Sur MySQL et SQLite il
-  renvoie d'abord `OperatorNotSupportedInDialect`, sans requête : les variables
-  MySQL survivraient à la transaction sur une connexion du pool.
-
-Après un bloc, `current_setting('app.account_id', true)` lit `''` sur une
-connexion réutilisée (`NULL` sur une neuve). Écrivez des politiques qui
-ferment par défaut :
-`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
-jamais `... IS NULL OR ...`. Ne construisez jamais un nom de paramètre à partir
-des données de la requête.
-
 ## Ce code est-il dans un bloc ?
 
 `rustango::sql::in_atomic(&pool)` vaut `true` tant que la tâche courante est

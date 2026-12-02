@@ -296,34 +296,6 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Verschachtelte Blöcke** können das nicht ändern: `atomic_with` mit Optionen
   in einem Block auf demselben Pool liefert `ExecError::InAtomic`.
 
-### Eine Einstellung in einem offenen Block
-
-`set_in_atomic(&pool, &setting)` setzt eine auf dem Block, der auf `pool`
-schon offen ist, etwa in einem POST-Handler unter `atomic_requests`, sobald er
-das Konto kennt:
-
-```rust
-use rustango::sql::{set_in_atomic, TxSetting};
-
-set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
-```
-
-- Sie gilt, bis die äußerste Transaktion endet. Ein verschachtelter Block, der
-  zurückrollt, macht sie rückgängig; einer, der committet, behält sie.
-- Ein Roundtrip, ohne Savepoint: Ein Wert, den PostgreSQL ablehnt, bricht den
-  Block ab.
-- Nur ein Block auf `pool` selbst zählt: Ein Block auf dem Registry-Pool setzt
-  nichts auf einem Tenant-Pool.
-- Außerhalb eines Blocks liefert sie `ExecError::InAtomic`. Auf MySQL und
-  SQLite liefert sie zuerst `OperatorNotSupportedInDialect`, ohne Abfrage:
-  MySQL-Variablen würden die Transaktion auf einer Pool-Verbindung überleben.
-
-Nach einem Block liest `current_setting('app.account_id', true)` auf einer
-wiederverwendeten Verbindung `''` (auf einer neuen `NULL`). Schreiben Sie
-Policies, die sicher schließen:
-`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
-nie `... IS NULL OR ...`. Bauen Sie Einstellungsnamen nie aus Anfragedaten.
-
 ## Läuft dieser Code in einem Block?
 
 `rustango::sql::in_atomic(&pool)` ist `true`, solange der laufende Task in einem

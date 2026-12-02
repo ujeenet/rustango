@@ -128,7 +128,7 @@ pub use executor::{
     outside_atomic, own_transaction, raw_execute_pool, raw_execute_tx, raw_query_pool,
     raw_query_tx, run_ddl_idempotent, select_one_row_as_json, select_one_row_pool,
     select_rows_as_json, select_rows_pool, select_rows_pool_with_related,
-    select_rows_tx_with_related, set_in_atomic, transaction_pool, try_get_flat, try_get_flat_my,
+    select_rows_tx_with_related, transaction_pool, try_get_flat, try_get_flat_my,
     try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
     update_tx, write_transaction,
 };

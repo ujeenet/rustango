@@ -91,20 +91,6 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
             put(p, b + 2).await.unwrap();
             panic!("handler panicked after two writes");
         }
-        "set_setting" => {
-            let s = rustango::sql::TxSetting::new("app.account_id", "42").unwrap();
-            if let Err(e) = rustango::sql::set_in_atomic(p, &s).await {
-                return format!("err: {e}").into_response();
-            }
-            let rows: Vec<(Option<String>,)> = rustango::sql::raw_query_pool(
-                "SELECT current_setting('app.account_id', true)",
-                vec![],
-                p,
-            )
-            .await
-            .unwrap();
-            return rows[0].0.clone().unwrap_or_default().into_response();
-        }
         "in_atomic" => {
             put(p, b + 1).await.unwrap();
             return in_atomic(p).to_string().into_response();
@@ -300,26 +286,6 @@ async fn a_safe_method_sends_no_begin(pool: &Pool) {
     // sqlx logs no BEGIN / COMMIT; the block shows as the write's savepoint.
     assert!(post_sql.contains("SAVEPOINT"), "{post_sql}");
     assert_eq!(items(pool).await, vec![1, 11]);
-}
-
-/// A POST sets a PG setting on its request block; a GET has no block. MySQL
-/// and SQLite refuse either way, on the dialect first.
-async fn a_post_sets_a_setting_on_its_block(pool: &Pool) {
-    let app = app(ctx(pool));
-    let body = |resp: Response| async move {
-        let b = axum::body::to_bytes(resp.into_body(), 512).await.unwrap();
-        String::from_utf8(b.to_vec()).unwrap()
-    };
-    let post = body(send(&app, Method::POST, "mode=set_setting").await).await;
-    let get = body(send(&app, Method::GET, "mode=set_setting").await).await;
-    if kind(pool) == DialectKind::Postgres {
-        assert_eq!(post, "42");
-        assert!(get.contains("no open block"), "{get}");
-    } else {
-        for b in [&post, &get] {
-            assert!(b.contains("set_config"), "{b}");
-        }
-    }
 }
 
 /// PG: a swallowed raw failure aborts the block, so the 200 becomes a fresh
@@ -770,7 +736,6 @@ tri_dialect_test! {
     scenarios: [
         a_failed_request_stores_nothing,
         a_safe_method_sends_no_begin,
-        a_post_sets_a_setting_on_its_block,
         a_swallowed_failure_is_not_committed,
         a_failed_commit_drops_the_response,
         a_failed_commit_is_never_replayed,
