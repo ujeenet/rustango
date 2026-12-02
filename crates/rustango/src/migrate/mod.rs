@@ -28,8 +28,6 @@ pub mod make;
 pub mod manage;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
-#[cfg(any(feature = "manage", feature = "tenancy"))]
-pub(crate) mod owner;
 pub mod progress;
 mod rebuild;
 mod runner;

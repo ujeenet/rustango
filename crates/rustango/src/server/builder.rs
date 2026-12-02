@@ -31,8 +31,6 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// The apex `run-server --apex` gave; console-created tenants default under it.
     apex_flag: Option<String>,
     registry_url: String,
-    /// The registry's schema owner, checked against `registry_url` when set.
-    migrate_url: Result<Option<crate::migrate::owner::OwnerUrl>, crate::env::EnvError>,
     pools: Arc<TenantPools<DB>>,
     registry: sqlx::Pool<DB>,
     pub(crate) show_only: Vec<String>,
@@ -150,8 +148,6 @@ impl Builder<sqlx::Postgres> {
     /// `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain` if
     /// `Cli::with_settings` already ran in this process. Tracing init is
     /// left to the caller — one `tracing_subscriber::fmt().init()` away.
-    /// `DATABASE_MIGRATE_URL`, when set, is the registry's migration login
-    /// (see [`Self::migrate_url`]).
     ///
     /// PG-only: uses `PgPool::connect`. For sqlite / mysql tenancy apps, use
     /// [`Builder::from_pool`] with the right `sqlx::Pool<DB>` instead.
@@ -183,12 +179,10 @@ impl<DB: Database> Builder<DB> {
         apex: impl Into<String>,
     ) -> Self {
         let pools = Arc::new(TenantPools::<DB>::new(registry.clone()));
-        let registry_url = registry_url.into();
         Self {
             apex: apex.into(),
             apex_flag: None,
-            migrate_url: crate::migrate::owner::OwnerUrl::from_env(&registry_url),
-            registry_url,
+            registry_url: registry_url.into(),
             pools,
             registry,
             show_only: Vec::new(),
@@ -231,31 +225,6 @@ impl<DB: Database> Builder<DB> {
             auth_routes: None,
             _phantom: PhantomData,
         }
-    }
-
-    /// Run the registry's migrations at boot as the login in `url`, which
-    /// owns the schema; the server keeps its own login. Same backend and
-    /// database as the registry URL, never SQLite. Beats `DATABASE_MIGRATE_URL`.
-    /// Tenants keep their own logins.
-    ///
-    /// # Errors (at [`Self::migrate`])
-    /// A URL that does not pair with the registry URL.
-    #[must_use]
-    pub fn migrate_url(mut self, url: impl Into<String>) -> Self {
-        self.migrate_url = crate::migrate::owner::OwnerUrl::check(&self.registry_url, &url.into())
-            .map(Some)
-            .map_err(crate::env::EnvError::MigrateUrl);
-        self
-    }
-
-    /// The registry's schema owner, or why its URL is refused.
-    fn owner(
-        &self,
-    ) -> Result<Option<&crate::migrate::owner::OwnerUrl>, crate::tenancy::TenancyError> {
-        self.migrate_url
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(|e| crate::tenancy::TenancyError::Validation(e.to_string()))
     }
 
     /// Run each write request to the [`Self::api`] routes in one `atomic`
@@ -791,8 +760,6 @@ impl<DB: Database> Builder<DB> {
     where
         crate::sql::Pool: From<sqlx::Pool<DB>>,
     {
-        // A bad migration URL stops the boot before anything connects.
-        self.owner()?;
         #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         let root = project_root.as_ref();
@@ -839,12 +806,11 @@ impl<DB: Database> Builder<DB> {
     where
         crate::sql::Pool: From<sqlx::Pool<DB>>,
     {
-        let report = crate::tenancy::migrate_v2::run_fleet_as(
+        let report = crate::tenancy::migrate_v2::run_fleet(
             self.pools.as_ref(),
             root,
             &self.registry_url,
             &self.fleet,
-            self.owner()?,
         )
         .await?;
         {
@@ -899,7 +865,7 @@ impl<DB: Database> Builder<DB> {
     where
         crate::sql::Pool: From<sqlx::Pool<DB>>,
     {
-        match crate::tenancy::migrate_registry_as(self.pools.as_ref(), dir, self.owner()?).await {
+        match crate::tenancy::migrate_registry(self.pools.as_ref(), dir).await {
             Err(crate::tenancy::TenancyError::Migrate(e))
                 if crate::migrate::boot_skips_switched_db(&e) =>
             {

@@ -124,12 +124,6 @@ pub(crate) const KEYS: &[Key] = &[
             "DB_PARAMS",
         ],
     },
-    Key {
-        path: "database.migrate_url",
-        reader: F,
-        secret: true,
-        env: &["DATABASE_MIGRATE_URL"],
-    },
     key("database.backend", F),
     key("database.pool_max_size", F),
     key("database.pool_min_size", F),

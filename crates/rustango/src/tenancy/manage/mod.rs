@@ -347,8 +347,7 @@ where
                 .await
         }
         "migrate-registry" => {
-            boxed(|| migrations::migrate_registry_cmd(pools, registry_url, dir, &args[1..], writer))
-                .await
+            boxed(|| migrations::migrate_registry_cmd(pools, dir, &args[1..], writer)).await
         }
         #[cfg(feature = "postgres")]
         "migrate-tenant-storage" => {

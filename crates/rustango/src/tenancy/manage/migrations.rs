@@ -62,19 +62,15 @@ where
 }
 
 /// Registry-scoped files of `dir`'s project, then what was applied.
-/// As the schema owner when `DATABASE_MIGRATE_URL` is set.
 async fn migrate_registry_in<W: Write, DB: Database>(
     pools: &TenantPools<DB>,
-    registry_url: &str,
     dir: &Path,
     w: &mut W,
 ) -> Result<(), TenancyError>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let owner = crate::migrate::owner::OwnerUrl::from_env(registry_url)
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let applied = tenant_migrate::migrate_registry_as(pools, dir, owner.as_ref()).await?;
+    let applied = tenant_migrate::migrate_registry(pools, dir).await?;
     if applied.is_empty() {
         writeln!(w, "registry: nothing to migrate (already up to date)")?;
     } else {
@@ -371,7 +367,6 @@ pub(super) fn tenant_failures(failed: usize, total: usize) -> Result<(), Tenancy
 
 pub(super) async fn migrate_registry_cmd<W: Write + Send, DB: Database>(
     pools: &TenantPools<DB>,
-    registry_url: &str,
     dir: &Path,
     args: &[String],
     w: &mut W,
@@ -392,7 +387,7 @@ where
     if parsed.has("--dry-run") {
         return run_registry_scoped(pools, dir, &["--dry-run".to_owned()], w).await;
     }
-    migrate_registry_in(pools, registry_url, dir, w).await
+    migrate_registry_in(pools, dir, w).await
 }
 
 // ---------- migrate (scope-aware) ----------
@@ -516,7 +511,7 @@ where
     // As boot does: the registry, then the tenants through the one
     // dispatch seam (see `migrate_tenants_dyn_with_progress`); each walks
     // the app folders itself.
-    migrate_registry_in(pools, registry_url, dir, w).await?;
+    migrate_registry_in(pools, dir, w).await?;
     migrate_tenants_in(pools, registry_url, dir, w).await
 }
 

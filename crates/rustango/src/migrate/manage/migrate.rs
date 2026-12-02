@@ -74,10 +74,7 @@ pub(super) async fn migrate<W: Write>(
                 &chain,
                 crate::migrate::MigrationScope::Tenant,
                 &[dir.to_path_buf()],
-                runner::Signals::Fire {
-                    tenant: None,
-                    app: None,
-                },
+                runner::Signals::Fire { tenant: None },
                 dir,
                 target,
             )
@@ -112,10 +109,7 @@ pub(super) async fn migrate<W: Write>(
         pool,
         dir,
         w,
-        runner::Signals::Fire {
-            tenant: None,
-            app: None,
-        },
+        runner::Signals::Fire { tenant: None },
         |held| runner::migrate_pool_locked(held, pool, dir, None),
     )
     .await

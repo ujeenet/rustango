@@ -7,7 +7,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection). Registry changes, the MySQL cache counter, test resets and `flush` use it.
-- `DATABASE_MIGRATE_URL` / `[database] migrate_url` (`rustango::env::migrate_database_url_from_env`, `server::Builder::migrate_url`): boot migrate (both engines), `migrate`, `dbmigrate`, `flush` and the tenancy registry's migrations run as the schema owner while the server keeps a row-only login. Same backend and database as the serving URL; SQLite refuses it; `check --deploy` reports a bad pairing. The owner pool closes before the server opens, and on PostgreSQL a warning names any table or sequence the serving login cannot use.
 - `set_in_atomic(&pool, &setting)`: set a PostgreSQL transaction setting on the block already open on `pool`, such as a POST under `atomic_requests`. A nested rollback undoes it. MySQL and SQLite refuse it before any query.
 
 ### Changed

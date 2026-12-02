@@ -142,14 +142,14 @@ async fn with_signals(
 ) -> Result<Option<Applied>, MigrateError> {
     match signals {
         Signals::Skip => run.await,
-        Signals::Fire { tenant, app } => {
+        Signals::Fire { tenant } => {
             let names = |a: &Option<Applied>| {
                 a.iter()
                     .flat_map(|a| &a.project)
                     .map(|m| m.name.clone())
                     .collect()
             };
-            runner::with_migrate_signals(run, names, app.unwrap_or(pool), tenant).await
+            runner::with_migrate_signals(run, names, pool, tenant).await
         }
     }
 }

@@ -626,61 +626,6 @@ async fn a_separate_migrator_role_runs_the_fleet() {
     mig.close().await;
 }
 
-/// With a migration URL the registry chain and the fleet records run as the
-/// owner; the serving login has only row rights. Without it that login
-/// cannot run the registry chain.
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn the_registry_migrates_as_the_owner() {
-    let _g = serial().lock().await;
-    let Some(mut f) = PgFleet::new("owner").await else {
-        return;
-    };
-    let role = format!("rv5_app_{}", std::process::id());
-    f.db.roles.push(role.clone());
-    let reg = f.registry();
-    let sql = format!("CREATE ROLE {role} LOGIN NOBYPASSRLS PASSWORD 'pw'");
-    raw_execute_pool(&reg, &sql, Vec::new()).await.unwrap();
-    let (scheme, rest) = f.db.url.split_once("://").unwrap();
-    let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
-    let app_url = format!("{scheme}://{role}:pw@{host}");
-    let app = sqlx::PgPool::connect(&app_url).await.unwrap();
-    let pools = TenantPools::new(app.clone());
-    std::fs::create_dir_all(f.dir()).unwrap();
-    let refused = run_fleet(&pools, &f.dir(), &app_url, &FleetOptions::default())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("permission denied"), "{refused}");
-    let owner = crate::migrate::owner::OwnerUrl::check(&app_url, &f.db.url).unwrap();
-    run_fleet_as(
-        &pools,
-        &f.dir(),
-        &app_url,
-        &FleetOptions::default(),
-        Some(&owner),
-    )
-    .await
-    .unwrap();
-    let not_owned = count(
-        &reg,
-        &format!(
-            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = '{role}'"
-        ),
-    )
-    .await;
-    assert_eq!(not_owned, 0);
-    assert!(
-        count(
-            &reg,
-            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'"
-        )
-        .await
-            > 0
-    );
-    app.close().await;
-}
-
 /// DB mode on `DB`: a registry and two tenant databases; the same row ids
 /// in both; rolling one back leaves the other as it was (8.6).
 async fn db_mode_tenants_stay_apart<DB: sqlx::Database>(

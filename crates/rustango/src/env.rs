@@ -53,30 +53,6 @@ pub enum EnvError {
     /// backend we support.
     #[error("unsupported DB driver `{0}` — expected one of: postgres, postgresql, mysql, mariadb, sqlite")]
     UnsupportedDriver(String),
-    /// `DATABASE_MIGRATE_URL` does not pair with the serving URL.
-    #[error("DATABASE_MIGRATE_URL: {0}")]
-    MigrateUrl(MigrateUrlError),
-}
-
-/// Why `DATABASE_MIGRATE_URL` (`[database] migrate_url`) cannot pair with
-/// the serving URL. Names a backend or database, never a URL.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum MigrateUrlError {
-    #[error("it names a {migrate} database but the serving URL a {app} one")]
-    OtherBackend {
-        app: &'static str,
-        migrate: &'static str,
-    },
-    #[error("it names database `{migrate}` but the serving URL `{app}`")]
-    OtherDatabase { app: String, migrate: String },
-    #[error("SQLite has no logins: leave it unset")]
-    NoLogins,
-    /// A connect parameter that changes the session for every statement.
-    #[error("the `{0}` parameter is refused: migrations would run with other session settings")]
-    Param(String),
-    #[error("it is not a valid {0} URL")]
-    Invalid(&'static str),
 }
 
 fn lookup(name: &str) -> Option<String> {
@@ -528,17 +504,8 @@ const DB_PROD_FILE_HINT: &str = "on the prod tier the database URL must come fro
      the environment (DATABASE_URL, the DB_* vars or RUSTANGO__DATABASE__URL); \
      [database] url in a settings file is refused there";
 
-/// Why the prod tier ignores `[database] migrate_url`.
-const MIGRATE_PROD_FILE_HINT: &str = "on the prod tier the migration URL must come from \
-     the environment (DATABASE_MIGRATE_URL or RUSTANGO__DATABASE__MIGRATE_URL); \
-     [database] migrate_url in a settings file is refused there";
-
 /// The settings-file `[database] url` override var.
 const DATABASE_URL_OVERRIDE: &str = "RUSTANGO__DATABASE__URL";
-
-/// The migration login's URL, and its settings-file override var.
-const DATABASE_MIGRATE_URL: &str = "DATABASE_MIGRATE_URL";
-const MIGRATE_URL_OVERRIDE: &str = "RUSTANGO__DATABASE__MIGRATE_URL";
 
 /// Where a setting's value came from, highest precedence first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,70 +548,6 @@ pub(crate) fn set_settings_database_url(url: &str) {
     if !url.trim().is_empty() {
         let _ = SETTINGS_DATABASE_URL.set(url.to_owned());
     }
-}
-
-/// `[database] migrate_url` as `Cli::with_settings` loaded it; first call wins.
-static SETTINGS_MIGRATE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Hand the settings' `[database] migrate_url` to its resolver, below the env.
-#[cfg(all(feature = "manage", feature = "config"))]
-pub(crate) fn set_settings_migrate_url(url: &str) {
-    if !url.trim().is_empty() {
-        let _ = SETTINGS_MIGRATE_URL.set(url.to_owned());
-    }
-}
-
-/// The URL migrations run as, when it differs from the serving one:
-/// `DATABASE_MIGRATE_URL`, then `RUSTANGO__DATABASE__MIGRATE_URL`, then
-/// `[database] migrate_url`. `None` when unset: migrations use the serving login.
-///
-/// # Errors
-/// [`EnvError::MissingRequired`] for a settings-file value on the prod tier.
-pub fn migrate_database_url_from_env() -> Result<Option<String>, EnvError> {
-    resolve_migrate_url_from(&lookup, SETTINGS_MIGRATE_URL.get().map(String::as_str))
-}
-
-pub(crate) fn resolve_migrate_url_from(
-    get: &dyn Fn(&str) -> Option<String>,
-    settings_url: Option<&str>,
-) -> Result<Option<String>, EnvError> {
-    let get = &|name: &str| non_blank(get, name);
-    let url = match get(DATABASE_MIGRATE_URL).or_else(|| get(MIGRATE_URL_OVERRIDE)) {
-        Some(url) => Some(url),
-        None => settings_file_url(
-            get,
-            settings_url,
-            (DATABASE_MIGRATE_URL, MIGRATE_PROD_FILE_HINT),
-        )?,
-    };
-    Ok(url.map(normal_scheme))
-}
-
-/// One scheme downstream, so callers match on `postgres://`.
-fn normal_scheme(url: String) -> String {
-    match url.strip_prefix("postgresql://") {
-        Some(rest) => format!("postgres://{rest}"),
-        None => url,
-    }
-}
-
-/// A settings-file URL, refused on the prod tier: a committed dev URL must
-/// never reach prod when its secret fails to mount.
-fn settings_file_url(
-    get: &dyn Fn(&str) -> Option<String>,
-    settings_url: Option<&str>,
-    (env_name, hint): (&str, &str),
-) -> Result<Option<String>, EnvError> {
-    let Some(url) = settings_url.filter(|u| !u.trim().is_empty()) else {
-        return Ok(None);
-    };
-    if is_prod_tier(&get("RUSTANGO_ENV").unwrap_or_default()) {
-        return Err(EnvError::MissingRequired {
-            name: env_name.into(),
-            hint: hint.into(),
-        });
-    }
-    Ok(Some(url.to_owned()))
 }
 
 /// Resolve a database URL from environment variables.
@@ -768,7 +671,11 @@ pub(crate) fn resolve_database_url_from(
     settings_url: Option<&str>,
 ) -> Result<(String, SettingSource), EnvError> {
     let get = &|name: &str| non_blank(get, name);
-    let normal = normal_scheme;
+    // One scheme downstream, so callers match on `postgres://`.
+    let normal = |url: String| match url.strip_prefix("postgresql://") {
+        Some(rest) => format!("postgres://{rest}"),
+        None => url,
+    };
     if let Some(url) = get("DATABASE_URL") {
         return Ok((normal(url), SettingSource::Env("DATABASE_URL")));
     }
@@ -781,9 +688,16 @@ pub(crate) fn resolve_database_url_from(
             SettingSource::Override(DATABASE_URL_OVERRIDE.into()),
         ));
     }
-    if let Some(url) = settings_file_url(get, settings_url, ("DATABASE_URL", DB_PROD_FILE_HINT))? {
+    if let Some(url) = settings_url.filter(|u| !u.trim().is_empty()) {
+        // A committed dev URL must never reach prod when its secret fails to mount.
+        if is_prod_tier(&get("RUSTANGO_ENV").unwrap_or_default()) {
+            return Err(EnvError::MissingRequired {
+                name: "DATABASE_URL".into(),
+                hint: DB_PROD_FILE_HINT.into(),
+            });
+        }
         return Ok((
-            normal(url),
+            normal(url.to_owned()),
             SettingSource::File("settings file [database] url".into()),
         ));
     }
@@ -1399,37 +1313,6 @@ mod tests {
         ] {
             assert!(err.contains(needle), "{needle} missing from: {err}");
         }
-    }
-
-    /// The env beats the override beats the file; the prod tier refuses the file.
-    #[test]
-    fn migrate_url_resolves_env_first_and_prod_refuses_the_file() {
-        let file = Some("postgres://owner:FILESECRET@db/app");
-        let get = vars(&[]);
-        assert_eq!(resolve_migrate_url_from(&get, None).unwrap(), None);
-        assert_eq!(
-            resolve_migrate_url_from(&get, file).unwrap().as_deref(),
-            file
-        );
-        let get = vars(&[("RUSTANGO__DATABASE__MIGRATE_URL", "postgresql://o@db/app")]);
-        assert_eq!(
-            resolve_migrate_url_from(&get, file).unwrap().as_deref(),
-            Some("postgres://o@db/app")
-        );
-        let get = vars(&[
-            ("DATABASE_MIGRATE_URL", "postgres://env@db/app"),
-            ("RUSTANGO__DATABASE__MIGRATE_URL", "postgres://o@db/app"),
-        ]);
-        assert_eq!(
-            resolve_migrate_url_from(&get, file).unwrap().as_deref(),
-            Some("postgres://env@db/app")
-        );
-        let prod = vars(&[("RUSTANGO_ENV", "prod")]);
-        let err = resolve_migrate_url_from(&prod, file)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("DATABASE_MIGRATE_URL"), "{err}");
-        assert!(!err.contains("FILESECRET"), "{err}");
     }
 
     #[test]

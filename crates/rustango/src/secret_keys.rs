@@ -23,7 +23,6 @@ pub(crate) const CREDENTIAL_WORDS: &[&str] = &[
     "credential",
     "credentials",
     "database_url",
-    "migrate_url",
 ];
 
 /// Words hidden in logs and the MCP audit but too common for a column
