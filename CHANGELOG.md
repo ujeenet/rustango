@@ -24,6 +24,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The error-page layer keeps only the request's cookies on an HTML or htmx request, not every header, unless it must resolve the tenant again.
 - `translate`, `translate_plural` and `ngettext` allocate only their result for a normalized locale (about six allocations before); the Tera `translate` tags borrow their string arguments.
 - `dictsort` no longer copies each key it compares; `Session::get`, `jwt::Claims::get` and `JwtClaims::get_custom` decode the stored value without copying it first.
+- The MySQL migrate lock is named from the URL's database, not the session's `DATABASE()`. A URL with no database is refused before the lock, so such pools no longer share one lock name.
 
 ## [0.71.0] — 2026-12-01
 

@@ -163,6 +163,7 @@ untouched.
 - Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).
 - `OrgResolver` gains `resolve_shared_in`, with a default: custom resolvers need no change.
 - `tenancy::SchemaName` is new. Tenant migrate (both engines) checks a schema-mode row's stored name before it creates the schema, so a row naming `public` or a `pg_*` schema is refused instead of migrated into it.
+- MySQL: migrating through a pool whose URL names no database now fails before the lock with `the MySQL URL names no database`; it failed at the ledger before. The lock name is unchanged, so older builds and this one still exclude each other.
 
 ---
 

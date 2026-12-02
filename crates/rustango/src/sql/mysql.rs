@@ -1194,7 +1194,7 @@ impl Dialect for MySql {
 
     // ---- advisory locks ----
 
-    // GET_LOCK names are server-wide: suffix the database so tenants don't share one (#1991).
+    // GET_LOCK names are server-wide: suffix the bound database so tenants don't share one (#1991).
     /// Not `FOR SHARE`: MariaDB has only this older form, which MySQL 8 keeps.
     fn share_lock_suffix(&self) -> Option<&'static str> {
         Some(" LOCK IN SHARE MODE")
@@ -1203,14 +1203,14 @@ impl Dialect for MySql {
     fn acquire_session_lock_sql(&self) -> Option<String> {
         Some(format!(
             "SELECT GET_LOCK({}, 0)",
-            my_db_lock_name(self.placeholder(1))
+            my_db_lock_name(self.placeholder(1), self.placeholder(2))
         ))
     }
 
     fn release_session_lock_sql(&self) -> Option<String> {
         Some(format!(
             "SELECT RELEASE_LOCK({})",
-            my_db_lock_name(self.placeholder(1))
+            my_db_lock_name(self.placeholder(1), self.placeholder(2))
         ))
     }
 
@@ -1279,18 +1279,19 @@ impl Dialect for MySql {
 }
 
 /// `1` while this session holds the lock `acquire_session_lock_sql` takes
-/// for the prefix bound at `?`.
+/// for the prefix and database bound at the two `?`.
 #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
 pub(crate) fn session_lock_held_sql() -> String {
     format!(
         "SELECT IS_USED_LOCK({}) = CONNECTION_ID()",
-        my_db_lock_name("?")
+        my_db_lock_name("?", "?")
     )
 }
 
-/// Bound prefix + SHA1 of the current database: 57 chars, under MySQL's 64-char lock-name cap.
-fn my_db_lock_name(prefix: impl std::fmt::Display) -> String {
-    format!("CONCAT({prefix}, SHA1(COALESCE(DATABASE(), '')))")
+/// Bound prefix + SHA1 of the bound target database, never the session's:
+/// 57 chars, under MySQL's 64-char cap, and the name `SHA1(DATABASE())` gave.
+fn my_db_lock_name(prefix: impl std::fmt::Display, database: impl std::fmt::Display) -> String {
+    format!("CONCAT({prefix}, SHA1({database}))")
 }
 
 /// Write a backtick-quoted identifier in place, for the conflict
@@ -1665,11 +1666,16 @@ mod tests {
     fn session_lock_uses_get_lock() {
         let acq = MySql.acquire_session_lock_sql().unwrap();
         assert!(acq.contains("GET_LOCK"));
-        assert!(acq.contains("?"));
-        assert!(acq.contains("DATABASE()"), "{acq}");
+        // Prefix and target database are both bound; the session's database is never read.
+        assert_eq!(acq.matches('?').count(), 2, "{acq}");
+        assert!(!acq.contains("DATABASE()"), "{acq}");
         let rel = MySql.release_session_lock_sql().unwrap();
         assert!(rel.contains("RELEASE_LOCK"));
-        assert!(rel.contains("DATABASE()"), "{rel}");
+        assert_eq!(rel.matches('?').count(), 2, "{rel}");
+        assert!(!rel.contains("DATABASE()"), "{rel}");
+        let held = session_lock_held_sql();
+        assert_eq!(held.matches('?').count(), 2, "{held}");
+        assert!(!held.contains("DATABASE()"), "{held}");
     }
 
     #[test]

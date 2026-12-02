@@ -2400,7 +2400,7 @@ async fn fake_apply_pool(
 ///   [`pg_migrate_lock_key`] (the same key the legacy PgPool runner
 ///   uses, so the two paths coordinate): one per schema-mode tenant.
 /// - **MySQL** — `GET_LOCK` names are server-wide, so the dialect
-///   appends a hash of `DATABASE()` to the bound `rustango_migrate_`
+///   appends a hash of the URL's database to the bound `rustango_migrate_`
 ///   prefix: one lock per database, like PG advisory locks.
 ///
 /// The lock is held on a connection of its own, outside the pool, until
@@ -2462,7 +2462,8 @@ where
 /// pool's session: one pool serving several schemas still locks each apart.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum LockScope {
-    /// The pool's database, and on PG its session schema (as engine v1).
+    /// The pool's database (MySQL: its URL's), and on PG the schema its
+    /// DDL lands in (as engine v1).
     #[default]
     Session,
     /// A schema-mode tenant: PG keys on the schema, as v1's
@@ -2502,6 +2503,17 @@ pub async fn with_lock_timeout<F: std::future::Future>(
     fut: F,
 ) -> F::Output {
     LOCK_TIMEOUT.scope(timeout, fut).await
+}
+
+/// The database a MySQL lock is named for: the URL's, never the session's,
+/// so pools without one cannot all share a single lock.
+#[cfg(feature = "mysql")]
+fn mysql_lock_database(opts: &sqlx::mysql::MySqlConnectOptions) -> Result<String, MigrateError> {
+    opts.get_database().map(str::to_owned).ok_or_else(|| {
+        MigrateError::Validation(
+            "the MySQL URL names no database: the migrate lock and the ledger need one".into(),
+        )
+    })
 }
 
 /// MySQL `GET_LOCK`: 1 taken, 0 held elsewhere, NULL a server-side error.
@@ -2648,20 +2660,21 @@ where
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
-            // The database name is bound in by the dialect; one DB, one tenant.
             let name = if *scope == LockScope::Fleet {
                 "rustango_fleet_"
             } else {
                 "rustango_migrate_"
             };
             let opts = my.connect_options();
+            let database = mysql_lock_database(&opts)?;
             let connect_timeout = my.options().get_acquire_timeout();
             let mut held =
                 LockSession::<sqlx::MySqlConnection>::wait(&opts, connect_timeout, |conn| {
-                    let sql = acquire.clone();
+                    let (sql, database) = (acquire.clone(), database.clone());
                     Box::pin(async move {
                         let got: Option<i64> = sqlx::query_scalar(&sql)
                             .bind(name)
+                            .bind(database)
                             .fetch_one(&mut *conn)
                             .await?;
                         mysql_lock_taken(got)
@@ -2674,10 +2687,11 @@ where
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
             let result = Box::pin(while_held(held.conn(), body, |conn| {
-                let sql = check.clone();
+                let (sql, database) = (check.clone(), database.clone());
                 Box::pin(async move {
                     let held: Option<i64> = sqlx::query_scalar(&sql)
                         .bind(name)
+                        .bind(database)
                         .fetch_one(&mut *conn)
                         .await?;
                     Ok(held == Some(1))
@@ -2688,6 +2702,7 @@ where
             let released: Result<Option<i64>, _> = Box::pin(
                 sqlx::query_scalar(&release)
                     .bind(name)
+                    .bind(&database)
                     .fetch_one(held.conn()),
             )
             .await;
