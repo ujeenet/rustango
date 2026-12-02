@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- Engine v1 on MySQL writes one `MODIFY COLUMN` per altered field (two when NULLs are filled after a retype). `sqlmigrate` output for such migrations is shorter; the end schema is the same.
+
 ---
 
 ## 0.72.0

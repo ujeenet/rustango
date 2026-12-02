@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- Migrations on MySQL restate an altered column once per field change, not once per attribute, so a retype with a new null or default copies the table once. A NULL fill after a retype still takes a second `MODIFY`, so the fill value lands in the new type.
+
 ## [0.72.0] — 2026-12-02
 
 ### Added
