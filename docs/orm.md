@@ -1392,7 +1392,7 @@ b.save_partial(&["status"], &pool).await?;
 
 **Field names are Rust-side struct fields**, not SQL columns — `["author_id"]` (not `["author"]` for an FK-typed field). Unknown field names return `ExecError::Query(QueryError::UnknownField)`. An empty list is a no-op: it returns `Ok(0)` (rows affected) and logs a `tracing::warn!`. Audited models (`#[rustango(audit(...))]`) narrow the audit-log snapshot to the same column set — the log reflects exactly what was written.
 
-**Auto-PK note.** `save_partial` is UPDATE-only; calling it on an `Auto::Unset` PK is a user error (use `insert` / `save` for that case). Unlike `save` which auto-dispatches `Unset → insert`, this method assumes you've already inserted.
+**Auto-PK note.** `save_partial` is UPDATE-only; calling it on an `Auto::Unset` PK, or on a row that is gone, returns `RowNotFound` like `save` (use `insert` / `save` for a new row). Unlike `save` which auto-dispatches `Unset → insert`, this method assumes you've already inserted.
 
 ### Compile-time-checked field list
 

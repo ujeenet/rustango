@@ -182,6 +182,11 @@ n'y entre que s'il ne contient que des objets d'extension et qu'aucune org
 ne le nomme : les schémas des autres tenants n'apparaissent donc jamais dans
 le chemin.
 
+Avec le moteur v1, `public` avec une extension reste dans le chemin du tenant
+(les migrations l'ajoutent toujours) : une table absente du schéma du tenant est lue dans `public`. Le
+moteur v2 laisse `public` dehors sauf s'il ne contient que des objets
+d'extension, et une table absente échoue.
+
 Un pool de tenant **refuse de s'ouvrir** quand :
 
 - le schéma manque (lancez `migrate-tenants` pour lui) ;

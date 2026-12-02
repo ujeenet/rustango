@@ -631,6 +631,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -661,6 +662,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -691,6 +693,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -722,6 +725,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
             FieldSchema {
                 name: "title",
@@ -749,6 +753,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
             FieldSchema {
                 name: "author_id",
@@ -776,6 +781,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
         ];
         // Suppress unused warnings on field helpers if we keep them.
@@ -1223,6 +1229,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 

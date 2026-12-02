@@ -132,7 +132,7 @@ pub fn current() -> Option<String> {
 }
 
 /// Run `f` as if under the layer with `nonce`, for render tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "admin"))]
 pub(crate) async fn scoped<F: std::future::Future>(nonce: &str, f: F) -> F::Output {
     let nonce = Nonce {
         value: Arc::new(nonce.to_owned()),

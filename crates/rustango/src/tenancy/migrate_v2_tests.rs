@@ -80,6 +80,7 @@ impl Drop for Scratch {
                 .build()
                 .unwrap();
             rt.block_on(async {
+                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
                 let mut roles = roles;
                 #[cfg(feature = "postgres")]
                 roles.extend(crate::testkit::matrix::tenant_roles_in(&url).await);
@@ -1994,6 +1995,48 @@ async fn registry_models_stay_in_the_registry_db_mode_sqlite() {
         crate::tenancy::BackendKind::Sqlite,
     )
     .await;
+}
+
+/// A v2 tenant's runtime pool keeps `public` off its path like the unit
+/// connection does, even with an extension installed there later.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn v2_tenant_runtime_path_leaves_public_out() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("rtpath").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let reg = f.registry();
+    raw_execute_pool(&reg, "CREATE EXTENSION pg_trgm SCHEMA public", Vec::new())
+        .await
+        .unwrap();
+    let orgs = {
+        use crate::core::Model as _;
+        Org::SCHEMA.table
+    };
+    // The registry login, as with tenant roles off and in `ddl_pool`.
+    let pools = f.pools().config(crate::tenancy::TenantPoolsConfig {
+        schema_tenant_roles: false,
+        ..crate::tenancy::TenantPoolsConfig::default()
+    });
+    let scoped: Pool = pools.scoped_pool(&f.org("t1").await).await.unwrap().into();
+    let path: Vec<(String,)> =
+        raw_query_pool("SELECT current_setting('search_path')", Vec::new(), &scoped)
+            .await
+            .unwrap();
+    assert!(!path[0].0.contains("public"), "{}", path[0].0);
+    let stray: Result<Vec<(i64,)>, _> =
+        raw_query_pool(&format!("SELECT COUNT(*) FROM {orgs}"), Vec::new(), &scoped).await;
+    assert!(stray.is_err(), "fell through to public: {stray:?}");
+    assert_eq!(count(&scoped, "SELECT COUNT(*) FROM items").await, 0);
 }
 
 /// The extension move (8.2): citext installed in `public` moves to

@@ -1649,7 +1649,9 @@ jobs:
           binary(=bulk_upsert_tri) |
           binary(=save_if_tri) |
           binary(=temp_tables_tri) |
+          binary(=write_edges_tri) |
           binary(=values_tri) |
+          binary(=decimal_places_tri) |
           binary(=model_shortcut_scopes_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |

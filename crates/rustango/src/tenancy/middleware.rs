@@ -99,7 +99,7 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
 pub(crate) async fn request_org(
     parts: &Parts,
     ext: &axum::http::Extensions,
-) -> Option<Result<Option<Org>, TenancyError>> {
+) -> Option<Result<Option<Arc<Org>>, TenancyError>> {
     Some(MountedTenantContext::of(ext)?.resolve(parts).await)
 }
 
@@ -131,7 +131,10 @@ pub(crate) async fn request_pool(
 /// **Fails closed.** No context, no tenant, or a resolver error all
 /// reject — an unresolvable tenant is exactly the case where guessing
 /// is what the vulnerability was.
-async fn tenant_pool(parts: &Parts, ext: &axum::http::Extensions) -> Result<(Org, Pool), Response> {
+async fn tenant_pool(
+    parts: &Parts,
+    ext: &axum::http::Extensions,
+) -> Result<(Arc<Org>, Pool), Response> {
     let org = match request_org(parts, ext).await {
         Some(Ok(Some(org))) => org,
         Some(Ok(None)) => return Err(ApiError::not_found("unknown tenant").into_response()),
@@ -176,26 +179,14 @@ struct PermState {
 
 async fn auth_middleware(
     State(state): State<AuthState>,
-    mut req: Request<Body>,
+    req: Request<Body>,
     next: Next,
 ) -> Response {
-    // Build a minimal Parts from this request's headers for backends.
-    let headers = req.headers().clone();
-    let uri = req.uri().clone();
-    let method = req.method().clone();
-    let mut builder = axum::http::Request::builder().method(&method).uri(&uri);
-    for (k, v) in &headers {
-        builder = builder.header(k, v);
-    }
-    let dummy = builder
-        .body(())
-        .unwrap_or_else(|_| axum::http::Request::new(()));
-    let (mut dummy_parts, _) = dummy.into_parts();
-    // Resolvers read extensions too (`ListenerPort`), so they must see the request's.
-    dummy_parts.extensions = req.extensions().clone();
+    // Backends read the request's own parts: no copy of headers or extensions.
+    let (mut parts, body) = req.into_parts();
 
     // The tenant for THIS request, not for the router.
-    let (org, pool) = match tenant_pool(&dummy_parts, req.extensions()).await {
+    let (org, pool) = match tenant_pool(&parts, &parts.extensions).await {
         Ok(t) => t,
         Err(resp) => return resp,
     };
@@ -205,27 +196,24 @@ async fn auth_middleware(
         return ApiError::internal("tenant has no id").into_response();
     };
     // An outer layer already bound another tenant: never mix the two.
-    if req
-        .extensions()
+    if parts
+        .extensions
         .get::<super::TenantSlug>()
         .is_some_and(|t| *t != tenant)
     {
         return ApiError::forbidden("tenant mismatch").into_response();
     }
-    // Scope the Basic and API-key limits to this tenant and client.
-    dummy_parts.extensions.insert(tenant.clone());
-    dummy_parts
-        .extensions
-        .insert(crate::login_throttle::ClientIp::from_parts(
-            req.extensions(),
-            req.headers(),
-        ));
+    // Scope the Basic and API-key limits to this tenant and client, for the
+    // backends only: both are put back once they have run.
+    let client_ip = crate::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let outer_tenant = parts.extensions.insert(tenant.clone());
+    let outer_ip = parts.extensions.insert(client_ip);
 
     let mut authenticated: Option<AuthUser> = None;
     let mut error_response: Option<Response> = None;
 
     for backend in state.backends.iter() {
-        match backend.authenticate(&dummy_parts, &pool).await {
+        match backend.authenticate(&parts, &pool).await {
             Ok(Some(user)) => {
                 authenticated = Some(user);
                 break;
@@ -252,7 +240,10 @@ async fn auth_middleware(
             }
         }
     }
-    let sent = crate::bearer::Sent::of(&headers);
+    restore(&mut parts.extensions, outer_tenant);
+    restore(&mut parts.extensions, outer_ip);
+    let sent = crate::bearer::Sent::of(&parts.headers);
+    let mut req = Request::from_parts(parts, body);
 
     if let Some(resp) = error_response {
         return crate::bearer::challenge(resp, sent);
@@ -270,6 +261,14 @@ async fn auth_middleware(
         ),
         None => next.run(req).await,
     }
+}
+
+/// Put back what `ext` held of `T` before a temporary insert.
+fn restore<T: Clone + Send + Sync + 'static>(ext: &mut axum::http::Extensions, prev: Option<T>) {
+    match prev {
+        Some(v) => ext.insert(v),
+        None => ext.remove::<T>(),
+    };
 }
 
 async fn perm_middleware(

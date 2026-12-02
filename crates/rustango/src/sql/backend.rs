@@ -101,6 +101,35 @@ pub fn try_get_returning<T>(row: &PgReturningRow, _name: &str) -> Result<T, sqlx
     match *row {}
 }
 
+/// Whether a RETURNING row carries `name`: an upsert's extra columns are
+/// absent from a plain insert's row.
+#[cfg(feature = "postgres")]
+#[must_use]
+pub fn returning_has_pg(row: &PgReturningRow, name: &str) -> bool {
+    use sqlx::Row as _;
+    row.try_column(name).is_ok()
+}
+
+#[cfg(not(feature = "postgres"))]
+#[must_use]
+pub fn returning_has_pg(row: &PgReturningRow, _name: &str) -> bool {
+    match *row {}
+}
+
+/// SQLite counterpart of [`returning_has_pg`].
+#[cfg(feature = "sqlite")]
+#[must_use]
+pub fn returning_has_sqlite(row: &SqliteReturningRow, name: &str) -> bool {
+    use sqlx::Row as _;
+    row.try_column(name).is_ok()
+}
+
+#[cfg(not(feature = "sqlite"))]
+#[must_use]
+pub fn returning_has_sqlite(row: &SqliteReturningRow, _name: &str) -> bool {
+    match *row {}
+}
+
 /// MySQL counterpart of [`try_get_returning`] — used by the audit
 /// save_pool path to decode BEFORE-snapshot columns from a MySqlRow
 /// without leaking `#[cfg]` into the macro output.
@@ -264,6 +293,12 @@ pub trait AssignAutoPkPool {
     /// column (unsupported on MySQL).
     fn __rustango_assign_from_mysql_id(&mut self, id: i64) -> Result<(), ExecError>;
 
+    /// Assign an upsert's `auto_now_add` columns from the row re-read by PK.
+    ///
+    /// # Errors
+    /// `sqlx::Error` from a column decode, wrapped into [`ExecError`].
+    fn __rustango_assign_from_mysql_row(&mut self, row: &MyReturningRow) -> Result<(), ExecError>;
+
     /// Assign every `Auto<T>` PK from a SQLite RETURNING row. Mirror
     /// of [`Self::__rustango_assign_from_pg_row`] — SQLite ≥ 3.35
     /// supports the same RETURNING shape as Postgres, so the macro
@@ -295,6 +330,11 @@ pub fn apply_auto_pk<M: AssignAutoPkPool + ?Sized>(
         super::InsertReturningPool::PgRow(row) => model.__rustango_assign_from_pg_row(&row),
         #[cfg(feature = "mysql")]
         super::InsertReturningPool::MySqlAutoId(id) => model.__rustango_assign_from_mysql_id(id),
+        #[cfg(feature = "mysql")]
+        super::InsertReturningPool::MySqlAutoIdRow(id, row) => {
+            model.__rustango_assign_from_mysql_id(id)?;
+            model.__rustango_assign_from_mysql_row(&row)
+        }
         #[cfg(feature = "sqlite")]
         super::InsertReturningPool::SqliteRow(row) => model.__rustango_assign_from_sqlite_row(&row),
     }

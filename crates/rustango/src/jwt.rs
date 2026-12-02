@@ -99,9 +99,7 @@ impl Claims {
     /// Get a typed claim. Returns `None` for missing or wrong-shaped
     /// values.
     pub fn get<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
-        self.inner
-            .get(name)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        self.inner.get(name).and_then(|v| T::deserialize(v).ok())
     }
 
     #[must_use]

@@ -199,6 +199,34 @@ fn a_narrowing_alter_warns_and_is_a_contract_op() {
     assert!(!text.contains("\"phase\": \"contract\""), "{text}");
 }
 
+/// A decimal's `(P, S)` is in its type, so changing it writes an `alter_column`.
+#[test]
+fn a_decimal_size_change_is_an_alter_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let sized = |ty: &str| {
+        let mut m = models(json!({}));
+        let price: FieldSnapshot = serde_json::from_value(field("price", ty, json!({}))).unwrap();
+        m.tables[1].fields.push(price);
+        m
+    };
+    make(&dir, &dir, &sized("decimal(10,2)"), &opts())
+        .unwrap()
+        .unwrap();
+    assert!(make(&dir, &dir, &sized("decimal(10,2)"), &opts())
+        .unwrap()
+        .is_none());
+    let made = make(&dir, &dir, &sized("decimal(12,3)"), &opts())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ops_of(&made.path), ["alter_column"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&made.path).unwrap()).unwrap();
+    assert_eq!(
+        file["operations"][0]["changes"]["ty"],
+        json!({"from": "decimal(10,2)", "to": "decimal(12,3)"})
+    );
+}
+
 #[test]
 fn a_v1_project_is_refused_with_the_adopt_pointer() {
     let tmp = tempfile::tempdir().unwrap();

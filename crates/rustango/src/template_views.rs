@@ -348,6 +348,15 @@ pub type BulkActionFuture<'a> =
 pub type BulkActionFn =
     Arc<dyn for<'a> Fn(&'a Pool, &'a [SqlValue]) -> BulkActionFuture<'a> + Send + Sync>;
 
+/// Handler for a bulk action that runs in the write's transaction, wired
+/// via [`ListView::action_tx`]: it gets the selected rows locked and judged
+/// in `tx`. An `Err` rolls the transaction back.
+pub type BulkActionTxFn = Arc<
+    dyn for<'a> Fn(&'a mut crate::sql::PoolTx<'static>, &'a [SqlValue]) -> BulkActionFuture<'a>
+        + Send
+        + Sync,
+>;
+
 /// Tenant-mode counterpart — runs against the per-request tenant
 /// connection from [`crate::extractors::Tenant::conn`]. Wired via
 /// [`ListView::tenant_action`].
@@ -394,6 +403,8 @@ pub struct BulkAction {
 #[derive(Clone)]
 pub enum BulkActionHandler {
     Pool(BulkActionFn),
+    /// Runs in the write's transaction, on either router's pool.
+    Tx(BulkActionTxFn),
     #[cfg(all(feature = "tenancy", feature = "postgres"))]
     Tenant(TenantBulkActionFn),
     /// Tri-dialect tenant-mode handler (Pool-based). Issue #560.
@@ -676,15 +687,17 @@ struct GateState {
     deletes: Option<&'static ModelSchema>,
 }
 
-/// The tables a delete cascades into whose `delete` codename the caller
+/// The tables a delete reaches whose codename for the reach the caller
 /// lacks, set by a codename gate. Absent: the gate named no codenames.
 #[cfg(feature = "admin")]
 #[derive(Clone)]
-struct CascadeDenied(Vec<&'static str>);
+struct CascadeDenied(Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>);
 
 /// [`CascadeDenied`] of this request; empty when the gate set none.
 #[cfg(feature = "admin")]
-fn cascade_denied(parts: &Parts) -> &[&'static str] {
+fn cascade_denied(
+    parts: &Parts,
+) -> &[(&'static str, crate::object_permissions::cascade::Cascaded)] {
     parts
         .extensions
         .get::<CascadeDenied>()
@@ -757,7 +770,7 @@ async fn view_outcome(
     if let (crate::access::Outcome::Allow, Gate::Codenames(_), Some(model)) =
         (&outcome, gate, deletes)
     {
-        match crate::access::lacking_cascade_delete(model, caller.as_ref(), &pool).await {
+        match crate::access::lacking_cascade_perms(model, caller.as_ref(), &pool).await {
             Ok(denied) => {
                 parts.extensions.insert(CascadeDenied(denied));
             }
@@ -1047,6 +1060,27 @@ impl ListView {
             name,
             label: label.into(),
             handler: BulkActionHandler::Pool(handler),
+        });
+        self
+    }
+
+    /// [`Self::action`], but the handler runs in the write's transaction
+    /// with the selected rows locked and judged there, so they are still the
+    /// rows the hooks admitted. Dispatched by [`Self::router`] and
+    /// [`Self::tenant_router`] alike.
+    #[must_use]
+    pub fn action_tx(
+        mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        handler: BulkActionTxFn,
+    ) -> Self {
+        let name = name.into();
+        self.actions.retain(|a| !same_action_name(&a.name, &name));
+        self.actions.push(BulkAction {
+            name,
+            label: label.into(),
+            handler: BulkActionHandler::Tx(handler),
         });
         self
     }
@@ -1512,22 +1546,27 @@ async fn handle_list_action(
     {
         let at = (&state.pool, &parts);
         let rule = (CUSTOM_ACTION_PERM, Some(action.as_str()));
-        let pks = match visible_pks_pool(state.vs.schema, pk_field, at, &pks, rule).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-        match &custom.handler {
-            BulkActionHandler::Pool(f) => f(&state.pool, &pks).await,
-            #[cfg(all(feature = "tenancy", feature = "postgres"))]
-            BulkActionHandler::Tenant(_) => Err("this action was registered via tenant_action — \
-                 mount the ListView via tenant_router(...) to dispatch it"
-                .into()),
-            #[cfg(feature = "tenancy")]
-            BulkActionHandler::TenantPool(_) => {
-                Err("this action was registered via tenant_action_pool — \
-                 mount the ListView via tenant_router(...) to dispatch it"
-                    .into())
+        let model = (state.vs.schema, pk_field);
+        let ran = match &custom.handler {
+            BulkActionHandler::Tx(f) => run_tx_action(f, model, at, &pks, rule).await,
+            BulkActionHandler::Pool(f) => {
+                match visible_pks_pool(model.0, pk_field, at, &pks, rule).await {
+                    Ok(pks) => Ok(f(&state.pool, &pks).await),
+                    Err(resp) => Err(resp),
+                }
             }
+            #[cfg(all(feature = "tenancy", feature = "postgres"))]
+            BulkActionHandler::Tenant(_) => Ok(Err("this action was registered via \
+                 tenant_action — mount the ListView via tenant_router(...) to dispatch it"
+                .into())),
+            #[cfg(feature = "tenancy")]
+            BulkActionHandler::TenantPool(_) => Ok(Err("this action was registered via \
+                 tenant_action_pool — mount the ListView via tenant_router(...) to dispatch it"
+                .into())),
+        };
+        match ran {
+            Ok(r) => r,
+            Err(resp) => return resp,
         }
     } else if action == BUILTIN_DELETE_SELECTED {
         let at = (&state.pool, &parts);
@@ -4190,24 +4229,102 @@ fn admitted_pks(
     judged: impl IntoIterator<Item = (Value, crate::object_permissions::Verdict)>,
     named: Option<&str>,
 ) -> Result<Vec<SqlValue>, Response> {
+    let admitted = crate::object_permissions::Hooks::All
+        .admit_rows(schema.table, parts, judged, named)
+        .map_err(|_| refused())?;
+    Ok(kept_pks(pk_field, pks, &admitted))
+}
+
+/// `pks`, in submitted order, whose row is among `rows`.
+fn kept_pks(
+    pk_field: &'static crate::core::FieldSchema,
+    pks: &[SqlValue],
+    rows: &[Value],
+) -> Vec<SqlValue> {
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         crate::forms::parse_pk_string(pk_field, &raw).ok()
     };
-    let admitted: Vec<SqlValue> = crate::object_permissions::Hooks::All
-        .admit_rows(schema.table, parts, judged, named)
-        .map_err(|_| refused())?
+    let kept: Vec<SqlValue> = rows
         .iter()
         .filter_map(|row| row.get(pk_field.name).and_then(parsed))
         .collect();
     // Parsed on both sides: a key stored as other text (case, BLOB) still matches.
-    Ok(pks
-        .iter()
+    pks.iter()
         .filter(|p| {
-            parsed(&Value::String(p.to_display_string())).is_some_and(|k| admitted.contains(&k))
+            parsed(&Value::String(p.to_display_string())).is_some_and(|k| kept.contains(&k))
         })
         .cloned()
-        .collect())
+        .collect()
+}
+
+/// [`visible_pks_pool`], judged on the rows locked in `tx`: a write in
+/// `tx` then changes the rows the hooks admitted.
+async fn locked_pks(
+    tx: &mut crate::sql::PoolTx<'_>,
+    (schema, pk_field): (&'static ModelSchema, &'static crate::core::FieldSchema),
+    parts: &Parts,
+    pks: &[SqlValue],
+    (perm, named): (&'static str, Option<&str>),
+) -> Result<Vec<SqlValue>, Response> {
+    let failed = |e: crate::sql::ExecError| template_error(&format!("scope selected rows: {e}"));
+    if pks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let q = SelectQuery::by_pk_in(schema, pk_field.column, pks.to_vec()).visible(parts);
+    #[cfg(feature = "admin")]
+    {
+        let judged = crate::object_permissions::Hooks::All
+            .judge_locked_rows(tx, parts, q, Some(perm))
+            .await
+            .map_err(failed)?;
+        admitted_pks((schema, pk_field), parts, pks, judged, named)
+    }
+    #[cfg(not(feature = "admin"))]
+    {
+        let _ = (perm, named);
+        let mut q = q;
+        q.lock_mode = Some(crate::core::LockMode {
+            silent_on_sqlite: true,
+            ..crate::core::LockMode::default()
+        });
+        let rows = crate::sql::select_rows_as_json_tx(tx, &q, &[pk_field])
+            .await
+            .map_err(failed)?;
+        Ok(kept_pks(pk_field, pks, &rows))
+    }
+}
+
+/// A [`BulkActionTxFn`] in one write transaction: the selected rows locked
+/// and judged by `rule` there, then the handler. `Ok(Err)` is the handler's 400.
+async fn run_tx_action(
+    f: &BulkActionTxFn,
+    model: (&'static ModelSchema, &'static crate::core::FieldSchema),
+    (pool, parts): (&Pool, &Parts),
+    pks: &[SqlValue],
+    rule: (&'static str, Option<&str>),
+) -> Result<Result<(), String>, Response> {
+    let mut tx = crate::sql::write_tx(pool)
+        .await
+        .map_err(|e| template_error(&format!("begin write: {e}")))?;
+    let pks = match locked_pks(&mut tx, model, parts, pks, rule).await {
+        Ok(pks) => pks,
+        Err(resp) => {
+            let _ = tx.rollback().await;
+            return Err(resp);
+        }
+    };
+    match f(&mut tx, &pks).await {
+        Ok(()) => tx
+            .commit()
+            .await
+            .map(Ok)
+            .map_err(|e| template_error(&format!("commit: {e}"))),
+        Err(msg) => {
+            let _ = tx.rollback().await;
+            Ok(Err(msg))
+        }
+    }
 }
 
 /// The built-in `delete_selected`, in one transaction: lock the selected
@@ -4271,9 +4388,11 @@ async fn refuse_cascade(
         let denied = cascade_denied(parts);
         match cascade::cascade_refusal(tx, (parts, Hooks::All), schema, rows, denied).await {
             Ok(None) => Ok(()),
-            Ok(Some(table)) => {
-                Err((StatusCode::FORBIDDEN, cascade::refusal_message(table)).into_response())
-            }
+            Ok(Some((table, how))) => Err((
+                StatusCode::FORBIDDEN,
+                cascade::refusal_message(table, how.perm()),
+            )
+                .into_response()),
             Err(e) => Err(template_error(&format!("check cascaded rows: {e}"))),
         }
     }
@@ -4297,12 +4416,7 @@ async fn locked_delete_pks(
     {
         use crate::object_permissions::Hooks;
         if Hooks::All.judges(schema.table, Some("delete")) {
-            let q = SelectQuery::by_pk_in(schema, pk_field.column, pks.to_vec()).visible(parts);
-            let judged = Hooks::All
-                .judge_locked_rows(tx, parts, q, Some("delete"))
-                .await
-                .map_err(|e| template_error(&format!("scope selected rows: {e}")))?;
-            return admitted_pks((schema, pk_field), parts, pks, judged, None);
+            return locked_pks(tx, (schema, pk_field), parts, pks, ("delete", None)).await;
         }
     }
     #[cfg(not(feature = "admin"))]
@@ -4909,18 +5023,18 @@ mod tenant {
         {
             let at = (&pool, &parts);
             let rule = (super::CUSTOM_ACTION_PERM, Some(action.as_str()));
-            let pks = match super::visible_pks_pool(state.vs.schema, pk_field, at, &pks, rule).await
-            {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            match &custom.handler {
+            let model = (state.vs.schema, pk_field);
+            let visible = || super::visible_pks_pool(model.0, pk_field, at, &pks, rule);
+            let ran = match &custom.handler {
+                super::BulkActionHandler::Tx(f) => {
+                    super::run_tx_action(f, model, at, &pks, rule).await
+                }
                 #[cfg(feature = "postgres")]
-                super::BulkActionHandler::Tenant(f) => {
+                super::BulkActionHandler::Tenant(f) => match visible().await {
                     // The Tenant handler takes &mut PgConnection (PG
                     // bulk action API); only firable when the tenant
                     // pool is actually PG.
-                    if let Some(pg) = pool.as_postgres() {
+                    Ok(pks) => Ok(if let Some(pg) = pool.as_postgres() {
                         match pg.acquire().await {
                             Ok(mut conn) => f(&mut *conn, &pks).await,
                             Err(e) => Err(crate::error::client_error_body(
@@ -4934,16 +5048,22 @@ mod tenant {
                              mount on a PG tenant pool; sqlite/mysql tenants don't expose a \
                              PgConnection. Use .tenant_action_pool(&Pool, ...) for tri-dialect handlers."
                             .into())
-                    }
-                }
+                    }),
+                    Err(resp) => Err(resp),
+                },
                 // #560 — tri-dialect tenant handler. Works on PG /
                 // MySQL / SQLite tenants uniformly.
-                super::BulkActionHandler::TenantPool(f) => f(&pool, &pks).await,
-                super::BulkActionHandler::Pool(_) => {
-                    Err("this action was registered via .action(...) — \
-                     mount the ListView via router(...) (single-pool) to dispatch it"
-                        .into())
-                }
+                super::BulkActionHandler::TenantPool(f) => match visible().await {
+                    Ok(pks) => Ok(f(&pool, &pks).await),
+                    Err(resp) => Err(resp),
+                },
+                super::BulkActionHandler::Pool(_) => Ok(Err("this action was registered via \
+                     .action(...) — mount the ListView via router(...) (single-pool) to dispatch it"
+                    .into())),
+            };
+            match ran {
+                Ok(r) => r,
+                Err(resp) => return resp,
             }
         } else if action == super::BUILTIN_DELETE_SELECTED {
             let at = (&pool, &parts);
@@ -5285,6 +5405,7 @@ mod tests {
                     validators: &[],
                     cast: None,
                     secret: None,
+                    decimal: None,
                 },
                 crate::core::FieldSchema {
                     name: "title",
@@ -5312,6 +5433,7 @@ mod tests {
                     validators: &[],
                     cast: None,
                     secret: None,
+                    decimal: None,
                 },
             ])),
             display: None,
@@ -5382,6 +5504,7 @@ mod tests {
                     validators: &[],
                     cast: None,
                     secret: None,
+                    decimal: None,
                 },
                 crate::core::FieldSchema {
                     name: "title",
@@ -5409,6 +5532,7 @@ mod tests {
                     validators: &[],
                     cast: None,
                     secret: None,
+                    decimal: None,
                 },
                 crate::core::FieldSchema {
                     name: "score",
@@ -5436,6 +5560,7 @@ mod tests {
                     validators: &[],
                     cast: None,
                     secret: None,
+                    decimal: None,
                 },
             ])),
             display: None,
@@ -5852,6 +5977,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             }])),
             display: None,
             app_label: None,
@@ -6315,6 +6441,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             }])),
             display: None,
             app_label: None,
@@ -6389,6 +6516,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             }])),
             display: None,
             app_label: None,

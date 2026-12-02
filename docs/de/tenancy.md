@@ -179,6 +179,12 @@ andere Schema kommt nur dazu, wenn es nichts als Erweiterungsobjekte enthält
 und keine Org es nennt. So erscheinen die Schemas anderer Tenants nie im
 Pfad.
 
+Mit Engine v1 bleibt `public` mit einer Erweiterung im Tenant-Pfad
+(Migrationen fügen es immer hinzu),
+eine im Tenant-Schema fehlende Tabelle wird also aus `public` gelesen. Engine
+v2 lässt `public` weg, außer es enthält nur Erweiterungsobjekte; eine fehlende
+Tabelle schlägt dann fehl.
+
 Ein Tenant-Pool **öffnet nicht**, wenn:
 
 - das Schema fehlt (führe `migrate-tenants` dafür aus);

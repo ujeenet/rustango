@@ -39,6 +39,13 @@ pub(super) fn cell_is_null<R: sqlx::Row, I: sqlx::ColumnIndex<R>>(row: &R, index
     }
 }
 
+/// A decimal cell as JSON text, at its field's scale when it is sized.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+fn decimal_json(field: &crate::core::FieldSchema, d: rust_decimal::Decimal) -> serde_json::Value {
+    let d = field.decimal.map_or(d, |spec| spec.rescale(d));
+    serde_json::Value::String(d.to_string())
+}
+
 /// Rewrites a decoded JSON column value; SQL NULL never reaches it.
 pub(crate) type JsonCell = fn(serde_json::Value) -> serde_json::Value;
 
@@ -175,7 +182,7 @@ where
                 .map(decode.json),
             FieldType::Decimal => row
                 .try_get::<super::values::DecimalCell, _>(field.column)
-                .map(|d| json!(d.0.to_string())),
+                .map(|d| decimal_json(field, d.0)),
             FieldType::Binary => row
                 .try_get::<Vec<u8>, _>(field.column)
                 .map(|b| json!(hex_encode(&b))),
@@ -376,6 +383,10 @@ fn row_to_json_sqlite_with(
                     (Err(e), OnBadCell::Fail) => Err(bad_cell(field, format!("not JSON: {e}"))),
                 }
             }),
+            // A sized one reads at its scale, like PG and MySQL.
+            FieldType::Decimal if field.decimal.is_some() => row
+                .try_get::<super::values::DecimalCell, _>(col)
+                .map(|d| decimal_json(field, d.0)),
             // No `Decimal: Decode<Sqlite>`: read TEXT, as the binder writes it.
             // NUMERIC affinity stores `1` as INTEGER, `1.5` as REAL.
             FieldType::Decimal => row
