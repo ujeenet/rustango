@@ -1426,7 +1426,7 @@ async fn set_tags_handler(
 
 async fn untag_handler(
     State(manager): State<Arc<MediaManager>>,
-    Path((id, slug)): Path<(i64, String)>,
+    crate::forms::NulFreePath((id, slug)): crate::forms::NulFreePath<(i64, String)>,
 ) -> Result<StatusCode, MediaError> {
     manager.untag(id, &slug).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1540,7 +1540,7 @@ struct PopularTagEntry {
 
 async fn media_with_tag_handler(
     State(manager): State<Arc<MediaManager>>,
-    Path(slug): Path<String>,
+    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
     Query(q): Query<ListWithTagQuery>,
 ) -> Result<Json<Vec<MediaResponse>>, MediaError> {
     let rows = manager.list_with_tag(&slug, q.limit, q.offset).await?;

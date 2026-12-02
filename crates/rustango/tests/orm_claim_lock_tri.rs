@@ -1,10 +1,11 @@
 //! "Claim the next job" with `select_for_update` on every backend. On SQLite
 //! the transaction must take the write lock at `BEGIN`, or the second
-//! worker's UPDATE fails with SQLITE_BUSY.
+//! worker's UPDATE fails with SQLITE_BUSY. Also: share locks keep `NOWAIT`,
+//! and single-row reads (typed and JSON) fetch one row.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::sql::{ExecError, FetcherPool as _, Pool};
+use rustango::sql::{DialectKind, ExecError, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -130,6 +131,98 @@ async fn race(pool: &Pool, claim: impl for<'a> Fn(&'a Pool, i64) -> Claim<'a>) {
     }
 }
 
+/// A share lock keeps `NOWAIT`: on a row another transaction holds it
+/// fails at once instead of waiting.
+async fn a_share_lock_keeps_nowait(pool: &Pool) {
+    Job::objects().delete_on(pool).await.expect("clear");
+    Job {
+        id: 1,
+        worker: None,
+    }
+    .insert(pool)
+    .await
+    .expect("job");
+    let mut share = Job::objects()
+        .filter("id", 1_i64)
+        .nowait()
+        .silent_on_sqlite()
+        .compile()
+        .expect("compile");
+    share.lock_mode.as_mut().expect("a lock").share = true;
+    let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+    Job::objects()
+        .filter("id", 1_i64)
+        .select_for_update()
+        .silent_on_sqlite()
+        .fetch_on(&mut tx)
+        .await
+        .expect("hold the row");
+    let read = rustango::sql::select_rows_pool::<Job>(pool, &share);
+    let other = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+        .await
+        .expect("the share lock waited: NOWAIT was dropped");
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        // No row locks on SQLite: the clause is dropped and the read goes through.
+        assert_eq!(other.expect("read").len(), 1);
+    } else {
+        assert!(other.is_err(), "read a locked row: {other:?}");
+    }
+    tx.rollback().await.expect("rollback");
+}
+
+/// A single-row read fetches one row, so a later row that cannot decode
+/// does not fail it.
+async fn a_single_row_read_fetches_one_row(pool: &Pool) {
+    Job::objects().delete_on(pool).await.expect("clear");
+    for (id, worker) in [(1, Some(7)), (2, None)] {
+        Job { id, worker }.insert(pool).await.expect("job");
+    }
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        // SQLite decodes NULL as 0; text in the integer column fails instead.
+        rustango::sql::raw_execute_pool(
+            pool,
+            "UPDATE ocl_job SET worker = 'x' WHERE id = 2",
+            Vec::new(),
+        )
+        .await
+        .expect("text in row 2");
+    }
+    let q = Job::objects()
+        .order_by(&[("id", false)])
+        .compile()
+        .expect("compile");
+    let first: Option<(i64, i64)> = rustango::sql::select_one_row_pool(pool, &q)
+        .await
+        .expect("only the first row is read");
+    assert_eq!(first, Some((1, 7)));
+}
+
+/// The JSON single-row read stops at the first match: row 2's `ABS`
+/// overflows on every backend, so reading it would fail the query.
+async fn a_single_row_json_read_fetches_one_row(pool: &Pool) {
+    use rustango::core::{funcs::abs, Expr, Op, SqlValue, WhereExpr, F};
+    Job::objects().delete_on(pool).await.expect("clear");
+    for (id, worker) in [(1, Some(7)), (2, Some(i64::MIN))] {
+        Job { id, worker }.insert(pool).await.expect("job");
+    }
+    let q = Job::objects()
+        .where_raw(WhereExpr::ExprCompare {
+            lhs: abs(F("worker")),
+            op: Op::Gte,
+            rhs: Expr::Literal(SqlValue::I64(0)),
+        })
+        .compile()
+        .expect("compile");
+    let fields: Vec<_> = <Job as rustango::core::Model>::SCHEMA
+        .scalar_fields()
+        .collect();
+    let row = rustango::sql::select_one_row_as_json(pool, &q, &fields)
+        .await
+        .expect("only the first row is read")
+        .expect("a row");
+    assert_eq!(row["id"], 1);
+}
+
 tri_dialect_test! {
     model: Job,
     sqlite: file,
@@ -137,5 +230,8 @@ tri_dialect_test! {
         racing_workers_claim_distinct_jobs,
         racing_atomic_workers_claim_distinct_jobs,
         pool_write_inside_a_default_atomic,
+        a_share_lock_keeps_nowait,
+        a_single_row_read_fetches_one_row,
+        a_single_row_json_read_fetches_one_row,
     ],
 }

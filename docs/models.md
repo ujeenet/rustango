@@ -99,6 +99,7 @@ type per dialect, so the same model works on PostgreSQL, MySQL, and SQLite:
 | `uuid::Uuid` | `UUID` | `CHAR(36)` | `TEXT` |
 | `serde_json::Value` | `JSONB` | `JSON` | `TEXT` |
 | `rust_decimal::Decimal` | `NUMERIC` | `DECIMAL(65,28)` | `NUMERIC` |
+| `Decimal` + `max_digits = P, decimal_places = S` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | `NUMERIC(P,S)` |
 | `Vec<u8>` | `BYTEA` | `LONGBLOB` | `BLOB` |
 | `Option<T>` | `T NULL` | `T NULL` | `T` (nullable) |
 
@@ -133,6 +134,12 @@ pub struct Gadget {
 >
 > A `Decimal` field needs `rust_decimal` in your own `Cargo.toml`
 > (`rust_decimal = "1"`): rustango does not re-export it.
+>
+> **Fixed scale.** `#[rustango(max_digits = 10, decimal_places = 2)]` gives the
+> column above and reads every value at 2 places on every backend: `12.5` reads as
+> `12.50` in `find`, `values`, `SUM`/`MIN`/`MAX` and JSON. A write with more than
+> 2 fraction digits or more than 8 whole digits is refused, not rounded. Set both or
+> neither; `max_digits` is 1 to 28. Changing them is a migration.
 
 ### PostgreSQL-only types
 
@@ -237,7 +244,8 @@ pub id: Auto<uuid::Uuid>,
 ```
 
 A raw `INSERT` that omits an `auto_uuid` column gets its DB `DEFAULT`: a v4 on Postgres and SQLite,
-but MySQL's `UUID()` is a v1 (time and host based).
+but MySQL's `UUID()` is a v1 (time and host based). So are the values a MySQL migration
+fills in when it adds such a column. Use `default_uuid_v7` for ids generated in Rust on every backend.
 
 ### Composite primary keys
 
@@ -297,6 +305,7 @@ different type, name it: `ForeignKey<User, String>`. A model can point at itself
 |---|---|---|
 | `primary_key` | `#[rustango(primary_key)]` | marks the PK |
 | `max_length = N` | `#[rustango(max_length = 200)]` | `VARCHAR(N)` + write-time length check |
+| `max_digits = P, decimal_places = S` | `#[rustango(max_digits = 10, decimal_places = 2)]` | `NUMERIC(P,S)` on a `Decimal`, read at scale `S`, refuses extra digits |
 | `default = "…"` | `#[rustango(default = "'draft'")]` | DB column default (raw SQL: quote text as `'draft'`; a bare word or a non-number on a numeric field is a compile error) |
 | `unique` | `#[rustango(unique)]` | unique constraint on the column |
 | `choices = "…"` | `#[rustango(choices = "draft:Draft, published:Published")]` | enumerated values (`value:Label`); admin `<select>` + validation |
@@ -495,6 +504,7 @@ above; this is the complete list, including advanced/PostgreSQL-specific ones.
 | `primary_key` | flag | marks the PK |
 | `column` | `"name"` | rename the SQL column |
 | `max_length` | `N` | `VARCHAR(N)` + length validation |
+| `max_digits` / `decimal_places` | `P` / `S` | `NUMERIC(P,S)` on a `Decimal`: read at scale `S`, extra digits refused |
 | `default` | `"sql literal"` | column DEFAULT |
 | `unique` | flag | unique constraint |
 | `index` / `index(...)` | flag, or `unique`, `name`, `method` | single-column index on this field |

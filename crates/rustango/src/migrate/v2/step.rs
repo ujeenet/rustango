@@ -866,6 +866,7 @@ impl HistTable {
                 fs.nullable = f.nullable;
                 fs.primary_key = f.primary_key;
                 fs.max_length = f.max_length;
+                fs.decimal = crate::migrate::snapshot::decimal_spec_from_name(&f.ty);
                 fs.default = f.default.as_deref().map(leak_str);
                 fs.auto = f.auto;
                 fs.unique = f.unique;

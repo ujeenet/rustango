@@ -101,6 +101,23 @@ fn retag_action() -> TenantBulkActionPoolFn {
     })
 }
 
+/// [`retag_action`] in the action's transaction, on the tenant pool.
+fn retag_tx_action() -> rustango::template_views::BulkActionTxFn {
+    Arc::new(|tx, pks| {
+        Box::pin(async move {
+            let q = rustango::core::UpdateQuery::new(
+                Note::SCHEMA,
+                vec![rustango::core::Assignment::new("tag", SqlValue::from("t"))],
+                WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
+            );
+            rustango::sql::update_tx(tx, &q)
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+    })
+}
+
 /// The tenant app, its seeding pool, and the `(visible, hidden)` PKs.
 async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let url = db_url(name);
@@ -171,6 +188,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
         .template("list.html")
         .bulk_actions(true)
         .tenant_action_pool("retag", "Retag", retag_action())
+        .action_tx("retagtx", "Retag in tx", retag_tx_action())
         .with_delete_confirmation(true)
         .with_delete_confirmation_template("bulk.html")
         .tenant_router("/notes", t.clone())
@@ -339,6 +357,18 @@ async fn tenant_bulk_actions_skip_hidden_rows() {
     assert!(status.is_redirection(), "{status}: {body}");
     assert_eq!(row(&pool, shown[0]).await.unwrap().tag, "m", "visible row");
     assert_eq!(row(&pool, hidden[0]).await.unwrap().tag, "h", "hidden row");
+    let (status, body) = send(&app, Method::POST, "/notes", Some(&pick("retagtx"))).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(
+        row(&pool, shown[0]).await.unwrap().tag,
+        "t",
+        "visible row, tx"
+    );
+    assert_eq!(
+        row(&pool, hidden[0]).await.unwrap().tag,
+        "h",
+        "hidden row, tx"
+    );
 
     let del = pick("delete_selected");
     let (_, body) = send(&app, Method::POST, "/notes", Some(&del)).await;

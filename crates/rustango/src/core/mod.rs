@@ -41,10 +41,10 @@ pub use query::{
 };
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,
-    ExclusionConstraint, FieldCast, FieldSchema, Fieldset, GenericRelation, GenericReverseRelation,
-    GlobalScope, IndexMethod, IndexSchema, ListSelectRelated, M2MRelation, Model, ModelEntry,
-    ModelSchema, ModelScope, OnDeleteAction, PrepopulatedField, Relation, ReverseRelation,
-    TableAccess, WriteKind,
+    DecimalSpec, ExclusionConstraint, FieldCast, FieldSchema, Fieldset, GenericRelation,
+    GenericReverseRelation, GlobalScope, IndexMethod, IndexSchema, ListSelectRelated, M2MRelation,
+    Model, ModelEntry, ModelSchema, ModelScope, OnDeleteAction, PrepopulatedField, Relation,
+    ReverseRelation, TableAccess, WriteKind,
 };
 #[doc(hidden)]
 pub use schema::{AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts};

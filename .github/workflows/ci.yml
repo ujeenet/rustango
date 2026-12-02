@@ -1086,6 +1086,15 @@ jobs:
           - sqlite,config,storage
           # Both enable `crypto` and did not compile alone.
           - sqlite,csrf
+          # Middleware features build on axum alone, without `admin`.
+          - sqlite,cache
+          - sqlite,sessions
+          - sqlite,passkey
+          - sqlite,compression
+          - sqlite,csp-nonce
+          - sqlite,hmac-auth
+          - sqlite,uploads
+          - sqlite,websocket
           - sqlite,totp
           # `_signing` without axum broke `messages` (#1797, #1719).
           - sqlite,webhook-delivery
@@ -1638,7 +1647,10 @@ jobs:
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
           binary(=bulk_upsert_tri) |
+          binary(=save_if_tri) |
+          binary(=write_edges_tri) |
           binary(=values_tri) |
+          binary(=decimal_places_tri) |
           binary(=model_shortcut_scopes_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |

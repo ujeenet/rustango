@@ -472,11 +472,34 @@ async fn a_nul_byte_in_a_media_body_is_400(pool: &Pool) {
     assert_eq!(get_rows(&mgr, "/tags").await.0.len(), 0, "a tag was made");
 }
 
+/// A NUL byte in a media path segment is a 400, not a driver error.
+async fn a_nul_byte_in_a_media_path_is_400(pool: &Pool) {
+    let mgr = manager(pool);
+    let mut wrong = Vec::new();
+    for (method, uri) in [
+        ("DELETE", "/media/1/tags/a%00b"),
+        ("GET", "/tags/a%00b/media"),
+    ] {
+        let app = media_router_with(mgr.clone(), AllowAll);
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let status = app.oneshot(req).await.expect("router answers").status();
+        if status != StatusCode::BAD_REQUEST {
+            wrong.push(format!("{method} {uri}: {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "not refused: {wrong:?}");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
         collections_are_paged,
         a_nul_byte_in_a_media_body_is_400,
+        a_nul_byte_in_a_media_path_is_400,
         tags_are_paged,
         tagging_is_batched,
         case_variants_resolve,

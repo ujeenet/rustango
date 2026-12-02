@@ -272,6 +272,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         },
         FieldSchema {
             name: "title",
@@ -299,6 +300,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         },
         FieldSchema {
             name: "deleted_at",
@@ -326,6 +328,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         },
     ];
 

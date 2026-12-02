@@ -898,8 +898,8 @@ pub struct LockMode {
     pub of: Vec<&'static str>,
     /// PG / MySQL: a shared lock (`FOR SHARE` / `LOCK IN SHARE MODE`)
     /// instead of `FOR UPDATE`. In a repeatable-read transaction it reads
-    /// the latest committed row, not the snapshot. `of` applies on PG only;
-    /// `no_key`, `skip_locked` and `nowait` are ignored.
+    /// the latest committed row, not the snapshot. `skip_locked` and `nowait`
+    /// apply as for `FOR UPDATE`; `of` applies on PG only; `no_key` is ignored.
     pub share: bool,
     /// Do not log the `tracing::warn!` the writer emits when this
     /// `LockMode` reaches a SQLite query. SQLite has no row-level
@@ -1723,6 +1723,17 @@ impl SelectQuery {
             && self.compound.is_empty()
     }
 
+    /// Return at most one row: caps `LIMIT`, or the whole result's limit
+    /// for a set operation, at 1.
+    pub(crate) fn cap_one_row(&mut self) {
+        let cap = if self.compound.is_empty() {
+            &mut self.limit
+        } else {
+            &mut self.compound_limit
+        };
+        *cap = Some(cap.map_or(1, |n| n.min(1)));
+    }
+
     /// This query as a derived table. A row lock has no meaning there.
     pub(crate) fn into_derived(mut self) -> Box<Self> {
         self.lock_mode = None;
@@ -1749,12 +1760,7 @@ impl CountQuery {
     #[must_use]
     pub fn exists(mut select: SelectQuery) -> Self {
         select.drop_unused_order();
-        let one = |l: Option<i64>| Some(l.map_or(1, |n| n.min(1)));
-        if select.compound.is_empty() {
-            select.limit = one(select.limit);
-        } else {
-            select.compound_limit = one(select.compound_limit);
-        }
+        select.cap_one_row();
         Self::from_select(select)
     }
 

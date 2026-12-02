@@ -121,10 +121,7 @@ pub fn register_with(
             })?;
             let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
             let interp = collect_interp(args, &["key", "n", "locale"]);
-            let interp_refs: Vec<(&str, &str)> = interp
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
+            let interp_refs: Vec<(&str, &str)> = interp.iter().map(|(k, v)| (*k, &**v)).collect();
             Ok(Value::String(t_plural().translate_plural(
                 locale,
                 key,
@@ -192,30 +189,30 @@ pub fn register_with(
 /// silently dropped — only string placeholders are substituted.
 fn do_translate(translator: &Translator, key: &str, args: &HashMap<String, Value>) -> String {
     let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-    let interp_owned = collect_interp(args, &["key", "locale"]);
-    let interp_refs: Vec<(&str, &str)> = interp_owned
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
+    let interp = collect_interp(args, &["key", "locale"]);
+    let interp_refs: Vec<(&str, &str)> = interp.iter().map(|(k, v)| (*k, &**v)).collect();
     translator.translate(locale, key, &interp_refs)
 }
 
 /// Collect string-valued interpolation args from a Tera call, excluding the
-/// control keys in `exclude` (e.g. `key` / `locale` / `n`). Owned strings are
-/// allocated up front so the `&str` slice handed to the translator stays alive.
-/// Numbers / bools render via `Display` so `count=3` interpolates as `"3"`;
-/// other value kinds are dropped.
-fn collect_interp(args: &HashMap<String, Value>, exclude: &[&str]) -> Vec<(String, String)> {
+/// control keys in `exclude` (e.g. `key` / `locale` / `n`). Strings are
+/// borrowed; numbers / bools render via `Display` so `count=3` interpolates
+/// as `"3"`; other value kinds are dropped.
+fn collect_interp<'a>(
+    args: &'a HashMap<String, Value>,
+    exclude: &[&str],
+) -> Vec<(&'a str, std::borrow::Cow<'a, str>)> {
+    use std::borrow::Cow;
     args.iter()
         .filter(|(k, _)| !exclude.contains(&k.as_str()))
         .filter_map(|(k, v)| {
             let rendered = match v {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                Value::Bool(b) => b.to_string(),
+                Value::String(s) => Cow::Borrowed(s.as_str()),
+                Value::Number(n) => Cow::Owned(n.to_string()),
+                Value::Bool(b) => Cow::Owned(b.to_string()),
                 _ => return None,
             };
-            Some((k.clone(), rendered))
+            Some((k.as_str(), rendered))
         })
         .collect()
 }

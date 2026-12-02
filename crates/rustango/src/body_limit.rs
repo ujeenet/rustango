@@ -250,7 +250,7 @@ pub(crate) fn over_cap(e: &axum::Error) -> bool {
 }
 
 /// Read a body up to `cap`. `Ok(Err(body))` gives back the whole body when it is larger.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "compression"))]
 pub(crate) async fn collect_capped(
     mut body: Body,
     cap: usize,
@@ -281,13 +281,13 @@ pub(crate) async fn collect_capped(
 }
 
 /// The bytes already read, then the rest of the stream.
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "compression"))]
 pub(crate) struct Prefixed {
     pub(crate) head: Option<axum::body::Bytes>,
     pub(crate) rest: Body,
 }
 
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "compression"))]
 impl http_body::Body for Prefixed {
     type Data = axum::body::Bytes;
     type Error = axum::Error;
@@ -343,7 +343,7 @@ mod tests {
     }
 
     /// A frame over the cap goes back as the same bytes, not a copy.
-    #[cfg(feature = "admin")]
+    #[cfg(any(feature = "admin", feature = "compression"))]
     #[tokio::test]
     async fn capped_collect_passes_the_crossing_frame_on_uncopied() {
         use http_body_util::BodyExt as _;

@@ -153,6 +153,35 @@ untouched.
 
 ---
 
+## Unreleased
+
+---
+
+## 0.72.0
+
+- `save_partial` returns `RowNotFound` instead of `Ok(0)` when no row matches the PK (an `Unset` PK, or a deleted row). Callers that matched on `Ok(0)` must handle the error.
+- `upsert` fills `auto_now_add` fields from the stored row. On MySQL a model with such columns pays one extra `SELECT` by PK per upsert.
+- `compression`, `csp-nonce`, `hmac-auth`, `uploads` and `websocket` no longer enable `admin`. An app that used them without naming `admin` and relied on the admin modules must add `admin` itself.
+- `auto_now`, `auto_now_add` and soft-delete stamps on `self` are cut to microseconds, as stored.
+  Code that compared them to its own `Utc::now()` at nanosecond precision may see them a few hundred nanoseconds earlier.
+- Error text: a wrapper whose cause is its `source()` no longer repeats it. `MigrateError::Io`/`Json`, `MediaError`, `SessionError::Cache`, `UploadError::Storage`, `BrandError::Storage`, `MailableError`, `LoadsError::Sign`, `AuthError::Database`/`Exec`, `TenancyError::Secrets`, `SecretsError::Backend` and `RustangoError::Other` now print the wrapped error alone (the old prefix is gone). Every `RustangoError` variant does the same: the `sql: ` / `io: ` style label is gone and `source()` returns the wrapped error's own cause, not the wrapped error. `ConfigError::Io`/`Parse` print the path and the location or I/O kind, `ExecError::AuditWrite` the table, and `ShortcutError::Database` prints `database error`; print the cause with anyhow's `{:#}` or by walking `source()`. Match the variant, not the text.
+- A share lock with `nowait` or `skip_locked` now emits it; on MySQL it is spelled `/*!80000 FOR SHARE … */ /*M! LOCK IN SHARE MODE … */`. A query that relied on the flag being ignored now fails fast or skips locked rows.
+- Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).
+- `OrgResolver` gains `resolve_shared_in`, with a default: custom resolvers need no change.
+- `FieldSchema` has a new `decimal` field (`max_digits` / `decimal_places`). A migration with a sized decimal writes its type as `decimal(P,S)`, which older releases cannot read.
+- `tenancy::SchemaName` is new. Tenant migrate (both engines) checks a schema-mode row's stored name before it creates the schema, so a row naming `public` or a `pg_*` schema is refused instead of migrated into it.
+- MySQL: migrating through a pool whose URL names no database now fails before the lock with `the MySQL URL names no database`; it failed at the ledger before. The lock name is unchanged, so older builds and this one still exclude each other.
+- Engine v1 refuses to create a `hash` index on MySQL, where InnoDB built a btree. Declare it `btree` to run on MySQL.
+- Engine v1 on MySQL drops the index a composite FK's drop used to leave behind, unless another FK leads with its column.
+- Engine v2 schema tenants: runtime pools leave `public` off the `search_path` once the tenant has its v2 ledger, as its migrations do. An extension still in `public` is no longer reached from those tenants; move it with `ALTER EXTENSION <name> SET SCHEMA extensions`. Engine v1 tenants are unchanged.
+- `template_views::BulkActionHandler` has a new `Tx` variant: an exhaustive `match` on it needs an arm.
+- `AdminError::CascadeForbidden` has a new `action` field (`"delete"` or `"change"`): add it to literals, or `..` to patterns.
+- A hard delete that sets a child's FK to NULL or its default now needs `{child}.change` and passes the child's "change" hook. Grant `change` on such children to staff who delete the parent.
+- An admin inline child delete now checks the grandchild rows it cascades into, as a direct delete does.
+- `totp_store::redeem_code` returns `false` for an unconfirmed device; finish enrollment with `confirm_with_code`.
+
+---
+
 ## 0.71.0
 
 0.71.0 is a major release: migrations engine v2 plus about 190 fixes. Upgrade in two parts. First move to

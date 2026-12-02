@@ -262,9 +262,9 @@ impl Media {
 pub enum MediaError {
     #[error("unknown disk: {0} (configure via StorageRegistry::set)")]
     UnknownDisk(String),
-    #[error("storage: {0}")]
+    #[error(transparent)]
     Storage(#[from] StorageError),
-    #[error("database: {0}")]
+    #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error("{0}")]
     Other(String),

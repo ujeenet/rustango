@@ -47,8 +47,9 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
 pub use backend::{
-    apply_auto_pk, try_get_returning, try_get_returning_my, try_get_returning_sqlite,
-    AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow, SqliteReturningRow,
+    apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
+    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow,
+    SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
@@ -122,8 +123,8 @@ pub use executor::{
     outside_atomic, raw_execute_pool, raw_execute_tx, raw_query_pool, raw_query_tx,
     run_ddl_idempotent, select_one_row_as_json, select_one_row_pool, select_rows_as_json,
     select_rows_pool, select_rows_pool_with_related, select_rows_tx_with_related, transaction_pool,
-    try_get_flat, try_get_flat_my, try_get_flat_sqlite, update_or_create, update_or_create_tx,
-    update_pool, update_tx, write_transaction,
+    try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, update_or_create,
+    update_or_create_tx, update_pool, update_tx, write_transaction,
 };
 // For the framework modules that open joined writes or read through the executor.
 #[allow(unused_imports)]
@@ -166,6 +167,14 @@ pub mod __macro_internals {
     };
     pub use super::executor::{refuse_unreadable_pk, returned_uuid};
     pub use super::executor::{row_saved, write_tx, WriteTx};
+
+    /// The clock for `auto_now*` and soft-delete stamps, cut to the
+    /// microseconds every backend stores, so the copy kept on `self` equals the row.
+    #[must_use]
+    pub fn now_micros() -> chrono::DateTime<chrono::Utc> {
+        use chrono::SubsecRound as _;
+        chrono::Utc::now().trunc_subsecs(6)
+    }
 }
 
 /// The per-dialect binders, so nothing outside `executor` copies them.

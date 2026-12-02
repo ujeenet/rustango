@@ -390,9 +390,9 @@ fn dictsort(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value>
     }
     let mut sorted = arr.clone();
     sorted.sort_by(|a, b| {
-        let ak = a.get(key).cloned().unwrap_or(Value::Null);
-        let bk = b.get(key).cloned().unwrap_or(Value::Null);
-        compare_values(&ak, &bk)
+        let ak = a.get(key).unwrap_or(&Value::Null);
+        let bk = b.get(key).unwrap_or(&Value::Null);
+        compare_values(ak, bk)
     });
     Ok(Value::Array(sorted))
 }
@@ -413,9 +413,9 @@ fn dictsortreversed(value: &Value, args: &HashMap<String, Value>) -> tera::Resul
     }
     let mut sorted = arr.clone();
     sorted.sort_by(|a, b| {
-        let ak = a.get(key).cloned().unwrap_or(Value::Null);
-        let bk = b.get(key).cloned().unwrap_or(Value::Null);
-        compare_values(&bk, &ak) // swap for reversed
+        let ak = a.get(key).unwrap_or(&Value::Null);
+        let bk = b.get(key).unwrap_or(&Value::Null);
+        compare_values(bk, ak) // swap for reversed
     });
     Ok(Value::Array(sorted))
 }

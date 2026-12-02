@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::Response;
 use axum::response::IntoResponse;
 use axum::Extension;
@@ -272,7 +272,7 @@ pub(super) async fn create(
 pub(super) async fn edit_form(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(name): Path<String>,
+    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
     Query(q): Query<MessagesQuery>,
 ) -> Response<Body> {
     match db_server::get(&state.registry, &name).await {
@@ -315,7 +315,7 @@ fn render_edit(
 pub(super) async fn edit_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(name): Path<String>,
+    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
 ) -> Response<Body> {
     let row = match db_server::get(&state.registry, &name).await {
@@ -371,7 +371,7 @@ pub(super) async fn edit_submit(
 pub(super) async fn delete(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(name): Path<String>,
+    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     // The deployment's resolver decides which tenants use the server; a
     // stand-in could miss one.
@@ -477,7 +477,7 @@ impl ServerProbe {
 pub(super) async fn test(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    Path(name): Path<String>,
+    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
 ) -> Response<Body> {
     axum::Json(server_probe(&state, &op, &name).await).into_response()
 }

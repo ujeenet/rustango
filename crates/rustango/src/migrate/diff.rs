@@ -1859,6 +1859,14 @@ fn render_changes_split_inner(
                     .map(|c| dialect.quote_ident(c))
                     .collect::<Vec<_>>()
                     .join(", ");
+                // InnoDB takes `USING HASH` and builds a btree, so the
+                // index would not be what the migration says.
+                if dialect.kind() == DialectKind::Mysql && method.eq_ignore_ascii_case("hash") {
+                    return Err(format!(
+                        "index {name:?} on `{table}` uses method `hash`, which MySQL's InnoDB \
+                         silently builds as a btree; declare it `btree` to run on MySQL"
+                    ));
+                }
                 // `USING <method>` — emit only when non-default and
                 // the dialect honours the keyword. Backends that
                 // don't support the method silently fall through to
@@ -2171,11 +2179,7 @@ fn writes_ci_text(change: &SchemaChange, current: &SchemaSnapshot) -> bool {
 /// returns `TEXT` — `AlterColumnMaxLength` is the dedicated
 /// `VARCHAR(N)` rename op.
 fn pg_type_for_ty_name(ty: &str) -> String {
-    use crate::sql::Dialect as _;
-    match super::snapshot::field_type_from_name(ty) {
-        Some(t) => crate::sql::Postgres.column_type(t, None),
-        None => ty.to_uppercase(),
-    }
+    column_type_by_name(ty, None, &crate::sql::Postgres)
 }
 
 fn create_table_sql_from_snapshot_with_dialect(
@@ -2889,12 +2893,24 @@ pub(crate) fn sql_type_with_dialect(
     if is_ci_text(f) {
         return dialect.ci_text_type(f.max_length);
     }
-    if let Some(t) = ty {
-        return dialect.column_type(t, f.max_length);
+    column_type_by_name(&f.ty, f.max_length, dialect)
+}
+
+/// The column type a snapshot type name stands for; `decimal(10,2)` keeps its size.
+fn column_type_by_name(
+    name: &str,
+    max_length: Option<u32>,
+    dialect: &dyn crate::sql::Dialect,
+) -> String {
+    if let Some(spec) = super::snapshot::decimal_spec_from_name(name) {
+        return dialect.decimal_type(spec);
     }
-    // Unknown type string — fall through to upper-case (preserves
-    // pre-v0.38 behavior for any field type rustango doesn't model).
-    f.ty.to_uppercase()
+    match super::snapshot::field_type_from_name(name) {
+        Some(t) => dialect.column_type(t, max_length),
+        // Unknown type string — fall through to upper-case (preserves
+        // pre-v0.38 behavior for any field type rustango doesn't model).
+        None => name.to_uppercase(),
+    }
 }
 
 #[cfg(test)]
@@ -3762,6 +3778,45 @@ mod sql_type_tests {
         );
     }
 
+    /// A sized decimal keeps `(P, S)` in its type name, so a change is an
+    /// alter, and renders it on every backend.
+    #[test]
+    fn a_sized_decimal_keeps_its_size_in_file_migrations() {
+        use crate::core::{DecimalSpec, FieldSchema, FieldType};
+        use crate::migrate::snapshot::{column_type_name, field_type_from_name};
+        let mut field = FieldSchema::new("amount", "amount", FieldType::Decimal);
+        assert_eq!(column_type_name(&field), "decimal");
+        field.decimal = Some(DecimalSpec::new(10, 2));
+        let name = column_type_name(&field);
+        assert_eq!(name, "decimal(10,2)");
+        assert_eq!(field_type_from_name(&name), Some(FieldType::Decimal));
+        let f = fs(&name, false);
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::Postgres),
+            "NUMERIC(10, 2)"
+        );
+        assert_eq!(pg_type_for_ty_name(&name), "NUMERIC(10, 2)");
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::MySql),
+            "DECIMAL(10, 2)"
+        );
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::Sqlite),
+            "NUMERIC(10, 2)"
+        );
+        let mut changes = Vec::new();
+        push_alter_changes(
+            "t",
+            &fs("decimal(10,2)", false),
+            &fs("decimal(12,3)", false),
+            &mut changes,
+        );
+        assert!(
+            matches!(&changes[..], [SchemaChange::AlterColumnType { to, .. }] if to == "decimal(12,3)"),
+            "{changes:?}"
+        );
+    }
+
     /// MySQL caps a key at 3072 bytes (1071) and utf8mb4 VARCHAR(n) counts 4n.
     #[test]
     fn create_m2m_table_refuses_a_mysql_key_over_3072_bytes() {
@@ -4010,6 +4065,31 @@ mod sql_type_tests {
     /// green test defending it: `makemigrations` generated `DropIndex`
     /// for every index of a dropped model, and the result was
     /// un-appliable on MySQL straight out of the generator.
+    /// InnoDB builds `USING HASH` as a btree, so MySQL refuses it; PG builds it.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn hash_index_is_refused_on_mysql() {
+        let snap = empty_snap();
+        let changes = vec![SchemaChange::CreateIndex {
+            name: "ix_t_a".into(),
+            table: "t".into(),
+            columns: vec!["a".into()],
+            unique: false,
+            method: "hash".into(),
+            where_clause: None,
+            include: Vec::new(),
+        }];
+        let err = render_changes_split_with_dialect(&changes, &snap, &crate::sql::MySql)
+            .expect_err("MySQL refuses a hash index");
+        assert!(
+            err.contains("ix_t_a") && err.contains("hash") && err.contains("btree"),
+            "{err}"
+        );
+        let pg = render_changes_split_with_dialect(&changes, &snap, &crate::sql::Postgres)
+            .expect("PG builds a hash index");
+        assert!(pg.immediate[0].contains("USING hash"), "{:?}", pg.immediate);
+    }
+
     #[cfg(feature = "mysql")]
     #[test]
     fn drop_index_mysql_names_the_table() {

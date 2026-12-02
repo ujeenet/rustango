@@ -2460,6 +2460,8 @@ struct CollectedFields {
     rust_filled_idents: Vec<syn::Ident>,
     /// `auto_now` fields: `upsert` stamps them before binding.
     auto_now_idents: Vec<syn::Ident>,
+    /// `auto_now_add` columns: an upsert onto an existing row keeps the stored one.
+    stamp_fields: Vec<(syn::Ident, String)>,
     /// `default_uuid_v7` fields: an `Unset` one gets a fresh id, so the
     /// upsert marks it `generated` for the MySQL key guard.
     uuid_v7_fields: Vec<(syn::Ident, String)>,
@@ -2557,6 +2559,7 @@ fn collect_fields(
         bulk_fill_in_place: Vec::new(),
         rust_filled_idents: Vec::new(),
         auto_now_idents: Vec::new(),
+        stamp_fields: Vec::new(),
         uuid_v7_fields: Vec::new(),
         bulk_auto_uniformity: Vec::new(),
         first_auto_ident: None,
@@ -2719,7 +2722,7 @@ fn collect_fields(
                 out.insert_pushes.push(quote! {
                     if matches!(&self.#ident, #root::sql::Auto::Unset) {
                         self.#ident = #root::sql::Auto::Set(
-                            #root::__chrono::Utc::now(),
+                            #root::sql::__macro_internals::now_micros(),
                         );
                     }
                     if let #root::sql::Auto::Set(_v) = &self.#ident {
@@ -2756,6 +2759,8 @@ fn collect_fields(
             }
             if info.auto_now {
                 out.auto_now_idents.push(ident.clone());
+            } else if info.auto_now_add && !info.default_uuid_v7 {
+                out.stamp_fields.push((ident.clone(), info.column.clone()));
             }
             if info.default_uuid_v7 {
                 out.uuid_v7_fields
@@ -2764,7 +2769,7 @@ fn collect_fields(
             let rust_fill = if info.default_uuid_v7 {
                 Some(quote!(#root::__uuid::Uuid::now_v7()))
             } else if info.auto_now_add || info.auto_now {
-                Some(quote!(#root::__chrono::Utc::now()))
+                Some(quote!(#root::sql::__macro_internals::now_micros()))
             } else {
                 None
             };
@@ -2853,7 +2858,7 @@ fn collect_fields(
                 #root::core::Assignment::new(
                     #column,
                     {
-                        let _now = #root::__chrono::Utc::now();
+                        let _now = #root::sql::__macro_internals::now_micros();
                         self.#ident = #root::sql::Auto::Set(_now);
                         ::core::convert::Into::<#root::core::SqlValue>::into(_now)
                     },
@@ -3440,6 +3445,12 @@ fn inherent_impl_tokens(
     manager_fns: &[syn::Ident],
 ) -> TokenStream2 {
     let root = rustango_root();
+    // `save_if`'s `expected`, typed as the column's value, as a `SqlValue`.
+    let expected_value = quote! {
+        ::core::convert::Into::<#root::core::SqlValue>::into(
+            ::core::convert::Into::<C::Value>::into(expected)
+        )
+    };
 
     // `insert_pool(&Pool)` — v0.23.0-batch9. Non-audited models only
     // (audit-on-connection over &Pool needs a bi-dialect transaction
@@ -3833,11 +3844,13 @@ fn inherent_impl_tokens(
         let assignments = &fields.update_assignments;
         // Pushed in step with `update_assignments`: one column each.
         let assignment_cols = &fields.upsert_update_columns;
+        let require_pk = require_pk_tokens(&root, pk_ident, fields.pk_is_auto);
         let write = restore_auto_now_unless(
             &fields.auto_now_idents,
             &save_ret,
             &save_keep,
             &quote! {
+                #require_pk
                 // Build only the wanted assignments, so an unnamed
                 // `auto_now` field is not stamped.
                 let mut _filtered: ::std::vec::Vec<#root::core::Assignment> =
@@ -3870,7 +3883,8 @@ fn inherent_impl_tokens(
                         ),
                     )),
                 );
-                #run
+                let _saved = { #run };
+                _saved.and_then(#root::sql::__macro_internals::row_saved)
             },
         );
         quote! {
@@ -3891,16 +3905,15 @@ fn inherent_impl_tokens(
             ///   you want to preserve the other writer's changes to
             ///   columns you didn't touch.
             ///
-            /// Auto-PK models with an unset PK return
-            /// [`#root::core::QueryError::UnknownField`] with
-            /// field name `<pk>` — `save_partial` is an
+            /// Auto-PK models with an unset PK, and a PK with no row,
+            /// return `RowNotFound` as [`Self::save`] does — `save_partial` is an
             /// UPDATE-only path. Call [`Self::insert`]
             /// (or [`Self::save`] which dispatches based on
             /// PK state) for the INSERT case.
             ///
             /// # Errors
             /// As [`Self::save`], plus `UnknownField` for
-            /// unknown / empty / Auto-Unset cases.
+            /// unknown field names.
             pub async fn save_partial(
                 &mut self,
                 fields: &[&str],
@@ -3994,6 +4007,23 @@ fn inherent_impl_tokens(
                     pool: &#root::sql::Pool,
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
                     self.__rustango_save_exec(pool).await
+                }
+
+                /// [`Self::save`], but only while `column` still holds
+                /// `expected` — the value read with the row, such as
+                /// `Post::updated_at`. `Ok(0)` when another write changed it
+                /// first, or the row is gone: nothing is written, and the
+                /// caller reloads. A `NULL` `expected` matches `IS NULL`.
+                ///
+                /// # Errors
+                /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
+                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                    &mut self,
+                    pool: &#root::sql::Pool,
+                    column: C,
+                    expected: impl ::core::convert::Into<C::Value>,
+                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    self.__rustango_save_if_exec(pool, column, #expected_value).await
                 }
 
                 #partial
@@ -4184,6 +4214,16 @@ fn inherent_impl_tokens(
                         .and_then(#root::sql::__macro_internals::row_saved)
                 },
             );
+            let write_if_audited = restore_auto_now_unless(
+                &fields.auto_now_idents,
+                &save_ret,
+                &save_keep,
+                &quote! {
+                    let _query = self.__rustango_save_if_query(column, #expected_value)?;
+                    self.__rustango_save_with_diff(pool, &_query, ::core::option::Option::None)
+                        .await
+                },
+            );
             quote! {
                 /// Save this row on any backend, with a diff audit row
                 /// (before and after) in the same transaction. An `Unset`
@@ -4202,6 +4242,23 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
                     #unset_dispatch
                     #write
+                }
+
+                /// [`Self::save`], but only while `column` still holds
+                /// `expected` — the value read with the row, such as
+                /// `Post::updated_at`. `Ok(0)` when another write changed it
+                /// first, or the row is gone: nothing is written or audited,
+                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
+                ///
+                /// # Errors
+                /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
+                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                    &mut self,
+                    pool: &#root::sql::Pool,
+                    column: C,
+                    expected: impl ::core::convert::Into<C::Value>,
+                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    #write_if_audited
                 }
 
                 /// Run `query` and write its diff entry, limited to `only` columns.
@@ -6780,6 +6837,85 @@ fn inherent_impl_tokens(
                     .and_then(#root::sql::__macro_internals::row_saved)
             },
         );
+        let write_if = restore_auto_now_unless(
+            &fields.auto_now_idents,
+            &save_ret,
+            &save_keep,
+            &quote! {
+                let _query = self.__rustango_save_if_query(_column, _expected)?;
+                #root::sql::__macro_internals::update_on(_executor, &_query).await
+            },
+        );
+        let require_pk = require_pk_tokens(&root, pk_ident, fields.pk_is_auto);
+        let refuse_save_if = refuse("save_if_on");
+        let save_if = quote! {
+            /// [`Self::save_if`] on any [`#root::sql::SqlExecutor`]. An
+            /// audited model refuses it: use [`Self::save_if`].
+            ///
+            /// # Errors
+            /// As [`Self::save_if`].
+            pub async fn save_if_on<
+                '_c,
+                _E: #root::sql::SqlExecutor<'_c>,
+                C: #root::core::Column<Model = Self>,
+            >(
+                &mut self,
+                _executor: _E,
+                column: C,
+                expected: impl ::core::convert::Into<C::Value>,
+            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                #refuse_save_if
+                self.__rustango_save_if_exec(_executor, column, #expected_value).await
+            }
+
+            #[doc(hidden)]
+            pub async fn __rustango_save_if_exec<
+                '_c,
+                _E: #root::sql::SqlExecutor<'_c>,
+                C: #root::core::Column<Model = Self>,
+            >(
+                &mut self,
+                _executor: _E,
+                _column: C,
+                _expected: #root::core::SqlValue,
+            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                #write_if
+            }
+
+            /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
+            #[doc(hidden)]
+            pub fn __rustango_save_if_query<C: #root::core::Column<Model = Self>>(
+                &mut self,
+                _column: C,
+                expected: #root::core::SqlValue,
+            ) -> ::core::result::Result<#root::core::UpdateQuery, #root::sql::ExecError> {
+                #require_pk
+                let column = <C as #root::core::Column>::COLUMN;
+                let _guard = if matches!(expected, #root::core::SqlValue::Null) {
+                    #root::core::Filter::new(
+                        column,
+                        #root::core::Op::IsNull,
+                        #root::core::SqlValue::Bool(true),
+                    )
+                } else {
+                    #root::core::Filter::new(column, #root::core::Op::Eq, expected)
+                };
+                ::core::result::Result::Ok(#root::core::UpdateQuery::new(
+                    <Self as #root::core::Model>::SCHEMA,
+                    ::std::vec![ #( #assignments ),* ],
+                    #root::core::WhereExpr::and_predicates(::std::vec![
+                        #root::core::Filter::new(
+                            #pk_column_lit,
+                            #root::core::Op::Eq,
+                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                                ::core::clone::Clone::clone(&self.#pk_ident)
+                            ),
+                        ),
+                        _guard,
+                    ]),
+                ))
+            }
+        };
         let upsert = if fields.pk_is_auto {
             let upsert_cols = &fields.upsert_update_columns;
             let upsert_pushes = &fields.insert_pushes;
@@ -6791,6 +6927,11 @@ fn inherent_impl_tokens(
             let mut upsert_returning = fields.returning_cols.clone();
             if pk_readback {
                 upsert_returning.push(quote!(#pk_column));
+            }
+            // A conflict keeps the stored `auto_now_add`, so read it back too.
+            // Only a DoUpdate conflict returns a row; DoNothing must stay Ok.
+            if !fields.upsert_update_columns.is_empty() {
+                upsert_returning.extend(fields.stamp_fields.iter().map(|(_, c)| quote!(#c)));
             }
             let readback_guard = if pk_readback {
                 quote! {
@@ -6872,7 +7013,9 @@ fn inherent_impl_tokens(
                 /// Insert this row, or update the row it conflicts with: one
                 /// `INSERT … ON CONFLICT` (MySQL: `ON DUPLICATE KEY UPDATE`).
                 /// The target is the first `unique_together`, else the PK.
-                /// Fills the `Auto<T>` fields from the written row.
+                /// Fills the `Auto<T>` fields from the written row. MySQL has no
+                /// `RETURNING`, so a model with `auto_now_add` columns pays one
+                /// extra `SELECT` by PK, on the same connection, to read them.
                 ///
                 /// # Errors
                 /// As [`Self::insert`].
@@ -6917,7 +7060,7 @@ fn inherent_impl_tokens(
                             _generated.push(#gen_cols);
                         }
                     )*
-                    #( self.#auto_now_idents = #root::sql::Auto::Set(#root::__chrono::Utc::now()); )*
+                    #( self.#auto_now_idents = #root::sql::Auto::Set(#root::sql::__macro_internals::now_micros()); )*
                     #( #upsert_pushes )*
                     #root::core::InsertQuery::new(
                         <Self as #root::core::Model>::SCHEMA,
@@ -6968,6 +7111,8 @@ fn inherent_impl_tokens(
                 self.save(pool).await
             }
 
+            #save_if
+
             #upsert
         })
     } else {
@@ -7014,7 +7159,7 @@ fn inherent_impl_tokens(
                     _executor: _E,
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
                     #refuse_soft_delete
-                    let _now = #root::__chrono::Utc::now();
+                    let _now = #root::sql::__macro_internals::now_micros();
                     let _query = #root::soft_delete::__mark_query(
                         <Self as #root::core::Model>::SCHEMA,
                         #col_lit,
@@ -7071,7 +7216,7 @@ fn inherent_impl_tokens(
                     &mut self,
                     pool: &#root::sql::Pool,
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                    let _now = #root::__chrono::Utc::now();
+                    let _now = #root::sql::__macro_internals::now_micros();
                     let _query = #root::soft_delete::__mark_query(
                         <Self as #root::core::Model>::SCHEMA,
                         #col_lit,
@@ -8112,6 +8257,40 @@ fn inherent_impl_tokens(
                 }
             })
             .collect();
+        // An upsert's `auto_now_add` read-back: only when the row carries it.
+        let stamp_assigns: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    if #root::sql::returning_has_pg(_returning_row, #column) {
+                        self.#ident = #root::sql::try_get_returning(_returning_row, #column)?;
+                    }
+                }
+            })
+            .collect();
+        let stamp_assigns_sqlite: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    if #root::sql::returning_has_sqlite(_returning_row, #column) {
+                        self.#ident = #root::sql::try_get_returning_sqlite(
+                            _returning_row, #column
+                        )?;
+                    }
+                }
+            })
+            .collect();
+        let stamp_assigns_my: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    self.#ident = #root::sql::try_get_returning_my(_returning_row, #column)?;
+                }
+            })
+            .collect();
         let mysql_body = if let Some((first, value_ty)) = fields.first_db_auto.as_ref() {
             // The MySQL `LAST_INSERT_ID()` is always i64. Route through
             // `MysqlAutoIdSet` so Auto<i32> narrows safely and
@@ -8150,6 +8329,7 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #( #auto_assigns )*
                     #( #generated_assigns )*
+                    #( #stamp_assigns )*
                     ::core::result::Result::Ok(())
                 }
                 fn __rustango_assign_from_mysql_id(
@@ -8158,12 +8338,20 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #mysql_body
                 }
+                fn __rustango_assign_from_mysql_row(
+                    &mut self,
+                    _returning_row: &#root::sql::MyReturningRow,
+                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    #( #stamp_assigns_my )*
+                    ::core::result::Result::Ok(())
+                }
                 fn __rustango_assign_from_sqlite_row(
                     &mut self,
                     _returning_row: &#root::sql::SqliteReturningRow,
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #( #auto_assigns_sqlite )*
                     #( #generated_assigns_sqlite )*
+                    #( #stamp_assigns_sqlite )*
                     ::core::result::Result::Ok(())
                 }
             }
@@ -8362,6 +8550,20 @@ fn column_module_tokens(
 fn column_type_ident(field_ident: &syn::Ident) -> syn::Ident {
     let name = ident_name(field_ident);
     syn::Ident::new(&format!("{name}_col"), field_ident.span())
+}
+
+/// Refuse an `Unset` `Auto` PK as `RowNotFound`: there is no row to update.
+fn require_pk_tokens(root: &TokenStream2, pk_ident: &syn::Ident, pk_is_auto: bool) -> TokenStream2 {
+    if !pk_is_auto {
+        return quote!();
+    }
+    quote! {
+        if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+            return ::core::result::Result::Err(
+                #root::sql::sqlx::Error::RowNotFound.into(),
+            );
+        }
+    }
 }
 
 /// Run `body` (of type `ret`) and put the `auto_now` fields back unless
@@ -10900,6 +11102,9 @@ struct FieldAttrs {
     /// `"+"` emits none, for a parent defined in another crate.
     related_name: Option<String>,
     max_length: Option<u32>,
+    /// `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal`.
+    max_digits: Option<u32>,
+    decimal_places: Option<u32>,
     /// `#[rustango(vector(dims = N))]` — pgvector column dimension (#824).
     /// Threaded into `FieldType::Vector(N)` at emission. `None` → an
     /// unconstrained `vector` column.
@@ -11025,6 +11230,8 @@ const FIELD_ATTR_KEYS: &[&str] = &[
     "on_delete",
     "related_name",
     "max_length",
+    "max_digits",
+    "decimal_places",
     "vector",
     "geometry",
     "min",
@@ -11158,6 +11365,8 @@ fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
         on_delete: None,
         related_name: None,
         max_length: None,
+        max_digits: None,
+        decimal_places: None,
         vector_dims: None,
         geometry_srid: None,
         min: None,
@@ -11270,6 +11479,16 @@ fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
             if meta.path.is_ident("max_length") {
                 let lit: syn::LitInt = meta.value()?.parse()?;
                 out.max_length = Some(lit.base10_parse::<u32>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("max_digits") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.max_digits = Some(lit.base10_parse::<u32>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("decimal_places") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.decimal_places = Some(lit.base10_parse::<u32>()?);
                 return Ok(());
             }
             // `#[rustango(vector(dims = N))]` — pgvector column
@@ -11748,6 +11967,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
         fk_inner,
     } = detect_field(field, &attrs)?;
     check_bound_compatibility(field, &attrs, kind)?;
+    let decimal_spec = decimal_spec(field, &attrs, kind, detected_auto || fk_inner.is_some())?;
     let auto = detected_auto;
     // Mixin attributes piggyback on the existing `Auto<T>` skip-on-
     // INSERT path: the user must wrap the field in `Auto<T>`, which
@@ -11900,6 +12120,12 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
         kind.variant_tokens()
     };
     let max_length = optional_u32(attrs.max_length);
+    let decimal = match decimal_spec {
+        Some((p, s)) => {
+            quote!(::core::option::Option::Some(#root::core::DecimalSpec::new(#p, #s)))
+        }
+        None => quote!(::core::option::Option::None),
+    };
     let min = optional_i64(attrs.min);
     let max = optional_i64(attrs.max);
     let default = optional_str(attrs.default.as_deref());
@@ -11998,12 +12224,26 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
             validators: &[ #( #root::core::__validator_names::#validators ),* ],
             cast: #cast,
             secret: #secret,
+            decimal: #decimal,
         })
     }};
 
     // sqlx-sqlite has no `Decimal` decode: it goes through `FlatScalar`'s cell.
     let decimal_column = kind == DetectedKind::Decimal && !detected_auto && fk_inner.is_none();
-    let (from_row_init, from_aliased_row_init) = if decimal_column {
+    // A sized one reads at its scale on every backend.
+    let (from_row_init, from_aliased_row_init) = if let Some((p, s)) = decimal_spec {
+        let spec = quote!(#root::core::DecimalSpec::new(#p, #s));
+        (
+            quote! { #ident: #root::sql::try_get_flat_scaled(row, #column_lit, #spec)? },
+            quote! {
+                #ident: #root::sql::try_get_flat_scaled(
+                    row,
+                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #spec,
+                )?
+            },
+        )
+    } else if decimal_column {
         (
             quote! { #ident: #root::sql::try_get_flat(row, #column_lit)? },
             quote! {
@@ -12132,6 +12372,46 @@ fn check_bound_compatibility(
         check_default_expr(default, kind).map_err(|msg| syn::Error::new_spanned(field, msg))?;
     }
     Ok(())
+}
+
+/// `(P, S)` from `max_digits` / `decimal_places`: both or neither, on a
+/// plain `Decimal`, with `1 <= P <= 28` (all `rust_decimal` holds) and `S <= P`.
+fn decimal_spec(
+    field: &syn::Field,
+    attrs: &FieldAttrs,
+    kind: DetectedKind,
+    wrapped: bool,
+) -> syn::Result<Option<(u32, u32)>> {
+    let err = |msg: String| Err(syn::Error::new_spanned(field, msg));
+    let (p, s) = match (attrs.max_digits, attrs.decimal_places) {
+        (None, None) => return Ok(None),
+        (Some(p), Some(s)) => (p, s),
+        _ => {
+            return err(
+                "`max_digits` and `decimal_places` go together: set both, as in \
+                 `#[rustango(max_digits = 10, decimal_places = 2)]`"
+                    .into(),
+            )
+        }
+    };
+    if kind != DetectedKind::Decimal || wrapped {
+        return err(
+            "`max_digits` / `decimal_places` are only valid on `Decimal` fields \
+             (or `Option<Decimal>`)"
+                .into(),
+        );
+    }
+    if !(1..=28).contains(&p) {
+        return err(format!(
+            "`max_digits = {p}` is out of range: it must be 1..=28, the digits a `Decimal` holds"
+        ));
+    }
+    if s > p {
+        return err(format!(
+            "`decimal_places = {s}` is greater than `max_digits = {p}`"
+        ));
+    }
+    Ok(Some((p, s)))
 }
 
 /// What a `text_enum` field refuses: the enum owns its values, so form
@@ -15187,6 +15467,41 @@ mod field_attr_tests {
         assert!(errs[1].as_deref().unwrap().contains("vector"), "{errs:?}");
         assert!(errs[2].as_deref().unwrap().contains("geometry"), "{errs:?}");
         assert_eq!(errs[3], None);
+    }
+
+    /// `max_digits` / `decimal_places`: both, on a `Decimal`, `1 <= P <= 28`, `S <= P`.
+    #[test]
+    fn decimal_size_attrs_are_checked() {
+        let f: syn::FieldsNamed = syn::parse_quote!({
+            #[rustango(max_digits = 10, decimal_places = 2)] a: Decimal,
+            #[rustango(max_digits = 28, decimal_places = 0)] b: Option<rust_decimal::Decimal>,
+            #[rustango(max_digits = 10)] c: Decimal,
+            #[rustango(decimal_places = 2)] d: Decimal,
+            #[rustango(max_digits = 2, decimal_places = 3)] e: Decimal,
+            #[rustango(max_digits = 29, decimal_places = 2)] g: Decimal,
+            #[rustango(max_digits = 0, decimal_places = 0)] h: Decimal,
+            #[rustango(max_digits = 10, decimal_places = 2)] i: f64,
+        });
+        let spec_for = |field: syn::Field| {
+            let attrs = parse_field_attrs(&field).unwrap();
+            let det = detect_field(&field, &attrs).unwrap();
+            let wrapped = det.auto || det.fk_inner.is_some();
+            decimal_spec(&field, &attrs, det.kind, wrapped).map_err(|e| e.to_string())
+        };
+        let got: Vec<_> = f.named.into_iter().map(spec_for).collect();
+        assert_eq!(got[0], Ok(Some((10, 2))));
+        assert_eq!(got[1], Ok(Some((28, 0))));
+        for (i, want) in [
+            (2, "go together"),
+            (3, "go together"),
+            (4, "greater than `max_digits = 2`"),
+            (5, "1..=28"),
+            (6, "1..=28"),
+            (7, "only valid on `Decimal`"),
+        ] {
+            let e = got[i].as_ref().unwrap_err();
+            assert!(e.contains(want), "{i}: {e}");
+        }
     }
 
     /// `manager(ext)` emitted a trait nobody could add methods to; it is refused (#2132).

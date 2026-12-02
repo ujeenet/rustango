@@ -131,9 +131,7 @@ impl Session {
     /// Read a typed value. `None` when the key is missing or the
     /// stored value is not a `T`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.data
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        self.data.get(key).and_then(|v| T::deserialize(v).ok())
     }
 
     /// Store a value and mark the session dirty.
@@ -193,7 +191,7 @@ impl Session {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
-    #[error("cache: {0}")]
+    #[error(transparent)]
     Cache(#[from] CacheError),
     #[error("session deserialize: {0}")]
     Serialization(String),

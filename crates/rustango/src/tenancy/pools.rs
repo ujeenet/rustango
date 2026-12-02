@@ -2311,8 +2311,14 @@ impl TenantSearchPath {
         org_filter: &str,
         rule: PublicRule,
     ) -> Result<UncheckedPath, sqlx::Error> {
+        // An engine v2 tenant (its v2 ledger, as the v1 runner's switch check reads)
+        // keeps `public` off like its migrate path does.
         let public = match rule {
-            PublicRule::Admit => "n.nspname = 'public' OR",
+            PublicRule::Admit => {
+                "(n.nspname = 'public' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class v \
+                 JOIN pg_catalog.pg_namespace vn ON vn.oid = v.relnamespace \
+                 WHERE vn.nspname = $1 AND v.relname = $3)) OR"
+            }
             PublicRule::LikeAnyOther => "",
         };
         // A class row is the extension's when it or its row type is a member.
@@ -2363,6 +2369,7 @@ impl TenantSearchPath {
         ) = sqlx::query_as(&sql)
             .bind(schema)
             .bind(tenant_tables())
+            .bind(crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE))
             .fetch_one(registry)
             .await?;
         let mut schemas = vec![schema.to_owned()];
@@ -2487,7 +2494,8 @@ pub(crate) enum FallThrough {
 #[cfg(feature = "postgres")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicRule {
-    /// Always (engine v1, the app's pools).
+    /// Engine v1 tenants and the app's pools for them; an engine v2 tenant
+    /// is judged as [`Self::LikeAnyOther`].
     Admit,
     /// Judged like any other schema: only with no objects of its own (8.2).
     LikeAnyOther,
@@ -2526,12 +2534,11 @@ pub(crate) async fn probe_path(
 #[cfg(feature = "postgres")]
 pub(crate) async fn create_tenant_schema(
     pg: &PgPool,
-    schema: &str,
+    schema: &super::SchemaName,
     timeout: std::time::Duration,
 ) -> Result<bool, TenancyError> {
-    use crate::sql::Dialect as _;
-    TenantSearchPath::open(pg, schema, FallThrough::BeforeCreate, timeout).await?;
-    let sql = format!("CREATE SCHEMA {}", crate::sql::Postgres.quote_ident(schema));
+    TenantSearchPath::open(pg, schema.as_str(), FallThrough::BeforeCreate, timeout).await?;
+    let sql = schema.create_sql();
     match sqlx::query(&sql).execute(pg).await {
         Ok(_) => Ok(true),
         // duplicate_schema, or a concurrent create's unique_violation.

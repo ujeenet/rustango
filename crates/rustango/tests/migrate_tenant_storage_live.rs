@@ -40,13 +40,10 @@ async fn pool() -> Option<PgPool> {
     )
 }
 
-async fn fresh(pool: &PgPool) {
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
+/// A migrated registry of the test's own, so overlapping runs never share tables.
+async fn fresh_registry(prefix: &str) -> Option<(ScratchDb, PgPool)> {
+    std::env::var("DATABASE_URL").ok()?;
+    Some(private_registry(prefix).await)
 }
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -56,11 +53,10 @@ fn args(values: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn migrate_tenant_storage_dry_run_prints_plan() {
     let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
+    let Some((db, pool)) = fresh_registry("rustango_mts_dry_run").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    fresh(&pool).await;
 
     // Seed a schema-mode tenant.
     let mut org = rustango::testkit::org_with(|o| {
@@ -78,7 +74,7 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
     org.insert(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
-    let registry_url = std::env::var("DATABASE_URL").unwrap();
+    let registry_url = db.url().to_owned();
     let dir = std::env::temp_dir(); // not used by this verb
 
     let mut buf = Vec::<u8>::new();
@@ -113,20 +109,15 @@ async fn migrate_tenant_storage_dry_run_prints_plan() {
         output.contains("***@db.example.com"),
         "password should be redacted in printed plan: {output}"
     );
-
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 async fn migrate_tenant_storage_rejects_same_mode_no_op() {
     let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
+    let Some((db, pool)) = fresh_registry("rustango_mts_same_mode").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    fresh(&pool).await;
 
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -143,7 +134,7 @@ async fn migrate_tenant_storage_rejects_same_mode_no_op() {
     org.insert(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
-    let registry_url = std::env::var("DATABASE_URL").unwrap();
+    let registry_url = db.url().to_owned();
 
     let mut buf = Vec::<u8>::new();
     let err = run_with_writer(
@@ -166,19 +157,15 @@ async fn migrate_tenant_storage_rejects_same_mode_no_op() {
         format!("{err}").contains("already in `schema`"),
         "expected same-mode error: {err}"
     );
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 async fn migrate_tenant_storage_rejects_database_target_without_url() {
     let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
+    let Some((db, pool)) = fresh_registry("rustango_mts_needs_url").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    fresh(&pool).await;
 
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -195,7 +182,7 @@ async fn migrate_tenant_storage_rejects_database_target_without_url() {
     org.insert(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
-    let registry_url = std::env::var("DATABASE_URL").unwrap();
+    let registry_url = db.url().to_owned();
 
     let mut buf = Vec::<u8>::new();
     let err = run_with_writer(
@@ -218,22 +205,18 @@ async fn migrate_tenant_storage_rejects_database_target_without_url() {
         format!("{err}").contains("--database-url"),
         "expected validation error mentioning --database-url: {err}"
     );
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 async fn migrate_tenant_storage_rejects_unknown_slug() {
     let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
+    let Some((db, pool)) = fresh_registry("rustango_mts_unknown_slug").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    fresh(&pool).await;
 
     let pools = TenantPools::new(pool.clone());
-    let registry_url = std::env::var("DATABASE_URL").unwrap();
+    let registry_url = db.url().to_owned();
 
     let mut buf = Vec::<u8>::new();
     let err = run_with_writer(
@@ -258,9 +241,6 @@ async fn migrate_tenant_storage_rejects_unknown_slug() {
         format!("{err}").contains("not found"),
         "expected `not found` for unknown slug: {err}"
     );
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
 }
 
 /// #1864 — database → schema restores the rows into the target schema.
@@ -879,11 +859,10 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
 #[tokio::test]
 async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
+    let Some((db, pool)) = fresh_registry("rustango_mts_used_schema").await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    fresh(&pool).await;
 
     // `NULL` schema_name: the slug is the schema.
     let mut owner = rustango::testkit::org_with(|o| {
@@ -901,7 +880,7 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     mover.insert(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
-    let registry_url = std::env::var("DATABASE_URL").unwrap();
+    let registry_url = db.url().to_owned();
     let mut buf = Vec::<u8>::new();
     let res = run_with_writer(
         &pools,
@@ -921,10 +900,6 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     .await;
     let err = res.expect_err("a used schema must be refused");
     assert!(err.to_string().contains("already used"), "{err}");
-
-    rustango::migrate::drop_all_pool(&pool.clone().into())
-        .await
-        .unwrap();
 }
 
 /// The refusal `create-tenant` gives for a schema that already exists.

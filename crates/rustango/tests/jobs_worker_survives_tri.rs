@@ -476,12 +476,17 @@ async fn the_row(pool: &Pool) -> (i32, bool) {
     (rows[0].0, rows[0].1 == 1)
 }
 
-async fn wait_locked(pool: &Pool) {
+/// Wait until the row reads `want` (attempt, locked).
+async fn wait_row(pool: &Pool, want: (i32, bool)) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !the_row(pool).await.1 {
+    loop {
+        let got = the_row(pool).await;
+        if got == want {
+            return;
+        }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for the pickup"
+            "timed out waiting for {want:?}, row is {got:?}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -768,9 +773,13 @@ async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
         .unwrap();
     q.start().await;
     for _ in 0..2 {
-        wait_locked(pool).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(the_row(pool).await, (0, true), "picked, not charged");
+        // The pickup charges an attempt and the give-back refunds it a statement
+        // later, so wait for the refund, then check it stays refunded.
+        wait_row(pool, (0, true)).await;
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(the_row(pool).await, (0, true), "picked, not charged");
+        }
         PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::ZERO)
             .await
             .expect("reclaim");

@@ -283,11 +283,8 @@ async fn write_step<M: DeviceTable>(
     let q = QuerySet::<M>::new()
         .filter(M::OWNER, owner)
         .filter(M::SECRET, secret.text.clone());
-    let q = if confirm {
-        q.filter("confirmed", false)
-    } else {
-        q
-    };
+    // A sign-in redeems only a confirmed device's code, never an enrolling one's.
+    let q = q.filter("confirmed", !confirm);
     let q = q
         .where_(Q::is_null("last_used_step") | Q::lt("last_used_step", step))
         .update()

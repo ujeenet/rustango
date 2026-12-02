@@ -48,6 +48,7 @@ use crate::core::{
     FieldSchema, Filter, ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, SelectQuery, SqlValue,
     WhereExpr, WriteKind,
 };
+use crate::object_permissions::cascade::Cascaded;
 use crate::sql::{select_rows_as_json, ExecError, Pool};
 use std::collections::{HashMap, HashSet};
 
@@ -1598,28 +1599,47 @@ impl InlinePlan {
 
 /// A `soft_delete` child is stamped, as the main delete does (#2453).
 enum InlineRemove {
-    Hard(crate::core::DeleteQuery),
+    Hard {
+        query: crate::core::DeleteQuery,
+        /// The reached tables whose codename the user lacks, read at plan time.
+        denied: Vec<(&'static str, Cascaded)>,
+    },
     Soft(crate::core::UpdateQuery),
 }
 
 impl InlineRemove {
     fn where_clause(&self) -> &WhereExpr {
         match self {
-            Self::Hard(q) => &q.where_clause,
+            Self::Hard { query, .. } => &query.where_clause,
             Self::Soft(q) => &q.where_clause,
         }
     }
 
+    /// The first table a hard delete would reach that this user may not
+    /// delete from or change, as the parent's own delete checks.
+    async fn cascade_refusal(
+        &self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        parts: &Parts,
+    ) -> Result<Option<(&'static str, Cascaded)>, ExecError> {
+        let Self::Hard { query, denied } = self else {
+            return Ok(None);
+        };
+        let at = (parts, crate::object_permissions::Hooks::All);
+        let rows = query.where_clause.clone();
+        crate::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied).await
+    }
+
     fn op(&self) -> crate::audit::AuditOp {
         match self {
-            Self::Hard(_) => crate::audit::AuditOp::Delete,
+            Self::Hard { .. } => crate::audit::AuditOp::Delete,
             Self::Soft(_) => crate::audit::AuditOp::SoftDelete,
         }
     }
 
     async fn run(&self, tx: &mut crate::sql::PoolTx<'_>) -> Result<u64, ExecError> {
         match self {
-            Self::Hard(q) => crate::sql::delete_tx(tx, q).await,
+            Self::Hard { query, .. } => crate::sql::delete_tx(tx, query).await,
             Self::Soft(q) => crate::sql::update_tx(tx, q).await,
         }
     }
@@ -1934,10 +1954,10 @@ async fn plan_target(
                             target.row_where(pk),
                         ))
                     }
-                    None => InlineRemove::Hard(crate::core::DeleteQuery::new(
-                        target.child,
-                        target.row_where(pk),
-                    )),
+                    None => InlineRemove::Hard {
+                        query: crate::core::DeleteQuery::new(target.child, target.row_where(pk)),
+                        denied: super::views::cascade_denied(state, target.child),
+                    },
                 };
                 out.existing
                     .push(InlineWrite::Delete { query, pk: pk_text });
@@ -2059,6 +2079,8 @@ pub(crate) enum InlineApplyError {
         child: &'static ModelSchema,
         action: &'static str,
     },
+    /// A child's hard delete would reach rows of `table` the user may not delete or change.
+    Cascade { table: &'static str, how: Cascaded },
     /// A routing value another tenant holds.
     #[cfg(feature = "tenancy")]
     Claim {
@@ -2161,6 +2183,11 @@ pub(crate) async fn apply_plan_tx(
                     let Some(row) = lock_judged_row(tx, parts, select, "delete").await? else {
                         continue;
                     };
+                    if let Some((table, how)) =
+                        query.cascade_refusal(tx, parts).await.map_err(refused)?
+                    {
+                        return Err(InlineApplyError::Cascade { table, how });
+                    }
                     if query.run(tx).await.map_err(refused)? == 0 {
                         continue;
                     }
@@ -2560,6 +2587,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         };
         let cfg = crate::core::AdminConfig::DEFAULT;
         let html = render_prefixed_input(&cfg, &f, "s3cret", ("c", 0, WriteKind::Update), false);

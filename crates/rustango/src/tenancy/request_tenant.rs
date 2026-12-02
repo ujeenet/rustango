@@ -51,7 +51,7 @@ impl RequestTenant {
         if let Err(e) = &found {
             tracing::warn!(target: "rustango::tenancy", error = %e, "tenant resolution failed");
         }
-        let tenant = Self::from_resolution(found);
+        let tenant = Self::from_resolution(found.as_ref().map(Option::as_deref));
         parts.extensions.insert(tenant.clone());
         tenant
     }
@@ -65,9 +65,9 @@ impl RequestTenant {
 
     /// The answer for a resolver's result. An org without an id cannot be
     /// told from a later one with its slug, so it is `Unknown`.
-    pub(crate) fn from_resolution<E>(found: Result<Option<super::Org>, E>) -> Self {
+    pub(crate) fn from_resolution<E>(found: Result<Option<&super::Org>, &E>) -> Self {
         match found {
-            Ok(Some(org)) => TenantSlug::of(&org).map_or(Self::Unknown, Self::Tenant),
+            Ok(Some(org)) => TenantSlug::of(org).map_or(Self::Unknown, Self::Tenant),
             Ok(None) => Self::Unmatched,
             Err(_) => Self::Unknown,
         }
@@ -114,8 +114,9 @@ impl TenantPathPrefix {
 
 /// The org the dispatcher resolved. Crate-private, so no outer layer can
 /// plant one; the tenant extractors read it instead of resolving again.
+/// Shared with the resolver cache: layers clone the `Arc`, not the org.
 #[derive(Clone)]
-pub(crate) struct DispatchedOrg(pub(crate) super::Org);
+pub(crate) struct DispatchedOrg(pub(crate) std::sync::Arc<super::Org>);
 
 /// The dispatched org's data pool, looked up once on first use, so every
 /// extractor and the request's `atomic` block get the same pool even when
@@ -149,9 +150,10 @@ impl RequestPool {
 }
 
 /// Store `org` as the request's resolved org, with an empty [`RequestPool`].
-pub(crate) fn store_org(ext: &mut Extensions, org: &super::Org) {
-    ext.insert(DispatchedOrg(org.clone()));
-    match TenantSlug::of(org) {
+pub(crate) fn store_org(ext: &mut Extensions, org: std::sync::Arc<super::Org>) {
+    let tenant = TenantSlug::of(&org);
+    ext.insert(DispatchedOrg(org));
+    match tenant {
         Some(tenant) => ext.insert(RequestPool {
             tenant,
             pool: std::sync::Arc::default(),
@@ -165,19 +167,21 @@ pub(crate) fn store_org(ext: &mut Extensions, org: &super::Org) {
 /// outer layer stored.
 pub(crate) fn store_dispatched<E>(
     ext: &mut Extensions,
-    found: Result<Option<super::Org>, E>,
+    found: Result<Option<std::sync::Arc<super::Org>>, E>,
     prefix: Option<&str>,
 ) {
     ext.remove::<DispatchedOrg>();
     ext.remove::<RequestPool>();
     ext.remove::<TenantPathPrefix>();
-    if let Ok(Some(org)) = &found {
+    ext.insert(RequestTenant::from_resolution(
+        found.as_ref().map(Option::as_deref),
+    ));
+    if let Ok(Some(org)) = found {
         if let Some(p) = prefix {
             ext.insert(TenantPathPrefix(p.trim_end_matches('/').to_owned()));
         }
         store_org(ext, org);
     }
-    ext.insert(RequestTenant::from_resolution(found));
 }
 
 #[cfg(test)]
@@ -211,7 +215,7 @@ mod tests {
             o.slug = "acme".into();
         });
         assert_eq!(
-            RequestTenant::from_resolution::<()>(Ok(Some(org))),
+            RequestTenant::from_resolution::<()>(Ok(Some(&org))),
             RequestTenant::Unknown
         );
         assert_eq!(
@@ -219,7 +223,7 @@ mod tests {
             RequestTenant::Unmatched
         );
         assert_eq!(
-            RequestTenant::from_resolution(Err(())),
+            RequestTenant::from_resolution(Err(&())),
             RequestTenant::Unknown
         );
     }

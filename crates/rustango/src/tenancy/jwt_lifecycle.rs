@@ -88,7 +88,7 @@ impl JwtClaims {
     #[must_use]
     pub fn get_custom<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
         let v = self.custom.get(key)?;
-        serde_json::from_value(v.clone()).ok()
+        T::deserialize(v).ok()
     }
 
     /// Borrow a custom claim's raw JSON value without decoding.

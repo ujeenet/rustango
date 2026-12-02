@@ -1392,7 +1392,7 @@ b.save_partial(&["status"], &pool).await?;
 
 **Field names are Rust-side struct fields**, not SQL columns — `["author_id"]` (not `["author"]` for an FK-typed field). Unknown field names return `ExecError::Query(QueryError::UnknownField)`. An empty list is a no-op: it returns `Ok(0)` (rows affected) and logs a `tracing::warn!`. Audited models (`#[rustango(audit(...))]`) narrow the audit-log snapshot to the same column set — the log reflects exactly what was written.
 
-**Auto-PK note.** `save_partial` is UPDATE-only; calling it on an `Auto::Unset` PK is a user error (use `insert` / `save` for that case). Unlike `save` which auto-dispatches `Unset → insert`, this method assumes you've already inserted.
+**Auto-PK note.** `save_partial` is UPDATE-only; calling it on an `Auto::Unset` PK, or on a row that is gone, returns `RowNotFound` like `save` (use `insert` / `save` for a new row). Unlike `save` which auto-dispatches `Unset → insert`, this method assumes you've already inserted.
 
 ### Compile-time-checked field list
 
@@ -1409,6 +1409,12 @@ Each `Post::<field>` is its own zero-sized type — a homogeneous slice (`&[Post
 Cross-model tuples are a **compile error** — `(Post::title, Author::name)` fails the `TypedFieldList<Post>` trait bound because `Author::name`'s `Column::Model = Author`. This is the headline value over the string-keyed shape: rename refactors on a column name surface at the typed call site, not at runtime.
 
 Internally lowers to `save_partial` — same audit narrowing, same `Auto::Unset` constraint, same empty-list no-op semantic.
+
+### Saving only if nobody else did
+
+`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(&pool, column, expected)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(&pool, Post::updated_at, read).await?`.
+
+It returns the rows written: `0` means the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(executor, column, expected)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
 
 ---
 

@@ -179,6 +179,11 @@ schema entra solo cuando no tiene más que objetos de extensiones y ninguna
 org lo nombra, así que los schemas de otros tenants nunca aparecen en la
 ruta.
 
+Con el engine v1, `public` con una extensión sigue en la ruta del tenant (las
+migraciones siempre lo añaden), así que una tabla que falta en el schema del tenant se lee de
+`public`. El engine v2 deja `public` fuera salvo que solo tenga objetos de
+extensiones, y una tabla que falta da error.
+
 Un pool de tenant **no se abre** cuando:
 
 - falta el schema (ejecuta `migrate-tenants` para él);

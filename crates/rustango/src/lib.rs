@@ -17,10 +17,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.71"                                        # Postgres (the default backend)
+//! rustango = "0.72"                                        # Postgres (the default backend)
 //! # or pick another backend — see "Choosing a backend" below:
-//! rustango = { version = "0.71", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.71", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.72", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.72", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
 //! `default = ["postgres", "batteries"]`. **`batteries`** is everything except
@@ -999,7 +999,7 @@ pub mod security_headers;
 /// `<script nonce="...">` tags pass a strict CSP. See
 /// [`csp_nonce::CspNonceLayer`]. Built with `admin` too: `[security]`
 /// mounts it so the bundled admin pages pass a strict CSP (#1703).
-#[cfg(feature = "admin")]
+#[cfg(any(feature = "admin", feature = "csp-nonce"))]
 pub mod csp_nonce;
 
 /// Signed URL helpers — HMAC-SHA256 with optional expiry.
@@ -1648,6 +1648,57 @@ pub use axum as __axum;
 ///     pub id: rustango::Auto<i64>,
 ///     #[rustango(max_length = 50)]
 ///     pub post_slug: String,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// `save_if` takes one of the model's own typed columns and a value of its type:
+///
+/// ```no_run
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_tag")]
+/// pub struct Tag {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, "3").await;
 /// }
 /// # fn main() {}
 /// ```

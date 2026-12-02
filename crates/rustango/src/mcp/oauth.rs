@@ -20,7 +20,7 @@
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Form, Json};
+use axum::Json;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -133,7 +133,7 @@ pub(crate) fn oauth_token<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     ip: ClientIp,
     headers: HeaderMap,
-    Form(form): Form<OAuthTokenForm>,
+    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OAuthTokenForm>,
 ) -> impl std::future::Future<Output = Response> + Send {
     oauth_token_in(t.into(), state, ip, headers, form)
 }

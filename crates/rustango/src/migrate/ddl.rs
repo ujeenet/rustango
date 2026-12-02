@@ -517,6 +517,9 @@ fn sql_type(dialect: &dyn Dialect, field: &FieldSchema) -> String {
     if is_ci_text(field) {
         return dialect.ci_text_type(field.max_length);
     }
+    if let (FieldType::Decimal, Some(spec)) = (field.ty, field.decimal) {
+        return dialect.decimal_type(spec);
+    }
     dialect.column_type(field.ty, field.max_length)
 }
 
@@ -587,6 +590,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 

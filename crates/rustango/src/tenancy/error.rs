@@ -28,7 +28,7 @@ pub enum TenancyError {
     /// failed (vault outage, missing env var, malformed reference).
     /// `migrate_tenants` skips the affected tenant and logs; the
     /// resolver layer surfaces it as a hard error.
-    #[error("secrets resolution failed: {0}")]
+    #[error(transparent)]
     Secrets(#[from] SecretsError),
 
     /// Migration runner errors (file I/O, JSON, validation, SQL)
