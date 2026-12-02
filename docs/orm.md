@@ -1863,6 +1863,14 @@ same handler checks out a second connection. With `max_connections` such
 requests at once, each holds one and waits for another, and all of them time
 out. Drop the conn before calling code that takes `&Pool`.
 
+### Temporary tables
+
+A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)`, and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean. A database-mode tenant's `DatabaseConn` works the same way.
+
+The table exists only on that connection. A query that names it anywhere else (`&pool`, another connection, a transaction) is refused before it is sent, with `ExecError::TempTable(TempTableError::OnWrongConnection)`. On PostgreSQL a `TempConn` is one transaction and its tables are `ON COMMIT DROP`, so it is safe behind PgBouncer in transaction mode; writes to real tables made on it commit at `finish()`. MySQL and SQLite keep the tables for the connection, and `finish()` drops them. Dropped without `finish()`, it rolls back or drops its tables on a background task, and closes the connection if that fails.
+
+Limits: migrations, the admin and the model registry never see a temp model, and it has no foreign keys. `open` is refused inside an `atomic` block on the same pool. MySQL cannot name a temp table twice in one statement (a self-join, or a subquery over the table being read): that is `TempTableError::Reopened`. PostgreSQL schema-tenant logins may not create temp tables (`NotPermitted`). Each create adds catalog work on PostgreSQL: use one `TempConn` per request, not one per query, call `t.analyze::<ImportRow>()` after a large load, and cap temp space with `temp_file_limit`. For an anti-join use `where_not_exists`, not `NOT IN`, which matches nothing once the list holds a NULL.
+
 ---
 
 ## Signals

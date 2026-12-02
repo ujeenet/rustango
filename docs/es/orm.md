@@ -1863,6 +1863,14 @@ en el mismo handler toma una segunda conexión. Con `max_connections` peticiones
 así a la vez, cada una tiene una y espera otra, y todas agotan el tiempo de
 espera. Suelta la conexión antes de llamar a código que recibe `&Pool`.
 
+### Tablas temporales
+
+Un modelo marcado con `#[rustango(temporary, table = "tmp_…")]` es una tabla que vive en una sola conexión. Carga en ella claves o una importación y únela con tablas reales en SQL, en vez de enviar una lista `IN` larga. Abre una `TempConn` sobre una conexión propia (`let mut t = TempConn::open(pool.acquire().await?).await?;`), llama a `t.create::<ImportRow>().await?`, llénala con `ImportRow::bulk_insert_on(&rows, &mut t)` y consúltala con cualquier método `_on` sobre `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` o un `Join` sobre `ImportRow::SCHEMA`. `t.finish().await?` borra las tablas y devuelve la conexión limpia. La `DatabaseConn` de un tenant en modo base de datos funciona igual.
+
+La tabla solo existe en esa conexión. Una consulta que la nombra en otro sitio (`&pool`, otra conexión, una transacción) se rechaza antes de enviarse, con `ExecError::TempTable(TempTableError::OnWrongConnection)`. En PostgreSQL una `TempConn` es una sola transacción y sus tablas son `ON COMMIT DROP`, así que es segura detrás de PgBouncer en modo transacción; las escrituras en tablas reales hechas sobre ella se confirman en `finish()`. MySQL y SQLite mantienen las tablas durante la conexión, y `finish()` las borra. Si se descarta sin `finish()`, revierte o borra sus tablas en una tarea de fondo, y cierra la conexión si eso falla.
+
+Límites: las migraciones, el admin y el registro de modelos nunca ven un modelo temporal, y no tiene claves foráneas. `open` se rechaza dentro de un bloque `atomic` sobre el mismo pool. MySQL no puede nombrar una tabla temporal dos veces en una sentencia (auto-join o subconsulta sobre la tabla leída): eso es `TempTableError::Reopened`. Los logins de tenants en modo esquema en PostgreSQL no pueden crear tablas temporales (`NotPermitted`). Cada creación supone trabajo de catálogo en PostgreSQL: usa una `TempConn` por petición, no una por consulta, llama a `t.analyze::<ImportRow>()` tras una carga grande y limita el espacio temporal con `temp_file_limit`. Para un anti-join usa `where_not_exists`, no `NOT IN`, que no encuentra nada en cuanto la lista contiene un NULL.
+
 ---
 
 ## Señales

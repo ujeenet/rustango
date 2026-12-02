@@ -7,6 +7,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
+- Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection.
+- `&mut DatabaseConn` (MySQL, SQLite) runs the multi-statement `_on` forms (`ReusableExecutor`).
 - `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
 
 ### Fixed
