@@ -184,6 +184,12 @@ impl std::fmt::Display for DialectKind {
     }
 }
 
+/// SQLite's rule for a declared type with TEXT affinity.
+fn text_affinity(declared: &str) -> bool {
+    let t = declared.to_ascii_uppercase();
+    ["CHAR", "CLOB", "TEXT"].iter().any(|k| t.contains(k))
+}
+
 /// How a whole `IN` list binds as one value ([`Dialect::list_bind`]).
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,12 +492,26 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
-    /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers.
+    /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers,
+    /// `lhs` the left side's type when known.
     #[doc(hidden)]
-    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
-        let _ = numeric;
+    fn write_in_json(
+        &self,
+        sql: &mut String,
+        placeholder: &str,
+        numeric: bool,
+        negated: bool,
+        lhs: Option<FieldType>,
+    ) {
+        // `json_each` values carry no affinity, so a TEXT column would never
+        // equal a number; `IN (10)` compares it as text, and so does this.
+        let as_text = numeric && lhs.is_some_and(|t| text_affinity(&self.column_type(t, None)));
         sql.push_str(if negated { " NOT IN" } else { " IN" });
-        sql.push_str(" (SELECT value FROM json_each(");
+        sql.push_str(if as_text {
+            " (SELECT CAST(value AS TEXT) FROM json_each("
+        } else {
+            " (SELECT value FROM json_each("
+        });
         sql.push_str(placeholder);
         sql.push_str("))");
     }
@@ -659,8 +679,9 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Query for the columns, in order, of the index named after an FK on
-    /// `table`, binding `(table, name)`, while no other FK leads with its first column. MySQL makes it
-    /// for an FK on unindexed columns and keeps it when the FK is dropped.
+    /// `table`, binding `(table, name)`, while no other FK leads with its
+    /// first column. MySQL makes it for an FK on unindexed columns and keeps
+    /// it when the FK is dropped.
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
         None
     }

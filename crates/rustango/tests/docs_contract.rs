@@ -361,3 +361,45 @@ fn budgets_match_reality_when_lower() {
         slack.join("\n  "),
     );
 }
+
+/// The "Temporary tables" section of `orm.md` names API that exists, and
+/// the log target `logging.md` lists for it is the one the code emits.
+#[test]
+fn temporary_tables_docs_match_the_code() {
+    let root = repo_root();
+    let read =
+        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let orm = read("docs/orm.md");
+    let start = orm
+        .find("### Temporary tables")
+        .expect("orm.md has a Temporary tables section");
+    let rest = &orm[start + 3..];
+    let section = &rest[..rest.find("\n#").unwrap_or(rest.len())];
+    let code = read("crates/rustango/src/sql/temp.rs") + &read("crates/rustango/src/query/mod.rs");
+    for (doc, src) in [
+        ("TempConn::open", "pub async fn open("),
+        ("t.create::<", "pub async fn create<"),
+        ("t.finish()", "pub async fn finish("),
+        ("t.analyze::<", "pub async fn analyze<"),
+        ("insert_from", "pub fn insert_from("),
+        ("TempTableError::Reopened", "Reopened {"),
+        ("NotPermitted", "NotPermitted {"),
+        ("ShadowsTable", "ShadowsTable {"),
+        ("tmp_", "tmp_"),
+    ] {
+        assert!(
+            section.contains(doc),
+            "the Temporary tables section no longer names `{doc}`"
+        );
+        assert!(
+            code.contains(src),
+            "`{doc}` is documented but `{src}` is gone from the code"
+        );
+    }
+    let logging = read("docs/logging.md");
+    assert!(
+        logging.contains("| `rustango::sql::temp` |"),
+        "logging.md lost the temp-table target"
+    );
+    assert!(read("crates/rustango/src/sql/temp.rs").contains("target: \"rustango::sql::temp\""));
+}
