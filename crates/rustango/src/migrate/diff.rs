@@ -1080,7 +1080,7 @@ pub fn render_changes_split_with_dialect(
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, None, false, false)
+    render_changes_split_inner(changes, current, dialect, None, false, false, None)
 }
 
 /// As [`render_changes_split_with_dialect`], but every FK target is
@@ -1092,7 +1092,7 @@ pub(crate) fn render_changes_split_in_schema(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, false, true)
+    render_changes_split_inner(changes, current, dialect, schema, false, true, None)
 }
 
 /// As [`render_changes_split_in_schema`] for tables with no rows, where a
@@ -1103,7 +1103,50 @@ pub(crate) fn render_changes_split_for_empty(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, true, true)
+    render_changes_split_inner(changes, current, dialect, schema, true, true, None)
+}
+
+/// The runner's render of one op. `restated` is a column whose MySQL
+/// `MODIFY` another op of the same alter writes, so this one adds none.
+pub(crate) fn render_changes_split_step(
+    changes: &[SchemaChange],
+    current: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+    schema: Option<&str>,
+    empty_tables: bool,
+    restated: Option<(&str, &str)>,
+) -> Result<RenderedBatch, String> {
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        schema,
+        empty_tables,
+        true,
+        restated,
+    )
+}
+
+/// Whether a vector/geometry size change is TEXT to TEXT on `dialect`.
+pub(crate) fn sized_type_noop(
+    from: &str,
+    to: &str,
+    f: &FieldSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> bool {
+    let sized = |name: &str| {
+        matches!(
+            super::snapshot::field_type_from_name(name),
+            Some(crate::core::FieldType::Vector(_) | crate::core::FieldType::Geometry(_))
+        )
+    };
+    let old = FieldSnapshot {
+        ty: from.to_owned(),
+        ..f.clone()
+    };
+    sized(from)
+        && sized(to)
+        && sql_type_with_dialect(&old, dialect) == sql_type_with_dialect(f, dialect)
 }
 
 /// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
@@ -1140,6 +1183,7 @@ fn alter_column_elsewhere(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
     unique_names: &UniqueNames,
+    restated: &mut Vec<(String, String)>,
     out: &mut RenderedBatch,
 ) -> Result<(), String> {
     let unique = match change {
@@ -1185,7 +1229,10 @@ fn alter_column_elsewhere(
         }
         // The runner drops it by its name in the catalog.
         Some(false) => {}
+        // One MODIFY per column carries every change to it: each is a table copy.
+        None if restated.iter().any(|(t, c)| t == table && *c == f.column) => {}
         None => {
+            restated.push((table.to_owned(), f.column.clone()));
             if !f.nullable && f.default.is_some() {
                 out.immediate
                     .push(fill_nulls_sql(table, f, dialect, schema));
@@ -1399,8 +1446,13 @@ fn render_changes_split_inner(
     empty_tables: bool,
     // The runner drops a UNIQUE by its catalog name; offline, the usual one.
     by_catalog: bool,
+    restated: Option<(&str, &str)>,
 ) -> Result<RenderedBatch, String> {
     let mut out = RenderedBatch::default();
+    let mut restated: Vec<(String, String)> = restated
+        .map(|(t, c)| (t.to_owned(), c.to_owned()))
+        .into_iter()
+        .collect();
     let unique_names = UniqueNames::new(current);
     let fk_names = FkNames::new(current, dialect);
     // Once, before the first change that writes a CITEXT column (#2240).
@@ -1604,23 +1656,7 @@ fn render_changes_split_inner(
                     })?;
                 // A vector/geometry size change is TEXT to TEXT here.
                 if let SchemaChange::AlterColumnType { from, to, .. } = change {
-                    let sized = |name: &str| {
-                        matches!(
-                            super::snapshot::field_type_from_name(name),
-                            Some(
-                                crate::core::FieldType::Vector(_)
-                                    | crate::core::FieldType::Geometry(_)
-                            )
-                        )
-                    };
-                    let old = FieldSnapshot {
-                        ty: from.clone(),
-                        ..f.clone()
-                    };
-                    if sized(from)
-                        && sized(to)
-                        && sql_type_with_dialect(&old, dialect) == sql_type_with_dialect(f, dialect)
-                    {
+                    if sized_type_noop(from, to, f, dialect) {
                         continue;
                     }
                 }
@@ -1632,6 +1668,7 @@ fn render_changes_split_inner(
                     dialect,
                     schema,
                     &unique_names,
+                    &mut restated,
                     &mut out,
                 )?;
             }

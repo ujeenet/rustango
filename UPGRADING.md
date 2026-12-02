@@ -156,6 +156,7 @@ untouched.
 ## Unreleased
 
 - `Op` has a new variant, `SameInstant` (`Op` is `#[non_exhaustive]`; add a wildcard arm to exhaustive matches).
+- Engine v1 on MySQL writes one `MODIFY COLUMN` per altered field (two when NULLs are filled after a retype). `sqlmigrate` output for such migrations is shorter; the end schema is the same.
 
 ---
 

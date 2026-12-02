@@ -1310,6 +1310,131 @@ fn col(name: &str, nullable: bool) -> Value {
            "primary_key": false})
 }
 
+/// Retyping, resizing, filling NULLs and commenting columns in one migration
+/// keeps every row (MySQL restates each column once, not per change).
+async fn multi_attribute_alter_keeps_rows(pool: &Pool) {
+    let t = "mr_ma_item";
+    let ledger = "mr_ma_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    let with = |after: bool| {
+        let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+        let (x, y) = if after {
+            (
+                json!({"name": "x", "column": "x", "ty": "i64", "nullable": false,
+                       "primary_key": false, "default": "0"}),
+                json!({"name": "y", "column": "y", "ty": "i64", "nullable": false,
+                       "primary_key": false, "default": "5", "db_comment": "n"}),
+            )
+        } else {
+            (
+                json!({"name": "x", "column": "x", "ty": "string", "nullable": true,
+                       "primary_key": false, "max_length": 20}),
+                json!({"name": "y", "column": "y", "ty": "i32", "nullable": false,
+                       "primary_key": false}),
+            )
+        };
+        snap(vec![table(t, vec![id, x, y])])
+    };
+    let step = |after: bool| {
+        make_migrations_from(dir.path(), &with(after), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step(false);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let d = pool.dialect();
+    let qt = d.quote_ident(t);
+    exec(
+        pool,
+        &format!("INSERT INTO {qt} (id, x, y) VALUES (1, '7', 2), (2, NULL, 4)"),
+    )
+    .await
+    .expect("rows");
+    let alter = step(true);
+    assert_eq!(alter.forward.len(), 5, "{:?}", alter.forward);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("alter on {}: {e}", d.name()));
+    let rows: Vec<(i64, i64, i64)> = rustango::sql::raw_query_pool(
+        &format!("SELECT id, x, y FROM {qt} ORDER BY id"),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("read back");
+    assert_eq!(rows, [(1, 7, 2), (2, 0, 4)], "on {}", d.name());
+    exec(
+        pool,
+        &format!("INSERT INTO {qt} (id, x, y) VALUES (3, 3000000000, 3000000000)"),
+    )
+    .await
+    .expect("both columns are BIGINT");
+    assert!(
+        exec(
+            pool,
+            &format!("INSERT INTO {qt} (id, x, y) VALUES (4, NULL, 1)")
+        )
+        .await
+        .is_err(),
+        "x is NOT NULL on {}",
+        d.name()
+    );
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// PG's `TYPE TEXT` before a string column's retype rewrites nothing:
+/// VARCHAR(n) to TEXT keeps the table's file.
+async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    let t = "mr_vt_item";
+    drop_table(pool, t).await;
+    let field = |ty: &str, max: Option<u32>| {
+        json!({"name": "x", "column": "x", "ty": ty, "nullable": true,
+               "primary_key": false, "max_length": max})
+    };
+    let id =
+        json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+    let before = snap(vec![table(t, vec![id.clone(), field("string", Some(20))])]);
+    let after = snap(vec![table(t, vec![id, field("i64", None)])]);
+    let changes = rustango::migrate::diff::detect_changes(&before, &after);
+    let sql = rustango::migrate::render_changes_between(&changes, &before, &after, pool.dialect())
+        .expect("render");
+    assert!(sql[0].ends_with("TYPE TEXT"), "{sql:?}");
+    exec(
+        pool,
+        &format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, x VARCHAR(20))"),
+    )
+    .await
+    .unwrap();
+    exec(pool, &format!("INSERT INTO {t} VALUES (1, '7')"))
+        .await
+        .unwrap();
+    let file = || async {
+        let r: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            &format!("SELECT pg_relation_filenode('{t}')::BIGINT"),
+            Vec::new(),
+            pool,
+        )
+        .await
+        .expect("filenode");
+        r[0].0
+    };
+    let start = file().await;
+    exec(pool, &sql[0]).await.expect("TYPE TEXT");
+    assert_eq!(file().await, start, "VARCHAR to TEXT kept the file");
+    for stmt in &sql[1..] {
+        exec(pool, stmt).await.expect("retype");
+    }
+    assert_ne!(file().await, start, "the retype rewrote it once");
+    drop_table(pool, t).await;
+}
+
 fn snap(tables: Vec<Value>) -> rustango::migrate::SchemaSnapshot {
     serde_json::from_value(json!({"tables": tables})).expect("snapshot")
 }
@@ -1931,5 +2056,7 @@ tri_dialect_test!(
         keys_over_the_mysql_byte_cap_are_refused_up_front,
         one_connection_pool_migrates,
         concurrent_runs_apply_once,
+        multi_attribute_alter_keeps_rows,
+        pg_varchar_to_text_keeps_its_file,
     ]
 );
