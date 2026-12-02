@@ -813,6 +813,31 @@ fn preview_schema_op(
             }
         }
     }
+    // A PG retype whose types stop comparing: apply moves what the catalog
+    // holds; this is what the snapshots know, back under the names at the end.
+    let mut moved = Vec::new();
+    if let Some(cd) = &step.move_fks {
+        let at_end = |t: &str, c: &str| {
+            let c = super::rebuild::columns_at_end(t, &[c.to_owned()], &cd.renames).remove(0);
+            (super::rebuild::name_at_end(t, &cd.renames), c)
+        };
+        let (end, end_column) = at_end(&cd.table, &cd.column);
+        let refs = referencing_columns(after, &end, &end_column);
+        for (t, c) in live.columns() {
+            let ends = at_end(&t, &c);
+            if (t == cd.table && c == cd.column) || refs.contains(&ends) {
+                if let Some(name) = live.take(&t, &c) {
+                    statements.extend(
+                        dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name),
+                    );
+                    moved.extend(
+                        super::diff::column_fk_sql(after, &ends.0, &ends.1, dialect, None)
+                            .map_err(MigrateError::Validation)?,
+                    );
+                }
+            }
+        }
+    }
     if let Some((table, column)) = &step.readded_now {
         live.added(table, column);
     }
@@ -898,7 +923,9 @@ fn preview_schema_op(
         ));
     }
     live.follow(change);
-    Ok(step.batch.deferred_fks)
+    let mut deferred = step.batch.deferred_fks;
+    deferred.extend(moved);
+    Ok(deferred)
 }
 
 /// The column FKs live at each op of a preview, by table and column, with
@@ -2977,6 +3004,10 @@ struct Step {
     /// A MySQL MODIFY's column: composite FKs on or to it drop first, from the catalog.
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
     drop_composites: Option<Box<CompositeDrop>>,
+    /// A PG retype whose types stop comparing: the FKs on and to the column
+    /// drop first and come back as the catalog had them.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    move_fks: Option<Box<CompositeDrop>>,
     /// A dropped single-column UNIQUE, found by name in the catalog (#1676).
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
     drop_unique: Option<ColumnRef>,
@@ -3258,6 +3289,8 @@ struct CompositeFkRef {
     name: String,
     /// Its columns and target at the op; `None` if no snapshot or earlier op has it.
     declared: Option<DeclaredFk>,
+    /// Indexes the snapshot or an earlier op declares on its table: not the FK's own.
+    declared_indexes: Vec<String>,
 }
 
 /// A composite FK's columns, in key order, and the table it references.
@@ -3338,10 +3371,25 @@ impl CompositeFkRef {
                 to: super::rebuild::name_at_end(&cf.to, earlier),
             })
         });
+        let declared_indexes = before
+            .indexes
+            .iter()
+            .filter(|i| i.table == start || i.table == table)
+            .map(|i| i.name.clone())
+            .chain(earlier.iter().filter_map(|op| match op {
+                Operation::Schema(SC::CreateIndex { name, table: t, .. })
+                    if t == table || *t == start =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            }))
+            .collect();
         Self {
             table: table.to_owned(),
             name: name.to_owned(),
             declared,
+            declared_indexes,
         }
     }
 
@@ -3429,12 +3477,39 @@ fn render_step(
     } else {
         &[]
     };
+    // MySQL: one MODIFY per column per alter, at the op `restate` picks.
+    let restate = match at_op {
+        Some(at) => restate(ops, at, after, dialect).map_err(MigrateError::Validation)?,
+        None => Restate::Own,
+    };
+    let (end_snap, run) = match &restate {
+        Restate::Own => (None, super::diff::RunModify::Own),
+        Restate::Skip {
+            table,
+            column,
+            snap,
+        } => (Some(snap), super::diff::RunModify::Skip(table, column)),
+        Restate::Emit {
+            snap,
+            not_null,
+            fill_after,
+        } => (
+            Some(snap),
+            super::diff::RunModify::Emit {
+                not_null: *not_null,
+                fill_after: *fill_after,
+            },
+        ),
+    };
     let render = |snap: &SchemaSnapshot| {
-        if empty.holds(change) {
-            super::diff::render_changes_split_for_empty(changes, snap, dialect, schema)
-        } else {
-            super::diff::render_changes_split_in_schema(changes, snap, dialect, schema)
-        }
+        super::diff::render_changes_split_step(
+            changes,
+            end_snap.unwrap_or(snap),
+            dialect,
+            schema,
+            empty.holds(change),
+            run,
+        )
     };
     let retry = super::ensure::filled_table_retry(dialect, after, changes, render)
         .transpose()
@@ -3460,7 +3535,8 @@ fn render_step(
         | SC::AlterColumnNullable { table, .. }
         | SC::AlterColumnDefault { table, .. }
         | SC::AlterColumnMaxLength { table, .. }
-        | SC::AlterColumnUnique { table, .. } => Some(table.as_str()),
+        | SC::AlterColumnUnique { table, .. }
+        | SC::AlterColumnComment { table, .. } => Some(table.as_str()),
         _ => None,
     };
     let reshaped = match change {
@@ -3478,6 +3554,10 @@ fn render_step(
             Some(table.as_str())
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
+        // A PG retype renders, and moves its FKs, by the names at this op.
+        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql().is_some() => {
+            Some(table.as_str())
+        }
         _ => modified.filter(|_| dialect.modifies_whole_column()),
     };
     // Both take the table's shape at this op, not at the end (#2121, #2149).
@@ -3528,10 +3608,27 @@ fn render_step(
             .filter(|(table, column)| has_fk(table, column))
             .map(|(table, column)| at_column(table, column)),
     };
-    // MySQL's MODIFY of a column other tables' FKs reference fails 3780 under them.
+    // A retype of a column other tables' FKs reference fails under them.
     let drop_referencing = match change {
         SC::AlterColumnType { table, column, .. } if dialect.modifies_whole_column() => {
             Some((table.clone(), column.clone()))
+        }
+        _ => None,
+    };
+    let move_fks = match change {
+        SC::AlterColumnType {
+            table,
+            column,
+            from,
+            to,
+        } if dialect.moved_foreign_keys_sql().is_some()
+            && !super::diff::pg_retype_keeps_fks(from, to) =>
+        {
+            Some(Box::new(CompositeDrop {
+                table: table.clone(),
+                column: column.clone(),
+                renames: later.iter().filter(|op| is_rename(op)).cloned().collect(),
+            }))
         }
         _ => None,
     };
@@ -3642,6 +3739,15 @@ fn render_step(
             .map_err(MigrateError::Validation)?;
         batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
     }
+    // A retype then a resize of one FK column: the last one adds it back (error 1826 twice).
+    let readded_by_later = readds_fk(change, dialect)
+        .filter(|_| !renamed && !matches!(change, SC::AlterFkOnDelete { .. }))
+        .filter(|(table, column)| fk_readded_later(table, column, later, dialect));
+    if let Some((table, column)) = readded_by_later {
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+            .map_err(MigrateError::Validation)?;
+        batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
+    }
     // Its other FKs carry the names at this op, which a later table rename keeps.
     if renamed {
         let fks = std::mem::take(&mut batch.deferred_fks);
@@ -3687,6 +3793,7 @@ fn render_step(
         drop_fks,
         drop_referencing,
         drop_composites,
+        move_fks,
         drop_unique,
         drop_composite_fks,
         index_fks,
@@ -3771,6 +3878,114 @@ fn render_steps(
     Ok(Rendered(steps?.into_iter()))
 }
 
+/// Which op of a run of same-column alters writes their one MySQL `MODIFY`.
+/// Every op of a run renders against `snap`, the table as the run leaves it.
+enum Restate {
+    /// Not in a run: the op renders as it always did.
+    Own,
+    /// Writes it; `not_null` when the run turns the column NOT NULL,
+    /// `fill_after` when it retypes it too.
+    Emit {
+        snap: SchemaSnapshot,
+        not_null: bool,
+        fill_after: bool,
+    },
+    /// Another op of the run writes it for `(table, column)`.
+    Skip {
+        table: String,
+        column: String,
+        snap: SchemaSnapshot,
+    },
+}
+
+/// The run of alters around `ops[at]` that one MySQL `MODIFY` carries: a
+/// copy each. The retype writes it, so it runs under the FK drops a retype needs.
+fn restate(
+    ops: &[Operation],
+    at: usize,
+    after: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> Result<Restate, String> {
+    use super::SchemaChange as SC;
+    fn column_of(op: &Operation) -> Option<(&str, &str)> {
+        match op {
+            Operation::Schema(
+                SC::AlterColumnType { table, column, .. }
+                | SC::AlterColumnNullable { table, column, .. }
+                | SC::AlterColumnDefault { table, column, .. }
+                | SC::AlterColumnMaxLength { table, column, .. }
+                | SC::AlterColumnUnique { table, column, .. }
+                | SC::AlterColumnComment { table, column, .. },
+            ) => Some((table.as_str(), column.as_str())),
+            _ => None,
+        }
+    }
+    let Some(key) = column_of(&ops[at]).filter(|_| dialect.modifies_whole_column()) else {
+        return Ok(Restate::Own);
+    };
+    let start = ops[..at]
+        .iter()
+        .rposition(|op| column_of(op) != Some(key))
+        .map_or(0, |i| i + 1);
+    let end = ops[at..]
+        .iter()
+        .position(|op| column_of(op) != Some(key))
+        .map_or(ops.len(), |i| at + i);
+    let (table, column) = key;
+    // The column as the run leaves it, under the names at this op.
+    let rest = &ops[end..];
+    let snap = if rest.iter().any(|op| touches_table(op, table)) {
+        super::rebuild::snapshot_at(table, rest, after)?.0
+    } else {
+        after.clone()
+    };
+    let field = snap.table(table).and_then(|t| t.field(column));
+    let is = |i: usize, want: fn(&SC) -> bool| matches!(&ops[i], Operation::Schema(c) if want(c));
+    // A UNIQUE change writes no MODIFY; a sized TEXT-to-TEXT retype writes none.
+    let writes = |i: &usize| match &ops[*i] {
+        Operation::Schema(SC::AlterColumnUnique { .. }) => false,
+        Operation::Schema(SC::AlterColumnType { from, to, .. }) => {
+            !field.is_some_and(|f| super::diff::sized_type_noop(from, to, f, dialect))
+        }
+        _ => true,
+    };
+    let writers: Vec<usize> = (start..end).filter(writes).collect();
+    if writers.len() < 2 {
+        return Ok(Restate::Own);
+    }
+    let retype = |c: &SC| matches!(c, SC::AlterColumnType { .. });
+    let resize = |c: &SC| matches!(c, SC::AlterColumnMaxLength { .. });
+    let emitter = writers
+        .iter()
+        .find(|i| is(**i, retype))
+        .or_else(|| writers.iter().find(|i| is(**i, resize)))
+        .unwrap_or(&writers[0]);
+    if *emitter != at {
+        return Ok(Restate::Skip {
+            table: table.to_owned(),
+            column: column.to_owned(),
+            snap,
+        });
+    }
+    let not_null = (start..end).any(|i| {
+        is(i, |c| {
+            matches!(
+                c,
+                SC::AlterColumnNullable {
+                    nullable: false,
+                    ..
+                }
+            )
+        })
+    });
+    let resized = writers.iter().any(|i| is(*i, retype) || is(*i, resize));
+    Ok(Restate::Emit {
+        not_null,
+        fill_after: not_null && resized,
+        snap,
+    })
+}
+
 /// The column a MySQL `MODIFY` restates: a composite FK on or to it fails 3780.
 fn modified_column<'a>(
     change: &'a super::SchemaChange,
@@ -3797,9 +4012,10 @@ fn is_rename(op: &Operation) -> bool {
     )
 }
 
-/// The column of a MySQL `MODIFY`, whose composite FKs come off first and
-/// back, as the catalog had them, at the migration's end. Boxed in [`Step`].
-#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+/// A column whose live FKs come off first and back, as the catalog had them,
+/// at the migration's end: MySQL's composite ones around a `MODIFY`, PG's
+/// single-column ones around a retype. Boxed in [`Step`].
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
 struct CompositeDrop {
     table: String,
     column: String,
@@ -3882,7 +4098,7 @@ impl LiveCompositeFk {
 #[derive(Default)]
 struct DroppedFks(std::collections::VecDeque<String>);
 
-#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
 impl DroppedFks {
     fn push(&mut self, sql: String) {
         self.0.push_back(sql);
@@ -4189,8 +4405,9 @@ macro_rules! step_statements {
                     .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                     .fetch_all(&mut *$conn)
                     .await?;
+                let live = CatalogFk::from_rows(rows);
                 let names = fk
-                    .live_names(CatalogFk::from_rows(rows))
+                    .live_names(live.clone())
                     .map_err(MigrateError::Validation)?;
                 // MySQL would record the drop as applied with the FK still there.
                 if names.is_empty() {
@@ -4208,14 +4425,17 @@ macro_rules! step_statements {
                 // The index MySQL made for the FK outlives it; no snapshot has it.
                 if let Some(ix_sql) = dialect.foreign_key_index_sql() {
                     for n in &names {
-                        let index: Option<String> = sqlx::query_scalar(ix_sql)
+                        let cols: Vec<String> = sqlx::query_scalar(ix_sql)
                             .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                             .bind(n)
-                            .fetch_optional(&mut *$conn)
+                            .fetch_all(&mut *$conn)
                             .await?;
-                        out.extend(index.and_then(|i| {
-                            dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), &i)
-                        }));
+                        // Only an index on the FK's own columns that no snapshot declares.
+                        let own = live.iter().any(|f| f.name == *n && f.fk.columns == cols)
+                            && !fk.declared_indexes.contains(n);
+                        if own {
+                            out.extend(dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), n));
+                        }
                     }
                 }
             }
@@ -4354,8 +4574,118 @@ async fn mysql_index_fks(
 async fn pg_statements(
     conn: &mut sqlx::PgConnection,
     step: &Step,
+    readds: &mut Vec<String>,
 ) -> Result<Vec<String>, MigrateError> {
-    step_statements!(conn, step, crate::sql::Postgres)
+    let mut out = match &step.move_fks {
+        Some(cd) => pg_moved_fks(conn, cd, step.schema.as_deref(), readds).await?,
+        None => Vec::new(),
+    };
+    let rest: Result<Vec<String>, MigrateError> =
+        step_statements!(conn, step, crate::sql::Postgres);
+    out.extend(rest?);
+    Ok(out)
+}
+
+/// Drops of the live single-column FKs on or to `cd`'s column, each one's
+/// exact re-add, in its own schema and under the names at the end, pushed to `readds`.
+#[cfg(feature = "postgres")]
+async fn pg_moved_fks(
+    conn: &mut sqlx::PgConnection,
+    cd: &CompositeDrop,
+    schema: Option<&str>,
+    readds: &mut Vec<String>,
+) -> Result<Vec<String>, sqlx::Error> {
+    use crate::sql::{Dialect as _, TableTarget};
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    );
+    let dialect = crate::sql::Postgres;
+    let Some(sql) = dialect.moved_foreign_keys_sql() else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<Row> = sqlx::query_as(sql)
+        .bind(dialect.catalog_table(super::diff::target(schema, &cd.table)))
+        .bind(&cd.column)
+        .bind(schema)
+        .fetch_all(&mut *conn)
+        .await?;
+    let rule = |r: &str| match r {
+        "r" => "RESTRICT",
+        "c" => "CASCADE",
+        "n" => "SET NULL",
+        "d" => "SET DEFAULT",
+        _ => "NO ACTION",
+    };
+    // A table in the migrating schema takes the migration's later renames.
+    let at_end = |local: bool, table: &str, column: &str| {
+        if !local {
+            return (table.to_owned(), column.to_owned());
+        }
+        let c = super::rebuild::columns_at_end(table, &[column.to_owned()], &cd.renames).remove(0);
+        (super::rebuild::name_at_end(table, &cd.renames), c)
+    };
+    let mut drops = Vec::new();
+    for (
+        nsp,
+        table,
+        name,
+        column,
+        fnsp,
+        ftable,
+        fcolumn,
+        del,
+        upd,
+        mat,
+        deferrable,
+        deferred,
+        valid,
+        local,
+        flocal,
+    ) in rows
+    {
+        drops.extend(
+            dialect.drop_foreign_key_sql(TableTarget::in_schema(Some(&nsp), &table), &name),
+        );
+        let (table, column) = at_end(local, &table, &column);
+        let (ftable, fcolumn) = at_end(flocal, &ftable, &fcolumn);
+        let mut add = format!(
+            "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) MATCH {} ON DELETE {} ON UPDATE {}",
+            TableTarget::in_schema(Some(&nsp), &table).quoted(&dialect),
+            dialect.quote_ident(&name),
+            dialect.quote_ident(&column),
+            TableTarget::in_schema(Some(&fnsp), &ftable).quoted(&dialect),
+            dialect.quote_ident(&fcolumn),
+            if mat == "f" { "FULL" } else { "SIMPLE" },
+            rule(&del),
+            rule(&upd),
+        );
+        if deferrable {
+            add.push_str(if deferred {
+                " DEFERRABLE INITIALLY DEFERRED"
+            } else {
+                " DEFERRABLE"
+            });
+        }
+        if !valid {
+            add.push_str(" NOT VALID");
+        }
+        readds.push(add);
+    }
+    Ok(drops)
 }
 
 /// Where a migration's transaction records it in the ledger.
@@ -4804,7 +5134,10 @@ async fn run_step_pool(
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
             let mut conn = pg.acquire().await?;
-            for stmt in pg_statements(&mut conn, &step).await? {
+            let mut readds = Vec::new();
+            let stmts = pg_statements(&mut conn, &step, &mut readds).await?;
+            readds.into_iter().for_each(|sql| dropped.push(sql));
+            for stmt in stmts {
                 sqlx::query(&stmt).execute(&mut *conn).await?;
             }
             Ok(step.batch.deferred_fks)
@@ -4843,6 +5176,8 @@ async fn apply_atomic_pool(
             let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot).await;
             let mut tx = pg.begin().await?;
             let mut deferred_fks: Vec<String> = Vec::new();
+            // A rollback undoes the drops too, so these need no restore log.
+            let mut moved: Vec<String> = Vec::new();
             for op in &mig.forward {
                 match op {
                     Operation::Schema(change) => {
@@ -4855,7 +5190,7 @@ async fn apply_atomic_pool(
                             schema.as_deref(),
                             &empty,
                         )?;
-                        for stmt in pg_statements(&mut tx, &step).await? {
+                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
                             sqlx::query(&stmt).execute(&mut *tx).await?;
                         }
                         deferred_fks.extend(step.batch.deferred_fks);
@@ -4866,7 +5201,7 @@ async fn apply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
             }
-            for stmt in deferred_fks {
+            for stmt in deferred_fks.into_iter().chain(moved) {
                 sqlx::query(&stmt).execute(&mut *tx).await?;
             }
             sqlx::query(&ledger_insert_sql(&crate::sql::Postgres, ledger))
@@ -5533,6 +5868,8 @@ async fn unapply_atomic_pool(
             let empty = EmptyTables::probe(pool, inverted, snapshot).await;
             let mut tx = pg.begin().await?;
             let mut deferred_fks: Vec<String> = Vec::new();
+            // A rollback undoes the drops too, so these need no restore log.
+            let mut moved: Vec<String> = Vec::new();
             for op in inverted {
                 match op {
                     Operation::Schema(change) => {
@@ -5545,7 +5882,7 @@ async fn unapply_atomic_pool(
                             schema.as_deref(),
                             &empty,
                         )?;
-                        for stmt in pg_statements(&mut tx, &step).await? {
+                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
                             sqlx::query(&stmt).execute(&mut *tx).await?;
                         }
                         deferred_fks.extend(step.batch.deferred_fks);
@@ -5556,7 +5893,7 @@ async fn unapply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
             }
-            for stmt in deferred_fks {
+            for stmt in deferred_fks.into_iter().chain(moved) {
                 sqlx::query(&stmt).execute(&mut *tx).await?;
             }
             sqlx::query(&format!("DELETE FROM {ledger} WHERE name = $1"))
@@ -5919,6 +6256,7 @@ mod tests {
                 columns: vec!["a".into(), "b".into()],
                 to: "parent".into(),
             }),
+            declared_indexes: Vec::new(),
         }
     }
 
@@ -6331,5 +6669,375 @@ mod tests {
             .position(|s| s.contains("ADD CONSTRAINT"))
             .expect("add");
         assert!(add < rename, "{pg:?}");
+    }
+
+    /// One AlterField restates a MySQL column once, carrying every changed
+    /// attribute; a NULL fill after a retype waits for the new type.
+    #[cfg(all(feature = "mysql", feature = "postgres"))]
+    #[test]
+    fn one_alter_field_restates_the_column_once() {
+        use crate::migrate::snapshot::FieldSnapshot;
+        use crate::migrate::SchemaSnapshot;
+        let snap = |f: &FieldSnapshot| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "t", "model": "T",
+                "fields": [{ "name": "id", "column": "id", "ty": "i64", "nullable": false,
+                "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        let x = |ty: &str,
+                 nullable: bool,
+                 default: Option<&str>,
+                 max: Option<u32>,
+                 note: Option<&str>| {
+            serde_json::from_value::<FieldSnapshot>(serde_json::json!({ "name": "x", "column": "x",
+                "ty": ty, "nullable": nullable, "primary_key": false, "default": default,
+                "max_length": max, "db_comment": note }))
+            .unwrap()
+        };
+        // (from, to, MySQL statements by kind: M = MODIFY, U = NULL fill)
+        let cases = [
+            (
+                x("i32", false, None, None, None),
+                x("i64", false, Some("5"), None, Some("n")),
+                "M",
+            ),
+            (
+                x("i32", true, Some("1"), None, None),
+                x("i32", false, Some("2"), None, None),
+                "UM",
+            ),
+            (
+                x("string", true, None, Some(20), None),
+                x("i64", true, None, None, None),
+                "M",
+            ),
+            (
+                x("i32", true, None, None, None),
+                x("i64", false, None, None, None),
+                "M",
+            ),
+            (
+                x("i32", true, None, None, None),
+                x("i64", false, Some("0"), None, None),
+                "MUM",
+            ),
+            (
+                x("string", true, None, Some(20), None),
+                x("i64", false, Some("0"), None, None),
+                "MUM",
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut rendered = Vec::new();
+        for (from, to, _) in &cases {
+            let mut changes = Vec::new();
+            crate::migrate::diff::push_alter_changes("t", from, to, &mut changes);
+            assert!(changes.len() >= 2, "{changes:?}");
+            let render = |d: &dyn crate::sql::Dialect| {
+                super::render_changes_between(&changes, &snap(from), &snap(to), d).unwrap()
+            };
+            let my = render(&crate::sql::MySql);
+            got.push(
+                my.iter()
+                    .map(|s| if s.starts_with("UPDATE") { 'U' } else { 'M' })
+                    .collect::<String>(),
+            );
+            // PG keeps its one statement per change.
+            assert!(render(&crate::sql::Postgres).len() >= changes.len());
+            rendered.push((to, my));
+        }
+        let want: Vec<&str> = cases.iter().map(|c| c.2).collect();
+        assert_eq!(got, want);
+        for (to, my) in rendered {
+            // The last MODIFY holds the column as the alter leaves it.
+            let def = crate::migrate::diff::column_definition(
+                to,
+                &crate::sql::MySql,
+                crate::migrate::diff::DefaultText::Translate,
+            );
+            assert!(my.last().unwrap().ends_with(&def), "{my:#?}");
+            // The first one already has the new type, so the fill runs in it.
+            let ty = if to.ty == "i64" { "BIGINT" } else { "INT" };
+            assert!(my[0].starts_with("UPDATE") || my[0].contains(ty), "{my:#?}");
+        }
+    }
+
+    /// A MySQL MODIFY fills NULLs only when the column turns NOT NULL:
+    /// one that already is has none, and the UPDATE would scan the table.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_fills_nulls_only_when_turning_not_null() {
+        use crate::migrate::snapshot::FieldSnapshot;
+        use crate::migrate::SchemaSnapshot;
+        let snap = |f: &FieldSnapshot| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "t", "model": "T",
+                "fields": [{ "name": "id", "column": "id", "ty": "i64", "nullable": false,
+                "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        let x = |ty: &str, nullable: bool, default: Option<&str>| {
+            serde_json::from_value::<FieldSnapshot>(serde_json::json!({ "name": "x",
+                "column": "x", "ty": ty, "nullable": nullable, "primary_key": false,
+                "default": default }))
+            .unwrap()
+        };
+        // (from, to, NULL fills wanted)
+        let cases = [
+            (x("i32", false, None), x("i64", false, Some("5")), 0),
+            (x("i32", false, Some("1")), x("i32", false, Some("2")), 0),
+            (x("i32", true, Some("1")), x("i32", false, Some("2")), 1),
+            (x("i32", true, None), x("i64", false, Some("0")), 1),
+        ];
+        let mut got = Vec::new();
+        for (from, to, _) in &cases {
+            let mut changes = Vec::new();
+            crate::migrate::diff::push_alter_changes("t", from, to, &mut changes);
+            let my =
+                super::render_changes_between(&changes, &snap(from), &snap(to), &crate::sql::MySql)
+                    .unwrap();
+            let batch = crate::migrate::diff::render_changes_split_with_dialect(
+                &changes,
+                &snap(to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            let fills = |v: &[String]| v.iter().filter(|s| s.starts_with("UPDATE")).count();
+            got.push((fills(&my), fills(&batch.immediate)));
+        }
+        let want: Vec<(usize, usize)> = cases.iter().map(|c| (c.2, c.2)).collect();
+        assert_eq!(got, want);
+    }
+
+    /// A retype and a length change of one FK column re-add its FK once.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn retype_and_resize_readd_the_fk_once() {
+        use crate::migrate::snapshot::FieldSnapshot;
+        use crate::migrate::SchemaSnapshot;
+        let p = |ty: &str, max: Option<u32>| {
+            serde_json::from_value::<FieldSnapshot>(serde_json::json!({ "name": "p",
+                "column": "p", "ty": ty, "nullable": false, "primary_key": false,
+                "max_length": max, "fk": { "kind": "fk", "to": "parent", "on": "k" } }))
+            .unwrap()
+        };
+        let snap = |f: &FieldSnapshot| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "child",
+                "model": "Child", "fields": [{ "name": "id", "column": "id", "ty": "i64",
+                "nullable": false, "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        for (from, to) in [
+            (p("string", Some(20)), p("i64", None)),
+            (p("i64", None), p("string", Some(20))),
+        ] {
+            let mut changes = Vec::new();
+            crate::migrate::diff::push_alter_changes("child", &from, &to, &mut changes);
+            assert_eq!(changes.len(), 2, "{changes:?}");
+            let adds = |v: &[String]| {
+                v.iter()
+                    .filter(|s| s.contains("FOREIGN KEY") && !s.contains("DROP"))
+                    .count()
+            };
+            let my = super::render_changes_between(
+                &changes,
+                &snap(&from),
+                &snap(&to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            let batch = crate::migrate::diff::render_changes_split_with_dialect(
+                &changes,
+                &snap(&to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            assert_eq!((adds(&my), adds(&batch.deferred_fks)), (1, 1), "{my:#?}");
+        }
+    }
+
+    /// A unique string key and the FK column on it, both retyped to BIGINT:
+    /// PG drops the FK before either retype and adds it back once at the end.
+    #[cfg(all(feature = "mysql", feature = "postgres"))]
+    #[test]
+    fn string_key_and_its_fk_retype_around_the_fk() {
+        use crate::migrate::SchemaSnapshot;
+        let snap = |ty: &str, max: Option<u32>| -> SchemaSnapshot {
+            let id = serde_json::json!({ "name": "id", "column": "id", "ty": "i64",
+                "nullable": false, "primary_key": true });
+            serde_json::from_value(serde_json::json!({ "tables": [
+                { "name": "parent", "model": "P", "fields": [id, { "name": "k", "column": "k",
+                  "ty": ty, "nullable": false, "primary_key": false, "unique": true,
+                  "max_length": max }] },
+                { "name": "child", "model": "C", "fields": [id, { "name": "p", "column": "p",
+                  "ty": ty, "nullable": false, "primary_key": false, "max_length": max,
+                  "fk": { "kind": "fk", "to": "parent", "on": "k" } }] },
+            ] }))
+            .unwrap()
+        };
+        let (before, after) = (snap("string", Some(20)), snap("i64", None));
+        let changes = crate::migrate::diff::detect_changes(&before, &after);
+        for d in [
+            &crate::sql::Postgres as &dyn crate::sql::Dialect,
+            &crate::sql::MySql,
+        ] {
+            let out = super::render_changes_between(&changes, &before, &after, d).unwrap();
+            let at = |want: &dyn Fn(&str) -> bool| out.iter().position(|s| want(s));
+            let drop =
+                at(&|s| s.contains("DROP") && s.contains("child_p_fkey")).expect("FK dropped");
+            let add = at(&|s| s.contains("ADD CONSTRAINT") && s.contains("FOREIGN KEY"))
+                .expect("FK added");
+            let retypes: Vec<usize> = out
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.contains("BIGINT"))
+                .map(|(i, _)| i)
+                .collect();
+            assert!(retypes.iter().all(|i| drop < *i && *i < add), "{out:#?}");
+            let adds = out
+                .iter()
+                .filter(|s| s.contains("FOREIGN KEY") && !s.contains("DROP"))
+                .count();
+            assert_eq!(adds, 1, "{out:#?}");
+        }
+    }
+
+    /// MySQL run edge cases: a later rename, a no-SQL retype, a hand-ordered
+    /// NULL fill and a UNIQUE on an unindexable column.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_runs_resolve_by_the_op_state() {
+        use crate::migrate::{SchemaChange as SC, SchemaSnapshot};
+        let snap = |f: serde_json::Value| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "t", "model": "T",
+                "fields": [{ "name": "id", "column": "id", "ty": "i64", "nullable": false,
+                "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        let col = |name: &str, ty: &str, nullable: bool, extra: serde_json::Value| {
+            let mut f = serde_json::json!({ "name": name, "column": name, "ty": ty,
+                "nullable": nullable, "primary_key": false });
+            f.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            f
+        };
+        let x = |c: &str| ("t".to_owned(), c.to_owned());
+        let my = |ops: &[SC], b: &SchemaSnapshot, a: &SchemaSnapshot| {
+            super::render_changes_between(ops, b, a, &crate::sql::MySql)
+        };
+        // A no-SQL retype (vector size is TEXT to TEXT) before a later column rename:
+        // the comment still gets its MODIFY.
+        let (t, c) = x("x");
+        let ops = [
+            SC::AlterColumnType {
+                table: t.clone(),
+                column: c.clone(),
+                from: "vector(3)".into(),
+                to: "vector(4)".into(),
+            },
+            SC::AlterColumnComment {
+                table: t.clone(),
+                column: c.clone(),
+                from: None,
+                to: Some("n".into()),
+            },
+            SC::RenameColumn {
+                table: t.clone(),
+                old_column: c.clone(),
+                new_column: "y".into(),
+            },
+        ];
+        let out = my(
+            &ops,
+            &snap(col("x", "vector(3)", true, serde_json::json!({}))),
+            &snap(col(
+                "y",
+                "vector(4)",
+                true,
+                serde_json::json!({"db_comment": "n"}),
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            out.iter()
+                .filter(|s| s.contains("MODIFY") && s.contains("COMMENT"))
+                .count(),
+            1,
+            "{out:#?}"
+        );
+        // NOT NULL before the retype: the fill still lands in the new type.
+        let ops = [
+            SC::AlterColumnNullable {
+                table: t.clone(),
+                column: c.clone(),
+                nullable: false,
+            },
+            SC::AlterColumnType {
+                table: t.clone(),
+                column: c.clone(),
+                from: "i32".into(),
+                to: "string".into(),
+            },
+            SC::AlterColumnMaxLength {
+                table: t.clone(),
+                column: c.clone(),
+                from: None,
+                to: Some(20),
+            },
+        ];
+        let out = my(
+            &ops,
+            &snap(col("x", "i32", true, serde_json::json!({}))),
+            &snap(col(
+                "x",
+                "string",
+                false,
+                serde_json::json!({"max_length": 20, "default": "'abc'"}),
+            )),
+        )
+        .unwrap();
+        let fill = out
+            .iter()
+            .position(|s| s.starts_with("UPDATE"))
+            .expect("fill");
+        let retype = out
+            .iter()
+            .position(|s| s.contains("VARCHAR(20)"))
+            .expect("retype");
+        assert!(retype < fill, "{out:#?}");
+        assert!(
+            out.last().unwrap().contains("NOT NULL") && out.len() == 3,
+            "{out:#?}"
+        );
+        // A UNIQUE on a TEXT column in a run is refused before any DDL.
+        let ops = [
+            SC::AlterColumnNullable {
+                table: t.clone(),
+                column: c.clone(),
+                nullable: false,
+            },
+            SC::AlterColumnUnique {
+                table: t.clone(),
+                column: c.clone(),
+                unique: true,
+            },
+            SC::AlterColumnComment {
+                table: t.clone(),
+                column: c.clone(),
+                from: None,
+                to: Some("n".into()),
+            },
+        ];
+        let err = my(
+            &ops,
+            &snap(col("x", "string", true, serde_json::json!({}))),
+            &snap(col(
+                "x",
+                "string",
+                false,
+                serde_json::json!({"unique": true, "db_comment": "n"}),
+            )),
+        );
+        assert!(err.is_err(), "{err:?}");
     }
 }

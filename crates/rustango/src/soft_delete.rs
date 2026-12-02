@@ -366,6 +366,7 @@ mod tests {
         extra_permissions: &[],
         global_scopes: &[],
         access: None,
+        temporary: false,
     };
 
     static MODEL_WITHOUT_SD: ModelSchema = ModelSchema {
@@ -402,6 +403,7 @@ mod tests {
         extra_permissions: &[],
         global_scopes: &[],
         access: None,
+        temporary: false,
     };
 
     #[test]

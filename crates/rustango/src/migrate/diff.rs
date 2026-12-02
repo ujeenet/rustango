@@ -1080,7 +1080,15 @@ pub fn render_changes_split_with_dialect(
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, None, false, false)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        None,
+        false,
+        false,
+        RunModify::Own,
+    )
 }
 
 /// As [`render_changes_split_with_dialect`], but every FK target is
@@ -1092,7 +1100,15 @@ pub(crate) fn render_changes_split_in_schema(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, false, true)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        schema,
+        false,
+        true,
+        RunModify::Own,
+    )
 }
 
 /// As [`render_changes_split_in_schema`] for tables with no rows, where a
@@ -1103,7 +1119,71 @@ pub(crate) fn render_changes_split_for_empty(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, true, true)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        schema,
+        true,
+        true,
+        RunModify::Own,
+    )
+}
+
+/// An op's share of the one MySQL `MODIFY` its run of same-column alters writes.
+#[derive(Clone, Copy)]
+pub(crate) enum RunModify<'a> {
+    /// Not in a run: the changes rendered say it all.
+    Own,
+    /// Writes it; `not_null` when another op of the run turns the column NOT
+    /// NULL, `fill_after` when the run retypes it too, so NULLs fill in the new type.
+    Emit { not_null: bool, fill_after: bool },
+    /// Another op of the run writes it for `(table, column)`.
+    Skip(&'a str, &'a str),
+}
+
+/// Where a MySQL `MODIFY` fills the column's NULLs with its default.
+#[derive(Clone, Copy, PartialEq)]
+enum NullFill {
+    /// It is not turning NOT NULL: a column that already is holds no NULL.
+    None,
+    Before,
+    /// Between a NULL-able retype and the NOT NULL one.
+    AfterRetype,
+}
+
+/// The runner's render of one op, with its share of a run's `MODIFY`.
+pub(crate) fn render_changes_split_step(
+    changes: &[SchemaChange],
+    current: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+    schema: Option<&str>,
+    empty_tables: bool,
+    run: RunModify<'_>,
+) -> Result<RenderedBatch, String> {
+    render_changes_split_inner(changes, current, dialect, schema, empty_tables, true, run)
+}
+
+/// Whether a vector/geometry size change is TEXT to TEXT on `dialect`.
+pub(crate) fn sized_type_noop(
+    from: &str,
+    to: &str,
+    f: &FieldSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> bool {
+    let sized = |name: &str| {
+        matches!(
+            super::snapshot::field_type_from_name(name),
+            Some(crate::core::FieldType::Vector(_) | crate::core::FieldType::Geometry(_))
+        )
+    };
+    let old = FieldSnapshot {
+        ty: from.to_owned(),
+        ..f.clone()
+    };
+    sized(from)
+        && sized(to)
+        && sql_type_with_dialect(&old, dialect) == sql_type_with_dialect(f, dialect)
 }
 
 /// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
@@ -1140,6 +1220,8 @@ fn alter_column_elsewhere(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
     unique_names: &UniqueNames,
+    restated: &mut Vec<(String, String)>,
+    fill: NullFill,
     out: &mut RenderedBatch,
 ) -> Result<(), String> {
     let unique = match change {
@@ -1171,8 +1253,11 @@ fn alter_column_elsewhere(
             | SchemaChange::AlterColumnUnique { unique: false, .. }
     );
     if let Some(rel) = f.fk.as_ref().filter(|_| under_fk) {
-        out.deferred_fks
-            .push(field_fk_sql(table, &f.column, rel, dialect, schema)?);
+        // A retype and a resize of one column both get here: added twice is error 1826.
+        let fk = field_fk_sql(table, &f.column, rel, dialect, schema)?;
+        if !out.deferred_fks.contains(&fk) {
+            out.deferred_fks.push(fk);
+        }
     }
     match unique {
         Some(true) => {
@@ -1185,16 +1270,35 @@ fn alter_column_elsewhere(
         }
         // The runner drops it by its name in the catalog.
         Some(false) => {}
+        // One MODIFY per column carries every change to it: each is a table copy.
+        None if restated.iter().any(|(t, c)| t == table && *c == f.column) => {}
         None => {
-            if !f.nullable && f.default.is_some() {
-                out.immediate
-                    .push(fill_nulls_sql(table, f, dialect, schema));
+            restated.push((table.to_owned(), f.column.clone()));
+            let modify = |f: &FieldSnapshot| {
+                format!(
+                    "ALTER TABLE {} MODIFY COLUMN {}",
+                    dialect.quote_ident(table),
+                    column_definition(f, dialect, DefaultText::Translate)
+                )
+            };
+            let fills = fill != NullFill::None && !f.nullable && f.default.is_some();
+            match fill {
+                // The fill value may not fit the old type: retype NULL-able first.
+                NullFill::AfterRetype if fills => {
+                    let open = FieldSnapshot {
+                        nullable: true,
+                        ..f.clone()
+                    };
+                    out.immediate.push(modify(&open));
+                    out.immediate
+                        .push(fill_nulls_sql(table, f, dialect, schema));
+                }
+                _ if fills => out
+                    .immediate
+                    .push(fill_nulls_sql(table, f, dialect, schema)),
+                _ => {}
             }
-            out.immediate.push(format!(
-                "ALTER TABLE {} MODIFY COLUMN {}",
-                dialect.quote_ident(table),
-                column_definition(f, dialect, DefaultText::Translate)
-            ));
+            out.immediate.push(modify(f));
         }
     }
     Ok(())
@@ -1399,8 +1503,31 @@ fn render_changes_split_inner(
     empty_tables: bool,
     // The runner drops a UNIQUE by its catalog name; offline, the usual one.
     by_catalog: bool,
+    run: RunModify<'_>,
 ) -> Result<RenderedBatch, String> {
     let mut out = RenderedBatch::default();
+    let mut restated: Vec<(String, String)> = match run {
+        RunModify::Skip(t, c) => vec![(t.to_owned(), c.to_owned())],
+        _ => Vec::new(),
+    };
+    let not_null: Vec<(&str, &str)> = changes
+        .iter()
+        .filter_map(|c| match c {
+            SchemaChange::AlterColumnNullable {
+                table,
+                column,
+                nullable: false,
+            } => Some((table.as_str(), column.as_str())),
+            _ => None,
+        })
+        .collect();
+    let (run_not_null, run_fill_after) = match run {
+        RunModify::Emit {
+            not_null,
+            fill_after,
+        } => (not_null, fill_after),
+        _ => (false, false),
+    };
     let unique_names = UniqueNames::new(current);
     let fk_names = FkNames::new(current, dialect);
     // Once, before the first change that writes a CITEXT column (#2240).
@@ -1604,23 +1731,7 @@ fn render_changes_split_inner(
                     })?;
                 // A vector/geometry size change is TEXT to TEXT here.
                 if let SchemaChange::AlterColumnType { from, to, .. } = change {
-                    let sized = |name: &str| {
-                        matches!(
-                            super::snapshot::field_type_from_name(name),
-                            Some(
-                                crate::core::FieldType::Vector(_)
-                                    | crate::core::FieldType::Geometry(_)
-                            )
-                        )
-                    };
-                    let old = FieldSnapshot {
-                        ty: from.clone(),
-                        ..f.clone()
-                    };
-                    if sized(from)
-                        && sized(to)
-                        && sql_type_with_dialect(&old, dialect) == sql_type_with_dialect(f, dialect)
-                    {
+                    if sized_type_noop(from, to, f, dialect) {
                         continue;
                     }
                 }
@@ -1632,6 +1743,16 @@ fn render_changes_split_inner(
                     dialect,
                     schema,
                     &unique_names,
+                    &mut restated,
+                    match () {
+                        _ if !run_not_null
+                            && !not_null.contains(&(table.as_str(), column.as_str())) =>
+                        {
+                            NullFill::None
+                        }
+                        _ if run_fill_after => NullFill::AfterRetype,
+                        _ => NullFill::Before,
+                    },
                     &mut out,
                 )?;
             }
@@ -2180,6 +2301,25 @@ fn writes_ci_text(change: &SchemaChange, current: &SchemaSnapshot) -> bool {
 /// `VARCHAR(N)` rename op.
 fn pg_type_for_ty_name(ty: &str) -> String {
     column_type_by_name(ty, None, &crate::sql::Postgres)
+}
+
+/// Whether PG still compares the old and new values of a retyped column with
+/// the FKs on or to it (one btree family), so `ALTER TYPE` keeps them itself.
+/// A CITEXT flip retypes a string to a string, and does not.
+pub(crate) fn pg_retype_keeps_fks(from: &str, to: &str) -> bool {
+    fn family(ty: &str) -> String {
+        let t = pg_type_for_ty_name(ty);
+        let base = t.split('(').next().unwrap_or(&t).trim().to_owned();
+        match base.as_str() {
+            "SMALLINT" | "INTEGER" | "BIGINT" | "SMALLSERIAL" | "SERIAL" | "BIGSERIAL" => {
+                "int".into()
+            }
+            "REAL" | "DOUBLE PRECISION" => "float".into(),
+            "TEXT" | "VARCHAR" | "CHAR" | "CHARACTER VARYING" => "text".into(),
+            _ => base,
+        }
+    }
+    from != to && family(from) == family(to)
 }
 
 fn create_table_sql_from_snapshot_with_dialect(

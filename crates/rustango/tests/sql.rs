@@ -201,16 +201,39 @@ fn pg_in_list_with_null_or_mixed_types_keeps_in() {
 }
 
 #[test]
-fn mysql_and_sqlite_keep_one_placeholder_per_element() {
+fn mysql_and_sqlite_bind_one_json_list() {
     let my = in_stmt(&rustango::sql::MySql, Op::In, i64s(&[1, 2, 3]));
-    assert!(my.sql.ends_with("WHERE `id` IN (?, ?, ?)"), "{}", my.sql);
+    assert!(
+        my.sql.ends_with(
+            "WHERE `id` IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
+        ),
+        "{}",
+        my.sql
+    );
+    assert_eq!(my.params(), vec![SqlValue::String("[1,2,3]".into())]);
     let lite = in_stmt(&rustango::sql::Sqlite, Op::NotIn, i64s(&[1, 2]));
     assert!(
-        lite.sql.ends_with(r#"WHERE "id" NOT IN (?, ?)"#),
+        lite.sql
+            .ends_with(r#"WHERE "id" NOT IN (SELECT value FROM json_each(?))"#),
         "{}",
         lite.sql
     );
-    assert_eq!(lite.params(), i64s(&[1, 2]));
+    assert_eq!(lite.params(), vec![SqlValue::String("[1,2]".into())]);
+    let five = in_stmt(&rustango::sql::Sqlite, Op::NotIn, i64s(&[1, 2, 3, 4, 5]));
+    assert_eq!(lite.sql, five.sql);
+}
+
+#[test]
+fn mysql_and_sqlite_expand_lists_json_cannot_hold() {
+    for list in [
+        vec![SqlValue::I64(1), SqlValue::Null],
+        vec![SqlValue::I64(1), SqlValue::I32(2)],
+        vec![SqlValue::F64(1.5), SqlValue::F64(2.5)],
+    ] {
+        let my = in_stmt(&rustango::sql::MySql, Op::In, list.clone());
+        assert!(my.sql.ends_with("WHERE `id` IN (?, ?)"), "{}", my.sql);
+        assert_eq!(my.params(), list);
+    }
 }
 
 #[test]

@@ -621,6 +621,29 @@ impl<T: Model + Send> UpdateBuilder<T> {
     }
 }
 
+impl<T: Model + Send> crate::query::InsertFrom<T> {
+    /// Run the `INSERT … SELECT` on a [`SqlExecutor`] (a [`TempConn`](crate::sql::TempConn)
+    /// for a temp table). Returns the number of rows inserted.
+    ///
+    /// # Errors
+    /// [`ExecError::AuditUnsupported`] for an audited `T`; schema,
+    /// SQL-writing or driver failures.
+    pub async fn execute_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
+        refuse_audited::<T>("`insert_from` writes rows it never reads, so it cannot audit them")?;
+        let query = self.compile()?;
+        let stmt = executor.dialect().compile_insert_select(&query)?;
+        write_on(executor, &stmt.sql, stmt.params).await
+    }
+
+    /// [`Self::execute_on`] on `pool`.
+    ///
+    /// # Errors
+    /// As [`Self::execute_on`].
+    pub async fn execute(self, pool: &Pool) -> Result<u64, ExecError> {
+        self.execute_on(pool).await
+    }
+}
+
 /// Gives `UpdateBuilder` an `execute_pool(&Pool)` method that runs on
 /// any backend, via [`update_pool`].
 ///
@@ -759,7 +782,7 @@ async fn insert_or_ignore_alone(pool: &Pool, query: &InsertQuery) -> Result<bool
             crate::test_assertions::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(&stmt.sql);
-            let q = bind_my(q, stmt.params)?;
+            let q = bind_my(q, stmt.params, &crate::sql::temp::NO_TEMPS)?;
             let done = q.execute(my).await?;
             Ok(done.rows_affected() > 0
                 && done.last_insert_id() != crate::sql::mysql::SKIPPED_INSERT_ID)
@@ -792,7 +815,7 @@ pub(crate) async fn insert_or_ignore_tx(
             crate::test_assertions::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(&stmt.sql);
-            let q = bind_my(q, stmt.params)?;
+            let q = bind_my(q, stmt.params, &tx.temps)?;
             let done = gate.check(q.execute(&mut **t).await.map_err(ExecError::from))?;
             return Ok(done.rows_affected() > 0
                 && done.last_insert_id() != crate::sql::mysql::SKIPPED_INSERT_ID);
@@ -844,7 +867,7 @@ async fn raw_insert_id_alone(
             crate::test_assertions::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(sql);
-            let q = bind_my(q, binds)?;
+            let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
             let id = q.execute(my).await?.last_insert_id();
             Ok(i64::try_from(id).unwrap_or(i64::MAX))
         }
@@ -875,7 +898,7 @@ async fn raw_insert_id_tx(
             crate::test_assertions::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(sql);
-            let q = bind_my(q, binds)?;
+            let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
             let done = gate.check(q.execute(&mut **t).await.map_err(ExecError::from))?;
             return Ok(i64::try_from(done.last_insert_id()).unwrap_or(i64::MAX));
         }
@@ -937,14 +960,14 @@ async fn insert_returning_alone(
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
-            let row = pg_insert_returning(pg, query).await?;
+            let row = pg_insert_returning(pg, &crate::sql::temp::NO_TEMPS, query).await?;
             Ok(InsertReturningPool::PgRow(row))
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
             // One connection: the upsert read-back must see its own write.
             let mut conn = my.acquire().await?;
-            insert_mysql_auto_id(&mut conn, query).await
+            insert_mysql_auto_id(&mut conn, &crate::sql::temp::NO_TEMPS, query).await
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
@@ -953,7 +976,7 @@ async fn insert_returning_alone(
             let stmt = pool.dialect().compile_insert_cow(query)?;
             let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                 sqlx::query(&stmt.sql);
-            let q = bind_sqlite(q, stmt.params)?;
+            let q = bind_sqlite(q, stmt.params, &crate::sql::temp::NO_TEMPS)?;
             let row = q.fetch_one(sq).await?;
             Ok(InsertReturningPool::SqliteRow(row))
         }
@@ -1001,6 +1024,7 @@ impl ::core::fmt::Debug for InsertReturningPool {
 #[cfg(feature = "mysql")]
 async fn insert_mysql_auto_id(
     conn: &mut sqlx::MySqlConnection,
+    held: &crate::sql::temp::Held,
     query: Cow<'_, InsertQuery>,
 ) -> Result<InsertReturningPool, ExecError> {
     // The OK packet only carries an AUTO_INCREMENT id: refuse before the
@@ -1037,7 +1061,7 @@ async fn insert_mysql_auto_id(
     let stmt = super::mysql::DIALECT.compile_insert_auto_id(query)?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         sqlx::query(&stmt.sql);
-    let q = bind_my(q, stmt.params)?;
+    let q = bind_my(q, stmt.params, held)?;
     let done = q.execute(&mut *conn).await?;
     // A skipped `DoNothing` inserted no row, as RETURNING shows elsewhere.
     if done.last_insert_id() == crate::sql::mysql::SKIPPED_INSERT_ID {
@@ -1059,7 +1083,7 @@ async fn insert_mysql_auto_id(
     let stmt = super::mysql::DIALECT.compile_select(&select)?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         sqlx::query(&stmt.sql);
-    let q = bind_my(q, stmt.params)?;
+    let q = bind_my(q, stmt.params, held)?;
     let row = q.fetch_one(&mut *conn).await?;
     Ok(InsertReturningPool::MySqlAutoIdRow(id, row))
 }
@@ -1726,21 +1750,21 @@ async fn execute_pool(pool: &Pool, sql: &str, binds: BindParams) -> Result<u64, 
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
             let q: Query<'_, sqlx::Postgres, PgArguments> = sqlx::query(sql);
-            let q = bind_pg(q, binds)?;
+            let q = bind_pg(q, binds, &crate::sql::temp::NO_TEMPS)?;
             Ok(q.execute(pg).await?.rows_affected())
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(sql);
-            let q = bind_my(q, binds)?;
+            let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
             Ok(q.execute(my).await?.rows_affected())
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                 sqlx::query(sql);
-            let q = bind_sqlite(q, binds)?;
+            let q = bind_sqlite(q, binds, &crate::sql::temp::NO_TEMPS)?;
             Ok(q.execute(sq).await?.rows_affected())
         }
     }
@@ -1761,21 +1785,21 @@ async fn execute_tx(tx: &mut PoolTx<'_>, sql: &str, binds: BindParams) -> Result
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
                     let q: Query<'_, sqlx::Postgres, PgArguments> = sqlx::query(sql);
-                    let q = bind_pg(q, binds)?;
+                    let q = bind_pg(q, binds, &tx.temps)?;
                     Ok(q.execute(&mut **t).await?.rows_affected())
                 }
                 #[cfg(feature = "mysql")]
                 TxConn::Mysql(t) => {
                     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                         sqlx::query(sql);
-                    let q = bind_my(q, binds)?;
+                    let q = bind_my(q, binds, &tx.temps)?;
                     Ok(q.execute(&mut **t).await?.rows_affected())
                 }
                 #[cfg(feature = "sqlite")]
                 TxConn::Sqlite(t) => {
                     let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                         sqlx::query(sql);
-                    let q = bind_sqlite(q, binds)?;
+                    let q = bind_sqlite(q, binds, &tx.temps)?;
                     Ok(q.execute(&mut **t).await?.rows_affected())
                 }
             }
@@ -1823,17 +1847,17 @@ pub(crate) async fn insert_returning_cow_tx(
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
-                    let row = pg_insert_returning(&mut **t, query).await?;
+                    let row = pg_insert_returning(&mut **t, &tx.temps, query).await?;
                     Ok(InsertReturningPool::PgRow(row))
                 }
                 #[cfg(feature = "mysql")]
-                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, query).await,
+                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, &tx.temps, query).await,
                 #[cfg(feature = "sqlite")]
                 TxConn::Sqlite(t) => {
                     let stmt = super::sqlite::DIALECT.compile_insert_cow(query)?;
                     let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                         sqlx::query(&stmt.sql);
-                    let q = bind_sqlite(q, stmt.params)?;
+                    let q = bind_sqlite(q, stmt.params, &tx.temps)?;
                     let row = q.fetch_one(&mut **t).await?;
                     Ok(InsertReturningPool::SqliteRow(row))
                 }
@@ -1903,7 +1927,7 @@ pub(crate) async fn bulk_insert_rows_tx(
             crate::test_assertions::query_counter::bump();
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
-                TxConn::Postgres(t) => Ok(bind_pg(sqlx::query(&stmt.sql), stmt.params)?
+                TxConn::Postgres(t) => Ok(bind_pg(sqlx::query(&stmt.sql), stmt.params, &tx.temps)?
                     .fetch_all(&mut **t)
                     .await?
                     .into_iter()
@@ -1912,12 +1936,14 @@ pub(crate) async fn bulk_insert_rows_tx(
                 #[cfg(feature = "mysql")]
                 TxConn::Mysql(_) => unreachable!("refused above"),
                 #[cfg(feature = "sqlite")]
-                TxConn::Sqlite(t) => Ok(bind_sqlite(sqlx::query(&stmt.sql), stmt.params)?
-                    .fetch_all(&mut **t)
-                    .await?
-                    .into_iter()
-                    .map(InsertReturningPool::SqliteRow)
-                    .collect::<Vec<_>>()),
+                TxConn::Sqlite(t) => {
+                    Ok(bind_sqlite(sqlx::query(&stmt.sql), stmt.params, &tx.temps)?
+                        .fetch_all(&mut **t)
+                        .await?
+                        .into_iter()
+                        .map(InsertReturningPool::SqliteRow)
+                        .collect::<Vec<_>>())
+                }
             }
         }
         .await;
@@ -2042,7 +2068,17 @@ pub async fn truncate(
     pool: &Pool,
     model: &'static crate::core::ModelSchema,
 ) -> Result<u64, ExecError> {
+    refuse_temp(model)?;
     run_truncate(pool, model.table, TruncateMode::Plain).await
+}
+
+/// A pool has no temp table: refuse before a raw-name statement could hit
+/// a real table of the same name.
+fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError> {
+    if model.temporary {
+        return Err(crate::sql::TempTableError::OnWrongConnection { table: model.table }.into());
+    }
+    Ok(())
 }
 
 /// [`truncate`], also emptying every table that references `model`'s,
@@ -2055,6 +2091,7 @@ pub async fn truncate_cascade(
     pool: &Pool,
     model: &'static crate::core::ModelSchema,
 ) -> Result<(), ExecError> {
+    refuse_temp(model)?;
     run_truncate(pool, model.table, TruncateMode::Cascade)
         .await
         .map(drop)
@@ -2335,14 +2372,14 @@ where
                 TxConn::Postgres(t) => {
                     let q: QueryAs<'_, sqlx::Postgres, T, PgArguments> =
                         sqlx::query_as::<_, T>(sql);
-                    let q = bind_pg(q, binds)?;
+                    let q = bind_pg(q, binds, &tx.temps)?;
                     Ok(q.fetch_all(&mut **t).await?)
                 }
                 #[cfg(feature = "mysql")]
                 TxConn::Mysql(t) => {
                     let q: sqlx::query::QueryAs<'_, sqlx::MySql, T, sqlx::mysql::MySqlArguments> =
                         sqlx::query_as::<_, T>(sql);
-                    let q = bind_my(q, binds)?;
+                    let q = bind_my(q, binds, &tx.temps)?;
                     Ok(q.fetch_all(&mut **t).await?)
                 }
                 #[cfg(feature = "sqlite")]
@@ -2353,7 +2390,7 @@ where
                         T,
                         sqlx::sqlite::SqliteArguments<'_>,
                     > = sqlx::query_as::<_, T>(sql);
-                    let q = bind_sqlite(q, binds)?;
+                    let q = bind_sqlite(q, binds, &tx.temps)?;
                     Ok(q.fetch_all(&mut **t).await?)
                 }
             }

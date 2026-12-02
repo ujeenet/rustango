@@ -18,7 +18,7 @@ use crate::core::{
 use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_pg, write_count, write_delete,
-    write_insert, write_select, write_update, Sql,
+    write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 
@@ -110,6 +110,33 @@ impl Dialect for Postgres {
         Some(format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             self.quote_ident(db.as_str())
+        ))
+    }
+
+    fn temp_schema(&self) -> Option<&'static str> {
+        Some("pg_temp")
+    }
+
+    fn temp_tables_end_with_transaction(&self) -> bool {
+        true
+    }
+
+    /// Autovacuum never analyzes a temp table.
+    fn analyze_temp_table_sql(&self, table: &str) -> Option<String> {
+        let target = crate::sql::TableTarget::in_schema(self.temp_schema(), table);
+        Some(format!("ANALYZE {}", target.quoted(self)))
+    }
+
+    /// A table or view of that name in a schema the `search_path` names
+    /// (not `pg_temp`), which an unqualified temp table would hide.
+    fn real_table_exists_sql(&self, table: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT count(*) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relname = $1 AND c.relpersistence <> 't' \
+             AND n.nspname = ANY(current_schemas(false))"
+                .to_owned(),
+            [table.to_owned()],
         ))
     }
 
@@ -342,6 +369,26 @@ impl Dialect for Postgres {
              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) \
              WHERE c.contype = 'f' AND c.conrelid = to_regclass($1) \
              AND a.attname = $2 AND cardinality(c.conkey) = 1",
+        )
+    }
+
+    /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
+    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT n.nspname::text, r.relname::text, c.conname::text, a.attname::text, \
+             fn.nspname::text, fr.relname::text, fa.attname::text, \
+             c.confdeltype::text, c.confupdtype::text, c.confmatchtype::text, \
+             c.condeferrable, c.condeferred, c.convalidated, \
+             n.nspname = COALESCE($3, current_schema()), fn.nspname = COALESCE($3, current_schema()) \
+             FROM pg_constraint c \
+             JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] \
+             JOIN pg_class fr ON fr.oid = c.confrelid JOIN pg_namespace fn ON fn.oid = fr.relnamespace \
+             JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[1] \
+             WHERE c.contype = 'f' AND cardinality(c.conkey) = 1 \
+             AND ((c.conrelid = to_regclass($1) AND a.attname = $2) \
+             OR (c.confrelid = to_regclass($1) AND fa.attname = $2)) \
+             ORDER BY n.nspname, r.relname, c.conname",
         )
     }
 
@@ -634,6 +681,15 @@ impl Dialect for Postgres {
     ) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::with_capacity(self, query.columns.len() * query.rows.len());
         write_bulk_insert(&mut b, query)?;
+        b.finish()
+    }
+
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
         b.finish()
     }
 

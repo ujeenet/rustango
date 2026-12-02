@@ -2278,6 +2278,32 @@ impl<T: Model> QuerySet<T> {
         })
     }
 
+    /// Fill `T`'s `fields` from `source` (a `values_list` in the same
+    /// order) with one `INSERT … SELECT`: the rows never reach the app.
+    ///
+    /// ```no_run
+    /// # use rustango::query::QuerySet;
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "product")]
+    /// # pub struct Product { #[rustango(primary_key)] pub id: i64, pub stock: i32 }
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "restock")]
+    /// # pub struct Restock { #[rustango(primary_key)] pub id: i64 }
+    /// # async fn run(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+    /// let src = Product::objects().filter("stock", 0).values_list(&["id"]).compile()?;
+    /// let n = QuerySet::<Restock>::insert_from(&["id"], src).execute(pool).await?;
+    /// # let _ = n; Ok(()) }
+    /// # fn main() {}
+    /// ```
+    #[must_use]
+    pub fn insert_from(fields: &[&'static str], source: SelectQuery) -> InsertFrom<T> {
+        InsertFrom {
+            fields: fields.to_vec(),
+            source,
+            model: PhantomData,
+        }
+    }
+
     /// Start an `UpdateBuilder` carrying this queryset's filters as the WHERE clause.
     #[must_use]
     pub fn update(self) -> UpdateBuilder<T> {
@@ -2395,6 +2421,39 @@ impl<T: Model> QuerySet<T> {
     ) -> AggregateBuilder<T> {
         self.aggregate_by(Grouping::PerRow)
             .annotate(alias, crate::core::subquery::scalar_subquery(inner))
+    }
+}
+
+/// `INSERT INTO T (fields) SELECT …`, built by [`QuerySet::insert_from`].
+pub struct InsertFrom<T: Model> {
+    fields: Vec<&'static str>,
+    source: SelectQuery,
+    model: PhantomData<fn() -> T>,
+}
+
+impl<T: Model> InsertFrom<T> {
+    /// Resolve the target fields to `T`'s columns.
+    ///
+    /// # Errors
+    /// [`QueryError::UnknownField`] for a field `T` does not have.
+    pub fn compile(self) -> Result<crate::core::InsertSelectQuery, QueryError> {
+        let columns =
+            self.fields
+                .iter()
+                .map(|name| {
+                    T::SCHEMA.field(name).map(|f| f.column).ok_or_else(|| {
+                        QueryError::UnknownField {
+                            model: T::SCHEMA.name,
+                            field: (*name).to_owned(),
+                        }
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+        Ok(crate::core::InsertSelectQuery {
+            model: T::SCHEMA,
+            columns,
+            source: self.source,
+        })
     }
 }
 
@@ -2626,6 +2685,12 @@ fn lower_order_items(
 ///
 /// Any hop that does not resolve returns `SelectRelatedInvalid` naming
 /// its position in the chain.
+/// Why an FK hop cannot reach temp table `to`: temp models are never
+/// registered, so only an explicit `join(Join)` reaches them.
+fn temp_fk_target(to: &str) -> String {
+    format!("`{to}` is a temporary table, which a lookup cannot follow; join it with `join(Join)`")
+}
+
 fn lower_select_related(
     model: &'static ModelSchema,
     names: &[String],
@@ -2681,11 +2746,15 @@ fn lower_select_related(
                 .ok_or_else(|| QueryError::SelectRelatedInvalid {
                     model: current.name,
                     field: name.clone(),
-                    reason: format!(
-                        "target table `{to}` is not registered (hop {} of chain `{name}` — is `{}`'s `#[derive(Model)]` linked into the binary?)",
-                        depth + 1,
-                        current.name
-                    ),
+                    reason: if crate::core::is_temp_table_name(to) {
+                        format!("{} (hop {} of chain `{name}`)", temp_fk_target(to), depth + 1)
+                    } else {
+                        format!(
+                            "target table `{to}` is not registered (hop {} of chain `{name}` — is `{}`'s `#[derive(Model)]` linked into the binary?)",
+                            depth + 1,
+                            current.name
+                        )
+                    },
                 })?;
             // Per-hop alias: the dotted path up to this hop. A single
             // hop is just `field.name`; a chain accumulates `author`,
@@ -3502,7 +3571,11 @@ fn resolve_span_chain(
                 let target = ModelEntry::for_table(to).map(|e| e.schema).ok_or_else(|| {
                     QueryError::UnknownField {
                         model: current.name,
-                        field: format!("{seg} (target table `{to}` not registered)"),
+                        field: if crate::core::is_temp_table_name(to) {
+                            format!("{seg} ({})", temp_fk_target(to))
+                        } else {
+                            format!("{seg} (target table `{to}` not registered)")
+                        },
                     }
                 })?;
                 // `parent_id__isnull`: a lookup after the FK column, not a hop.

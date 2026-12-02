@@ -4,6 +4,25 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.73.0] — 2026-12-02
+
+### Added
+
+- Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection. PostgreSQL and MySQL refuse a temp model named like a real table (`ShadowsTable`). Registered models may not use the `tmp_` prefix; a temp model's foreign keys are plain columns, followed by an explicit `join(Join)`, not a lookup.
+- `&mut DatabaseConn` (MySQL, SQLite) runs the multi-statement `_on` forms (`ReusableExecutor`).
+- `QuerySet::<T>::insert_from(&fields, source)`: fill `T` from a `values_list` query with one `INSERT … SELECT`, on a pool (`execute`) or any executor (`execute_on`), temp tables included. A column count that does not match is refused before it is sent; audited models are refused.
+- MySQL and SQLite bind an `IN` / `NOT IN` list of integers, strings or bools (and UUIDs on MySQL) as one JSON array, as PostgreSQL binds one array: no bind cap, one statement for every length, and `find_many` / `where_in` / `where_not_in` / `in_bulk_on` past 65,535 or 32,766 keys run in one query instead of batches or a refusal. On SQLite a number list against a text column still compares as text.
+
+### Fixed
+
+- `save_if` on SQLite matches a timestamp stored in another text spelling or precision (such as a raw `UPDATE`), to the millisecond; it used to refuse every such row.
+- MySQL: dropping a composite FK no longer drops a declared index that only shares its name; only the index MySQL made for the FK goes.
+- Migrations on MySQL restate an altered column once per field change, not once per attribute, so a retype with a new null or default copies the table once. A NULL fill after a retype still takes a second `MODIFY`, so the fill value lands in the new type.
+- Migrations on MySQL fill NULLs before a `MODIFY` only when the column turns NOT NULL, not on every change to a NOT NULL column with a default (a full-table `UPDATE`).
+- Migrations on MySQL that retype and resize an FK column add its FK back once; the second add failed with error 1826.
+- Migrations retyping a unique string key to an integer, with an FK column on it, run on MySQL (no in-between TEXT key check) and on Postgres. When a retype changes a column to a type Postgres no longer compares with the old one (a string to an integer), the single-column FKs on and to it are dropped first and added back at the end exactly as the catalog had them, in their own schema. A retype within one family (`INTEGER` to `BIGINT`) leaves them to Postgres.
+- MySQL migrations that alter one column several ways resolve it by its state at that op, so a later rename, a no-op vector size change or NOT NULL listed before the retype no longer loses a change or fills NULLs in the old type; a new UNIQUE on a column MySQL cannot index is refused before any DDL runs. A comment change before a later rename no longer fails.
+
 ## [0.72.0] — 2026-12-02
 
 ### Added

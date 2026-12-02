@@ -1362,6 +1362,7 @@ mod composite_fk_snapshot_tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         };
         &MS
     }
@@ -1445,6 +1446,7 @@ mod composite_fk_snapshot_tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         };
         static UNMANAGED: ModelSchema = ModelSchema {
             name: "Unmanaged",
@@ -1480,6 +1482,7 @@ mod composite_fk_snapshot_tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         };
         let snap = SchemaSnapshot::from_models(&[&MANAGED, &UNMANAGED]);
         let table_names: Vec<&str> = snap.tables.iter().map(|t| t.name.as_str()).collect();
@@ -1556,6 +1559,7 @@ mod composite_fk_snapshot_tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         };
         let snap = TableSnapshot::from_schema(&MS);
         let json = serde_json::to_string(&snap).expect("serialize");
@@ -1766,6 +1770,7 @@ mod generated_as_and_db_comment_capture {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         };
         &MS
     }

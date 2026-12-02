@@ -2268,26 +2268,32 @@ where
     // A failed pre-read must not let the UPDATE commit unaudited.
     let before_pairs: Option<Vec<(&'static str, serde_json::Value)>> = match &mut tx.conn {
         #[cfg(feature = "postgres")]
-        crate::sql::TxConn::Postgres(t) => {
-            crate::sql::bind_pg(sqlx::query(&before_sql), before_params)?
-                .fetch_optional(&mut **t)
-                .await?
-                .map(|row| decode_before_pg(&row))
-        }
+        crate::sql::TxConn::Postgres(t) => crate::sql::bind_pg(
+            sqlx::query(&before_sql),
+            before_params,
+            &crate::sql::temp::NO_TEMPS,
+        )?
+        .fetch_optional(&mut **t)
+        .await?
+        .map(|row| decode_before_pg(&row)),
         #[cfg(feature = "mysql")]
-        crate::sql::TxConn::Mysql(t) => {
-            crate::sql::bind_my(sqlx::query(&before_sql), before_params)?
-                .fetch_optional(&mut **t)
-                .await?
-                .map(|row| decode_before_my(&row))
-        }
+        crate::sql::TxConn::Mysql(t) => crate::sql::bind_my(
+            sqlx::query(&before_sql),
+            before_params,
+            &crate::sql::temp::NO_TEMPS,
+        )?
+        .fetch_optional(&mut **t)
+        .await?
+        .map(|row| decode_before_my(&row)),
         #[cfg(feature = "sqlite")]
-        crate::sql::TxConn::Sqlite(t) => {
-            crate::sql::bind_sqlite(sqlx::query(&before_sql), before_params)?
-                .fetch_optional(&mut **t)
-                .await?
-                .map(|row| decode_before_sqlite(&row))
-        }
+        crate::sql::TxConn::Sqlite(t) => crate::sql::bind_sqlite(
+            sqlx::query(&before_sql),
+            before_params,
+            &crate::sql::temp::NO_TEMPS,
+        )?
+        .fetch_optional(&mut **t)
+        .await?
+        .map(|row| decode_before_sqlite(&row)),
     };
     let affected = finish_update_with_audit_diff(
         &mut tx,

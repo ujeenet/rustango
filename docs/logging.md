@@ -154,6 +154,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::shutdown` | Signal handling and shutdown hooks |
 | `rustango::sql` | Query execution |
 | `rustango::sql::lock` | Row-lock clauses |
+| `rustango::sql::temp` | Temp-table cleanup of an unfinished `TempConn` |
 | `rustango::sso` | SSO account linking |
 | `rustango::sso::landing` | SSO landing rules: a skipped rule (id and tenant only) or an unreadable rules table |
 | `rustango::static_files` | Static-file mounts |

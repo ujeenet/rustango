@@ -123,8 +123,8 @@ pub async fn bulk_insert_owned_on<'c, E: SqlExecutor<'c>>(
     if query.rows.is_empty() {
         return Ok(Vec::new());
     }
-    // MySQL has no RETURNING: write the rows, read nothing back.
-    if !executor.dialect().supports_returning() {
+    // MySQL has no RETURNING; a temp table's load needs nothing back.
+    if !executor.dialect().supports_returning() || query.model.temporary {
         query.returning.clear();
     }
     executor.bulk_insert(query).await

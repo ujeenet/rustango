@@ -15,6 +15,9 @@ use super::{validate::validate_value, ModelSchema, QueryError, SqlValue};
 #[non_exhaustive]
 pub enum Op {
     Eq,
+    /// `=` on a timestamp column. On SQLite it also matches a stored text of
+    /// another spelling or precision, to the millisecond; elsewhere it is `=`.
+    SameInstant,
     Ne,
     Lt,
     Lte,
@@ -1268,6 +1271,16 @@ pub struct InsertQuery {
     /// Bound `Auto` columns whose value the writer just generated
     /// (a fresh `default_uuid_v7`), so they cannot clash.
     pub generated: Vec<&'static str>,
+}
+
+/// `INSERT INTO model (columns) <source>`: rows copied by one statement,
+/// never through the app. Built by [`crate::query::QuerySet::insert_from`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct InsertSelectQuery {
+    pub model: &'static ModelSchema,
+    pub columns: Vec<&'static str>,
+    pub source: SelectQuery,
 }
 
 impl InsertQuery {

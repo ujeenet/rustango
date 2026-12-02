@@ -768,12 +768,23 @@ fn is_serial_pk(d: &dyn Dialect, c: &ColumnDef) -> bool {
 /// `CREATE [UNIQUE] INDEX` on PG/SQLite. No `IF NOT EXISTS`: it would keep
 /// an invalid or different index of the same name.
 fn create_index(d: &dyn Dialect, table: &str, ix: &IndexDef, concurrently: bool) -> String {
+    index_sql(d, &q(d, &ix.name), &q(d, table), ix, concurrently)
+}
+
+/// [`create_index`] with the index and table names already written.
+fn index_sql(
+    d: &dyn Dialect,
+    name: &str,
+    table: &str,
+    ix: &IndexDef,
+    concurrently: bool,
+) -> String {
     let mut s = format!(
         "CREATE {}INDEX {}{} ON {}{} ({})",
         if ix.unique { "UNIQUE " } else { "" },
         if concurrently { "CONCURRENTLY " } else { "" },
-        q(d, &ix.name),
-        q(d, table),
+        name,
+        table,
         d.index_method_clause(&ix.method),
         list(d, &ix.columns)
     );
@@ -798,6 +809,25 @@ fn mysql_index_clause(d: &dyn Dialect, ix: &IndexDef) -> String {
 /// `CREATE TABLE <name>` from state: columns, PK, checks, named FKs; on
 /// MySQL also the indexes, so the op stays one statement.
 fn create_table_sql(d: &dyn Dialect, t: &TableState, name: &str, inline: &[&IndexDef]) -> String {
+    table_sql(d, t, name, inline, Lifetime::Permanent)
+}
+
+/// Whether a table outlives the connection that creates it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lifetime {
+    Permanent,
+    /// A connection's temp table: no FKs (none may cross into it) or comments.
+    Temporary,
+}
+
+fn table_sql(
+    d: &dyn Dialect,
+    t: &TableState,
+    name: &str,
+    inline: &[&IndexDef],
+    life: Lifetime,
+) -> String {
+    let temp = life == Lifetime::Temporary;
     let mut parts: Vec<String> = t.columns.iter().map(|c| col_def(d, c)).collect();
     let pk: Vec<String> = t.primary_key().map(str::to_owned).collect();
     if !pk.is_empty() && !t.columns.iter().any(|c| is_serial_pk(d, c)) {
@@ -810,7 +840,7 @@ fn create_table_sql(d: &dyn Dialect, t: &TableState, name: &str, inline: &[&Inde
             k.body.sql(d)
         ));
     }
-    for f in &t.fks {
+    for f in t.fks.iter().filter(|_| !temp) {
         parts.push(fk_clause(d, f));
     }
     // MySQL takes every index inline; elsewhere a UNIQUE constraint lives here.
@@ -826,7 +856,18 @@ fn create_table_sql(d: &dyn Dialect, t: &TableState, name: &str, inline: &[&Inde
     for ix in inline {
         parts.push(mysql_index_clause(d, ix));
     }
-    let mut s = format!("CREATE TABLE {} ({})", q(d, name), parts.join(", "));
+    let head = if temp {
+        "CREATE TEMPORARY TABLE"
+    } else {
+        "CREATE TABLE"
+    };
+    let mut s = format!("{head} {} ({})", q(d, name), parts.join(", "));
+    if temp {
+        if d.temp_tables_end_with_transaction() {
+            s.push_str(" ON COMMIT DROP");
+        }
+        return s;
+    }
     if let Some(inline) = t
         .comment
         .as_deref()
@@ -835,6 +876,76 @@ fn create_table_sql(d: &dyn Dialect, t: &TableState, name: &str, inline: &[&Inde
         s.push_str(&inline);
     }
     s
+}
+
+/// The statements that create `ts` as state holds it: on MySQL one, with
+/// its indexes inline; elsewhere the table, its comments, then its indexes.
+/// A temp table's indexes go beside it, in the connection's temp schema.
+pub(crate) fn create_table_statements(
+    d: &dyn Dialect,
+    b: Backend,
+    ts: &TableState,
+    life: Lifetime,
+) -> Vec<String> {
+    let built: Vec<&IndexDef> = ts.indexes.iter().filter(|i| !skipped(i, b)).collect();
+    if b == Backend::Mysql {
+        return vec![table_sql(d, ts, &ts.name, &built, life)];
+    }
+    let mut sql = vec![table_sql(d, ts, &ts.name, &[], life)];
+    if life == Lifetime::Permanent {
+        if let Some(c) = &ts.comment {
+            sql.extend(d.table_comment_statement(tgt(&ts.name), c));
+        }
+        for c in &ts.columns {
+            if let Some(cm) = &c.comment {
+                sql.extend(d.column_comment_statement(tgt(&ts.name), &c.column, cm));
+            }
+        }
+    }
+    for ix in built.into_iter().filter(|i| !i.constraint) {
+        sql.push(match life {
+            Lifetime::Permanent => create_index(d, &ts.name, ix, false),
+            Lifetime::Temporary => {
+                // PG names the table's schema, SQLite the index's (an index
+                // takes no schema on PG; a table none on SQLite).
+                let temp = d.temp_schema();
+                let (name, table) = if b == Backend::Sqlite {
+                    (
+                        TableTarget::in_schema(temp, &ix.name).quoted(d),
+                        q(d, &ts.name),
+                    )
+                } else {
+                    (
+                        q(d, &ix.name),
+                        TableTarget::in_schema(temp, &ts.name).quoted(d),
+                    )
+                };
+                index_sql(d, &name, &table, ix, false)
+            }
+        });
+    }
+    sql
+}
+
+/// `CREATE TEMPORARY TABLE` and its indexes for `ts`, on `b`.
+///
+/// # Errors
+/// An index `b` cannot build, as a migration would refuse it.
+pub(crate) fn create_temp_table(b: Backend, ts: &TableState) -> Result<Vec<String>, &'static str> {
+    if let Some(what) = ts
+        .indexes
+        .iter()
+        .filter(|i| !skipped(i, b))
+        .find_map(|i| unsupported(i, b))
+    {
+        return Err(what);
+    }
+    Ok(create_table_statements(
+        dialect(b),
+        b,
+        ts,
+        Lifetime::Temporary,
+    ))
 }
 
 /// The units that create `tables` (in that order) exactly as state holds
@@ -1235,32 +1346,15 @@ impl Render<'_> {
                     self.index_supported(ix)?;
                 }
                 let ts = self.table(self.after, &table.name)?;
+                let mut sql = create_table_statements(d, self.b, &ts, Lifetime::Permanent);
                 if my {
-                    let inline: Vec<&IndexDef> =
-                        ts.indexes.iter().filter(|i| !skipped(i, self.b)).collect();
                     vec![auto(
-                        create_table_sql(d, &ts, &ts.name, &inline),
+                        sql.remove(0),
                         vec![Expect::Table {
                             table: Box::new((*ts).clone()),
                         }],
                     )]
                 } else {
-                    let mut sql = vec![create_table_sql(d, &ts, &ts.name, &[])];
-                    if let Some(c) = &ts.comment {
-                        sql.extend(d.table_comment_statement(tgt(&ts.name), c));
-                    }
-                    for c in &ts.columns {
-                        if let Some(cm) = &c.comment {
-                            sql.extend(d.column_comment_statement(tgt(&ts.name), &c.column, cm));
-                        }
-                    }
-                    for ix in ts
-                        .indexes
-                        .iter()
-                        .filter(|i| !skipped(i, self.b) && !i.constraint)
-                    {
-                        sql.push(create_index(d, &ts.name, ix, false));
-                    }
                     if pg {
                         sql.extend(self.keep_pg_names(&ts));
                     }

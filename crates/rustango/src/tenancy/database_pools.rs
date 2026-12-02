@@ -95,6 +95,16 @@ impl<DB: Database> DatabaseConn<DB> {
     pub(crate) fn pool_id(&self) -> &crate::sql::PoolId {
         &self.pool
     }
+
+    /// The driver connection and its pool, for a [`crate::sql::TempConn`].
+    pub(crate) fn into_parts(self) -> (PoolConnection<DB>, crate::sql::PoolId) {
+        (self.inner, self.pool)
+    }
+
+    /// [`Self::into_parts`] put back together.
+    pub(crate) fn from_parts(inner: PoolConnection<DB>, pool: crate::sql::PoolId) -> Self {
+        Self { inner, pool }
+    }
 }
 
 impl<DB: Database> std::ops::Deref for DatabaseConn<DB> {

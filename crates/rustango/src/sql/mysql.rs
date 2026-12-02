@@ -13,11 +13,11 @@ use crate::core::{
     FieldSchema, FieldType, InsertQuery, ModelSchema, SelectQuery, UpdateQuery,
 };
 
-use super::dialect::datetime_bucket_mask;
+use super::dialect::{datetime_bucket_mask, ListBind};
 use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
 use super::writers::{
-    write_aggregate, write_bulk_insert, write_count, write_delete, write_insert, write_select,
-    write_update, Sql,
+    write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
+    write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
@@ -139,6 +139,39 @@ impl Dialect for MySql {
 
     fn binds_pg_only_values(&self) -> bool {
         false
+    }
+
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_) | V::Uuid(_)
+        )
+        .then_some(ListBind::Json)
+    }
+
+    // Strings come back through `JSON_UNQUOTE`, which is coercible like a
+    // literal: the column's own collation decides the match, as for `IN (?, ?)`.
+    fn write_in_json(
+        &self,
+        sql: &mut String,
+        placeholder: &str,
+        numeric: bool,
+        negated: bool,
+        _lhs: Option<FieldType>,
+    ) {
+        sql.push_str(if negated { " NOT IN" } else { " IN" });
+        sql.push_str(if numeric {
+            " (SELECT rg_in.v FROM JSON_TABLE("
+        } else {
+            " (SELECT JSON_UNQUOTE(rg_in.v) FROM JSON_TABLE("
+        });
+        sql.push_str(placeholder);
+        sql.push_str(if numeric {
+            ", '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
+        } else {
+            ", '$[*]' COLUMNS (v JSON PATH '$')) AS rg_in)"
+        });
     }
 
     fn default_values_clause(&self) -> &'static str {
@@ -265,6 +298,28 @@ impl Dialect for MySql {
         Some(format!(
             "ALTER USER {} DISCARD OLD PASSWORD",
             self.account(login)
+        ))
+    }
+
+    /// `TEMPORARY` drops only temp tables, so a real one is never hit.
+    fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+        if tables.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+        vec![format!(
+            "DROP TEMPORARY TABLE IF EXISTS {}",
+            names.join(", ")
+        )]
+    }
+
+    /// `information_schema` lists no temp table, only the real ones.
+    fn real_table_exists_sql(&self, table: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT count(*) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+                .to_owned(),
+            [table.to_owned()],
         ))
     }
 
@@ -886,12 +941,15 @@ impl Dialect for MySql {
 
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT CAST(s.INDEX_NAME AS CHAR) FROM information_schema.STATISTICS s \
+            "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
              WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.INDEX_NAME = ? \
-             AND s.SEQ_IN_INDEX = 1 AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k \
+             AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k \
+             JOIN information_schema.STATISTICS f ON f.TABLE_SCHEMA = k.TABLE_SCHEMA \
+             AND f.TABLE_NAME = k.TABLE_NAME AND f.INDEX_NAME = s.INDEX_NAME AND f.SEQ_IN_INDEX = 1 \
              WHERE k.TABLE_SCHEMA = s.TABLE_SCHEMA AND k.TABLE_NAME = s.TABLE_NAME \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 1 \
-             AND k.COLUMN_NAME = s.COLUMN_NAME AND k.CONSTRAINT_NAME <> s.INDEX_NAME)",
+             AND k.COLUMN_NAME = f.COLUMN_NAME AND k.CONSTRAINT_NAME <> s.INDEX_NAME) \
+             ORDER BY s.SEQ_IN_INDEX",
         )
     }
 
@@ -1270,6 +1328,15 @@ impl Dialect for MySql {
         b.finish()
     }
 
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
+        b.finish()
+    }
+
     fn compile_update(&self, query: &UpdateQuery) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::new(self);
         write_update(&mut b, query)?;
@@ -1429,7 +1496,7 @@ fn write_mysql_bulk_update(
         .collect();
 
     b.sql.push_str("UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" INNER JOIN (");
     // Both spellings bind the rows in the same order.
     let (mut my, mut maria) = (String::from("VALUES "), String::new());
@@ -1682,6 +1749,13 @@ mod tests {
     fn session_lock_uses_get_lock() {
         let acq = MySql.acquire_session_lock_sql().unwrap();
         assert!(acq.contains("GET_LOCK"));
+        // The name is the bound prefix plus SHA1 of the bound database, in that order.
+        assert_eq!(acq, "SELECT GET_LOCK(CONCAT(?, SHA1(?)), 0)");
+        assert_eq!(
+            MySql.release_session_lock_sql().unwrap(),
+            "SELECT RELEASE_LOCK(CONCAT(?, SHA1(?)))"
+        );
+        assert_eq!(my_db_lock_name("?", "?"), "CONCAT(?, SHA1(?))");
         // Prefix and target database are both bound; the session's database is never read.
         assert_eq!(acq.matches('?').count(), 2, "{acq}");
         assert!(!acq.contains("DATABASE()"), "{acq}");
@@ -2382,6 +2456,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 }

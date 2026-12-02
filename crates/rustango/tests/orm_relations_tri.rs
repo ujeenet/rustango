@@ -85,6 +85,26 @@ pub struct Child {
     pub row: ForeignKey<Row>,
 }
 
+/// Keyed by a date, which no one-bind list holds: its `IN` lists bind one
+/// key each, so past the cap they split (or are refused) on every backend.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "rel2293_dated", app = "rel2293")]
+pub struct Dated {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(unique)]
+    pub day: chrono::NaiveDate,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "rel2293_dated_kid", app = "rel2293")]
+pub struct DatedKid {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(on = "day")]
+    pub dated: ForeignKey<Dated, chrono::NaiveDate>,
+}
+
 /// A parent whose children point at its unique `code`, not its pk.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "rel2293_shop", app = "rel2293")]
@@ -350,6 +370,7 @@ async fn setup(pool: &Pool) {
         Item::SCHEMA,
         Shift::SCHEMA,
         TAGGABLES,
+        DatedKid::SCHEMA,
     ] {
         drop_table(pool, t.table).await;
     }
@@ -378,6 +399,8 @@ async fn setup(pool: &Pool) {
     fresh_table::<Gem>(pool).await;
     fresh_table::<Vault>(pool).await;
     fresh_table::<VaultGem>(pool).await;
+    fresh_table::<Dated>(pool).await;
+    fresh_table::<DatedKid>(pool).await;
     rustango::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
@@ -987,31 +1010,170 @@ async fn carried_binds_alone_over_the_cap_are_refused(pool: &Pool) {
     );
 }
 
-/// Batching would apply a limit or offset per batch, so it is refused
-/// instead, on the query or on the head of a set operation. PG binds the
-/// keys as one array, so it needs no batches.
-async fn sliced_in_bulk_past_the_bind_cap_is_refused(pool: &Pool) {
+/// A sliced queryset cannot be batched (the limit would apply per batch),
+/// so its keys go in one list bind on every backend and the slice applies once.
+async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
+    seed_rows(pool, 0..10).await;
     let sliced = [
-        ("limit", Row::objects().limit(5)),
-        ("offset", Row::objects().offset(5)),
-        ("head limit", Row::objects().limit(5).union(Row::objects())),
+        ("limit", Row::objects().limit(5), 5),
+        ("offset", Row::objects().offset(5), 5),
+        (
+            "head limit",
+            Row::objects().limit(5).union(Row::objects()),
+            10,
+        ),
         (
             "head offset",
             Row::objects().offset(5).union(Row::objects()),
+            10,
+        ),
+    ];
+    for (what, qs, want) in sliced {
+        let got = qs
+            .in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool)
+            .await
+            .unwrap_or_else(|e| panic!("{what}: one list bind: {e}"));
+        assert_eq!(got.len(), want, "{what}");
+    }
+}
+
+const KEYS: i64 = 70_000;
+
+fn day(i: i64) -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(1800, 1, 1).unwrap() + chrono::Duration::days(i)
+}
+
+fn days(ids: impl Iterator<Item = i64>) -> Vec<chrono::NaiveDate> {
+    ids.map(day).collect()
+}
+
+/// `Dated` rows with `day = day(id)`.
+async fn seed_dated(pool: &Pool, ids: impl Iterator<Item = i64>) {
+    let rows: Vec<Vec<SqlValue>> = ids.map(|i| vec![i.into(), day(i).into()]).collect();
+    bulk_insert_pool(
+        pool,
+        &BulkInsertQuery::new(Dated::SCHEMA, vec!["id", "day"], rows),
+    )
+    .await
+    .expect("seed dated");
+}
+
+/// The tests below rely on date keys binding one each: if a list form ever
+/// takes them, they no longer reach the batching path and must change.
+async fn expanded_keys_stay_one_bind_each(pool: &Pool) {
+    let q = Dated::objects()
+        .filter(
+            "day__in",
+            SqlValue::List(days(0..3).into_iter().map(Into::into).collect()),
+        )
+        .compile()
+        .unwrap();
+    assert_eq!(pool.dialect().compile_select(&q).unwrap().params().len(), 3);
+}
+
+/// Past the cap the keys split into batches; a key in the last batch is found.
+async fn expanded_in_bulk_past_the_bind_cap(pool: &Pool) {
+    seed_dated(pool, (0..10).chain([KEYS - 1])).await;
+    let got = Dated::objects()
+        .in_bulk(Dated::day, days(0..KEYS), |d| d.day, pool)
+        .await
+        .expect("in_bulk batches its IN list");
+    assert_eq!(got.len(), 11);
+    assert!(got.contains_key(&day(KEYS - 1)), "a key in the last batch");
+}
+
+/// Each batch leaves room for the binds the queryset already carries.
+async fn expanded_in_bulk_beside_carried_binds(pool: &Pool) {
+    seed_dated(pool, (0..10).chain([49_999])).await;
+    // A NULL keeps the queryset's own list one bind per value everywhere.
+    let mut ids: Vec<SqlValue> = (0..20_000_i64).map(SqlValue::from).collect();
+    ids.push(SqlValue::Null);
+    let got = Dated::objects()
+        .filter_op("id", Op::In, SqlValue::List(ids))
+        .in_bulk(Dated::day, days(0..50_000), |d| d.day, pool)
+        .await
+        .expect("batches fit beside the queryset's own binds");
+    assert_eq!(got.len(), 10, "id 49_999 is outside the id filter");
+}
+
+/// Batching would apply a limit or offset per batch, so it is refused.
+async fn expanded_sliced_in_bulk_is_refused(pool: &Pool) {
+    let sliced = [
+        ("limit", Dated::objects().limit(5)),
+        ("offset", Dated::objects().offset(5)),
+        (
+            "head limit",
+            Dated::objects().limit(5).union(Dated::objects()),
+        ),
+        (
+            "head offset",
+            Dated::objects().offset(5).union(Dated::objects()),
         ),
     ];
     for (what, qs) in sliced {
-        let got = qs.in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool).await;
-        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
-            got.unwrap_or_else(|e| panic!("{what}: one array bind on PG: {e}"));
-            continue;
-        }
-        let err = got.expect_err(what);
+        let err = qs
+            .in_bulk(Dated::day, days(0..KEYS), |d| d.day, pool)
+            .await
+            .expect_err(what);
         assert!(
             matches!(err, ExecError::InListUnsplittable { keys: 70_000, .. }),
             "{what}: {err}"
         );
     }
+}
+
+/// `where_not_in` cannot split: past the cap it is refused, unless dropping
+/// duplicates makes it fit.
+async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
+    seed_dated(pool, 1..=3).await;
+    let ids = |rows: Vec<Dated>| {
+        let mut v: Vec<i64> = rows.iter().map(|d| d.id).collect();
+        v.sort_unstable();
+        v
+    };
+    let left = Dated::where_not_in("day", vec![day(2); KEYS as usize], pool)
+        .await
+        .expect("duplicates fit");
+    assert_eq!(ids(left), [1, 3]);
+    let err = Dated::where_not_in("day", days(3..KEYS + 3), pool)
+        .await
+        .expect_err("past the bind cap");
+    assert!(
+        matches!(err, ExecError::InListUnsplittable { .. }),
+        "{err:?}"
+    );
+}
+
+/// Prefetch past the cap by a date FK column: batched, and a limited child
+/// queryset is refused.
+async fn expanded_prefetch_past_the_bind_cap(pool: &Pool) {
+    seed_dated(pool, 0..KEYS).await;
+    for (id, at) in [(1, 0), (2, KEYS - 1)] {
+        DatedKid {
+            id,
+            dated: ForeignKey::unloaded(day(at)),
+        }
+        .insert(pool)
+        .await
+        .expect("kid");
+    }
+    let all = fetch_with_prefetch_pool::<Dated, DatedKid>(Dated::objects(), "dated", pool)
+        .await
+        .expect("prefetch batches its IN list");
+    assert_eq!(all.len(), KEYS as usize);
+    let last = all
+        .iter()
+        .find(|(d, _)| d.id == KEYS - 1)
+        .map(|(_, k)| k.len());
+    assert_eq!(last, Some(1), "a child of a parent in the last batch");
+    let limited = DatedKid::objects().limit(1);
+    let got =
+        fetch_with_prefetch_filtered::<Dated, DatedKid>(Dated::objects(), "dated", limited, pool)
+            .await;
+    assert!(
+        matches!(got, Err(ExecError::InListUnsplittable { .. })),
+        "a limited child queryset over the cap is refused"
+    );
 }
 
 /// A union of `select_related` branches takes an outer ORDER BY.
@@ -1069,17 +1231,12 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
         .expect("filtered prefetch batches its IN list");
     assert_eq!(kids_of_last(filtered), Some(1));
 
+    // One list bind on every backend, so the limit applies once.
     let limited = Child::objects().limit(1);
-    let got =
-        fetch_with_prefetch_filtered::<Row, Child>(Row::objects(), "row", limited, pool).await;
-    if ROWS as usize >= pool.dialect().max_bind_params() {
-        assert!(
-            matches!(got, Err(ExecError::InListUnsplittable { .. })),
-            "a limited child queryset over the cap is refused"
-        );
-    } else {
-        got.expect("under the cap the limit applies once");
-    }
+    let got = fetch_with_prefetch_filtered::<Row, Child>(Row::objects(), "row", limited, pool)
+        .await
+        .expect("a limited child queryset takes one list bind");
+    assert_eq!(got.iter().map(|(_, kids)| kids.len()).sum::<usize>(), 1);
 }
 
 /// A parent the parent query returns twice gets its children on each copy.
@@ -1692,10 +1849,16 @@ tri_dialect_test! {
         bare_f_on_joined_column_and_distinct_on,
         bulk_update_past_the_bind_cap,
         in_bulk_past_the_bind_cap,
-        sliced_in_bulk_past_the_bind_cap_is_refused,
+        sliced_in_bulk_past_the_bind_cap_binds_once,
         in_bulk_beside_carried_binds,
         carried_binds_alone_over_the_cap_are_refused,
         prefetch_past_the_bind_cap,
+        expanded_keys_stay_one_bind_each,
+        expanded_in_bulk_past_the_bind_cap,
+        expanded_in_bulk_beside_carried_binds,
+        expanded_sliced_in_bulk_is_refused,
+        expanded_where_not_in_past_the_bind_cap,
+        expanded_prefetch_past_the_bind_cap,
         ordered_union_of_select_related,
         prefetch_fills_every_copy_of_a_parent,
         prefetch_soft_past_the_bind_cap,
