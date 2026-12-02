@@ -127,6 +127,19 @@ impl Dialect for Postgres {
         Some(format!("ANALYZE {}", target.quoted(self)))
     }
 
+    /// A table or view of that name in a schema the `search_path` names
+    /// (not `pg_temp`), which an unqualified temp table would hide.
+    fn real_table_exists_sql(&self, table: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT count(*) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relname = $1 AND c.relpersistence <> 't' \
+             AND n.nspname = ANY(current_schemas(false))"
+                .to_owned(),
+            [table.to_owned()],
+        ))
+    }
+
     fn database_exists_sql(&self, db: &DatabaseName) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             format!(

@@ -156,14 +156,28 @@ async fn one_conn(pool: &Pool) -> Pool {
 }
 
 /// Whether `pool`'s (one) connection still has the temp table: a raw read
-/// of it by its temp name fails once it is gone.
+/// of it by its temp name fails with "no such table" once it is gone. Any
+/// other failure fails the test, so a broken probe never reads as "gone".
 async fn temp_table_left(pool: &Pool) -> bool {
     let d = pool.dialect();
     let sql = format!(
         "SELECT COUNT(*) FROM {}",
         TableTarget::in_schema(d.temp_schema(), TmpRow::SCHEMA.table).quoted(d)
     );
-    raw_query_pool::<(i64,)>(&sql, vec![], pool).await.is_ok()
+    match raw_query_pool::<(i64,)>(&sql, vec![], pool).await {
+        Ok(_) => true,
+        Err(e) if no_such_table(&e) => false,
+        Err(e) => panic!("the temp-table probe failed: {e:?}"),
+    }
+}
+
+/// PG 42P01, MySQL 42S02, SQLite "no such table".
+fn no_such_table(e: &ExecError) -> bool {
+    let ExecError::Driver(rustango::sql::sqlx::Error::Database(db)) = e else {
+        return false;
+    };
+    matches!(db.code().as_deref(), Some("42P01" | "42S02"))
+        || db.message().contains("no such table")
 }
 
 async fn item_ids(pool: &Pool) -> Vec<i64> {
@@ -332,8 +346,9 @@ async fn create_refusals(pool: &Pool) {
     t.finish().await.unwrap();
 }
 
-/// MySQL cannot qualify a temp table, so it refuses one that would hide a
-/// real table; PG and SQLite qualify it, so the real table stays apart.
+/// MySQL cannot qualify a temp table and PG would hide the real one from
+/// unqualified SQL in the transaction, so both refuse; SQLite qualifies it,
+/// so the real table stays apart.
 async fn real_table_of_the_same_name(pool: &Pool) {
     let d = pool.dialect();
     let real = d.quote_ident(TmpRow::SCHEMA.table);
@@ -356,7 +371,7 @@ async fn real_table_of_the_same_name(pool: &Pool) {
     .unwrap();
     let mut t = open(pool).await;
     let created = t.create::<TmpRow>().await;
-    if d.kind() == DialectKind::Mysql {
+    if d.kind() != DialectKind::Sqlite {
         let e = temp_error(created);
         assert!(
             matches!(

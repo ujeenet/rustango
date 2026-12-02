@@ -401,6 +401,40 @@ async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     assert_eq!(grouped.get(&1).map(Vec::len), Some(1));
 }
 
+/// An integer list against a text column matches the stored text on MySQL
+/// and SQLite, as `label IN (10)` does there; PG has no `text = bigint`.
+async fn int_list_against_a_text_column(pool: &Pool) {
+    use rustango::core::SqlValue;
+    for (label, rank) in [("10", 1), ("x", 2), ("11", 3)] {
+        Token {
+            id: uuid::Uuid::new_v4(),
+            label: Some(label.into()),
+            rank,
+        }
+        .insert(pool)
+        .await
+        .expect("token");
+    }
+    let ranks = |op: Op| async move {
+        let list = SqlValue::List(vec![SqlValue::I64(10), SqlValue::I64(11)]);
+        let got = Token::objects()
+            .filter_op("label", op, list)
+            .fetch(pool)
+            .await;
+        got.map(|rows| {
+            let mut r: Vec<i32> = rows.iter().map(|t| t.rank).collect();
+            r.sort_unstable();
+            r
+        })
+    };
+    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        assert!(ranks(Op::In).await.is_err(), "PG compares text to bigint");
+        return;
+    }
+    assert_eq!(ranks(Op::In).await.expect("in"), [1, 3]);
+    assert_eq!(ranks(Op::NotIn).await.expect("not in"), [2]);
+}
+
 /// `IN` lists match the same rows on every backend, NULLs included; they
 /// bind as one value, so each list length reuses one statement.
 async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
@@ -1374,6 +1408,7 @@ tri_dialect_test! {
         prefetch_reverse_generic_by_a_renamed_column,
         generic_reads_apply_global_scopes,
         in_lists_match_alike_and_share_a_statement,
+        int_list_against_a_text_column,
         distinct_values_ordered_by_another_column,
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,

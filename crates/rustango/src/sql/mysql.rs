@@ -152,7 +152,14 @@ impl Dialect for MySql {
 
     // Strings come back through `JSON_UNQUOTE`, which is coercible like a
     // literal: the column's own collation decides the match, as for `IN (?, ?)`.
-    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
+    fn write_in_json(
+        &self,
+        sql: &mut String,
+        placeholder: &str,
+        numeric: bool,
+        negated: bool,
+        _lhs: Option<FieldType>,
+    ) {
         sql.push_str(if negated { " NOT IN" } else { " IN" });
         sql.push_str(if numeric {
             " (SELECT rg_in.v FROM JSON_TABLE("

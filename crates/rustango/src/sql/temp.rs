@@ -292,8 +292,8 @@ impl<C: TempHost> TempConn<C> {
     ///
     /// # Errors
     /// [`TempTableError::Exists`] when it already does;
-    /// [`TempTableError::ShadowsTable`] when, on MySQL, a real table in the
-    /// database has its name (registered models may not use `tmp_`); [`TempTableError::NotPermitted`]
+    /// [`TempTableError::ShadowsTable`] when, on MySQL or PostgreSQL, a real
+    /// table in the database has its name (registered models may not use `tmp_`); [`TempTableError::NotPermitted`]
     /// when the login may not create temp tables; driver errors.
     pub async fn create<M: TempModel>(&mut self) -> Result<(), ExecError> {
         let () = M::IS_TEMPORARY;

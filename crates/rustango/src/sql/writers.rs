@@ -593,7 +593,13 @@ fn write_empty_in(b: &mut Sql<'_>, op: Op) {
 /// The right side of `IN` / `NOT IN`. A list of one bindable type is one
 /// bind where the dialect has a form for it (`= ANY($1)`, a JSON array), so
 /// every list length shares one statement; NULLs keep the same meaning.
-fn write_in_list(b: &mut Sql<'_>, op: Op, elements: &[SqlValue], cast: Option<BindCast>) {
+fn write_in_list(
+    b: &mut Sql<'_>,
+    op: Op,
+    elements: &[SqlValue],
+    cast: Option<BindCast>,
+    lhs: Option<crate::core::FieldType>,
+) {
     let negated = matches!(op, Op::NotIn);
     match list_bind(b.d, elements) {
         Some(ListBind::Array) => {
@@ -609,7 +615,7 @@ fn write_in_list(b: &mut Sql<'_>, op: Op, elements: &[SqlValue], cast: Option<Bi
         Some(ListBind::Json) => {
             let numeric = !matches!(elements[0], SqlValue::String(_) | SqlValue::Uuid(_));
             let p = b.bind(SqlValue::String(json_list(elements)));
-            b.d.write_in_json(&mut b.sql, &p, numeric, negated);
+            b.d.write_in_json(&mut b.sql, &p, numeric, negated, lhs);
         }
         None => {
             b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
@@ -5472,7 +5478,8 @@ fn write_expr_compare(
                 return Ok(());
             }
             write_expr(b, lhs, None)?;
-            write_in_list(b, op, elements, None);
+            let ty = expr_type(b, lhs);
+            write_in_list(b, op, elements, None, ty);
             Ok(())
         }
         Op::Between | Op::NotBetween => {
@@ -5868,7 +5875,7 @@ fn write_lhs_op(
                 write_empty_in(b, op);
             } else {
                 b.sql.push_str(&qualified_col);
-                write_in_list(b, op, elements, cast);
+                write_in_list(b, op, elements, cast, ty);
             }
         }
         Op::Between | Op::NotBetween => {
