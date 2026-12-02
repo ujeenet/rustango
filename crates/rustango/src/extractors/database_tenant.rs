@@ -168,6 +168,7 @@ where
             .resolve(parts)
             .await
             .map_err(DatabaseTenantRejection::from)?
+            .map(std::sync::Arc::unwrap_or_clone)
             .ok_or(DatabaseTenantRejection::NotFound)?;
         let conn = ctx
             .pools

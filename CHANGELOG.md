@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
+- `OrgResolver::resolve_shared_in` resolves to an `Arc<Org>`. The built-in resolvers share their cached org instead of copying it.
 - `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
 
 ### Fixed
@@ -19,6 +20,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A share lock (`LockMode { share: true, .. }`) keeps `nowait` and `skip_locked` on Postgres, MySQL 8 (as `FOR SHARE`) and MariaDB instead of dropping them.
 - `select_one_row_pool` asks the database for one row instead of reading every match.
 - `select_one_row_as_json` (and the admin and audit reads built on it) asks the database for one row instead of reading every match.
+- A tenant request no longer copies its `Org` per layer: the dispatcher, extractors, `require_auth` and atomic requests share one, and the public tenant extractors copy it once. `require_auth` no longer copies the request's headers and extensions.
+- The error-page layer keeps only the request's cookies on an HTML or htmx request, not every header, unless it must resolve the tenant again.
+- `translate`, `translate_plural` and `ngettext` allocate only their result for a normalized locale (about six allocations before); the Tera `translate` tags borrow their string arguments.
+- `dictsort` no longer copies each key it compares; `Session::get`, `jwt::Claims::get` and `JwtClaims::get_custom` decode the stored value without copying it first.
 
 ## [0.71.0] — 2026-12-01
 

@@ -167,44 +167,74 @@ enum Asker {
     Other,
 }
 
-/// What a page needs from the request: path, headers, URI and a few
-/// `Arc`s, never the whole extension map. Kept only for HTML and htmx
-/// requests. `csrf` is the fallback when no CSRF layer runs inside.
+/// What a page needs from the request: path, cookies and a few `Arc`s,
+/// never the whole extension map. Kept only for HTML and htmx requests.
+/// `csrf` is the fallback when no CSRF layer runs inside.
 struct Kept {
     path: String,
+    /// The `Cookie` headers; every header and `uri` only when the page
+    /// must resolve the tenant again, since a resolver may read any.
     headers: HeaderMap,
     csrf: crate::forms::csrf::CsrfCookieSpec,
     nonce: String,
     #[cfg(feature = "tenancy")]
-    uri: axum::http::Uri,
+    uri: Option<axum::http::Uri>,
     #[cfg(feature = "tenancy")]
     tenant: axum::http::Extensions,
 }
 
 impl Kept {
     fn of(req: &Request<Body>, asker: Asker) -> Self {
+        #[cfg(feature = "tenancy")]
+        let tenant = {
+            use crate::tenancy::request_tenant::DispatchedOrg;
+            let mut tenant = axum::http::Extensions::new();
+            if asker == Asker::Browser {
+                crate::extractors::MountedTenantContext::copy_all(req.extensions(), &mut tenant);
+                // The dispatched org spares the page a second resolve.
+                if let Some(org) = req.extensions().get::<DispatchedOrg>() {
+                    if !tenant.is_empty() {
+                        tenant.insert(org.clone());
+                    }
+                }
+            }
+            tenant
+        };
+        #[cfg(feature = "tenancy")]
+        let resolves = asker == Asker::Browser
+            && tenant
+                .get::<crate::tenancy::request_tenant::DispatchedOrg>()
+                .is_none();
         #[cfg(not(feature = "tenancy"))]
-        let _ = asker;
+        let resolves = {
+            let _ = asker;
+            false
+        };
         Self {
             path: req.uri().path().to_owned(),
-            headers: req.headers().clone(),
+            headers: if resolves {
+                req.headers().clone()
+            } else {
+                cookies_of(req.headers())
+            },
             csrf: crate::forms::csrf::CsrfCookieSpec::active(req.extensions()),
             nonce: request_nonce(req.extensions()),
             #[cfg(feature = "tenancy")]
-            uri: req.uri().clone(),
+            uri: resolves.then(|| req.uri().clone()),
             #[cfg(feature = "tenancy")]
-            tenant: {
-                let mut tenant = axum::http::Extensions::new();
-                if asker == Asker::Browser {
-                    crate::extractors::MountedTenantContext::copy_all(
-                        req.extensions(),
-                        &mut tenant,
-                    );
-                }
-                tenant
-            },
+            tenant,
         }
     }
+}
+
+/// Only the `Cookie` headers of `headers`: what the CSRF stamp and the
+/// session read.
+fn cookies_of(headers: &HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for v in headers.get_all(header::COOKIE) {
+        out.append(header::COOKIE, v.clone());
+    }
+    out
 }
 
 async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Response {
@@ -395,7 +425,9 @@ async fn insert_user(cfg: &ErrorPagesLayer, kept: &Kept, ctx: &mut Context) {
     use axum::extract::FromRequestParts as _;
     let mut req = Request::new(());
     *req.headers_mut() = kept.headers.clone();
-    *req.uri_mut() = kept.uri.clone();
+    if let Some(uri) = &kept.uri {
+        *req.uri_mut() = uri.clone();
+    }
     *req.extensions_mut() = kept.tenant.clone();
     if req.extensions().is_empty() {
         req.extensions_mut().extend(cfg.user_context.clone());
@@ -495,6 +527,66 @@ mod tests {
 
     use super::*;
     use crate::errors::{not_found, PageError};
+
+    fn kept(asker: Asker, f: impl FnOnce(&mut Request<Body>)) -> Kept {
+        let mut req = Request::builder()
+            .uri("/page")
+            .header(header::HOST, "acme.test")
+            .header(header::COOKIE, "a=1")
+            .header(header::COOKIE, "b=2")
+            .header("x-org", "acme")
+            .body(Body::empty())
+            .unwrap();
+        f(&mut req);
+        Kept::of(&req, asker)
+    }
+
+    /// The page keeps only the cookies of every HTML request; all headers
+    /// only when it has to resolve the tenant from them.
+    #[tokio::test]
+    async fn kept_copies_only_what_the_page_reads() {
+        let cookies = |k: &Kept| {
+            let all: Vec<_> = k.headers.get_all(header::COOKIE).iter().collect();
+            (all.len(), k.headers.len())
+        };
+        assert_eq!(cookies(&kept(Asker::Htmx, |_| {})), (2, 2));
+        let browser = kept(Asker::Browser, |_| {});
+        #[cfg(feature = "tenancy")]
+        {
+            // No mounted context: the layer's own context resolves from headers.
+            assert_eq!(cookies(&browser), (2, 4));
+            assert!(browser.uri.is_some());
+        }
+        #[cfg(not(feature = "tenancy"))]
+        assert_eq!(cookies(&browser), (2, 2));
+        #[cfg(all(feature = "tenancy", feature = "sqlite"))]
+        {
+            use crate::extractors::DatabaseTenantContext;
+            use crate::sql::sqlx;
+            use crate::tenancy::request_tenant::DispatchedOrg;
+            use crate::tenancy::{
+                session::SessionSecret, BackendKind, ChainResolver, DatabasePools,
+            };
+            let secret = || SessionSecret::from_bytes(vec![7; 32]);
+            let ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
+                pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),
+                resolver: ChainResolver::new(),
+                session_secret: secret(),
+                operator_secret: secret(),
+                registry: crate::sql::Pool::Sqlite(
+                    sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                ),
+            });
+            let org = Arc::new(crate::testkit::org_with(|o| o.slug = "acme".into()));
+            // A dispatched org is reused, so the page needs only the cookies.
+            let dispatched = kept(Asker::Browser, |r| {
+                r.extensions_mut().insert(ctx);
+                r.extensions_mut().insert(DispatchedOrg(org));
+            });
+            assert_eq!(cookies(&dispatched), (2, 2));
+            assert!(dispatched.uri.is_none());
+        }
+    }
 
     fn tera(templates: &[(&str, &str)]) -> Arc<Tera> {
         let mut tera = crate::template_extensions::html_tera();

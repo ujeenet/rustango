@@ -121,17 +121,17 @@ impl<'a> MountedTenantContext<'a> {
 
     /// The request's Org: the one the dispatcher resolved, else resolved
     /// against this context's registry.
-    pub(crate) async fn resolve(self, parts: &Parts) -> Result<Option<Org>, TenancyError> {
+    pub(crate) async fn resolve(self, parts: &Parts) -> Result<Option<Arc<Org>>, TenancyError> {
         // Under a stripped prefix the path no longer names the tenant.
         if let Some(d) = parts
             .extensions
             .get::<crate::tenancy::request_tenant::DispatchedOrg>()
         {
-            return Ok(Some(d.0.clone()));
+            return Ok(Some(Arc::clone(&d.0)));
         }
         each!(self, |c|
-            full => c.resolver.resolve_in(parts, &TenantRegistry::new(c.pools.registry_pool())).await,
-            db => c.resolver.resolve_in(parts, &TenantRegistry::new(c.registry.clone())).await)
+            full => c.resolver.resolve_shared_in(parts, &TenantRegistry::new(c.pools.registry_pool())).await,
+            db => c.resolver.resolve_shared_in(parts, &TenantRegistry::new(c.registry.clone())).await)
     }
 
     /// The signing keys and registry pool of this context.

@@ -1488,7 +1488,7 @@ enum Scope {
     /// A static pool: no tenant.
     Static,
     #[cfg(feature = "tenancy")]
-    Tenant(Box<crate::tenancy::Org>),
+    Tenant(std::sync::Arc<crate::tenancy::Org>),
     /// No tenant matched: throttled by client, then a `404`.
     #[cfg(feature = "tenancy")]
     Unknown,
@@ -1728,7 +1728,7 @@ impl ViewSetState {
             PoolSource::Tenant => {
                 use crate::extractors::TenantRejection;
                 match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
-                    Some(Ok(Some(org))) => Ok(Scope::Tenant(Box::new(org))),
+                    Some(Ok(Some(org))) => Ok(Scope::Tenant(org)),
                     Some(Ok(None)) => Ok(Scope::Unknown),
                     Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
                     None => Err(TenantRejection::MissingContext.into_response()),

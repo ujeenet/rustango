@@ -311,7 +311,7 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
             Ok(None) => return Choice::Pass(Request::from_parts(parts, body)),
             Err(e) => return refuse(&format!("tenant resolution failed: {e}")),
         };
-        store_org(&mut parts.extensions, &org);
+        store_org(&mut parts.extensions, org);
     }
     let Some(org) = parts.extensions.get::<DispatchedOrg>().map(|d| d.0.clone()) else {
         return refuse("no tenant org");

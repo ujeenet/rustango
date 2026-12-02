@@ -1,0 +1,124 @@
+//! Allocation guards for helpers that run on every request or render.
+//! The counter is process-wide, so each test holds `SERIAL` while it counts.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde_json::{json, Value};
+use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
+
+#[global_allocator]
+static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Allocations `f` makes, and its result.
+fn allocs<R>(f: impl FnOnce() -> R) -> (usize, R) {
+    let region = Region::new(GLOBAL);
+    let out = f();
+    let stats = region.change();
+    (stats.allocations + stats.reallocations, out)
+}
+
+/// Locale, key, params and the expected text.
+type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+
+#[test]
+fn translate_allocates_only_its_result() {
+    use rustango::i18n::{Locale, Translator};
+    let _serial = serial();
+    let en = HashMap::from([
+        ("hello".to_owned(), "Hello".to_owned()),
+        ("greet".to_owned(), "Hi, {name}!".to_owned()),
+    ]);
+    let fr = HashMap::from([("hello".to_owned(), "Bonjour".to_owned())]);
+    let t = Translator::new(Locale::new("en"))
+        .add_locale(Locale::new("en"), en)
+        .add_locale(Locale::new("fr"), fr);
+    let cases: [Case; 5] = [
+        ("en", "hello", &[], "Hello"),
+        ("fr", "hello", &[], "Bonjour"),
+        ("fr-ca", "hello", &[], "Bonjour"),
+        ("en", "greet", &[("name", "Ann")], "Hi, Ann!"),
+        ("de", "missing", &[], "missing"),
+    ];
+    for (locale, key, params, want) in cases {
+        let (n, got) = allocs(|| t.translate(locale, key, params));
+        assert_eq!(got, want);
+        assert_eq!(n, 1, "translate({locale}, {key}) allocated {n} times");
+    }
+}
+
+#[cfg(feature = "template_views")]
+#[test]
+fn dictsort_copies_only_the_list() {
+    let _serial = serial();
+    let mut tera = tera::Tera::default();
+    rustango::default_filters::register_filters(&mut tera);
+    let list = Value::Array(
+        (0..200)
+            .map(|i| json!({ "name": format!("n{:03}", (i * 7919) % 200) }))
+            .collect(),
+    );
+    let args = HashMap::from([("key".to_owned(), json!("name"))]);
+    let (copy, _) = allocs(|| list.clone());
+    for name in ["dictsort", "dictsortreversed"] {
+        let filter = tera.get_filter(name).unwrap();
+        let (n, _) = allocs(|| filter.filter(&list, &args).unwrap());
+        // One more for the sort's merge buffer.
+        assert!(
+            n <= copy + 1,
+            "{name}: {n} allocations, the list copy is {copy}"
+        );
+    }
+}
+
+/// A typed read deserializes in place, no copy of the stored value first.
+fn typed_read_costs_one_decode(get: impl FnOnce() -> Option<Vec<String>>, stored: &Value) {
+    use serde::Deserialize as _;
+    let _serial = serial();
+    let (decoding, _) = allocs(|| Vec::<String>::deserialize(stored).unwrap());
+    let (reading, got) = allocs(get);
+    assert_eq!(got.as_deref().map(<[String]>::len), Some(8));
+    assert_eq!(
+        reading, decoding,
+        "a read made {reading} allocations, decoding alone {decoding}"
+    );
+}
+
+fn tags() -> Value {
+    json!(vec!["tag"; 8])
+}
+
+#[cfg(feature = "sessions")]
+#[test]
+fn session_get_decodes_in_place() {
+    let mut s = rustango::sessions::Session::new();
+    s.set("tags", tags());
+    typed_read_costs_one_decode(|| s.get("tags"), &tags());
+}
+
+#[cfg(feature = "jwt")]
+#[test]
+fn jwt_claim_get_decodes_in_place() {
+    let mut c = rustango::jwt::Claims::empty();
+    c.set("tags", tags());
+    typed_read_costs_one_decode(|| c.get("tags"), &tags());
+}
+
+#[cfg(feature = "tenancy")]
+#[test]
+fn jwt_custom_claim_decodes_in_place() {
+    let c = rustango::tenancy::jwt_lifecycle::JwtClaims {
+        sub: 1,
+        exp: 0,
+        jti: String::new(),
+        typ: "access".into(),
+        custom: serde_json::Map::from_iter([("tags".to_owned(), tags())]),
+    };
+    typed_read_costs_one_decode(|| c.get_custom("tags"), &tags());
+}

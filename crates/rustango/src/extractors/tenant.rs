@@ -515,6 +515,7 @@ mod one_context_tests {
             .unwrap()
             .expect("an org")
             .slug
+            .clone()
     }
 
     /// The dispatcher's org wins: under a stripped prefix the path names no tenant.
@@ -522,11 +523,19 @@ mod one_context_tests {
     async fn the_dispatched_org_wins_without_resolving_again() {
         let mut p = parts();
         p.extensions.insert(sqlite_ctx("from-the-path").await);
+        let dispatched = Arc::new(org("dispatched"));
         p.extensions
-            .insert(crate::tenancy::request_tenant::DispatchedOrg(org(
-                "dispatched",
-            )));
+            .insert(crate::tenancy::request_tenant::DispatchedOrg(
+                dispatched.clone(),
+            ));
         assert_eq!(auth_slug(&p).await, "dispatched");
+        // Layers share the dispatched org, they do not copy it.
+        let shared = crate::tenancy::middleware::request_org(&p, &p.extensions)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&shared, &dispatched));
         let got = TenantScope::from_request_parts(&mut p, &())
             .await
             .map(|t| t.org.slug);
@@ -589,11 +598,13 @@ async fn resolved_org(
     mounted: super::MountedTenantContext<'_>,
     parts: &Parts,
 ) -> Result<Org, TenantRejection> {
-    mounted
+    let org = mounted
         .resolve(parts)
         .await
         .map_err(TenantRejection::from)?
-        .ok_or(TenantRejection::NotFound)
+        .ok_or(TenantRejection::NotFound)?;
+    // The public extractors own their org: the one copy per request.
+    Ok(std::sync::Arc::unwrap_or_clone(org))
 }
 
 impl<S> FromRequestParts<S> for TenantScope
