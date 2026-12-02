@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- A cached HTTP Basic credential is checked against the tenant's SSO password rules on every hit, so switching a user to SSO-only or turning password login off takes effect at once, not after 30 s.
+
 ## [0.73.0] — 2026-12-02
 
 ### Added
