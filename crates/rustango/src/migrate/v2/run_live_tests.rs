@@ -74,7 +74,10 @@ async fn fresh(b: B) -> Option<Db> {
         B::My => server("MYSQL_TEST_URL", "mysql")?,
         B::Lite => {
             let url = format!("sqlite:{}?mode=rwc", dir.path().join("v2.db").display());
-            let pool = Pool::connect(&url).await.unwrap();
+            // A loaded CI runner can miss the default acquire timeout on the first open.
+            let pool = Pool::connect_with_timeout(&url, std::time::Duration::from_secs(60))
+                .await
+                .unwrap();
             return Some(Db {
                 pool,
                 url,

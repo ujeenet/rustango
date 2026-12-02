@@ -15,6 +15,9 @@ use super::{validate::validate_value, ModelSchema, QueryError, SqlValue};
 #[non_exhaustive]
 pub enum Op {
     Eq,
+    /// `=` on a timestamp column. On SQLite it also matches a stored text of
+    /// another spelling or precision, to the millisecond; elsewhere it is `=`.
+    SameInstant,
     Ne,
     Lt,
     Lte,

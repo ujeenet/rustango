@@ -204,6 +204,42 @@ async fn auto_now_guards_twice_without_reload(pool: &Pool) {
     }
 }
 
+/// A stamp written outside the ORM (another text shape or precision) still
+/// guards: the row is read, then saved against the value read.
+async fn an_externally_stamped_row_still_guards(pool: &Pool) {
+    let mut d = Doc {
+        id: Auto::Unset,
+        title: "t".into(),
+        pages: 1,
+        updated_at: None,
+    };
+    d.insert(pool).await.unwrap();
+    let id = d.id.get().copied().unwrap();
+    let stamp = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        "2026-01-01 10:00:00.5+00"
+    } else {
+        "2026-01-01 10:00:00"
+    };
+    rustango::sql::raw_execute_pool(
+        pool,
+        &format!("UPDATE sif_doc SET updated_at = '{stamp}' WHERE id = {id}"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let mut a = doc(pool, id).await;
+    let read = a.updated_at;
+    assert!(read.is_some());
+    a.pages = 5;
+    assert_eq!(a.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
+    // A stale second writer is still refused.
+    a.pages = 6;
+    assert_eq!(
+        a.save_if(pool, Doc::updated_at, Some(now())).await.unwrap(),
+        0
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -212,5 +248,6 @@ tri_dialect_test! {
         an_unsaved_row_is_not_found,
         an_audited_refusal_writes_no_audit_row,
         auto_now_guards_twice_without_reload,
+        an_externally_stamped_row_still_guards,
     ],
 }

@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- `save_if` on SQLite matches a timestamp stored in another text spelling or precision (such as a raw `UPDATE`), to the millisecond; it used to refuse every such row.
+- MySQL: dropping a composite FK no longer drops a declared index that only shares its name; only the index MySQL made for the FK goes.
+
 ## [0.72.0] — 2026-12-02
 
 ### Added

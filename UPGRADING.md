@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `Op` has a new variant, `SameInstant` (`Op` is `#[non_exhaustive]`; add a wildcard arm to exhaustive matches).
+
 ---
 
 ## 0.72.0
