@@ -2460,6 +2460,8 @@ struct CollectedFields {
     rust_filled_idents: Vec<syn::Ident>,
     /// `auto_now` fields: `upsert` stamps them before binding.
     auto_now_idents: Vec<syn::Ident>,
+    /// `auto_now_add` columns: an upsert onto an existing row keeps the stored one.
+    stamp_fields: Vec<(syn::Ident, String)>,
     /// `default_uuid_v7` fields: an `Unset` one gets a fresh id, so the
     /// upsert marks it `generated` for the MySQL key guard.
     uuid_v7_fields: Vec<(syn::Ident, String)>,
@@ -2557,6 +2559,7 @@ fn collect_fields(
         bulk_fill_in_place: Vec::new(),
         rust_filled_idents: Vec::new(),
         auto_now_idents: Vec::new(),
+        stamp_fields: Vec::new(),
         uuid_v7_fields: Vec::new(),
         bulk_auto_uniformity: Vec::new(),
         first_auto_ident: None,
@@ -2756,6 +2759,8 @@ fn collect_fields(
             }
             if info.auto_now {
                 out.auto_now_idents.push(ident.clone());
+            } else if info.auto_now_add && !info.default_uuid_v7 {
+                out.stamp_fields.push((ident.clone(), info.column.clone()));
             }
             if info.default_uuid_v7 {
                 out.uuid_v7_fields
@@ -3839,11 +3844,13 @@ fn inherent_impl_tokens(
         let assignments = &fields.update_assignments;
         // Pushed in step with `update_assignments`: one column each.
         let assignment_cols = &fields.upsert_update_columns;
+        let require_pk = require_pk_tokens(&root, pk_ident, fields.pk_is_auto);
         let write = restore_auto_now_unless(
             &fields.auto_now_idents,
             &save_ret,
             &save_keep,
             &quote! {
+                #require_pk
                 // Build only the wanted assignments, so an unnamed
                 // `auto_now` field is not stamped.
                 let mut _filtered: ::std::vec::Vec<#root::core::Assignment> =
@@ -3876,7 +3883,8 @@ fn inherent_impl_tokens(
                         ),
                     )),
                 );
-                #run
+                let _saved = { #run };
+                _saved.and_then(#root::sql::__macro_internals::row_saved)
             },
         );
         quote! {
@@ -3897,16 +3905,15 @@ fn inherent_impl_tokens(
             ///   you want to preserve the other writer's changes to
             ///   columns you didn't touch.
             ///
-            /// Auto-PK models with an unset PK return
-            /// [`#root::core::QueryError::UnknownField`] with
-            /// field name `<pk>` — `save_partial` is an
+            /// Auto-PK models with an unset PK, and a PK with no row,
+            /// return `RowNotFound` as [`Self::save`] does — `save_partial` is an
             /// UPDATE-only path. Call [`Self::insert`]
             /// (or [`Self::save`] which dispatches based on
             /// PK state) for the INSERT case.
             ///
             /// # Errors
             /// As [`Self::save`], plus `UnknownField` for
-            /// unknown / empty / Auto-Unset cases.
+            /// unknown field names.
             pub async fn save_partial(
                 &mut self,
                 fields: &[&str],
@@ -6839,17 +6846,7 @@ fn inherent_impl_tokens(
                 #root::sql::__macro_internals::update_on(_executor, &_query).await
             },
         );
-        let require_pk = if fields.pk_is_auto {
-            quote! {
-                if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
-                    return ::core::result::Result::Err(
-                        #root::sql::sqlx::Error::RowNotFound.into(),
-                    );
-                }
-            }
-        } else {
-            quote!()
-        };
+        let require_pk = require_pk_tokens(&root, pk_ident, fields.pk_is_auto);
         let refuse_save_if = refuse("save_if_on");
         let save_if = quote! {
             /// [`Self::save_if`] on any [`#root::sql::SqlExecutor`]. An
@@ -6931,6 +6928,8 @@ fn inherent_impl_tokens(
             if pk_readback {
                 upsert_returning.push(quote!(#pk_column));
             }
+            // A conflict keeps the stored `auto_now_add`, so read it back too.
+            upsert_returning.extend(fields.stamp_fields.iter().map(|(_, c)| quote!(#c)));
             let readback_guard = if pk_readback {
                 quote! {
                     #root::sql::__macro_internals::refuse_unreadable_pk(
@@ -7011,7 +7010,9 @@ fn inherent_impl_tokens(
                 /// Insert this row, or update the row it conflicts with: one
                 /// `INSERT … ON CONFLICT` (MySQL: `ON DUPLICATE KEY UPDATE`).
                 /// The target is the first `unique_together`, else the PK.
-                /// Fills the `Auto<T>` fields from the written row.
+                /// Fills the `Auto<T>` fields from the written row. MySQL has no
+                /// `RETURNING`, so a model with `auto_now_add` columns pays one
+                /// extra `SELECT` by PK, on the same connection, to read them.
                 ///
                 /// # Errors
                 /// As [`Self::insert`].
@@ -8253,6 +8254,40 @@ fn inherent_impl_tokens(
                 }
             })
             .collect();
+        // An upsert's `auto_now_add` read-back: only when the row carries it.
+        let stamp_assigns: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    if #root::sql::returning_has_pg(_returning_row, #column) {
+                        self.#ident = #root::sql::try_get_returning(_returning_row, #column)?;
+                    }
+                }
+            })
+            .collect();
+        let stamp_assigns_sqlite: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    if #root::sql::returning_has_sqlite(_returning_row, #column) {
+                        self.#ident = #root::sql::try_get_returning_sqlite(
+                            _returning_row, #column
+                        )?;
+                    }
+                }
+            })
+            .collect();
+        let stamp_assigns_my: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    self.#ident = #root::sql::try_get_returning_my(_returning_row, #column)?;
+                }
+            })
+            .collect();
         let mysql_body = if let Some((first, value_ty)) = fields.first_db_auto.as_ref() {
             // The MySQL `LAST_INSERT_ID()` is always i64. Route through
             // `MysqlAutoIdSet` so Auto<i32> narrows safely and
@@ -8291,6 +8326,7 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #( #auto_assigns )*
                     #( #generated_assigns )*
+                    #( #stamp_assigns )*
                     ::core::result::Result::Ok(())
                 }
                 fn __rustango_assign_from_mysql_id(
@@ -8299,12 +8335,20 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #mysql_body
                 }
+                fn __rustango_assign_from_mysql_row(
+                    &mut self,
+                    _returning_row: &#root::sql::MyReturningRow,
+                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    #( #stamp_assigns_my )*
+                    ::core::result::Result::Ok(())
+                }
                 fn __rustango_assign_from_sqlite_row(
                     &mut self,
                     _returning_row: &#root::sql::SqliteReturningRow,
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #( #auto_assigns_sqlite )*
                     #( #generated_assigns_sqlite )*
+                    #( #stamp_assigns_sqlite )*
                     ::core::result::Result::Ok(())
                 }
             }
@@ -8507,6 +8551,20 @@ fn column_type_ident(field_ident: &syn::Ident) -> syn::Ident {
 
 /// Run `body` (of type `ret`) and put the `auto_now` fields back unless
 /// `keep` holds for `_saved`, so a failed or no-row write keeps the old stamp.
+/// Refuse an `Unset` `Auto` PK as `RowNotFound`: there is no row to update.
+fn require_pk_tokens(root: &TokenStream2, pk_ident: &syn::Ident, pk_is_auto: bool) -> TokenStream2 {
+    if !pk_is_auto {
+        return quote!();
+    }
+    quote! {
+        if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+            return ::core::result::Result::Err(
+                #root::sql::sqlx::Error::RowNotFound.into(),
+            );
+        }
+    }
+}
+
 fn restore_auto_now_unless(
     idents: &[syn::Ident],
     ret: &TokenStream2,

@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `save_partial` returns `RowNotFound` instead of `Ok(0)` when no row matches the PK (an `Unset` PK, or a deleted row). Callers that matched on `Ok(0)` must handle the error.
+- `upsert` fills `auto_now_add` fields from the stored row. On MySQL a model with such columns pays one extra `SELECT` by PK per upsert.
 - `compression`, `csp-nonce`, `hmac-auth`, `uploads` and `websocket` no longer enable `admin`. An app that used them without naming `admin` and relied on the admin modules must add `admin` itself.
 - `auto_now`, `auto_now_add` and soft-delete stamps on `self` are cut to microseconds, as stored.
   Code that compared them to its own `Utc::now()` at nanosecond precision may see them a few hundred nanoseconds earlier.

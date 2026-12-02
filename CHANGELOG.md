@@ -13,6 +13,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `save_partial` on a row with an `Unset` `Auto` PK, or whose row is gone, returns `RowNotFound` like `save`, not `Ok(0)`.
+- An `upsert` that lands on an existing row reads back its `auto_now_add` column: from `RETURNING` on Postgres and SQLite, and by one extra `SELECT` by PK on the same connection on MySQL.
 - The `compression`, `csp-nonce`, `hmac-auth`, `uploads` and `websocket` features build on axum alone and no longer turn `admin` on; `cache`, `sessions`, `passkey` and `csrf` use the base64 capability.
 - An audited `save` whose `UPDATE` matches no row (deleted after the audit read it) no longer writes an audit row.
 - `auto_now`, `auto_now_add` and soft-delete stamps are kept to microseconds on `self`, so they equal the stored value.

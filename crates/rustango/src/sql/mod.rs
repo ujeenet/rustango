@@ -47,8 +47,9 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
 pub use backend::{
-    apply_auto_pk, try_get_returning, try_get_returning_my, try_get_returning_sqlite,
-    AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow, SqliteReturningRow,
+    apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
+    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow,
+    SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};

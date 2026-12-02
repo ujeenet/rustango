@@ -941,7 +941,11 @@ async fn insert_returning_alone(
             Ok(InsertReturningPool::PgRow(row))
         }
         #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => insert_mysql_auto_id(my, query).await,
+        Pool::Mysql(my) => {
+            // One connection: the upsert read-back must see its own write.
+            let mut conn = my.acquire().await?;
+            insert_mysql_auto_id(&mut conn, query).await
+        }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             // SQLite 3.35+ has `INSERT … RETURNING`, so this mirrors
@@ -965,6 +969,9 @@ pub enum InsertReturningPool {
     PgRow(PgRow),
     #[cfg(feature = "mysql")]
     MySqlAutoId(i64),
+    /// An upsert's id plus the other RETURNING columns, re-read by PK.
+    #[cfg(feature = "mysql")]
+    MySqlAutoIdRow(i64, sqlx::mysql::MySqlRow),
     #[cfg(feature = "sqlite")]
     SqliteRow(sqlx::sqlite::SqliteRow),
 }
@@ -976,6 +983,12 @@ impl ::core::fmt::Debug for InsertReturningPool {
             Self::PgRow(_) => f.debug_tuple("PgRow").field(&"<PgRow>").finish(),
             #[cfg(feature = "mysql")]
             Self::MySqlAutoId(id) => f.debug_tuple("MySqlAutoId").field(id).finish(),
+            #[cfg(feature = "mysql")]
+            Self::MySqlAutoIdRow(id, _) => f
+                .debug_tuple("MySqlAutoIdRow")
+                .field(id)
+                .field(&"<MySqlRow>")
+                .finish(),
             #[cfg(feature = "sqlite")]
             Self::SqliteRow(_) => f.debug_tuple("SqliteRow").field(&"<SqliteRow>").finish(),
         }
@@ -985,13 +998,10 @@ impl ::core::fmt::Debug for InsertReturningPool {
 /// Run `query` without RETURNING and take the id from its own OK packet.
 /// `SELECT LAST_INSERT_ID()` would read session state an earlier skip left.
 #[cfg(feature = "mysql")]
-async fn insert_mysql_auto_id<'c, E>(
-    exec: E,
+async fn insert_mysql_auto_id(
+    conn: &mut sqlx::MySqlConnection,
     query: Cow<'_, InsertQuery>,
-) -> Result<InsertReturningPool, ExecError>
-where
-    E: sqlx::Executor<'c, Database = sqlx::MySql>,
-{
+) -> Result<InsertReturningPool, ExecError> {
     // The OK packet only carries an AUTO_INCREMENT id: refuse before the
     // write, or the row lands and its PK is lost (#1978, #1986). Only the
     // PK: other RETURNING columns (e.g. `generated_as`) stay unread here.
@@ -1005,18 +1015,43 @@ where
             column: pk.column,
         });
     }
+    // An upsert's other RETURNING columns (a conflict keeps the stored
+    // `auto_now_add`) cannot ride the OK packet: re-read them below.
+    let model = query.model;
+    let extra: Vec<&'static str> = match (&query.on_conflict, model.primary_key()) {
+        (Some(crate::core::ConflictClause::DoUpdate { .. }), Some(pk)) => query
+            .returning
+            .iter()
+            .copied()
+            .filter(|c| *c != pk.column)
+            .collect(),
+        _ => Vec::new(),
+    };
     let stmt = super::mysql::DIALECT.compile_insert_auto_id(query)?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         sqlx::query(&stmt.sql);
     let q = bind_my(q, stmt.params)?;
-    let done = q.execute(exec).await?;
+    let done = q.execute(&mut *conn).await?;
     // A skipped `DoNothing` inserted no row, as RETURNING shows elsewhere.
     if done.last_insert_id() == crate::sql::mysql::SKIPPED_INSERT_ID {
         return Err(sqlx::Error::RowNotFound.into());
     }
     // `Auto<T>` is i64; ids above 2^63 cannot occur below the skip marker.
     let id = i64::try_from(done.last_insert_id()).unwrap_or(i64::MAX);
-    Ok(InsertReturningPool::MySqlAutoId(id))
+    let Some(pk) = model.primary_key().filter(|_| !extra.is_empty()) else {
+        return Ok(InsertReturningPool::MySqlAutoId(id));
+    };
+    let mut select =
+        crate::core::SelectQuery::new(model).where_clause(crate::core::WhereExpr::Predicate(
+            crate::core::Filter::new(pk.column, crate::core::Op::Eq, SqlValue::I64(id)),
+        ));
+    select.projection = Some(extra);
+    let stmt = super::mysql::DIALECT.compile_select(&select)?;
+    let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
+        sqlx::query(&stmt.sql);
+    let q = bind_my(q, stmt.params)?;
+    let row = q.fetch_one(&mut *conn).await?;
+    Ok(InsertReturningPool::MySqlAutoIdRow(id, row))
 }
 
 /// The PK of the row `q` just inserted: the submitted value when the PK
@@ -1062,7 +1097,8 @@ fn generated_pk(
             }
             #[cfg(feature = "mysql")]
             // An id too wide for the key is unreadable, never wrapped.
-            crate::sql::InsertReturningPool::MySqlAutoId(id) => match pk_field.ty {
+            crate::sql::InsertReturningPool::MySqlAutoId(id)
+            | crate::sql::InsertReturningPool::MySqlAutoIdRow(id, _) => match pk_field.ty {
                 T::I64 => Ok(SqlValue::I64(*id)),
                 T::I32 => i32::try_from(*id)
                     .map(SqlValue::I32)
