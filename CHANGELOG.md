@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection. Registered models may not use the `tmp_` prefix; a temp model's foreign keys are plain columns, followed by an explicit `join(Join)`, not a lookup.
 - `&mut DatabaseConn` (MySQL, SQLite) runs the multi-statement `_on` forms (`ReusableExecutor`).
+- `QuerySet::<T>::insert_from(&fields, source)`: fill `T` from a `values_list` query with one `INSERT … SELECT`, on a pool (`execute`) or any executor (`execute_on`), temp tables included. A column count that does not match is refused before it is sent; audited models are refused.
 - MySQL and SQLite bind an `IN` / `NOT IN` list of integers, strings or bools (and UUIDs on MySQL) as one JSON array, as PostgreSQL binds one array: no bind cap, one statement for every length, and `find_many` / `where_in` / `where_not_in` / `in_bulk_on` past 65,535 or 32,766 keys run in one query instead of batches or a refusal.
 
 ## [0.72.0] — 2026-12-02

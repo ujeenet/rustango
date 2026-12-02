@@ -2278,6 +2278,22 @@ impl<T: Model> QuerySet<T> {
         })
     }
 
+    /// Fill `T`'s `fields` from `source` (a `values_list` in the same
+    /// order) with one `INSERT … SELECT`: the rows never reach the app.
+    ///
+    /// ```ignore
+    /// let src = Product::objects().filter("stock__gt", 0).values_list(&["id", "sku"]).compile()?;
+    /// QuerySet::<ImportRow>::insert_from(&["id", "sku"], src).execute_on(&mut t).await?;
+    /// ```
+    #[must_use]
+    pub fn insert_from(fields: &[&'static str], source: SelectQuery) -> InsertFrom<T> {
+        InsertFrom {
+            fields: fields.to_vec(),
+            source,
+            model: PhantomData,
+        }
+    }
+
     /// Start an `UpdateBuilder` carrying this queryset's filters as the WHERE clause.
     #[must_use]
     pub fn update(self) -> UpdateBuilder<T> {
@@ -2395,6 +2411,39 @@ impl<T: Model> QuerySet<T> {
     ) -> AggregateBuilder<T> {
         self.aggregate_by(Grouping::PerRow)
             .annotate(alias, crate::core::subquery::scalar_subquery(inner))
+    }
+}
+
+/// `INSERT INTO T (fields) SELECT …`, built by [`QuerySet::insert_from`].
+pub struct InsertFrom<T: Model> {
+    fields: Vec<&'static str>,
+    source: SelectQuery,
+    model: PhantomData<fn() -> T>,
+}
+
+impl<T: Model> InsertFrom<T> {
+    /// Resolve the target fields to `T`'s columns.
+    ///
+    /// # Errors
+    /// [`QueryError::UnknownField`] for a field `T` does not have.
+    pub fn compile(self) -> Result<crate::core::InsertSelectQuery, QueryError> {
+        let columns =
+            self.fields
+                .iter()
+                .map(|name| {
+                    T::SCHEMA.field(name).map(|f| f.column).ok_or_else(|| {
+                        QueryError::UnknownField {
+                            model: T::SCHEMA.name,
+                            field: (*name).to_owned(),
+                        }
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+        Ok(crate::core::InsertSelectQuery {
+            model: T::SCHEMA,
+            columns,
+            source: self.source,
+        })
     }
 }
 

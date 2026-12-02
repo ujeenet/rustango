@@ -67,6 +67,16 @@ fn line(id: i64, row: i64, item: i64) -> TmpLine {
     }
 }
 
+/// A second real table, for `insert_from` between real tables.
+#[derive(Model, Debug, Clone, PartialEq)]
+#[rustango(table = "ttri_archive")]
+pub struct Archive {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 32)]
+    pub sku: String,
+}
+
 fn item(id: i64, sku: &str) -> Item {
     Item {
         id,
@@ -181,6 +191,8 @@ tri_dialect_test!(
         mysql_refuses_a_temp_table_named_twice,
         two_connections_keep_their_own_rows,
         foreign_keys_between_temp_models,
+        insert_from_copies_rows_in_sql,
+        insert_from_refusals,
     ]
 );
 
@@ -549,6 +561,125 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
         .map(|l| l.id)
         .collect();
     assert_eq!(joined, vec![1]);
+    t.finish().await.unwrap();
+}
+
+/// `insert_from` copies rows in one statement: real into temp, temp into
+/// real on the TempConn, and real into real on the pool.
+async fn insert_from_copies_rows_in_sql(pool: &Pool) {
+    use rustango::testkit::matrix::{drop_table, fresh_table};
+    Item::bulk_insert(&[item(1, "a"), item(2, "b"), item(3, "c")], pool)
+        .await
+        .unwrap();
+    let mut t = open(pool).await;
+    t.create::<TmpRow>().await.unwrap();
+    let src = Item::objects()
+        .filter(
+            "id__in",
+            rustango::core::SqlValue::List(vec![1_i64.into(), 3_i64.into()]),
+        )
+        .values_list(&["id", "sku", "stock"])
+        .compile()
+        .unwrap();
+    let n = QuerySet::<TmpRow>::insert_from(&["id", "sku", "qty"], src)
+        .execute_on(&mut t)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+    let rows = QuerySet::<TmpRow>::new()
+        .order_by(&[("id", false)])
+        .fetch_on(&mut t)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![row(1, "a", 1), row(3, "c", 1)]);
+
+    TmpRow::bulk_insert_on(&[row(10, "x", 4)], &mut t)
+        .await
+        .unwrap();
+    let back = QuerySet::<TmpRow>::new()
+        .filter("id", 10_i64)
+        .values_list(&["id", "sku", "qty"])
+        .compile()
+        .unwrap();
+    let n = QuerySet::<Item>::insert_from(&["id", "sku", "stock"], back)
+        .execute_on(&mut t)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    t.finish().await.unwrap();
+    assert_eq!(item_ids(pool).await, vec![1, 2, 3, 10]);
+
+    fresh_table::<Archive>(pool).await;
+    let all = Item::objects()
+        .values_list(&["id", "sku"])
+        .compile()
+        .unwrap();
+    let n = QuerySet::<Archive>::insert_from(&["id", "sku"], all)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 4);
+    drop_table(pool, Archive::SCHEMA.table).await;
+}
+
+/// Refused before anything is sent: a temp target off its TempConn, a
+/// column count or field that does not fit, and on MySQL a temp table on
+/// both sides.
+async fn insert_from_refusals(pool: &Pool) {
+    let ids = || {
+        Item::objects()
+            .values_list(&["id", "sku", "stock"])
+            .compile()
+            .unwrap()
+    };
+    on_wrong_connection(
+        QuerySet::<TmpRow>::insert_from(&["id", "sku", "qty"], ids())
+            .execute(pool)
+            .await,
+    );
+    let mut t = open(pool).await;
+    t.create::<TmpRow>().await.unwrap();
+    let short = QuerySet::<TmpRow>::insert_from(&["id", "sku"], ids())
+        .execute_on(&mut t)
+        .await;
+    assert!(
+        matches!(
+            short,
+            Err(ExecError::Sql(
+                rustango::sql::SqlError::InsertShapeMismatch {
+                    columns: 2,
+                    values: 3
+                }
+            ))
+        ),
+        "{short:?}"
+    );
+    let unknown = QuerySet::<TmpRow>::insert_from(&["id", "sku", "nope"], ids())
+        .execute_on(&mut t)
+        .await;
+    assert!(
+        matches!(
+            unknown,
+            Err(ExecError::Query(
+                rustango::core::QueryError::UnknownField { .. }
+            ))
+        ),
+        "{unknown:?}"
+    );
+    if pool.dialect().kind() == DialectKind::Mysql {
+        let own = QuerySet::<TmpRow>::new()
+            .values_list(&["id", "sku", "qty"])
+            .compile()
+            .unwrap();
+        let e = temp_error(
+            QuerySet::<TmpRow>::insert_from(&["id", "sku", "qty"], own)
+                .execute_on(&mut t)
+                .await,
+        );
+        assert!(matches!(e, TempTableError::Reopened { .. }), "{e:?}");
+    }
+    // Every refusal came before the database: PG's transaction still works.
+    assert_eq!(QuerySet::<TmpRow>::new().count_on(&mut t).await.unwrap(), 0);
     t.finish().await.unwrap();
 }
 

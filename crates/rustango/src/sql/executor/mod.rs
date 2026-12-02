@@ -621,6 +621,29 @@ impl<T: Model + Send> UpdateBuilder<T> {
     }
 }
 
+impl<T: Model + Send> crate::query::InsertFrom<T> {
+    /// Run the `INSERT … SELECT` on a [`SqlExecutor`] (a [`TempConn`](crate::sql::TempConn)
+    /// for a temp table). Returns the number of rows inserted.
+    ///
+    /// # Errors
+    /// [`ExecError::AuditUnsupported`] for an audited `T`; schema,
+    /// SQL-writing or driver failures.
+    pub async fn execute_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
+        refuse_audited::<T>("`insert_from` writes rows it never reads, so it cannot audit them")?;
+        let query = self.compile()?;
+        let stmt = executor.dialect().compile_insert_select(&query)?;
+        write_on(executor, &stmt.sql, stmt.params).await
+    }
+
+    /// [`Self::execute_on`] on `pool`.
+    ///
+    /// # Errors
+    /// As [`Self::execute_on`].
+    pub async fn execute(self, pool: &Pool) -> Result<u64, ExecError> {
+        self.execute_on(pool).await
+    }
+}
+
 /// Gives `UpdateBuilder` an `execute_pool(&Pool)` method that runs on
 /// any backend, via [`update_pool`].
 ///

@@ -994,7 +994,11 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
     let sliced = [
         ("limit", Row::objects().limit(5), 5),
         ("offset", Row::objects().offset(5), 5),
-        ("head limit", Row::objects().limit(5).union(Row::objects()), 10),
+        (
+            "head limit",
+            Row::objects().limit(5).union(Row::objects()),
+            10,
+        ),
         (
             "head offset",
             Row::objects().offset(5).union(Row::objects()),

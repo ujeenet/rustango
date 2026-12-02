@@ -1553,6 +1553,17 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// error from the WHERE clause.
     fn compile_update(&self, query: &UpdateQuery) -> Result<CompiledStatement, SqlError>;
 
+    /// Compile an `InsertSelectQuery`: `INSERT INTO … SELECT …`.
+    ///
+    /// # Errors
+    /// [`SqlError::EmptyInsert`] with no columns,
+    /// [`SqlError::InsertShapeMismatch`] when the SELECT projects another
+    /// number of columns, or an error from the SELECT.
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError>;
+
     /// Compile a `DeleteQuery` for this dialect.
     ///
     /// # Errors

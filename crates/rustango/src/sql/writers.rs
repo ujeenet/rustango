@@ -666,6 +666,46 @@ fn json_item(e: &SqlValue) -> Option<serde_json::Value> {
     })
 }
 
+/// `INSERT INTO <target> (cols) SELECT …`. The SELECT is written as a
+/// nested one, so it never widens its select list past `cols`.
+pub(super) fn write_insert_select(
+    b: &mut Sql<'_>,
+    query: &crate::core::InsertSelectQuery,
+) -> Result<(), SqlError> {
+    if query.columns.is_empty() {
+        return Err(SqlError::EmptyInsert);
+    }
+    if let Some(projection) = &query.source.projection {
+        let values = projection.len()
+            + query
+                .source
+                .joins
+                .iter()
+                .map(|j| j.project.len())
+                .sum::<usize>();
+        if values != query.columns.len() {
+            return Err(SqlError::InsertShapeMismatch {
+                columns: query.columns.len(),
+                values,
+            });
+        }
+    }
+    b.sql.push_str("INSERT INTO ");
+    b.write_model_target(query.model);
+    b.sql.push_str(" (");
+    for (i, column) in query.columns.iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(column);
+    }
+    b.sql.push_str(") ");
+    b.scope_stack.push(Scope::plain(query.model));
+    let r = write_select(b, &query.source);
+    b.scope_stack.pop();
+    r
+}
+
 // ---- SELECT ----
 
 /// A SELECT that may correlate to the enclosing query through `OuterRef`.

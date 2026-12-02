@@ -19,7 +19,7 @@ use crate::core::{
 use super::dialect::{datetime_bucket_mask, ListBind};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_sqlite, write_count, write_delete,
-    write_insert, write_select, write_update, Sql,
+    write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
@@ -661,6 +661,15 @@ impl Dialect for Sqlite {
     ) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::new(self);
         write_bulk_insert(&mut b, query)?;
+        b.finish()
+    }
+
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
         b.finish()
     }
 
