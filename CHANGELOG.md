@@ -26,6 +26,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `translate`, `translate_plural` and `ngettext` allocate only their result for a normalized locale (about six allocations before); the Tera `translate` tags borrow their string arguments.
 - `dictsort` no longer copies each key it compares; `Session::get`, `jwt::Claims::get` and `JwtClaims::get_custom` decode the stored value without copying it first.
 - The MySQL migrate lock is named from the URL's database, not the session's `DATABASE()`. A URL with no database is refused before the lock, so such pools no longer share one lock name.
+- `inspectdb` on MySQL writes an expression default as SQL that parses: the catalog's backslash escapes and the `_utf8mb4` introducer are gone.
+- Engine v1 refuses a `hash` index on MySQL: InnoDB took `USING HASH` and built a btree.
+- Engine v1 drops the index MySQL made for a composite FK when it drops that FK, instead of leaving it behind.
 
 ## [0.71.0] — 2026-12-01
 

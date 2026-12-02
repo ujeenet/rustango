@@ -244,7 +244,8 @@ pub id: Auto<uuid::Uuid>,
 ```
 
 Un `INSERT` brut qui omet une colonne `auto_uuid` reçoit le `DEFAULT` de la base : un v4 sur Postgres et
-SQLite, mais le `UUID()` de MySQL est un v1 (basé sur l'heure et l'hôte).
+SQLite, mais le `UUID()` de MySQL est un v1 (basé sur l'heure et l'hôte). Tout comme les valeurs qu'une
+migration MySQL remplit en ajoutant une telle colonne. `default_uuid_v7` génère les ids en Rust, sur chaque backend.
 
 ### Clés primaires composites
 

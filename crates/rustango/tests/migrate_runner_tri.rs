@@ -661,6 +661,130 @@ async fn composite_fk_unapply_after_a_rename(pool: &Pool) {
     }
 }
 
+/// A composite FK drop leaves no index behind: MySQL backs an FK on
+/// unindexed columns with an index of its name, which DROP FOREIGN KEY keeps.
+async fn composite_fk_drop_takes_its_backing_index(pool: &Pool) {
+    let (p, c) = ("mr_ci_parent", "mr_ci_child");
+    let ledger = "mr_ci_ledger";
+    let dir = fresh(pool, &[c, p], ledger).await;
+    let step = |with: bool| {
+        make_migrations_from(dir.path(), &composite_snap(p, &[(c, with)]), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step(true);
+    let d = pool.dialect();
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
+    let drop = step(false);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
+    assert_eq!(fk_count(pool, c).await, 0, "{}", d.name());
+    assert_eq!(
+        index_names(pool, c).await,
+        Vec::<String>::new(),
+        "{}",
+        d.name()
+    );
+    unapply_pool_with_ledger(pool, dir.path(), &drop.name, ledger)
+        .await
+        .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
+    assert_eq!(fk_count(pool, c).await, 1, "back on {}", d.name());
+    for t in [c, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A dropped column takes its CHECK and index, whichever way the backend
+/// treats them, and the unapply brings both back.
+async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
+    let t = "mr_dc_item";
+    let ledger = "mr_dc_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    let at = |with: bool| {
+        let mut fields = vec![id(), col("a", false)];
+        let mut extra = json!({"indexes": [], "checks": []});
+        if with {
+            fields.push(col("b", false));
+            extra = json!({
+                "indexes": [{"name": "mr_dc_ab", "table": t, "columns": ["a", "b"], "unique": false}],
+                "checks": [{"name": "mr_dc_b_pos", "table": t, "expr": "b >= 0"}],
+            });
+        }
+        let mut v = json!({"tables": [table(t, fields)]});
+        v["indexes"] = extra["indexes"].clone();
+        v["checks"] = extra["checks"].clone();
+        let snap: rustango::migrate::SchemaSnapshot = serde_json::from_value(v).expect("snapshot");
+        make_migrations_from(dir.path(), &snap, None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    at(true);
+    let d = pool.dialect();
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
+    let drop = at(false);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
+    assert_eq!(
+        index_names(pool, t).await,
+        Vec::<String>::new(),
+        "{}",
+        d.name()
+    );
+    exec(
+        pool,
+        &format!("INSERT INTO {} (a) VALUES (-1)", d.quote_ident(t)),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("no CHECK left on {}: {e}", d.name()));
+    exec(pool, &format!("DELETE FROM {}", d.quote_ident(t)))
+        .await
+        .expect("clear");
+    unapply_pool_with_ledger(pool, dir.path(), &drop.name, ledger)
+        .await
+        .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
+    assert_eq!(index_names(pool, t).await, ["mr_dc_ab"], "{}", d.name());
+    let refused = exec(
+        pool,
+        &format!("INSERT INTO {} (a, b) VALUES (1, -1)", d.quote_ident(t)),
+    )
+    .await;
+    assert!(refused.is_err(), "the CHECK is back on {}", d.name());
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// `t`'s index names, primary key aside, from the catalog.
+async fn index_names(pool: &Pool, t: &str) -> Vec<String> {
+    let sql = match pool.dialect().kind() {
+        rustango::sql::DialectKind::Sqlite => format!(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{t}' \
+             AND name NOT LIKE 'sqlite_autoindex%' ORDER BY name"
+        ),
+        rustango::sql::DialectKind::Mysql => format!(
+            "SELECT DISTINCT CAST(index_name AS CHAR) FROM information_schema.statistics \
+             WHERE table_schema = DATABASE() AND table_name = '{t}' \
+             AND index_name <> 'PRIMARY' ORDER BY 1"
+        ),
+        _ => format!(
+            "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema() \
+             AND tablename = '{t}' AND indexname <> '{t}_pkey' ORDER BY 1"
+        ),
+    };
+    rustango::sql::raw_query_pool::<(String,)>(&sql, Vec::new(), pool)
+        .await
+        .expect("index names")
+        .into_iter()
+        .map(|(n,)| n)
+        .collect()
+}
+
 /// FKs on `t`, from the catalog.
 async fn fk_count(pool: &Pool, t: &str) -> i64 {
     let sql = match pool.dialect().kind() {
@@ -1751,6 +1875,8 @@ tri_dialect_test!(
         composite_fk_name_on_two_tables,
         composite_fk_drop_finds_the_live_name,
         composite_fk_unapply_after_a_rename,
+        composite_fk_drop_takes_its_backing_index,
+        dropped_column_takes_its_check_and_index,
         referenced_key_widens_beside_new_fks,
         referenced_key_widens_its_junction,
         retyped_fk_waits_for_its_key_before_a_rename,

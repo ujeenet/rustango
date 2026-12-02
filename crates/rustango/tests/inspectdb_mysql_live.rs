@@ -160,6 +160,7 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
             `quoted` VARCHAR(20) NOT NULL DEFAULT 'it''s "x" \\ y',
             `created` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             `u` CHAR(36) NOT NULL DEFAULT (uuid()),
+            `j` JSON NOT NULL DEFAULT ('{"a": "it''s"}'),
             `OrderDate` DATE NULL
          )"#,
     )
@@ -187,6 +188,8 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
         r#"default = "'it''s \"x\" \\\\ y'""#,
         r#"default = "CURRENT_TIMESTAMP""#,
         r#"default = "(uuid())""#,
+        // No catalog escapes or `_utf8mb4` introducer, which would not parse.
+        r#"default = "('{\"a\": \"it\\'s\"}')""#,
         r#"#[rustango(column = "OrderDate")]"#,
         "pub orderdate: Option<chrono::NaiveDate>",
     ] {
