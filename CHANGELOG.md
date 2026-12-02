@@ -17,6 +17,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - An error with a cause no longer prints the cause twice through `source()` chains (anyhow's `{:#}`): wrappers show the wrapped error, or only their own context.
 - A share lock (`LockMode { share: true, .. }`) keeps `nowait` and `skip_locked` on Postgres, MySQL 8 (as `FOR SHARE`) and MariaDB instead of dropping them.
 - `select_one_row_pool` asks the database for one row instead of reading every match.
+- `select_one_row_as_json` (and the admin and audit reads built on it) asks the database for one row instead of reading every match.
 
 ## [0.71.0] — 2026-12-01
 
