@@ -563,23 +563,14 @@ mod tests {
         assert_eq!(r.await, Some(Ok(())));
     }
 
-    /// Sleep until `offset` into the next `period` window.
-    async fn sleep_to_offset(period: Duration, offset: Duration) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        let into = (now % period.as_millis()) as u64;
-        let wait = period.as_millis() as u64 - into + offset.as_millis() as u64;
-        tokio::time::sleep(Duration::from_millis(wait)).await;
-    }
-
     /// A run that crosses into the next window is not overlapped by that
-    /// window's run; the next window runs once it ends.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// window's run; the next window runs once it ends. Windows are passed in,
+    /// so no wall clock decides who overlaps whom.
+    #[tokio::test]
     async fn once_per_period_does_not_overlap_a_long_run() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let period = Duration::from_millis(200);
+        // Far longer than the test, so no lock expires mid-run.
+        let period = Duration::from_secs(3600);
         let cache: BoxedCache = StdArc::new(InMemoryCache::new());
         let (a, b) = (
             DistributedLock::new(cache.clone()),
@@ -590,37 +581,44 @@ mod tests {
             StdArc::new(AtomicUsize::new(0)),
             StdArc::new(AtomicUsize::new(0)),
         );
-        sleep_to_offset(period, Duration::from_millis(100)).await;
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish) = tokio::sync::oneshot::channel::<()>();
         let r = running.clone();
         let pod_a = tokio::spawn(async move {
-            a.once_per_period("long", period, || async {
+            a.once_in_window("long", period, 10, || async move {
                 r.store(true, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                let _ = started_tx.send(());
+                let _ = finish.await;
                 r.store(false, Ordering::SeqCst);
                 Ok::<_, ()>(())
             })
             .await
         });
-        let end = std::time::Instant::now() + Duration::from_millis(240);
-        while std::time::Instant::now() < end {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        started.await.unwrap();
+        let tick = |window: u128| {
             let (r, o, n) = (running.clone(), overlaps.clone(), b_runs.clone());
-            b.once_per_period("long", period, || async move {
+            b.once_in_window("long", period, window, || async move {
                 if r.load(Ordering::SeqCst) {
                     o.fetch_add(1, Ordering::SeqCst);
                 }
                 n.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, ()>(())
             })
-            .await;
+        };
+        // Ticks in A's window and in the next one, while A still runs.
+        for window in [10, 11, 11] {
+            assert!(tick(window).await.is_none(), "B ran inside window {window}");
         }
+        finish_tx.send(()).unwrap();
         assert!(pod_a.await.unwrap().is_some(), "pod A never ran");
+        // The next window runs once A has ended, and only once.
+        assert!(tick(11).await.is_some(), "the next window never ran");
+        assert!(tick(11).await.is_none(), "the next window ran twice");
         assert_eq!(overlaps.load(Ordering::SeqCst), 0, "two runs overlapped");
         assert_eq!(
             b_runs.load(Ordering::SeqCst),
             1,
-            "the next window ran {} times",
-            b_runs.load(Ordering::SeqCst)
+            "the next window runs once"
         );
     }
 
