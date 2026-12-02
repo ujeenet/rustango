@@ -81,7 +81,10 @@ impl Drop for Scratch {
                 .unwrap();
             rt.block_on(async {
                 let mut roles = roles;
-                roles.extend(tenant_roles(&url).await);
+                #[cfg(feature = "postgres")]
+                roles.extend(crate::testkit::matrix::tenant_roles_in(&url).await);
+                #[cfg(not(feature = "postgres"))]
+                let _ = &url;
                 let Ok(a) = Pool::connect(&admin).await else {
                     return;
                 };
@@ -102,28 +105,6 @@ impl Drop for Scratch {
         })
         .join();
     }
-}
-
-/// The schema tenants' login roles with rights in the database at `url`.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn tenant_roles(url: &str) -> Vec<String> {
-    if !url.starts_with("postgres") {
-        return Vec::new();
-    }
-    let Ok(pool) = Pool::connect(url).await else {
-        return Vec::new();
-    };
-    let roles: Vec<(String,)> = raw_query_pool(
-        "SELECT r.rolname::text FROM pg_roles r WHERE r.rolname LIKE 'rgo\\_t\\_%' \
-         AND EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
-                     WHERE a.grantee = r.oid)",
-        Vec::new(),
-        &pool,
-    )
-    .await
-    .unwrap_or_default();
-    pool.close().await;
-    roles.into_iter().map(|r| r.0).collect()
 }
 
 async fn count(pool: &Pool, sql: &str) -> i64 {

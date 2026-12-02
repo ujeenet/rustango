@@ -345,6 +345,30 @@ pub fn required_env(var: &str) -> Option<String> {
     v
 }
 
+/// The schema tenants' login roles (`rgo_t_*`) holding rights in the database
+/// at `url`. Role names embed the database name, so a test's own database
+/// proves which ones it made. Roles are server-wide: drop them with the database.
+#[cfg(feature = "postgres")]
+pub async fn tenant_roles_in(url: &str) -> Vec<String> {
+    if !url.starts_with("postgres") {
+        return Vec::new();
+    }
+    let Ok(pool) = Pool::connect(url).await else {
+        return Vec::new();
+    };
+    let roles: Vec<(String,)> = crate::sql::raw_query_pool(
+        "SELECT r.rolname::text FROM pg_roles r WHERE r.rolname LIKE 'rgo\\_t\\_%' \
+         AND EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
+                     WHERE a.grantee = r.oid)",
+        Vec::new(),
+        &pool,
+    )
+    .await
+    .unwrap_or_default();
+    pool.close().await;
+    roles.into_iter().map(|r| r.0).collect()
+}
+
 /// PG extensions a CI job's image declares it lacks.
 #[cfg(feature = "postgres")]
 const MISSING_PG_EXTENSIONS: &str = "RUSTANGO_TEST_MISSING_PG_EXTENSIONS";

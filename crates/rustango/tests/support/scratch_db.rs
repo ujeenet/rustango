@@ -52,7 +52,13 @@ impl Drop for ScratchDb {
                 .build()
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let roles = tenant_roles(&url).await;
+                #[cfg(feature = "postgres")]
+                let roles = rustango::testkit::matrix::tenant_roles_in(&url).await;
+                #[cfg(not(feature = "postgres"))]
+                let roles: Vec<String> = {
+                    let _ = &url;
+                    Vec::new()
+                };
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
                 let dialect = admin.dialect();
                 let force = if dialect.kind() == rustango::sql::DialectKind::Postgres {
@@ -79,26 +85,4 @@ impl Drop for ScratchDb {
             eprintln!("could not drop scratch database {}: {e}", self.name);
         }
     }
-}
-
-/// The schema tenants' login roles with rights in the database at `url`.
-async fn tenant_roles(url: &str) -> Vec<String> {
-    #[cfg(feature = "postgres")]
-    if url.starts_with("postgres") {
-        let Ok(pool) = rustango::sql::sqlx::PgPool::connect(url).await else {
-            return Vec::new();
-        };
-        let roles = rustango::sql::sqlx::query_scalar::<_, String>(
-            "SELECT r.rolname::text FROM pg_roles r WHERE r.rolname LIKE 'rgo\\_t\\_%' \
-             AND EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
-                         WHERE a.grantee = r.oid)",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default();
-        pool.close().await;
-        return roles;
-    }
-    let _ = url;
-    Vec::new()
 }
