@@ -710,7 +710,7 @@ pub(crate) use bind::bind_pg;
 pub(crate) use bind::bind_sqlite;
 
 mod tx;
-pub use tx::{transaction_pool, write_transaction, PoolTx, TxConn};
+pub use tx::{own_transaction, transaction_pool, write_transaction, PoolTx, TxConn};
 
 // One executor for every `_on` method.
 mod on;

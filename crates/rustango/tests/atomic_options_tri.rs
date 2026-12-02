@@ -4,9 +4,10 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::sql::{
-    atomic_with, in_atomic, raw_query_pool, AtomicOptions, ExecError, Isolation, Pool, SqlError,
-    TxSetting,
+    atomic_with, in_atomic, outside_atomic, raw_query_pool, AtomicOptions, ExecError, Isolation,
+    Pool, SqlError, TxSetting,
 };
+use rustango::test_assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -198,6 +199,12 @@ async fn nested_options_are_refused(pool: &Pool) {
             matches!(nested, Err(ExecError::InAtomic { .. })),
             "got {nested:?}"
         );
+        let opts = AtomicOptions::new().setting(TxSetting::new("app.x", "1").unwrap());
+        let nested = atomic_with(&r, opts, |_sp| Box::pin(async move { Ok(()) })).await;
+        assert!(
+            matches!(nested, Err(ExecError::InAtomic { .. })),
+            "got {nested:?}"
+        );
         let opts = AtomicOptions::new();
         atomic_with(&r, opts, |_sp| Box::pin(async move { Ok(()) })).await?;
         Ok(())
@@ -219,6 +226,63 @@ async fn in_atomic_tells_the_block_apart(pool: &Pool) {
         .await
         .unwrap();
     assert!(!elsewhere, "another pool's block");
+    // A spawned task and `outside_atomic` work are outside the block.
+    let (q, r) = (pool.clone(), pool.clone());
+    let (seen_tx, seen) = tokio::sync::oneshot::channel();
+    let spawned = rustango::atomic!(pool, |_tx| {
+        let spawned = tokio::spawn(async move { in_atomic(&q) }).await.unwrap();
+        outside_atomic(async move {
+            let _ = seen_tx.send(in_atomic(&r));
+            Ok::<_, ExecError>(())
+        })
+        .await?;
+        Ok::<_, ExecError>(spawned)
+    })
+    .await
+    .unwrap();
+    assert!(!spawned, "a spawned task");
+    assert!(!seen.await.unwrap(), "outside_atomic work");
+}
+
+fn three_settings() -> AtomicOptions {
+    AtomicOptions::new()
+        .setting(TxSetting::new("app.a", "1").unwrap())
+        .setting(TxSetting::new("app.b", "2").unwrap())
+        .setting(TxSetting::new("app.c", "3").unwrap())
+}
+
+fn refused_by_dialect<T: std::fmt::Debug>(r: &Result<T, ExecError>) -> bool {
+    matches!(
+        r,
+        Err(ExecError::Sql(
+            SqlError::OperatorNotSupportedInDialect { .. }
+        ))
+    )
+}
+
+/// PG sets every setting in one statement after BEGIN; the others refuse
+/// before any. A repeated name keeps only its last value.
+async fn settings_are_one_statement(pool: &Pool) {
+    let p = one_conn(pool).await;
+    let (res, sent) = QueryCounter::scope(async {
+        let r = atomic_with(&p, three_settings(), |_tx| Box::pin(async move { Ok(()) })).await;
+        (r, QueryCounter::current())
+    })
+    .await;
+    if dialect(pool) == rustango::sql::DialectKind::Postgres {
+        res.unwrap();
+        assert_eq!(sent, 1, "one set_config statement for three settings");
+    } else {
+        assert!(refused_by_dialect(&res), "got {res:?}");
+        assert_eq!(sent, 0);
+    }
+    let twice = three_settings().setting(TxSetting::new("app.a", "secret-4").unwrap());
+    let shown = format!("{twice:?}");
+    assert_eq!(shown.matches("\"app.a\"").count(), 1, "{shown}");
+    assert!(
+        !shown.contains("secret-4"),
+        "a setting's value was shown: {shown}"
+    );
 }
 
 tri_dialect_test! {
@@ -229,5 +293,6 @@ tri_dialect_test! {
         setting_names_are_checked,
         nested_options_are_refused,
         in_atomic_tells_the_block_apart,
+        settings_are_one_statement,
     ],
 }

@@ -1268,6 +1268,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One statement setting `n` transaction-local settings, binds in pairs
+    /// (name, value). `None` where there are none: MySQL user variables
+    /// outlive the transaction on a pooled connection, SQLite has none.
+    fn set_tx_settings_sql(&self, _n: usize) -> Option<String> {
+        None
+    }
+
     /// The suffix for a `SELECT` that takes shared row locks until the
     /// transaction ends. `None` where there are no row locks (SQLite).
     fn share_lock_suffix(&self) -> Option<&'static str> {

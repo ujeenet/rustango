@@ -631,6 +631,16 @@ impl Dialect for Postgres {
         Ok(())
     }
 
+    fn set_tx_settings_sql(&self, n: usize) -> Option<String> {
+        let calls: Vec<String> = (0..n)
+            .map(|i| {
+                let (name, value) = (self.placeholder(2 * i + 1), self.placeholder(2 * i + 2));
+                format!("set_config({name}, {value}, true)")
+            })
+            .collect();
+        Some(format!("SELECT {}", calls.join(", ")))
+    }
+
     fn acquire_session_lock_sql(&self) -> Option<String> {
         Some(format!(
             "SELECT pg_try_advisory_lock({})",

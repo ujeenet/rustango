@@ -351,7 +351,7 @@ pub(crate) async fn apply_values_if(
         where_clause: crate::core::WhereExpr::and_predicates(filters),
     };
     let mut tx = if claims.is_empty() {
-        crate::sql::write_transaction(registry).await?
+        crate::sql::own_transaction(registry).await?
     } else {
         claim_routing(registry, &claims, Claimant::Base(existing_id))
             .await
