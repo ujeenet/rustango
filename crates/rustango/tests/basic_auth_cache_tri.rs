@@ -151,6 +151,36 @@ async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
     );
 }
 
+/// A cached credential stops working once password login is switched off.
+async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
+    #[cfg(feature = "sso")]
+    {
+        use rustango::sso::policy::SsoTenantPolicy;
+        let _g = SUITE.lock().await;
+        let name = unique(pool, "sso-off");
+        seed(pool, &name).await;
+        assert!(ok(pool, &name, PASS).await);
+        rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
+        SsoTenantPolicy {
+            id: rustango::sql::Auto::default(),
+            name: "default".into(),
+            access_denied_message: None,
+            password_login: "off".into(),
+            sso_only: true,
+            default_provider: None,
+            signups_per_hour: None,
+        }
+        .insert(pool)
+        .await
+        .unwrap();
+        let masked = ok(pool, &name, PASS).await;
+        rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+        assert!(!masked, "the cache masked a password-login switch-off");
+    }
+    #[cfg(not(feature = "sso"))]
+    let _ = pool;
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -158,5 +188,6 @@ tri_dialect_test! {
         a_deactivation_is_not_masked,
         parallel_cold_logins_all_pass,
         a_locked_account_is_refused_on_a_cache_hit,
+        a_password_login_switch_off_is_not_masked,
     ],
 }

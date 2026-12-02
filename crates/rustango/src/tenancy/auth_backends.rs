@@ -274,14 +274,17 @@ impl AuthBackend for ModelBackend {
                 is_superuser: u.is_superuser,
             })
         };
+        // The SSO gate lives outside the cached hash, so a hit asks it again.
+        let registry = super::middleware::session_keys(&parts.extensions).map(|k| k.registry);
         if let Some((u, hit)) = user.as_ref().and_then(|u| Some((u, cached(u)?))) {
             // The stored identifier's lock too, when the submitted one differs.
             attempt
                 .resolve(super::login_key(field, u))
                 .await
                 .map_err(refused)?;
-            attempt.settle(true).await;
-            return Ok(Some(hit));
+            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), u).await;
+            attempt.settle(allowed).await;
+            return Ok(allowed.then_some(hit));
         }
 
         // A check at hash cost is reserved like a login.
@@ -302,8 +305,9 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::Refused)?;
         // A parallel request may have verified it while this one waited.
         if let Some(hit) = cached(&user) {
-            attempt.settle(true).await;
-            return Ok(Some(hit));
+            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
+            attempt.settle(allowed).await;
+            return Ok(allowed.then_some(hit));
         }
 
         // Verify before the active check so active vs inactive accounts
@@ -313,7 +317,6 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::from_hash)?;
         // Only after a right password, so the refusal reads as a wrong one.
         // Its extra reads are not timing-hidden; the caller knew the password.
-        let registry = super::middleware::session_keys(&parts.extensions).map(|k| k.registry);
         let ok = ok && super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
         if !user.active || !ok {
             attempt.settle(false).await;
