@@ -84,7 +84,10 @@ fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
             {
                 true
             }
-            _ => continue,
+            OnDeleteAction::SetNull
+            | OnDeleteAction::SetDefault
+            | OnDeleteAction::Restrict
+            | OnDeleteAction::NoAction => continue,
         };
         graph.entry(to).or_default().push(Edge {
             child: entry,
@@ -169,7 +172,7 @@ fn cascade_edges(table: &str) -> &'static [Edge] {
                 let sets = match action {
                     OnDeleteAction::Cascade => false,
                     OnDeleteAction::SetNull | OnDeleteAction::SetDefault => true,
-                    _ => continue,
+                    OnDeleteAction::Restrict | OnDeleteAction::NoAction => continue,
                 };
                 graph.entry(to).or_default().push(Edge {
                     child,

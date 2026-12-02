@@ -961,7 +961,8 @@ async fn insert_returning_alone(
 }
 
 /// What [`insert_returning_pool`] gives back: a full row on Postgres
-/// and SQLite, or just the auto-assigned `i64` PK on MySQL.
+/// and SQLite; on MySQL the auto-assigned `i64` PK, plus the read-back row
+/// when other returned columns were asked for.
 /// Plumbing for the derive, not a stable API.
 #[doc(hidden)]
 pub enum InsertReturningPool {

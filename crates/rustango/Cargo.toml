@@ -229,7 +229,7 @@ sse = ["_signing", "_rand"]
 
 # WebSocket handler scaffold (`rustango::ws`) — fan-out via the SSE
 # EventBus, axum upgrade handler with auto JSON encode/decode + ping/pong
-# keep-alive. Implies `admin` (axum) + `sse` (broadcast bus). Adds
+# keep-alive. Implies axum + `sse` (broadcast bus) + `csrf`. Adds
 # tokio-tungstenite via the `axum/ws` feature.
 websocket = ["_axum", "sse", "csrf", "axum/ws", "dep:tungstenite"]
 
@@ -257,14 +257,14 @@ http-client = ["dep:reqwest"]
 # Response compression middleware (`rustango::compression`) — gzip +
 # deflate via flate2 (miniz_oxide by default, no C deps). Honors the
 # client's `Accept-Encoding`, skips already-compressed and binary
-# content-types. Implies `admin` (axum-only).
+# content-types. Implies axum, not `admin`.
 compression = ["_http_layers", "dep:flate2"]
 
 # Per-request CSP nonce middleware (`rustango::csp_nonce`) — generates
 # a fresh CSPRNG nonce per request, stuffs it into request extensions
 # for handlers to consume, and substitutes it into the
 # Content-Security-Policy header so inline `<script nonce="…">` blocks
-# pass strict CSP. Implies `admin` (axum-only) + rand for the nonce.
+# pass strict CSP. Implies axum (not `admin`) + rand for the nonce.
 csp-nonce = ["_axum", "_rand", "_base64"]
 
 # Server-side sessions (`rustango::sessions`) — opaque cookie ID
@@ -275,7 +275,7 @@ sessions = ["cache", "_rand", "_base64", "_axum"]
 # HMAC-signed request authentication (`rustango::hmac_auth`) for
 # service-to-service traffic. AWS-style canonical request signed with
 # SHA-256, replay-bounded by an X-Date tolerance window. Implies
-# `admin` (axum) + the existing webhook crypto deps.
+# axum (not `admin`) + the existing webhook crypto deps.
 hmac-auth = ["_signing", "_axum"]
 
 # Standalone HS256 JWT (`rustango::jwt`) — sign / verify / decode for
