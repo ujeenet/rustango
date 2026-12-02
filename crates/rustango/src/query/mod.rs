@@ -2626,6 +2626,12 @@ fn lower_order_items(
 ///
 /// Any hop that does not resolve returns `SelectRelatedInvalid` naming
 /// its position in the chain.
+/// Why an FK hop cannot reach temp table `to`: temp models are never
+/// registered, so only an explicit `join(Join)` reaches them.
+fn temp_fk_target(to: &str) -> String {
+    format!("`{to}` is a temporary table, which a lookup cannot follow; join it with `join(Join)`")
+}
+
 fn lower_select_related(
     model: &'static ModelSchema,
     names: &[String],
@@ -2681,11 +2687,15 @@ fn lower_select_related(
                 .ok_or_else(|| QueryError::SelectRelatedInvalid {
                     model: current.name,
                     field: name.clone(),
-                    reason: format!(
-                        "target table `{to}` is not registered (hop {} of chain `{name}` — is `{}`'s `#[derive(Model)]` linked into the binary?)",
-                        depth + 1,
-                        current.name
-                    ),
+                    reason: if crate::core::is_temp_table_name(to) {
+                        format!("{} (hop {} of chain `{name}`)", temp_fk_target(to), depth + 1)
+                    } else {
+                        format!(
+                            "target table `{to}` is not registered (hop {} of chain `{name}` — is `{}`'s `#[derive(Model)]` linked into the binary?)",
+                            depth + 1,
+                            current.name
+                        )
+                    },
                 })?;
             // Per-hop alias: the dotted path up to this hop. A single
             // hop is just `field.name`; a chain accumulates `author`,
@@ -3502,7 +3512,11 @@ fn resolve_span_chain(
                 let target = ModelEntry::for_table(to).map(|e| e.schema).ok_or_else(|| {
                     QueryError::UnknownField {
                         model: current.name,
-                        field: format!("{seg} (target table `{to}` not registered)"),
+                        field: if crate::core::is_temp_table_name(to) {
+                            format!("{seg} ({})", temp_fk_target(to))
+                        } else {
+                            format!("{seg} (target table `{to}` not registered)")
+                        },
                     }
                 })?;
                 // `parent_id__isnull`: a lookup after the FK column, not a hop.

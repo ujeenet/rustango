@@ -13,8 +13,8 @@ use rustango::core::joins::aliased;
 use rustango::core::{Join, JoinKind, Model as _, Op, WhereExpr};
 use rustango::query::QuerySet;
 use rustango::sql::{
-    atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, FetcherPool as _, Pool,
-    TableTarget, TempConn, TempTableError,
+    atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, FetcherPool as _, ForeignKey,
+    Pool, TableTarget, TempConn, TempTableError,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -47,6 +47,24 @@ pub struct TmpRow {
 pub struct TmpOther {
     #[rustango(primary_key)]
     pub id: i64,
+}
+
+/// Foreign keys to a temp and to a real model: plain columns, no constraint.
+#[derive(Model, Debug, Clone)]
+#[rustango(temporary, table = "tmp_ttri_line")]
+pub struct TmpLine {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub row: ForeignKey<TmpRow, i64>,
+    pub item: ForeignKey<Item, i64>,
+}
+
+fn line(id: i64, row: i64, item: i64) -> TmpLine {
+    TmpLine {
+        id,
+        row: ForeignKey::unloaded(row),
+        item: ForeignKey::unloaded(item),
+    }
 }
 
 fn item(id: i64, sku: &str) -> Item {
@@ -162,6 +180,7 @@ tri_dialect_test!(
         open_inside_atomic_is_refused,
         mysql_refuses_a_temp_table_named_twice,
         two_connections_keep_their_own_rows,
+        foreign_keys_between_temp_models,
     ]
 );
 
@@ -493,6 +512,59 @@ async fn two_connections_keep_their_own_rows(pool: &Pool) {
     assert_eq!(QuerySet::<TmpRow>::new().count_on(&mut b).await.unwrap(), 2);
     a.finish().await.unwrap();
     b.finish().await.unwrap();
+}
+
+/// A temp model's foreign keys write no constraint: either table can be
+/// made first, an orphan row loads, and an explicit join follows them.
+async fn foreign_keys_between_temp_models(pool: &Pool) {
+    let mut t = open(pool).await;
+    t.create::<TmpLine>().await.unwrap();
+    t.create::<TmpRow>().await.unwrap();
+    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)
+        .await
+        .unwrap();
+    TmpLine::bulk_insert_on(&[line(1, 1, 5), line(2, 99, 999)], &mut t)
+        .await
+        .unwrap();
+    let join = Join {
+        target: TmpRow::SCHEMA,
+        alias: "r",
+        kind: JoinKind::Inner,
+        on: WhereExpr::ExprCompare {
+            lhs: aliased("r", "id"),
+            op: Op::Eq,
+            rhs: aliased(
+                "tmp_ttri_line",
+                TmpLine::SCHEMA.field("row").unwrap().column,
+            ),
+        },
+        project: vec![],
+    };
+    let joined: Vec<i64> = QuerySet::<TmpLine>::new()
+        .join(join)
+        .fetch_on(&mut t)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(joined, vec![1]);
+    t.finish().await.unwrap();
+}
+
+/// A lookup or `select_related` cannot follow an FK to a temp model (it is
+/// never registered); the error says so instead of blaming the build.
+#[test]
+fn lookups_refuse_to_follow_a_temp_foreign_key() {
+    for e in [
+        QuerySet::<TmpLine>::new().select_related("row").compile(),
+        QuerySet::<TmpLine>::new()
+            .filter("row__qty", 1_i32)
+            .compile(),
+    ] {
+        let msg = e.unwrap_err().to_string();
+        assert!(msg.contains("`tmp_ttri_row` is a temporary table"), "{msg}");
+    }
 }
 
 /// Temp models never reach the registry, so migrations, admin and the

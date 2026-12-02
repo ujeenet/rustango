@@ -1007,6 +1007,11 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         )?;
         // On by default; a temp table gets no permission rows.
         container.permissions = false;
+    } else if table.starts_with("tmp_") {
+        return Err(syn::Error::new_spanned(
+            struct_name,
+            format!("the `tmp_` table prefix is kept for `#[rustango(temporary)]` models (got `{table}`); rename the table"),
+        ));
     }
     // An explicit `self_pk_column` must name a column of this model.
     let explicit_pks = container

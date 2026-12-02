@@ -4,13 +4,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection. Registered models may not use the `tmp_` prefix; a temp model's foreign keys are plain columns, followed by an explicit `join(Join)`, not a lookup.
+- `&mut DatabaseConn` (MySQL, SQLite) runs the multi-statement `_on` forms (`ReusableExecutor`).
+
 ## [0.72.0] — 2026-12-02
 
 ### Added
 
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
-- Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection.
-- `&mut DatabaseConn` (MySQL, SQLite) runs the multi-statement `_on` forms (`ReusableExecutor`).
 - `OrgResolver::resolve_shared_in` resolves to an `Arc<Org>`. The built-in resolvers share their cached org instead of copying it.
 - `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal` field: a `NUMERIC(P,S)` column read at scale `S` on every backend (`12.5` reads as `12.50`), and writes with extra fraction or whole digits refused. Changing it is a migration.
 - `ListView::action_tx`: a custom bulk action whose handler gets the write's transaction, with the selected rows locked and judged by the hooks in it. It runs under `router` and `tenant_router` alike; `action` and `tenant_action_pool` still work.

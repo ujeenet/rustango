@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`. A model whose table starts with `tmp_` must be `temporary`: rename such a table.
+
 ---
 
 ## 0.72.0
@@ -167,7 +169,6 @@ untouched.
 - Error text: a wrapper whose cause is its `source()` no longer repeats it. `MigrateError::Io`/`Json`, `MediaError`, `SessionError::Cache`, `UploadError::Storage`, `BrandError::Storage`, `MailableError`, `LoadsError::Sign`, `AuthError::Database`/`Exec`, `TenancyError::Secrets`, `SecretsError::Backend` and `RustangoError::Other` now print the wrapped error alone (the old prefix is gone). Every `RustangoError` variant does the same: the `sql: ` / `io: ` style label is gone and `source()` returns the wrapped error's own cause, not the wrapped error. `ConfigError::Io`/`Parse` print the path and the location or I/O kind, `ExecError::AuditWrite` the table, and `ShortcutError::Database` prints `database error`; print the cause with anyhow's `{:#}` or by walking `source()`. Match the variant, not the text.
 - A share lock with `nowait` or `skip_locked` now emits it; on MySQL it is spelled `/*!80000 FOR SHARE … */ /*M! LOCK IN SHARE MODE … */`. A query that relied on the flag being ignored now fails fast or skips locked rows.
 - Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).
-- `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`.
 - `OrgResolver` gains `resolve_shared_in`, with a default: custom resolvers need no change.
 - `FieldSchema` has a new `decimal` field (`max_digits` / `decimal_places`). A migration with a sized decimal writes its type as `decimal(P,S)`, which older releases cannot read.
 - `tenancy::SchemaName` is new. Tenant migrate (both engines) checks a schema-mode row's stored name before it creates the schema, so a row naming `public` or a `pg_*` schema is refused instead of migrated into it.

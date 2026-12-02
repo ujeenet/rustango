@@ -74,6 +74,18 @@ use crate::sql::{Dialect, ExecError, PoolConn, PooledConn};
 /// # fn main() {}
 /// ```
 ///
+/// That prefix is theirs alone; a registered model may not use it:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "tmp_doc_real")]
+/// pub struct Real {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// and fits PostgreSQL's 63-byte names:
 ///
 /// ```compile_fail
@@ -256,20 +268,14 @@ impl<C: TempHost> TempConn<C> {
     ///
     /// # Errors
     /// [`TempTableError::Exists`] when it already does;
-    /// [`TempTableError::ShadowsTable`] when a registered model, or on MySQL a
-    /// real table in the database, has its name; [`TempTableError::NotPermitted`]
+    /// [`TempTableError::ShadowsTable`] when, on MySQL, a real table in the
+    /// database has its name (registered models may not use `tmp_`); [`TempTableError::NotPermitted`]
     /// when the login may not create temp tables; driver errors.
     pub async fn create<M: TempModel>(&mut self) -> Result<(), ExecError> {
         let () = M::IS_TEMPORARY;
         let table = M::SCHEMA.table;
         if self.list().contains(&table) {
             return Err(TempTableError::Exists { table }.into());
-        }
-        let registered = inventory::iter::<crate::core::ModelEntry>
-            .into_iter()
-            .any(|e| e.schema.table == table);
-        if registered {
-            return Err(TempTableError::ShadowsTable { table }.into());
         }
         let d = self.dialect();
         let ddl = temp_table_ddl(M::SCHEMA, d)?;
