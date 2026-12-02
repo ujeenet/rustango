@@ -886,12 +886,15 @@ impl Dialect for MySql {
 
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT CAST(s.INDEX_NAME AS CHAR) FROM information_schema.STATISTICS s \
+            "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
              WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.INDEX_NAME = ? \
-             AND s.SEQ_IN_INDEX = 1 AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k \
+             AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k \
+             JOIN information_schema.STATISTICS f ON f.TABLE_SCHEMA = k.TABLE_SCHEMA \
+             AND f.TABLE_NAME = k.TABLE_NAME AND f.INDEX_NAME = s.INDEX_NAME AND f.SEQ_IN_INDEX = 1 \
              WHERE k.TABLE_SCHEMA = s.TABLE_SCHEMA AND k.TABLE_NAME = s.TABLE_NAME \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 1 \
-             AND k.COLUMN_NAME = s.COLUMN_NAME AND k.CONSTRAINT_NAME <> s.INDEX_NAME)",
+             AND k.COLUMN_NAME = f.COLUMN_NAME AND k.CONSTRAINT_NAME <> s.INDEX_NAME) \
+             ORDER BY s.SEQ_IN_INDEX",
         )
     }
 
@@ -1682,6 +1685,13 @@ mod tests {
     fn session_lock_uses_get_lock() {
         let acq = MySql.acquire_session_lock_sql().unwrap();
         assert!(acq.contains("GET_LOCK"));
+        // The name is the bound prefix plus SHA1 of the bound database, in that order.
+        assert_eq!(acq, "SELECT GET_LOCK(CONCAT(?, SHA1(?)), 0)");
+        assert_eq!(
+            MySql.release_session_lock_sql().unwrap(),
+            "SELECT RELEASE_LOCK(CONCAT(?, SHA1(?)))"
+        );
+        assert_eq!(my_db_lock_name("?", "?"), "CONCAT(?, SHA1(?))");
         // Prefix and target database are both bound; the session's database is never read.
         assert_eq!(acq.matches('?').count(), 2, "{acq}");
         assert!(!acq.contains("DATABASE()"), "{acq}");

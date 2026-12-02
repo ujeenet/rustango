@@ -623,8 +623,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// Query for the index named after an FK on `table`, binding `(table,
-    /// name)`, while no other FK leads with its first column. MySQL makes it
+    /// Query for the columns, in order, of the index named after an FK on
+    /// `table`, binding `(table, name)`, while no other FK leads with its first column. MySQL makes it
     /// for an FK on unindexed columns and keeps it when the FK is dropped.
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
         None

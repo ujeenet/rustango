@@ -6898,7 +6898,7 @@ fn inherent_impl_tokens(
                         #root::core::SqlValue::Bool(true),
                     )
                 } else {
-                    #root::core::Filter::new(column, #root::core::Op::Eq, expected)
+                    #root::core::Filter::new(column, #root::core::Op::SameInstant, expected)
                 };
                 ::core::result::Result::Ok(#root::core::UpdateQuery::new(
                     <Self as #root::core::Model>::SCHEMA,

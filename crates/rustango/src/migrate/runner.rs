@@ -3258,6 +3258,8 @@ struct CompositeFkRef {
     name: String,
     /// Its columns and target at the op; `None` if no snapshot or earlier op has it.
     declared: Option<DeclaredFk>,
+    /// Indexes the snapshot or an earlier op declares on its table: not the FK's own.
+    declared_indexes: Vec<String>,
 }
 
 /// A composite FK's columns, in key order, and the table it references.
@@ -3338,10 +3340,25 @@ impl CompositeFkRef {
                 to: super::rebuild::name_at_end(&cf.to, earlier),
             })
         });
+        let declared_indexes = before
+            .indexes
+            .iter()
+            .filter(|i| i.table == start || i.table == table)
+            .map(|i| i.name.clone())
+            .chain(earlier.iter().filter_map(|op| match op {
+                Operation::Schema(SC::CreateIndex { name, table: t, .. })
+                    if t == table || *t == start =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            }))
+            .collect();
         Self {
             table: table.to_owned(),
             name: name.to_owned(),
             declared,
+            declared_indexes,
         }
     }
 
@@ -4189,8 +4206,9 @@ macro_rules! step_statements {
                     .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                     .fetch_all(&mut *$conn)
                     .await?;
+                let live = CatalogFk::from_rows(rows);
                 let names = fk
-                    .live_names(CatalogFk::from_rows(rows))
+                    .live_names(live.clone())
                     .map_err(MigrateError::Validation)?;
                 // MySQL would record the drop as applied with the FK still there.
                 if names.is_empty() {
@@ -4208,14 +4226,17 @@ macro_rules! step_statements {
                 // The index MySQL made for the FK outlives it; no snapshot has it.
                 if let Some(ix_sql) = dialect.foreign_key_index_sql() {
                     for n in &names {
-                        let index: Option<String> = sqlx::query_scalar(ix_sql)
+                        let cols: Vec<String> = sqlx::query_scalar(ix_sql)
                             .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                             .bind(n)
-                            .fetch_optional(&mut *$conn)
+                            .fetch_all(&mut *$conn)
                             .await?;
-                        out.extend(index.and_then(|i| {
-                            dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), &i)
-                        }));
+                        // Only an index on the FK's own columns that no snapshot declares.
+                        let own = live.iter().any(|f| f.name == *n && f.fk.columns == cols)
+                            && !fk.declared_indexes.contains(n);
+                        if own {
+                            out.extend(dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), n));
+                        }
                     }
                 }
             }
@@ -5919,6 +5940,7 @@ mod tests {
                 columns: vec!["a".into(), "b".into()],
                 to: "parent".into(),
             }),
+            declared_indexes: Vec::new(),
         }
     }
 

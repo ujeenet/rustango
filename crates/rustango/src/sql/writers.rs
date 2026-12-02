@@ -5607,6 +5607,26 @@ fn write_lhs_op(
 ) -> Result<(), SqlError> {
     match op {
         Op::Eq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
+        Op::SameInstant => {
+            if matches!(value, SqlValue::DateTime(_))
+                && b.d.kind() == crate::sql::DialectKind::Sqlite
+            {
+                // The exact text, or a non-canonical spelling of the same millisecond.
+                let (fmt, glob) = (
+                    crate::sql::SQLITE_DATETIME_FORMAT,
+                    crate::sql::SQLITE_CANONICAL_GLOB,
+                );
+                b.sql.push('(');
+                simple_op(b, &qualified_col, " = ", value.clone(), cast);
+                b.sql.push_str(&format!(
+                    " OR ({qualified_col} NOT GLOB '{glob}' AND strftime('{fmt}', {qualified_col}) = strftime('{fmt}', "
+                ));
+                b.push_param_typed(value.clone(), cast);
+                b.sql.push_str(")))");
+            } else {
+                simple_op(b, &qualified_col, " = ", value.clone(), cast);
+            }
+        }
         Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),
         Op::Lt => simple_op(b, &qualified_col, " < ", value.clone(), cast),
         Op::Lte => simple_op(b, &qualified_col, " <= ", value.clone(), cast),
@@ -5908,6 +5928,7 @@ fn require_op(d: &dyn Dialect, op: Op) -> Result<(), SqlError> {
 fn op_label(op: Op) -> &'static str {
     match op {
         Op::Eq => "=",
+        Op::SameInstant => "= (instant)",
         Op::Ne => "<>",
         Op::Lt => "<",
         Op::Lte => "<=",

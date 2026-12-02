@@ -697,6 +697,43 @@ async fn composite_fk_drop_takes_its_backing_index(pool: &Pool) {
     }
 }
 
+/// A composite FK drop keeps a user's index that only shares the FK's name:
+/// the snapshot declares it, so it is not the one MySQL made for the FK.
+async fn composite_fk_drop_keeps_a_declared_index_of_its_name(pool: &Pool) {
+    let (p, c) = ("mr_cd_parent", "mr_cd_child");
+    let ledger = "mr_cd_ledger";
+    let dir = fresh(pool, &[c, p], ledger).await;
+    let fk_name = format!("{c}_parent_fkey");
+    let snap = |with: bool| {
+        let mut s = composite_snap(p, &[(c, with)]);
+        s.indexes.push(
+            serde_json::from_value(
+                json!({"name": fk_name, "table": c, "columns": ["a", "b"], "unique": false}),
+            )
+            .expect("index"),
+        );
+        s
+    };
+    make_migrations_from(dir.path(), &snap(true), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    let d = pool.dialect();
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
+    make_migrations_from(dir.path(), &snap(false), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
+    assert_eq!(fk_count(pool, c).await, 0, "{}", d.name());
+    assert_eq!(index_names(pool, c).await, vec![fk_name], "{}", d.name());
+    for t in [c, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
 /// A dropped column takes its CHECK and index, whichever way the backend
 /// treats them, and the unapply brings both back.
 async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
@@ -1876,6 +1913,7 @@ tri_dialect_test!(
         composite_fk_drop_finds_the_live_name,
         composite_fk_unapply_after_a_rename,
         composite_fk_drop_takes_its_backing_index,
+        composite_fk_drop_keeps_a_declared_index_of_its_name,
         dropped_column_takes_its_check_and_index,
         referenced_key_widens_beside_new_fks,
         referenced_key_widens_its_junction,
