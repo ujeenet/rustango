@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `auto_now`, `auto_now_add` and soft-delete stamps on `self` are cut to microseconds, as stored.
+  Code that compared them to its own `Utc::now()` at nanosecond precision may see them a few hundred nanoseconds earlier.
 - Error text: a wrapper whose cause is its `source()` no longer repeats it. `MigrateError::Io`/`Json`, `MediaError`, `SessionError::Cache`, `UploadError::Storage`, `BrandError::Storage`, `MailableError`, `LoadsError::Sign`, `AuthError::Database`/`Exec`, `TenancyError::Secrets`, `SecretsError::Backend` and `RustangoError::Other` now print the wrapped error alone (the old prefix is gone). `ConfigError::Io`/`Parse` print the path and the location or I/O kind, `ExecError::AuditWrite` the table, and `ShortcutError::Database` prints `database error`; print the cause with anyhow's `{:#}` or by walking `source()`. Match the variant, not the text.
 - A share lock with `nowait` or `skip_locked` now emits it; on MySQL it is spelled `/*!80000 FOR SHARE … */ /*M! LOCK IN SHARE MODE … */`. A query that relied on the flag being ignored now fails fast or skips locked rows.
 - Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).

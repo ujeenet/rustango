@@ -2180,12 +2180,7 @@ where
 {
     // Capped at one row: the database sends no rows the caller drops.
     let mut one = query.clone();
-    let cap = if one.compound.is_empty() {
-        &mut one.limit
-    } else {
-        &mut one.compound_limit
-    };
-    *cap = Some(cap.map_or(1, |n| n.min(1)));
+    one.cap_one_row();
     Ok(select_rows_pool(pool, &one).await?.into_iter().next())
 }
 

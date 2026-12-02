@@ -2317,7 +2317,8 @@ async fn finish_update_with_audit_diff(
     let entry = before_pairs.and_then(|before| {
         PendingEntry::update_diff(entity_table, entity_pk.to_owned(), &before, after_pairs)
     });
-    if let Some(entry) = entry {
+    // A guarded save that matched no row changed nothing to audit.
+    if let Some(entry) = entry.filter(|_| _affected > 0) {
         emit_one_tx(tx, &entry).await?;
     }
     Ok(_affected)

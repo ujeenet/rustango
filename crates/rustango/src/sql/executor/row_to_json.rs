@@ -554,7 +554,18 @@ pub async fn select_one_row_as_json(
     query: &SelectQuery,
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Option<serde_json::Value>, ExecError> {
-    Ok(select_rows_as_json(pool, query, fields)
+    one_row_as_json_on(pool, query, fields).await
+}
+
+/// The first row of `query` as JSON, asking the database for one row only.
+async fn one_row_as_json_on<'c, E: SqlExecutor<'c>>(
+    exec: E,
+    query: &SelectQuery,
+    fields: &[&'static crate::core::FieldSchema],
+) -> Result<Option<serde_json::Value>, ExecError> {
+    let mut one = query.clone();
+    one.cap_one_row();
+    Ok(rows_as_json_on(exec, &one, fields, CellDecode::LENIENT)
         .await?
         .into_iter()
         .next())
@@ -577,8 +588,5 @@ pub(crate) async fn select_one_row_as_json_tx(
     query: &SelectQuery,
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Option<serde_json::Value>, ExecError> {
-    Ok(select_rows_as_json_tx(tx, query, fields)
-        .await?
-        .into_iter()
-        .next())
+    one_row_as_json_on(tx, query, fields).await
 }

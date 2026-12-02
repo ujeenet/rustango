@@ -2719,7 +2719,7 @@ fn collect_fields(
                 out.insert_pushes.push(quote! {
                     if matches!(&self.#ident, #root::sql::Auto::Unset) {
                         self.#ident = #root::sql::Auto::Set(
-                            #root::__chrono::Utc::now(),
+                            #root::sql::__macro_internals::now_micros(),
                         );
                     }
                     if let #root::sql::Auto::Set(_v) = &self.#ident {
@@ -2764,7 +2764,7 @@ fn collect_fields(
             let rust_fill = if info.default_uuid_v7 {
                 Some(quote!(#root::__uuid::Uuid::now_v7()))
             } else if info.auto_now_add || info.auto_now {
-                Some(quote!(#root::__chrono::Utc::now()))
+                Some(quote!(#root::sql::__macro_internals::now_micros()))
             } else {
                 None
             };
@@ -2853,7 +2853,7 @@ fn collect_fields(
                 #root::core::Assignment::new(
                     #column,
                     {
-                        let _now = #root::__chrono::Utc::now();
+                        let _now = #root::sql::__macro_internals::now_micros();
                         self.#ident = #root::sql::Auto::Set(_now);
                         ::core::convert::Into::<#root::core::SqlValue>::into(_now)
                     },
@@ -3440,6 +3440,12 @@ fn inherent_impl_tokens(
     manager_fns: &[syn::Ident],
 ) -> TokenStream2 {
     let root = rustango_root();
+    // `save_if`'s `expected`, typed as the column's value, as a `SqlValue`.
+    let expected_value = quote! {
+        ::core::convert::Into::<#root::core::SqlValue>::into(
+            ::core::convert::Into::<C::Value>::into(expected)
+        )
+    };
 
     // `insert_pool(&Pool)` — v0.23.0-batch9. Non-audited models only
     // (audit-on-connection over &Pool needs a bi-dialect transaction
@@ -3996,6 +4002,23 @@ fn inherent_impl_tokens(
                     self.__rustango_save_exec(pool).await
                 }
 
+                /// [`Self::save`], but only while `column` still holds
+                /// `expected` — the value read with the row, such as
+                /// `Post::updated_at`. `Ok(0)` when another write changed it
+                /// first, or the row is gone: nothing is written, and the
+                /// caller reloads. A `NULL` `expected` matches `IS NULL`.
+                ///
+                /// # Errors
+                /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
+                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                    &mut self,
+                    pool: &#root::sql::Pool,
+                    column: C,
+                    expected: impl ::core::convert::Into<C::Value>,
+                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    self.__rustango_save_if_exec(pool, column, #expected_value).await
+                }
+
                 #partial
             }
         }
@@ -4184,6 +4207,16 @@ fn inherent_impl_tokens(
                         .and_then(#root::sql::__macro_internals::row_saved)
                 },
             );
+            let write_if_audited = restore_auto_now_unless(
+                &fields.auto_now_idents,
+                &save_ret,
+                &save_keep,
+                &quote! {
+                    let _query = self.__rustango_save_if_query(column, #expected_value)?;
+                    self.__rustango_save_with_diff(pool, &_query, ::core::option::Option::None)
+                        .await
+                },
+            );
             quote! {
                 /// Save this row on any backend, with a diff audit row
                 /// (before and after) in the same transaction. An `Unset`
@@ -4202,6 +4235,23 @@ fn inherent_impl_tokens(
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
                     #unset_dispatch
                     #write
+                }
+
+                /// [`Self::save`], but only while `column` still holds
+                /// `expected` — the value read with the row, such as
+                /// `Post::updated_at`. `Ok(0)` when another write changed it
+                /// first, or the row is gone: nothing is written or audited,
+                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
+                ///
+                /// # Errors
+                /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
+                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                    &mut self,
+                    pool: &#root::sql::Pool,
+                    column: C,
+                    expected: impl ::core::convert::Into<C::Value>,
+                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    #write_if_audited
                 }
 
                 /// Run `query` and write its diff entry, limited to `only` columns.
@@ -6780,6 +6830,95 @@ fn inherent_impl_tokens(
                     .and_then(#root::sql::__macro_internals::row_saved)
             },
         );
+        let write_if = restore_auto_now_unless(
+            &fields.auto_now_idents,
+            &save_ret,
+            &save_keep,
+            &quote! {
+                let _query = self.__rustango_save_if_query(_column, _expected)?;
+                #root::sql::__macro_internals::update_on(_executor, &_query).await
+            },
+        );
+        let require_pk = if fields.pk_is_auto {
+            quote! {
+                if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+                    return ::core::result::Result::Err(
+                        #root::sql::sqlx::Error::RowNotFound.into(),
+                    );
+                }
+            }
+        } else {
+            quote!()
+        };
+        let refuse_save_if = refuse("save_if_on");
+        let save_if = quote! {
+            /// [`Self::save_if`] on any [`#root::sql::SqlExecutor`]. An
+            /// audited model refuses it: use [`Self::save_if`].
+            ///
+            /// # Errors
+            /// As [`Self::save_if`].
+            pub async fn save_if_on<
+                '_c,
+                _E: #root::sql::SqlExecutor<'_c>,
+                C: #root::core::Column<Model = Self>,
+            >(
+                &mut self,
+                _executor: _E,
+                column: C,
+                expected: impl ::core::convert::Into<C::Value>,
+            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                #refuse_save_if
+                self.__rustango_save_if_exec(_executor, column, #expected_value).await
+            }
+
+            #[doc(hidden)]
+            pub async fn __rustango_save_if_exec<
+                '_c,
+                _E: #root::sql::SqlExecutor<'_c>,
+                C: #root::core::Column<Model = Self>,
+            >(
+                &mut self,
+                _executor: _E,
+                _column: C,
+                _expected: #root::core::SqlValue,
+            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                #write_if
+            }
+
+            /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
+            #[doc(hidden)]
+            pub fn __rustango_save_if_query<C: #root::core::Column<Model = Self>>(
+                &mut self,
+                _column: C,
+                expected: #root::core::SqlValue,
+            ) -> ::core::result::Result<#root::core::UpdateQuery, #root::sql::ExecError> {
+                #require_pk
+                let column = <C as #root::core::Column>::COLUMN;
+                let _guard = if matches!(expected, #root::core::SqlValue::Null) {
+                    #root::core::Filter::new(
+                        column,
+                        #root::core::Op::IsNull,
+                        #root::core::SqlValue::Bool(true),
+                    )
+                } else {
+                    #root::core::Filter::new(column, #root::core::Op::Eq, expected)
+                };
+                ::core::result::Result::Ok(#root::core::UpdateQuery::new(
+                    <Self as #root::core::Model>::SCHEMA,
+                    ::std::vec![ #( #assignments ),* ],
+                    #root::core::WhereExpr::and_predicates(::std::vec![
+                        #root::core::Filter::new(
+                            #pk_column_lit,
+                            #root::core::Op::Eq,
+                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                                ::core::clone::Clone::clone(&self.#pk_ident)
+                            ),
+                        ),
+                        _guard,
+                    ]),
+                ))
+            }
+        };
         let upsert = if fields.pk_is_auto {
             let upsert_cols = &fields.upsert_update_columns;
             let upsert_pushes = &fields.insert_pushes;
@@ -6917,7 +7056,7 @@ fn inherent_impl_tokens(
                             _generated.push(#gen_cols);
                         }
                     )*
-                    #( self.#auto_now_idents = #root::sql::Auto::Set(#root::__chrono::Utc::now()); )*
+                    #( self.#auto_now_idents = #root::sql::Auto::Set(#root::sql::__macro_internals::now_micros()); )*
                     #( #upsert_pushes )*
                     #root::core::InsertQuery::new(
                         <Self as #root::core::Model>::SCHEMA,
@@ -6968,6 +7107,8 @@ fn inherent_impl_tokens(
                 self.save(pool).await
             }
 
+            #save_if
+
             #upsert
         })
     } else {
@@ -7014,7 +7155,7 @@ fn inherent_impl_tokens(
                     _executor: _E,
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
                     #refuse_soft_delete
-                    let _now = #root::__chrono::Utc::now();
+                    let _now = #root::sql::__macro_internals::now_micros();
                     let _query = #root::soft_delete::__mark_query(
                         <Self as #root::core::Model>::SCHEMA,
                         #col_lit,
@@ -7071,7 +7212,7 @@ fn inherent_impl_tokens(
                     &mut self,
                     pool: &#root::sql::Pool,
                 ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                    let _now = #root::__chrono::Utc::now();
+                    let _now = #root::sql::__macro_internals::now_micros();
                     let _query = #root::soft_delete::__mark_query(
                         <Self as #root::core::Model>::SCHEMA,
                         #col_lit,

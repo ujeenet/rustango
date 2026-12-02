@@ -1651,6 +1651,57 @@ pub use axum as __axum;
 /// }
 /// # fn main() {}
 /// ```
+///
+/// `save_if` takes one of the model's own typed columns and a value of its type:
+///
+/// ```no_run
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_tag")]
+/// pub struct Tag {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, "3").await;
+/// }
+/// # fn main() {}
+/// ```
 pub use rustango_macros::Model;
 
 /// `#[derive(TextEnum)]` — an enum field stored as text. See

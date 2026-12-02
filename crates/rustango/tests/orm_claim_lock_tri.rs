@@ -1,7 +1,7 @@
 //! "Claim the next job" with `select_for_update` on every backend. On SQLite
 //! the transaction must take the write lock at `BEGIN`, or the second
 //! worker's UPDATE fails with SQLITE_BUSY. Also: share locks keep `NOWAIT`,
-//! and a single-row read fetches one row.
+//! and single-row reads (typed and JSON) fetch one row.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -197,6 +197,32 @@ async fn a_single_row_read_fetches_one_row(pool: &Pool) {
     assert_eq!(first, Some((1, 7)));
 }
 
+/// The JSON single-row read stops at the first match: row 2's `ABS`
+/// overflows on every backend, so reading it would fail the query.
+async fn a_single_row_json_read_fetches_one_row(pool: &Pool) {
+    use rustango::core::{funcs::abs, Expr, Op, SqlValue, WhereExpr, F};
+    Job::objects().delete_on(pool).await.expect("clear");
+    for (id, worker) in [(1, Some(7)), (2, Some(i64::MIN))] {
+        Job { id, worker }.insert(pool).await.expect("job");
+    }
+    let q = Job::objects()
+        .where_raw(WhereExpr::ExprCompare {
+            lhs: abs(F("worker")),
+            op: Op::Gte,
+            rhs: Expr::Literal(SqlValue::I64(0)),
+        })
+        .compile()
+        .expect("compile");
+    let fields: Vec<_> = <Job as rustango::core::Model>::SCHEMA
+        .scalar_fields()
+        .collect();
+    let row = rustango::sql::select_one_row_as_json(pool, &q, &fields)
+        .await
+        .expect("only the first row is read")
+        .expect("a row");
+    assert_eq!(row["id"], 1);
+}
+
 tri_dialect_test! {
     model: Job,
     sqlite: file,
@@ -206,5 +232,6 @@ tri_dialect_test! {
         pool_write_inside_a_default_atomic,
         a_share_lock_keeps_nowait,
         a_single_row_read_fetches_one_row,
+        a_single_row_json_read_fetches_one_row,
     ],
 }
