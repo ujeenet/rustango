@@ -1,0 +1,665 @@
+impl ::rustango::serializer::ModelSerializer for PostSerializer {
+    type Model = Post;
+    fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
+        ::std::vec![]
+    }
+    fn from_model(model: &Self::Model) -> Self {
+        Self {
+            id: ::core::clone::Clone::clone(&model.id),
+            title: ::core::clone::Clone::clone(&model.title),
+            text: ::core::clone::Clone::clone(&model.body),
+            password: ::core::default::Default::default(),
+            extra: ::core::default::Default::default(),
+            words: Self::word_count(model),
+            rank: ::core::clone::Clone::clone(&model.rank),
+        }
+    }
+    fn writable_fields() -> &'static [&'static str] {
+        &["title", "text", "password", "rank"]
+    }
+    fn writable_source_fields() -> &'static [&'static str] {
+        &["title", "body", "password", "rank"]
+    }
+    fn readable_source_fields() -> &'static [&'static str] {
+        &["id", "title", "body", "rank"]
+    }
+    fn readable_fields() -> &'static [&'static str] {
+        &["id", "title", "text", "rank"]
+    }
+    fn from_writable_json(
+        __body: &::rustango::__serde_json::Value,
+    ) -> ::core::result::Result<Self, ::rustango::forms::FormErrors> {
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        let __obj = __body.as_object();
+        let __out = Self {
+            id: ::core::default::Default::default(),
+            title: match __obj.and_then(|__o| __o.get("title")) {
+                ::core::option::Option::Some(__v) => {
+                    match ::rustango::__serde_json::from_value::<
+                        String,
+                    >(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add("title".to_owned(), __e.to_string());
+                            ::core::default::Default::default()
+                        }
+                    }
+                }
+                ::core::option::Option::None => ::core::default::Default::default(),
+            },
+            text: match __obj.and_then(|__o| __o.get("text")) {
+                ::core::option::Option::Some(__v) => {
+                    match ::rustango::__serde_json::from_value::<
+                        String,
+                    >(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add("text".to_owned(), __e.to_string());
+                            ::core::default::Default::default()
+                        }
+                    }
+                }
+                ::core::option::Option::None => ::core::default::Default::default(),
+            },
+            password: match __obj.and_then(|__o| __o.get("password")) {
+                ::core::option::Option::Some(__v) => {
+                    match ::rustango::__serde_json::from_value::<
+                        String,
+                    >(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add("password".to_owned(), __e.to_string());
+                            ::core::default::Default::default()
+                        }
+                    }
+                }
+                ::core::option::Option::None => ::core::default::Default::default(),
+            },
+            extra: ::core::default::Default::default(),
+            words: ::core::default::Default::default(),
+            rank: match __obj.and_then(|__o| __o.get("rank")) {
+                ::core::option::Option::Some(__v) => {
+                    match ::rustango::__serde_json::from_value::<
+                        i32,
+                    >(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add("rank".to_owned(), __e.to_string());
+                            ::core::default::Default::default()
+                        }
+                    }
+                }
+                ::core::option::Option::None => ::core::default::Default::default(),
+            },
+        };
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(__out)
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+    fn validate_patch(
+        __stored: &Self::Model,
+        __body: &::rustango::__serde_json::Value,
+    ) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        let __obj = __body.as_object();
+        #[allow(unused_mut)]
+        let mut __merged = <Self as ::rustango::serializer::ModelSerializer>::from_model(
+            __stored,
+        );
+        if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get("title"))
+        {
+            match ::rustango::__serde_json::from_value::<
+                String,
+            >(::core::clone::Clone::clone(__v)) {
+                ::core::result::Result::Ok(__x) => __merged.title = __x,
+                ::core::result::Result::Err(__e) => {
+                    __errors.add("title".to_owned(), __e.to_string());
+                }
+            }
+        }
+        if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get("text"))
+        {
+            match ::rustango::__serde_json::from_value::<
+                String,
+            >(::core::clone::Clone::clone(__v)) {
+                ::core::result::Result::Ok(__x) => __merged.text = __x,
+                ::core::result::Result::Err(__e) => {
+                    __errors.add("text".to_owned(), __e.to_string());
+                }
+            }
+        }
+        if let ::core::option::Option::Some(__v) = __obj
+            .and_then(|__o| __o.get("password"))
+        {
+            match ::rustango::__serde_json::from_value::<
+                String,
+            >(::core::clone::Clone::clone(__v)) {
+                ::core::result::Result::Ok(__x) => __merged.password = __x,
+                ::core::result::Result::Err(__e) => {
+                    __errors.add("password".to_owned(), __e.to_string());
+                }
+            }
+        }
+        if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get("rank"))
+        {
+            match ::rustango::__serde_json::from_value::<
+                i32,
+            >(::core::clone::Clone::clone(__v)) {
+                ::core::result::Result::Ok(__x) => __merged.rank = __x,
+                ::core::result::Result::Err(__e) => {
+                    __errors.add("rank".to_owned(), __e.to_string());
+                }
+            }
+        }
+        if !__errors.is_empty() {
+            return ::core::result::Result::Err(__errors);
+        }
+        __merged.__rustango_validate_patch(__obj)
+    }
+    fn validate(&self) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+        let __sent = |_: &str| true;
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        ::rustango::forms::validators::assert_length_bounded::<String>();
+        if __sent("title") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("title");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                    200usize,
+                )
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                1usize,
+            );
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.title)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "title",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "title",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("text") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("body");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.text)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "text",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "text",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("password") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("password");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.password)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "password",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "password",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        ::rustango::forms::validators::assert_number_bounded::<i32>();
+        if __sent("rank") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("rank");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::Some(0i64)
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::Some(10i64)
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.rank)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "rank",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "rank",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("title") {
+            if let ::core::result::Result::Err(__e) = Self::check_title(&self.title) {
+                __errors.add("title".to_owned(), __e);
+            }
+        }
+        if let ::core::result::Result::Err(__cross) = self.cross_check() {
+            __errors.merge(__cross);
+        }
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+}
+impl PostSerializer {
+    #[doc(hidden)]
+    fn __rustango_validate_patch(
+        &self,
+        __obj: ::core::option::Option<
+            &::rustango::__serde_json::Map<
+                ::std::string::String,
+                ::rustango::__serde_json::Value,
+            >,
+        >,
+    ) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+        let __sent = |__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n));
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        ::rustango::forms::validators::assert_length_bounded::<String>();
+        if __sent("title") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("title");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                    200usize,
+                )
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                1usize,
+            );
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.title)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "title",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "title",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("text") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("body");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.text)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "text",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "text",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("password") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("password");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.password)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "password",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "password",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        ::rustango::forms::validators::assert_number_bounded::<i32>();
+        if __sent("rank") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("rank");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::Some(0i64)
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::Some(10i64)
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.rank)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "rank",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "rank",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("title") {
+            if let ::core::result::Result::Err(__e) = Self::check_title(&self.title) {
+                __errors.add("title".to_owned(), __e);
+            }
+        }
+        if let ::core::result::Result::Err(__cross) = self.cross_check() {
+            __errors.merge(__cross);
+        }
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+}
+impl ::rustango::__serde::Serialize for PostSerializer {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: ::rustango::__serde::Serializer,
+    {
+        use ::rustango::__serde::ser::SerializeStruct;
+        let mut __state = serializer
+            .serialize_struct("PostSerializer", 0usize + 1 + 1 + 1 + 1 + 1 + 1)?;
+        __state.serialize_field("id", &self.id)?;
+        __state.serialize_field("title", &self.title)?;
+        __state.serialize_field("text", &self.text)?;
+        __state.serialize_field("extra", &self.extra)?;
+        __state.serialize_field("words", &self.words)?;
+        __state.serialize_field("rank", &self.rank)?;
+        __state.end()
+    }
+}
+impl ::rustango::openapi::OpenApiSchema for PostSerializer {
+    fn openapi_schema() -> ::rustango::openapi::Schema {
+        ::rustango::openapi::Schema::object()
+            .property(
+                "id",
+                <i64 as ::rustango::openapi::OpenApiSchema>::openapi_schema(),
+            )
+            .property(
+                "title",
+                <String as ::rustango::openapi::OpenApiSchema>::openapi_schema()
+                    .field_limits(
+                        <Post as ::rustango::core::Model>::SCHEMA.field("title"),
+                        ::core::option::Option::Some(200u64),
+                        ::core::option::Option::Some(1u64),
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                    ),
+            )
+            .property(
+                "text",
+                <String as ::rustango::openapi::OpenApiSchema>::openapi_schema()
+                    .field_limits(
+                        <Post as ::rustango::core::Model>::SCHEMA.field("body"),
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                    ),
+            )
+            .property(
+                "extra",
+                <Option<String> as ::rustango::openapi::OpenApiSchema>::openapi_schema()
+                    .nullable(),
+            )
+            .property(
+                "words",
+                <i64 as ::rustango::openapi::OpenApiSchema>::openapi_schema(),
+            )
+            .property(
+                "rank",
+                <i32 as ::rustango::openapi::OpenApiSchema>::openapi_schema()
+                    .field_limits(
+                        <Post as ::rustango::core::Model>::SCHEMA.field("rank"),
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                        ::core::option::Option::Some(0i64),
+                        ::core::option::Option::Some(10i64),
+                    ),
+            )
+            .required(["id", "title", "text", "words", "rank"])
+    }
+}
+impl PostSerializer {
+    /// Run the declarative field constraints, every
+    /// `#[serializer(validate = "...")]` per-field validator,
+    /// and (when declared) the container-level cross-field
+    /// validator. Aggregates errors into `FormErrors` keyed by
+    /// the field name. Returns `Ok(())` when all pass.
+    pub fn validate(&self) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+        let __sent = |_: &str| true;
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        ::rustango::forms::validators::assert_length_bounded::<String>();
+        if __sent("title") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("title");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                    200usize,
+                )
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::Some(
+                1usize,
+            );
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.title)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "title",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "title",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("text") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("body");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.text)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "text",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "text",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("password") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("password");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.password)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "password",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "password",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        ::rustango::forms::validators::assert_number_bounded::<i32>();
+        if __sent("rank") {
+            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("rank");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::Some(0i64)
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::Some(10i64)
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__serde_json::to_value(&self.rank)
+                .unwrap_or(::rustango::__serde_json::Value::Null);
+            ::rustango::forms::validators::check_value(
+                "rank",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::forms::validators::check_model_rules(
+                "rank",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __sent("title") {
+            if let ::core::result::Result::Err(__e) = Self::check_title(&self.title) {
+                __errors.add("title".to_owned(), __e);
+            }
+        }
+        if let ::core::result::Result::Err(__cross) = self.cross_check() {
+            __errors.merge(__cross);
+        }
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+}

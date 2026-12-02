@@ -47,6 +47,8 @@ fn rustango_root() -> TokenStream2 {
 }
 
 mod data_step;
+#[cfg(test)]
+mod snapshot_tests;
 mod text_enum;
 
 /// Derive `rustango::core::TextEnum` on a fieldless enum: stored as text,

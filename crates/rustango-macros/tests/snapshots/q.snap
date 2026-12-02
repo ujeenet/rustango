@@ -1,0 +1,6 @@
+fn __snapshot() {
+    let _ = ::rustango::core::Column::icontains(
+        User::email,
+        ::std::string::ToString::to_string(&("alice")),
+    );
+}

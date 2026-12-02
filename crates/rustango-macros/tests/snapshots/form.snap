@@ -1,0 +1,201 @@
+impl ::rustango::forms::Form for SignupForm {
+    fn parse(
+        data: &::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    ) -> ::core::result::Result<Self, ::rustango::forms::FormErrors> {
+        let mut __errors = ::rustango::forms::FormErrors::default();
+        let mut name = {
+            let __raw: ::core::option::Option<&::std::string::String> = data.get("name");
+            let __v: ::std::string::String = match __raw {
+                ::core::option::Option::Some(__s) if !__s.is_empty() => {
+                    ::core::clone::Clone::clone(__s)
+                }
+                _ => {
+                    __errors.add("name", "This field is required.");
+                    ::std::string::String::new()
+                }
+            };
+            if let ::core::option::Option::Some(__s) = ::core::option::Option::Some(
+                &__v,
+            ) {
+                if __s.chars().count() < 1usize {
+                    __errors
+                        .add(
+                            "name",
+                            ::std::format!(
+                                "Ensure this value has at least {} characters.", 1usize
+                            ),
+                        );
+                }
+            }
+            if let ::core::option::Option::Some(__s) = ::core::option::Option::Some(
+                &__v,
+            ) {
+                if __s.chars().count() > 64usize {
+                    __errors
+                        .add(
+                            "name",
+                            ::std::format!(
+                                "Ensure this value has at most {} characters.", 64usize
+                            ),
+                        );
+                }
+            }
+            __v
+        };
+        if __errors.fields().get("name").is_none() {
+            match Self::trim_name(&name) {
+                ::core::result::Result::Ok(__cleaned) => {
+                    name = __cleaned;
+                }
+                ::core::result::Result::Err(__msg) => {
+                    __errors.add("name", __msg);
+                }
+            }
+        }
+        let mut age = {
+            let __raw: ::core::option::Option<&::std::string::String> = data.get("age");
+            let __v: i32 = match __raw {
+                ::core::option::Option::Some(__s) if !__s.is_empty() => {
+                    match __s
+                        .parse::<i32>()
+                        .map_err(|__e| ::std::string::ToString::to_string(&__e))
+                    {
+                        ::core::result::Result::Ok(__n) => __n,
+                        ::core::result::Result::Err(__e) => {
+                            __errors
+                                .add(
+                                    "age",
+                                    ::std::format!("Enter a valid {} value: {}", "i32", __e),
+                                );
+                            0i32
+                        }
+                    }
+                }
+                _ => {
+                    __errors.add("age", "This field is required.");
+                    0i32
+                }
+            };
+            if let ::core::option::Option::Some(__n) = ::core::option::Option::Some(
+                &__v,
+            ) {
+                if (*__n as f64) < (0i64 as f64) {
+                    __errors
+                        .add(
+                            "age",
+                            ::std::format!(
+                                "Ensure this value is greater than or equal to {}.", 0i64
+                            ),
+                        );
+                }
+            }
+            if let ::core::option::Option::Some(__n) = ::core::option::Option::Some(
+                &__v,
+            ) {
+                if (*__n as f64) > (150i64 as f64) {
+                    __errors
+                        .add(
+                            "age",
+                            ::std::format!(
+                                "Ensure this value is less than or equal to {}.", 150i64
+                            ),
+                        );
+                }
+            }
+            __v
+        };
+        let mut score = {
+            let __raw: ::core::option::Option<&::std::string::String> = data
+                .get("score");
+            let __v: f64 = match __raw {
+                ::core::option::Option::Some(__s) if !__s.is_empty() => {
+                    match __s
+                        .parse::<f64>()
+                        .map_err(|__e| ::std::string::ToString::to_string(&__e))
+                        .and_then(|__n| {
+                            if __n.is_finite() {
+                                ::core::result::Result::Ok(__n)
+                            } else {
+                                ::core::result::Result::Err(
+                                    ::std::string::String::from("not a finite number"),
+                                )
+                            }
+                        })
+                    {
+                        ::core::result::Result::Ok(__n) => __n,
+                        ::core::result::Result::Err(__e) => {
+                            __errors
+                                .add(
+                                    "score",
+                                    ::std::format!("Enter a valid {} value: {}", "f64", __e),
+                                );
+                            0f64
+                        }
+                    }
+                }
+                _ => {
+                    __errors.add("score", "This field is required.");
+                    0f64
+                }
+            };
+            __v
+        };
+        let mut active = {
+            let __raw: ::core::option::Option<&::std::string::String> = data
+                .get("active");
+            let __v: bool = match __raw {
+                ::core::option::Option::None => false,
+                ::core::option::Option::Some(__s) => {
+                    match ::rustango::forms::checkbox(__s) {
+                        ::core::option::Option::Some(__b) => __b,
+                        ::core::option::Option::None => {
+                            __errors.add("active", "Enter true or false.");
+                            false
+                        }
+                    }
+                }
+            };
+            __v
+        };
+        let mut email = {
+            let __raw: ::core::option::Option<&::std::string::String> = data
+                .get("email");
+            let __v: ::core::option::Option<::std::string::String> = match __raw {
+                ::core::option::Option::None => ::core::option::Option::None,
+                ::core::option::Option::Some(__s) if __s.is_empty() => {
+                    ::core::option::Option::None
+                }
+                ::core::option::Option::Some(__s) => {
+                    ::core::option::Option::Some(::core::clone::Clone::clone(__s))
+                }
+            };
+            __v
+        };
+        if __errors.is_empty() {
+            let __candidate = Self {
+                name,
+                age,
+                score,
+                active,
+                email,
+            };
+            if let ::core::result::Result::Err(__other) = Self::check_all(&__candidate) {
+                __errors.merge(__other);
+            }
+            if !__errors.is_empty() {
+                return ::core::result::Result::Err(__errors);
+            }
+            return ::core::result::Result::Ok(__candidate);
+        }
+        if !__errors.is_empty() {
+            return ::core::result::Result::Err(__errors);
+        }
+        ::core::result::Result::Ok(Self {
+            name,
+            age,
+            score,
+            active,
+            email,
+        })
+    }
+}

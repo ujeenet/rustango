@@ -1,0 +1,18 @@
+fn __snapshot() {
+    let _ = ::rustango::static_files::EmbeddedDir::__new(
+        &[
+            (
+                "css/site.css",
+                ::core::include_bytes!(
+                    "$CARGO_MANIFEST_DIR/tests/snapshots/fixtures/static/css/site.css"
+                ) as &'static [u8],
+            ),
+            (
+                "robots.txt",
+                ::core::include_bytes!(
+                    "$CARGO_MANIFEST_DIR/tests/snapshots/fixtures/static/robots.txt"
+                ) as &'static [u8],
+            ),
+        ],
+    );
+}

@@ -1,0 +1,63 @@
+impl ::rustango::core::TextEnum for Status {
+    const NAME: &'static str = "Status";
+    const VARIANTS: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Draft, "draft", "Draft"),
+        (Self::Live, "live", "Published"),
+        (Self::InReview, "in_review", "InReview"),
+    ];
+    const ALIASES: &'static [(Self, &'static str)] = &[(Self::Live, "published")];
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Live => "live",
+            Self::InReview => "in_review",
+        }
+    }
+    fn from_db(
+        stored: &str,
+    ) -> ::core::result::Result<Self, ::rustango::core::UnknownVariant> {
+        match stored {
+            "draft" => ::core::result::Result::Ok(Self::Draft),
+            "live" | "published" => ::core::result::Result::Ok(Self::Live),
+            "in_review" => ::core::result::Result::Ok(Self::InReview),
+            _ => {
+                ::core::result::Result::Err(
+                    ::rustango::core::UnknownVariant::new::<Self>(stored),
+                )
+            }
+        }
+    }
+}
+impl ::core::fmt::Display for Status {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.pad(<Self as ::rustango::core::TextEnum>::as_str(self))
+    }
+}
+impl ::core::str::FromStr for Status {
+    type Err = ::rustango::core::UnknownVariant;
+    fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+        <Self as ::rustango::core::TextEnum>::from_db(s)
+    }
+}
+impl ::rustango::__serde::Serialize for Status {
+    fn serialize<S: ::rustango::__serde::Serializer>(
+        &self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        s.serialize_str(<Self as ::rustango::core::TextEnum>::as_str(self))
+    }
+}
+impl<'de> ::rustango::__serde::Deserialize<'de> for Status {
+    fn deserialize<D: ::rustango::__serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        let s = <::std::string::String as ::rustango::__serde::Deserialize>::deserialize(
+            d,
+        )?;
+        <Self as ::rustango::core::TextEnum>::from_db(&s)
+            .map_err(<D::Error as ::rustango::__serde::de::Error>::custom)
+    }
+}
+::rustango::__text_column_impls!(
+    [] Status, | stored | < Status as ::rustango::core::TextEnum > ::from_db(stored)
+);

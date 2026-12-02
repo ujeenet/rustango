@@ -1,0 +1,16 @@
+fn main() -> ::std::process::ExitCode {
+    {}
+    async fn __rustango_main_body() {
+        run().await
+    }
+    ::rustango::__private_runtime::run_on_main_thread(
+        16777216usize,
+        || {
+            let __rt = ::rustango::__private_runtime::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime");
+            ::std::process::Termination::report(__rt.block_on(__rustango_main_body()))
+        },
+    )
+}
