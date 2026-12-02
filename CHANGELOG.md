@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
 - `OrgResolver::resolve_shared_in` resolves to an `Arc<Org>`. The built-in resolvers share their cached org instead of copying it.
+- `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal` field: a `NUMERIC(P,S)` column read at scale `S` on every backend (`12.5` reads as `12.50`), and writes with extra fraction or whole digits refused. Changing it is a migration.
 - `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
 
 ### Fixed

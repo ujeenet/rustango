@@ -2207,8 +2207,8 @@ mod values;
 #[allow(unused_imports)]
 pub use values::{
     fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list, try_get_flat,
-    try_get_flat_my, try_get_flat_sqlite, FlatScalar, MaybeMyScalar, MaybePgScalar,
-    MaybeSqliteScalar,
+    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, FlatScalar, MaybeMyScalar,
+    MaybePgScalar, MaybeSqliteScalar,
 };
 pub(crate) use values::{fetch_values_flat_on, fetch_values_list_on};
 

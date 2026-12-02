@@ -923,7 +923,7 @@ impl FieldSnapshot {
         Self {
             name: f.name.to_owned(),
             column: f.column.to_owned(),
-            ty: field_type_name(f.ty).into_owned(),
+            ty: column_type_name(f).into_owned(),
             nullable: f.nullable,
             primary_key: f.primary_key,
             max_length: f.max_length,
@@ -957,6 +957,9 @@ pub(crate) fn field_type_from_name(name: &str) -> Option<FieldType> {
     if let Some(srid) = sized("geometry") {
         return Some(FieldType::Geometry(srid));
     }
+    if decimal_spec_from_name(name).is_some() {
+        return Some(FieldType::Decimal);
+    }
     Some(match name {
         "i16" => FieldType::I16,
         "i32" => FieldType::I32,
@@ -983,6 +986,27 @@ pub(crate) fn field_type_from_name(name: &str) -> Option<FieldType> {
         "hstore" => FieldType::HStore,
         _ => return None,
     })
+}
+
+/// The size in a `decimal(10,2)` type name; `None` for a bare `decimal`.
+pub(crate) fn decimal_spec_from_name(name: &str) -> Option<crate::core::DecimalSpec> {
+    let (p, s) = name
+        .strip_prefix("decimal(")?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let (p, s) = (p.trim().parse().ok()?, s.trim().parse().ok()?);
+    let valid = (1..=crate::core::DecimalSpec::MAX_DIGITS).contains(&p) && s <= p;
+    valid.then(|| crate::core::DecimalSpec::new(p, s))
+}
+
+/// [`field_type_name`] plus a decimal's size, so changing it is a diff.
+pub(crate) fn column_type_name(f: &crate::core::FieldSchema) -> std::borrow::Cow<'static, str> {
+    match (f.ty, f.decimal) {
+        (FieldType::Decimal, Some(spec)) => {
+            format!("decimal({},{})", spec.max_digits(), spec.decimal_places()).into()
+        }
+        (ty, _) => field_type_name(ty),
+    }
 }
 
 /// A snapshot type name of an integer column.
@@ -1296,6 +1320,7 @@ mod composite_fk_snapshot_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }];
         static COMPS: [CompositeFkRelation; 1] = [CompositeFkRelation {
             name: "target",
@@ -1384,6 +1409,7 @@ mod composite_fk_snapshot_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }];
         static MANAGED: ModelSchema = ModelSchema {
             name: "Managed",
@@ -1494,6 +1520,7 @@ mod composite_fk_snapshot_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }];
         static MS: ModelSchema = ModelSchema {
             name: "Plain",
@@ -1646,6 +1673,7 @@ mod generated_as_and_db_comment_capture {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
             FieldSchema {
                 name: "total",
@@ -1673,6 +1701,7 @@ mod generated_as_and_db_comment_capture {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
             FieldSchema {
                 name: "label",
@@ -1700,6 +1729,7 @@ mod generated_as_and_db_comment_capture {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             },
         ];
         static MS: ModelSchema = ModelSchema {
