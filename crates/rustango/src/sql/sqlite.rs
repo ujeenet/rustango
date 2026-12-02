@@ -116,6 +116,10 @@ pub static DIALECT: &Sqlite = &Sqlite;
 impl super::dialect::sealed::Sealed for Sqlite {}
 
 impl Dialect for Sqlite {
+    fn temp_schema(&self) -> Option<&'static str> {
+        Some("temp")
+    }
+
     fn kind(&self) -> DialectKind {
         DialectKind::Sqlite
     }
@@ -884,6 +888,7 @@ mod tests {
         extra_permissions: &[],
         global_scopes: &[],
         access: None,
+        temporary: false,
     };
 
     /// #2416: SQLite has no `DEFAULT` in VALUES; NULL fills an integer PK.

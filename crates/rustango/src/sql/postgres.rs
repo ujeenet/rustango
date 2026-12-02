@@ -113,6 +113,20 @@ impl Dialect for Postgres {
         ))
     }
 
+    fn temp_schema(&self) -> Option<&'static str> {
+        Some("pg_temp")
+    }
+
+    fn temp_tables_end_with_transaction(&self) -> bool {
+        true
+    }
+
+    /// Autovacuum never analyzes a temp table.
+    fn analyze_temp_table_sql(&self, table: &str) -> Option<String> {
+        let target = crate::sql::TableTarget::in_schema(self.temp_schema(), table);
+        Some(format!("ANALYZE {}", target.quoted(self)))
+    }
+
     fn database_exists_sql(&self, db: &DatabaseName) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             format!(

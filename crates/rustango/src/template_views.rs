@@ -5344,6 +5344,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 
@@ -5467,6 +5468,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 
@@ -5881,6 +5883,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }));
         assert!(resolve_order_by(no_pk, &[]).unwrap().is_empty());
     }
@@ -6343,6 +6346,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }));
         let pk = uuid_schema.primary_key().unwrap();
         let raw = "550e8400-e29b-41d4-a716-446655440000";
@@ -6416,6 +6420,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 

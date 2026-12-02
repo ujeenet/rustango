@@ -998,6 +998,9 @@ pub struct ModelSchema {
     /// `#[rustango(access = "open" | "admin_only" | "never")]`. `None`
     /// (undeclared) serves as [`TableAccess::Open`]; see [`Self::table_access`].
     pub access: Option<TableAccess>,
+    /// `#[rustango(temporary)]`: the table lives on one
+    /// [`crate::sql::TempConn`], so migrations and the registry never see it.
+    pub temporary: bool,
 }
 
 /// One auto-applied query filter, from
@@ -1061,10 +1064,11 @@ impl ModelSchema {
 
 impl ModelSchema {
     /// `true` when migrations create and alter this model's table:
-    /// not a view, not `managed = false`, not a proxy of another model.
+    /// not a view, not `managed = false`, not a proxy of another model,
+    /// not a temporary table.
     #[must_use]
     pub const fn owns_table(&self) -> bool {
-        !self.is_view && self.managed && !self.proxy
+        !self.is_view && self.managed && !self.proxy && !self.temporary
     }
 
     /// A table-backed, tenant-scoped, `managed` model with no fields
@@ -1118,6 +1122,7 @@ impl ModelSchema {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }
     }
 
@@ -2145,6 +2150,7 @@ pub struct ModelSchemaParts {
     pub extra_permissions: &'static [(&'static str, &'static str)],
     pub global_scopes: &'static [GlobalScope],
     pub access: Option<TableAccess>,
+    pub temporary: bool,
 }
 
 impl ModelSchema {
@@ -2186,7 +2192,13 @@ impl ModelSchema {
             extra_permissions,
             global_scopes,
             access,
+            temporary,
         } = parts;
+        // A temp table is created by its connection, never a view or someone else's.
+        assert!(
+            !temporary || (!is_view && !proxy && managed),
+            "`temporary` cannot be combined with `view`, `proxy` or `managed = false`"
+        );
         Self {
             name,
             table,
@@ -2221,6 +2233,7 @@ impl ModelSchema {
             extra_permissions,
             global_scopes,
             access,
+            temporary,
         }
     }
 }

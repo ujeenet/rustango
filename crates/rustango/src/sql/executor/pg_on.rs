@@ -20,6 +20,7 @@ use crate::sql::Dialect as _;
 /// driver rejects it.
 pub(crate) async fn pg_insert_returning<'c, E>(
     executor: E,
+    held: &crate::sql::temp::Held,
     query: Cow<'_, InsertQuery>,
 ) -> Result<PgRow, ExecError>
 where
@@ -31,7 +32,7 @@ where
     query.validate()?;
     let stmt = Postgres.compile_insert_cow(query)?;
     let q: Query<'_, sqlx::Postgres, PgArguments> = sqlx::query(&stmt.sql);
-    let q = bind_pg(q, stmt.params)?;
+    let q = bind_pg(q, stmt.params, held)?;
     let row = q.fetch_one(executor).await?;
     Ok(row)
 }

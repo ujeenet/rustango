@@ -32,6 +32,8 @@ pub struct PoolTx<'a> {
     pool: PoolId,
     /// Savepoints [`Self::next_savepoint`] has named so far.
     savepoints: usize,
+    /// The temp tables of the connection it was opened on.
+    pub(crate) temps: crate::sql::temp::Held,
 }
 
 /// A driver connection a [`PoolTx`] can begin on.
@@ -67,6 +69,21 @@ pub(crate) enum TxStatus {
     Ended,
 }
 
+/// One simple query: outside a transaction SAVEPOINT is 25P01, in a
+/// failed one 25P02. Read its outcome with [`pg_status`].
+#[cfg(feature = "postgres")]
+pub(crate) const PG_TX_PROBE: &str = "SAVEPOINT rustango_probe; RELEASE SAVEPOINT rustango_probe";
+
+/// The transaction state [`PG_TX_PROBE`] found.
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_status(probe: Result<(), sqlx::Error>) -> TxStatus {
+    match probe {
+        Ok(()) => TxStatus::Open,
+        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("25P01") => TxStatus::Ended,
+        Err(_) => TxStatus::Failed,
+    }
+}
+
 /// The driver-typed transaction inside a [`PoolTx`].
 #[non_exhaustive]
 pub enum TxConn<'a> {
@@ -85,7 +102,14 @@ impl<'a> PoolTx<'a> {
             conn,
             pool,
             savepoints: 0,
+            temps: crate::sql::temp::Held::default(),
         }
+    }
+
+    /// This transaction, opened on a connection holding the temp tables `temps`.
+    pub(crate) fn holding(mut self, temps: crate::sql::temp::Held) -> Self {
+        self.temps = temps;
+        self
     }
 
     /// A quoted savepoint name no earlier call on this transaction used.
@@ -166,18 +190,7 @@ impl<'a> PoolTx<'a> {
     pub(crate) async fn status(&mut self) -> TxStatus {
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(_) => {
-                // One simple query: outside a transaction SAVEPOINT is 25P01,
-                // in a failed one 25P02.
-                let probe = "SAVEPOINT rustango_probe; RELEASE SAVEPOINT rustango_probe";
-                match self.execute_unprepared(probe).await {
-                    Ok(()) => TxStatus::Open,
-                    Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("25P01") => {
-                        TxStatus::Ended
-                    }
-                    Err(_) => TxStatus::Failed,
-                }
-            }
+            TxConn::Postgres(_) => pg_status(self.execute_unprepared(PG_TX_PROBE).await),
             #[cfg(feature = "mysql")]
             TxConn::Mysql(tx) => {
                 // sqlx checks the server's in-transaction flag after its

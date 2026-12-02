@@ -268,6 +268,28 @@ impl Dialect for MySql {
         ))
     }
 
+    /// `TEMPORARY` drops only temp tables, so a real one is never hit.
+    fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+        if tables.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+        vec![format!(
+            "DROP TEMPORARY TABLE IF EXISTS {}",
+            names.join(", ")
+        )]
+    }
+
+    /// `information_schema` lists no temp table, only the real ones.
+    fn real_table_exists_sql(&self, table: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT count(*) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+                .to_owned(),
+            [table.to_owned()],
+        ))
+    }
+
     fn database_exists_sql(&self, db: &DatabaseName) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?".to_owned(),
@@ -1412,7 +1434,7 @@ fn write_mysql_bulk_update(
         .collect();
 
     b.sql.push_str("UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" INNER JOIN (");
     // Both spellings bind the rows in the same order.
     let (mut my, mut maria) = (String::from("VALUES "), String::new());
@@ -2359,6 +2381,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 }

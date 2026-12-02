@@ -65,6 +65,9 @@ pub(super) struct Sql<'d> {
     pub derive_dml_target: Option<usize>,
     /// Shallowest scope depth a correlated reference read since cleared.
     pub outer_reach: Option<usize>,
+    /// Each temp table the statement names, repeats kept; see
+    /// [`Self::write_model_table`].
+    temps: Vec<&'static str>,
     /// Reused for labels built from parts, so each skips an allocation.
     scratch: String,
 }
@@ -95,7 +98,7 @@ impl Scope {
     /// `<table>` or `<table> AS <alias>`, as a FROM item.
     fn write_from(self, b: &mut Sql<'_>) {
         let alias = (self.name != self.model.table).then_some(self.name);
-        b.write_table(self.model.table, alias);
+        b.write_model_table(self.model, alias);
     }
 
     /// An explicit `<table>.` reference to this scope's own table reads
@@ -150,6 +153,7 @@ impl<'d> Sql<'d> {
             read_dml_target: false,
             derive_dml_target: None,
             outer_reach: None,
+            temps: Vec::new(),
             scratch: String::new(),
         }
     }
@@ -172,6 +176,7 @@ impl<'d> Sql<'d> {
             read_dml_target: false,
             derive_dml_target: None,
             outer_reach: None,
+            temps: Vec::new(),
             scratch: String::new(),
         }
     }
@@ -269,16 +274,53 @@ impl<'d> Sql<'d> {
     /// item goes through here, so MySQL knows which subqueries hit 1093.
     /// `alias` is written as ` AS <alias>`.
     fn write_table(&mut self, name: &str, alias: Option<&str>) {
+        self.write_table_in(None, name, alias);
+    }
+
+    /// [`Self::write_table`] for `model`'s table, temp tables included.
+    fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
+        let schema = self.temp_schema_of(model);
+        self.write_table_in(schema, model.table, alias);
+    }
+
+    /// `model`'s table as an INSERT, UPDATE or DELETE target.
+    pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
+        let schema = self.temp_schema_of(model);
+        self.write_in(schema, model.table);
+    }
+
+    /// The one place a model's table name is resolved: a temp table is
+    /// recorded on the statement, for the binder's connection check, and
+    /// qualified where the dialect can, so on any other connection it is
+    /// an error, never a real table of the same name.
+    fn temp_schema_of(&mut self, model: &'static ModelSchema) -> Option<&'static str> {
+        if !model.temporary {
+            return None;
+        }
+        self.temps.push(model.table);
+        self.d.temp_schema()
+    }
+
+    /// `name`, under `schema` when given.
+    fn write_in(&mut self, schema: Option<&str>, name: &str) {
+        if let Some(schema) = schema {
+            self.write_ident(schema);
+            self.sql.push('.');
+        }
+        self.write_ident(name);
+    }
+
+    fn write_table_in(&mut self, schema: Option<&str>, name: &str, alias: Option<&str>) {
         let target = self.dml_target == Some(name);
         // A correlated derived table fails on MariaDB; a derived target does not.
         let derive = target && self.derive_dml_target == Some(self.scope_stack.len());
         self.read_dml_target |= target && !derive;
         if derive {
             self.sql.push_str("(SELECT * FROM ");
-            self.write_ident(name);
+            self.write_in(schema, name);
             self.sql.push(')');
         } else {
-            self.write_ident(name);
+            self.write_in(schema, name);
         }
         if let Some(alias) = alias.or(derive.then_some(name)) {
             self.sql.push_str(" AS ");
@@ -363,7 +405,8 @@ impl<'d> Sql<'d> {
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
     pub(super) fn finish(mut self) -> Result<CompiledStatement, SqlError> {
-        let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?;
+        let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
+            .naming(std::mem::take(&mut self.temps));
         if self.group_concat {
             // A statement-level hint: it covers the GROUP_CONCAT in any block.
             let start = self.sql.len() - self.sql.trim_start_matches('(').len();
@@ -1629,8 +1672,8 @@ fn write_model_joins(b: &mut Sql<'_>, joins: &[crate::core::Join]) -> Result<(),
         b.sql.push(' ');
         b.sql.push_str(kind_kw);
         b.sql.push(' ');
-        b.write_table(
-            join.target.table,
+        b.write_model_table(
+            join.target,
             Some(&crate::core::joins::sql_label(join.alias)),
         );
         b.sql.push_str(" ON ");
@@ -2297,7 +2340,7 @@ fn write_insert_values(
     }
 
     b.sql.push_str("INSERT INTO ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
 
     if query.columns.is_empty() {
         b.sql.push_str(b.d.default_values_clause());
@@ -2381,7 +2424,7 @@ pub(super) fn write_bulk_insert(
     let rows = ValueRows::from(rows);
 
     b.sql.push_str("INSERT INTO ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
 
     if query.columns.is_empty() {
         let pk = query
@@ -2463,7 +2506,7 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("UPDATE ");
-        b.write_ident(query.model.table);
+        b.write_model_target(query.model);
         b.sql.push_str(" SET ");
 
         let mut first = true;
@@ -4656,7 +4699,7 @@ pub(super) fn write_delete(b: &mut Sql<'_>, query: &DeleteQuery) -> Result<(), S
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("DELETE FROM ");
-        b.write_ident(query.model.table);
+        b.write_model_target(query.model);
         write_where(b, &query.where_clause, Some(query.model))?;
         Ok(())
     })();
@@ -4759,7 +4802,7 @@ pub(super) fn write_bulk_update_sqlite(
         b.sql.push(')');
     }
     b.sql.push_str(") UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" SET ");
     let mut first_col = true;
     for col in &query.update_columns {
@@ -4818,7 +4861,7 @@ pub(super) fn write_bulk_update_pg(
     let (query, pk_field, rows) = split_bulk_update(query)?;
 
     b.sql.push_str("UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" SET ");
     let mut first = true;
     for col in &query.update_columns {

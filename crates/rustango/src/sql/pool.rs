@@ -122,6 +122,11 @@ impl PoolId {
         Self(pool.clone())
     }
 
+    /// The pool itself.
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.0
+    }
+
     fn key(&self) -> *const () {
         key_of(&self.0)
     }

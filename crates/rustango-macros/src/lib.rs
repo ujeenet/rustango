@@ -993,10 +993,21 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut container = parse_container_attrs(input)?;
     let table = container
         .table
+        .take()
         .unwrap_or_else(|| to_snake_case(&struct_name.to_string()));
     let model_name = struct_name.to_string();
 
     let collected = collect_fields(named, &table, struct_name)?;
+    if container.temporary {
+        check_temporary(
+            &container,
+            &table,
+            collected.soft_delete_column.is_some(),
+            struct_name,
+        )?;
+        // On by default; a temp table gets no permission rows.
+        container.permissions = false;
+    }
     // An explicit `self_pk_column` must name a column of this model.
     let explicit_pks = container
         .reverse_has_relations
@@ -1228,6 +1239,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         container.base_manager_name.as_deref(),
         container.order_with_respect_to.as_deref(),
         container.proxy,
+        container.temporary,
         &container.required_db_features,
         container.required_db_vendor.as_deref(),
         container.default_related_name.as_deref(),
@@ -1274,11 +1286,61 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         &collected.from_row_inits,
         &collected.from_row_inits_my,
     );
-    let reverse_helpers = reverse_helper_tokens(
-        struct_name,
-        &collected.fk_relations,
-        container.default_related_name.as_deref(),
-    )?;
+    // A temp model adds no reverse accessors to its FK targets.
+    let reverse_helpers = if container.temporary {
+        quote!()
+    } else {
+        reverse_helper_tokens(
+            struct_name,
+            &collected.fk_relations,
+            container.default_related_name.as_deref(),
+        )?
+    };
+    // A real table cannot reference a connection-local one.
+    let fk_to_temp_guards: Vec<TokenStream2> = if container.temporary {
+        Vec::new()
+    } else {
+        collected
+            .fk_relations
+            .iter()
+            .map(|rel| {
+                let parent = &rel.parent_type;
+                quote! {
+                    const _: () = ::core::assert!(
+                        !<#parent as #root::core::Model>::SCHEMA.temporary,
+                        "a foreign key cannot point at a `temporary` model",
+                    );
+                }
+            })
+            .collect()
+    };
+    // The registry never lists a temp model, so migrations, admin and the
+    // other registry walkers never see it.
+    let registration = if container.temporary {
+        quote!()
+    } else {
+        quote! {
+            #root::core::inventory::submit! {
+                // `module_path!()` evaluates at the registration site,
+                // so a Model declared in `crate::blog::models` records
+                // `"<crate>::blog::models"` and `resolved_app_label()`
+                // can infer "blog" without an explicit attribute.
+                #root::core::ModelEntry::new(
+                    <#struct_name as #root::core::Model>::SCHEMA,
+                    ::core::module_path!(),
+                )
+                .with_audited(
+                    <#struct_name as #root::core::Model>::__rustango_audited_update,
+                    <#struct_name as #root::core::Model>::__rustango_audited_delete,
+                )
+                .with_audited_create(<#struct_name as #root::core::Model>::__rustango_audited_create)
+                .with_audited_update_record(
+                    <#struct_name as #root::core::Model>::__rustango_audited_update_record,
+                )
+                .with_audited_cascade(<#struct_name as #root::core::Model>::__rustango_audited_cascade)
+            }
+        }
+    };
     let m2m_accessors = m2m_accessor_tokens(struct_name, &container.m2m);
     let generic_m2m_accessors = generic_m2m_accessor_tokens(struct_name, &container.generic_m2m);
     // Issue #817 — `#[rustango(through(...))]` accessors.
@@ -1306,27 +1368,51 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         #through_accessors
         #reverse_has_accessors
         #generic_fk_accessors
+        #( #fk_to_temp_guards )*
 
-        #root::core::inventory::submit! {
-            // `module_path!()` evaluates at the registration site,
-            // so a Model declared in `crate::blog::models` records
-            // `"<crate>::blog::models"` and `resolved_app_label()`
-            // can infer "blog" without an explicit attribute.
-            #root::core::ModelEntry::new(
-                <#struct_name as #root::core::Model>::SCHEMA,
-                ::core::module_path!(),
-            )
-            .with_audited(
-                <#struct_name as #root::core::Model>::__rustango_audited_update,
-                <#struct_name as #root::core::Model>::__rustango_audited_delete,
-            )
-            .with_audited_create(<#struct_name as #root::core::Model>::__rustango_audited_create)
-            .with_audited_update_record(
-                <#struct_name as #root::core::Model>::__rustango_audited_update_record,
-            )
-            .with_audited_cascade(<#struct_name as #root::core::Model>::__rustango_audited_cascade)
-        }
+        #registration
     })
+}
+
+/// What `#[rustango(temporary)]` refuses: a connection-local table takes no
+/// part in migrations, the registry, auditing or tenancy, and needs a name
+/// that cannot clash with a real table or be cut by PostgreSQL.
+fn check_temporary(
+    c: &ContainerAttrs,
+    table: &str,
+    soft_delete: bool,
+    span: &syn::Ident,
+) -> syn::Result<()> {
+    let clashes = [
+        ("view", c.is_view),
+        ("managed = false", !c.managed),
+        ("proxy", c.proxy),
+        ("scope", c.scope.is_some()),
+        ("m2m", !c.m2m.is_empty() || !c.generic_m2m.is_empty()),
+        ("audit", c.audit.is_some()),
+        ("soft_delete", soft_delete),
+        ("generic_fk", !c.generic_fks.is_empty()),
+        ("fk_composite", !c.composite_fks.is_empty()),
+    ];
+    if let Some((attr, _)) = clashes.iter().find(|(_, on)| *on) {
+        return Err(syn::Error::new_spanned(
+            span,
+            format!("`temporary` cannot be combined with `{attr}`"),
+        ));
+    }
+    if !table.starts_with("tmp_") {
+        return Err(syn::Error::new_spanned(
+            span,
+            format!("a `temporary` model's table must start with `tmp_` (got `{table}`); set `table = \"tmp_…\"`"),
+        ));
+    }
+    if table.len() > 63 {
+        return Err(syn::Error::new_spanned(
+            span,
+            format!("temporary table `{table}` is longer than 63 bytes, which PostgreSQL cuts"),
+        ));
+    }
+    Ok(())
 }
 
 /// An index or `get_latest_by` name that is no column of the model is a
@@ -2928,6 +3014,7 @@ fn model_impl_tokens(
     base_manager_name: Option<&str>,
     order_with_respect_to: Option<&str>,
     proxy: bool,
+    temporary: bool,
     required_db_features: &[String],
     required_db_vendor: Option<&str>,
     default_related_name: Option<&str>,
@@ -3216,6 +3303,11 @@ fn model_impl_tokens(
         quote!()
     };
     let global_scope_slice = const_slice(&quote!(#root::core::GlobalScope), global_scope_tokens);
+    let temp_model_impl = if temporary {
+        quote!(impl #root::sql::TempModel for #struct_name {})
+    } else {
+        quote!()
+    };
     quote! {
         impl #root::core::Model for #struct_name {
             const SCHEMA: &'static #root::core::ModelSchema = &{
@@ -3253,6 +3345,7 @@ fn model_impl_tokens(
                     default_permissions: &[ #(#default_permission_tokens),* ],
                     global_scopes: #global_scope_slice,
                     access: #access_tokens,
+                    temporary: #temporary,
                 })
             };
 
@@ -3260,6 +3353,8 @@ fn model_impl_tokens(
             #generic_reverse_relations_override
             #audited_update_override
         }
+
+        #temp_model_impl
     }
 }
 
@@ -8695,6 +8790,8 @@ struct ContainerAttrs {
     /// `ModelSchema::proxy` so future codegen can skip table-owning
     /// behavior for proxies.
     proxy: bool,
+    /// `#[rustango(temporary)]`: a connection-local table for `TempConn`.
+    temporary: bool,
     /// `#[rustango(required_db_features = "json_extract,window_functions")]`.
     /// Each comma-separated capability token surfaces on
     /// `ModelSchema::required_db_features` so `manage check --deploy`
@@ -9223,6 +9320,7 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
         base_manager_name: None,
         order_with_respect_to: None,
         proxy: false,
+        temporary: false,
         required_db_features: Vec::new(),
         required_db_vendor: None,
         default_related_name: None,
@@ -9995,6 +10093,11 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
                     true
                 };
                 out.proxy = value;
+                return Ok(());
+            }
+            if meta.path.is_ident("temporary") {
+                parse_flag(&meta, "temporary")?;
+                out.temporary = true;
                 return Ok(());
             }
             if meta.path.is_ident("order_with_respect_to") {
@@ -11214,6 +11317,7 @@ const CONTAINER_ATTR_KEYS: &[&str] = &[
     "verbose_name_plural",
     "db_table_comment",
     "proxy",
+    "temporary",
     "order_with_respect_to",
     "required_db_features",
     "required_db_vendor",

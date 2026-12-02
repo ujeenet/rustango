@@ -3,7 +3,8 @@
 
 use crate::core::SqlValue;
 use crate::sql::compiled::unbindable;
-use crate::sql::{BindParams, DialectKind, SqlError};
+use crate::sql::temp::Held;
+use crate::sql::{BindParams, DialectKind, ExecError, SqlError};
 
 /// `Query` and `QueryAs`, which share no bind trait in sqlx.
 pub(crate) trait Bind<'q, DB: sqlx::Database>: Sized {
@@ -61,16 +62,20 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
-/// Bind `params` on Postgres. Arrays bind as typed PG arrays.
+/// Bind `params` on Postgres, run on a connection holding the temp tables
+/// `held`. Arrays bind as typed PG arrays.
 ///
 /// # Errors
-/// [`SqlError::ValueNotSupportedInDialect`] for a value Postgres cannot take.
+/// [`SqlError::ValueNotSupportedInDialect`] for a value Postgres cannot take;
+/// a [`TempTableError`](crate::sql::TempTableError) for a temp table `held` lacks.
 #[cfg(feature = "postgres")]
 pub(crate) fn bind_pg<'q, Q: Bind<'q, sqlx::Postgres>>(
     q: Q,
     params: BindParams,
-) -> Result<Q, SqlError> {
-    params.into_values().into_iter().try_fold(q, bind_one_pg)
+    held: &Held,
+) -> Result<Q, ExecError> {
+    let values = params.into_values(held, false)?;
+    Ok(values.into_iter().try_fold(q, bind_one_pg)?)
 }
 
 #[cfg(feature = "postgres")]
@@ -140,16 +145,20 @@ fn bind_one_pg<'q, Q: Bind<'q, sqlx::Postgres>>(q: Q, value: SqlValue) -> Result
     })
 }
 
-/// Bind `params` on MySQL or MariaDB.
+/// Bind `params` on MySQL or MariaDB, as [`bind_pg`]. MySQL also refuses a
+/// statement that names a temp table twice.
 ///
 /// # Errors
-/// [`SqlError::ValueNotSupportedInDialect`] for a Postgres-only value or a `List`.
+/// [`SqlError::ValueNotSupportedInDialect`] for a Postgres-only value or a
+/// `List`; a [`TempTableError`](crate::sql::TempTableError) as above.
 #[cfg(feature = "mysql")]
 pub(crate) fn bind_my<'q, Q: Bind<'q, sqlx::MySql>>(
     q: Q,
     params: BindParams,
-) -> Result<Q, SqlError> {
-    params.into_values().into_iter().try_fold(q, |q, value| {
+    held: &Held,
+) -> Result<Q, ExecError> {
+    let values = params.into_values(held, true)?;
+    let bound: Result<Q, SqlError> = values.into_iter().try_fold(q, |q, value| {
         Ok(match value {
             SqlValue::Null => q.push(None::<String>),
             SqlValue::I16(v) => q.push(v),
@@ -174,7 +183,8 @@ pub(crate) fn bind_my<'q, Q: Bind<'q, sqlx::MySql>>(
             | SqlValue::Vector(_)
             | SqlValue::Geometry { .. }) => return Err(refused(&other, DialectKind::Mysql)),
         })
-    })
+    });
+    Ok(bound?)
 }
 
 /// Bind `params` on SQLite. `sqlx-sqlite` has no `Decimal` impl, so a
@@ -182,13 +192,15 @@ pub(crate) fn bind_my<'q, Q: Bind<'q, sqlx::MySql>>(
 /// wraps the placeholder in `CAST(? AS NUMERIC)` so it compares as a number.
 ///
 /// # Errors
-/// [`SqlError::ValueNotSupportedInDialect`] for a Postgres-only value or a `List`.
+/// As [`bind_pg`], for a Postgres-only value or a `List`.
 #[cfg(feature = "sqlite")]
 pub(crate) fn bind_sqlite<'q, Q: Bind<'q, sqlx::Sqlite>>(
     q: Q,
     params: BindParams,
-) -> Result<Q, SqlError> {
-    params.into_values().into_iter().try_fold(q, |q, value| {
+    held: &Held,
+) -> Result<Q, ExecError> {
+    let values = params.into_values(held, false)?;
+    let bound: Result<Q, SqlError> = values.into_iter().try_fold(q, |q, value| {
         Ok(match value {
             SqlValue::Null => q.push(None::<String>),
             SqlValue::I16(v) => q.push(v),
@@ -214,7 +226,8 @@ pub(crate) fn bind_sqlite<'q, Q: Bind<'q, sqlx::Sqlite>>(
             | SqlValue::Vector(_)
             | SqlValue::Geometry { .. }) => return Err(refused(&other, DialectKind::Sqlite)),
         })
-    })
+    });
+    Ok(bound?)
 }
 
 #[cfg(test)]
@@ -229,8 +242,8 @@ mod tests {
         let p = BindParams::check(&crate::sql::Postgres, vec![SqlValue::Vector(vec![1.0])]);
         let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
             sqlx::query("SELECT ?");
-        match bind_my(q, p.unwrap()) {
-            Err(SqlError::ValueNotSupportedInDialect { value, dialect }) => {
+        match bind_my(q, p.unwrap(), &crate::sql::temp::NO_TEMPS) {
+            Err(ExecError::Sql(SqlError::ValueNotSupportedInDialect { value, dialect })) => {
                 assert_eq!((value, dialect), ("vector", "mysql"));
             }
             Err(e) => panic!("wrong error: {e}"),
@@ -245,8 +258,8 @@ mod tests {
         let p = BindParams::check(&crate::sql::Postgres, vec![SqlValue::I64(1), array]);
         let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
             sqlx::query("SELECT ?, ?");
-        match bind_sqlite(q, p.unwrap()) {
-            Err(SqlError::ValueNotSupportedInDialect { value, dialect }) => {
+        match bind_sqlite(q, p.unwrap(), &crate::sql::temp::NO_TEMPS) {
+            Err(ExecError::Sql(SqlError::ValueNotSupportedInDialect { value, dialect })) => {
                 assert_eq!((value, dialect), ("array", "sqlite"));
             }
             Err(e) => panic!("wrong error: {e}"),

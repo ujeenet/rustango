@@ -1302,6 +1302,41 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// The schema that names a connection's temp tables, where the backend
+    /// has one; MySQL has none, so a temp table there is unqualified.
+    fn temp_schema(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Temp tables are dropped at COMMIT (`ON COMMIT DROP`), so they never
+    /// outlive one transaction: safe behind a transaction-mode pooler.
+    fn temp_tables_end_with_transaction(&self) -> bool {
+        false
+    }
+
+    /// Drop the connection's temp tables `tables`, never a real table.
+    fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+        tables
+            .iter()
+            .map(|t| {
+                let target = TableTarget::in_schema(self.temp_schema(), t);
+                format!("DROP TABLE IF EXISTS {}", target.quoted(self))
+            })
+            .collect()
+    }
+
+    /// One row, one count: whether a real table `table` is in the current
+    /// database, where an unqualified temp table of that name would hide it.
+    fn real_table_exists_sql(&self, _table: &str) -> Option<CompiledStatement> {
+        None
+    }
+
+    /// Refresh the planner's statistics for the temp table `table`, where
+    /// they are not kept up by the server.
+    fn analyze_temp_table_sql(&self, _table: &str) -> Option<String> {
+        None
+    }
+
     /// One row, one count: whether `login` exists.
     fn login_exists_sql(&self, _login: &Login) -> Option<CompiledStatement> {
         None
