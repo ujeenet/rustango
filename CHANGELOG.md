@@ -29,6 +29,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `inspectdb` on MySQL writes an expression default as SQL that parses: the catalog's backslash escapes and the `_utf8mb4` introducer are gone.
 - Engine v1 refuses a `hash` index on MySQL: InnoDB took `USING HASH` and built a btree.
 - Engine v1 drops the index MySQL made for a composite FK when it drops that FK, instead of leaving it behind.
+- A schema tenant migrated by engine v2 keeps `public` off its runtime `search_path` too, unless `public` holds only extension objects; a table missing in the tenant schema fails instead of reading `public`'s.
 
 ## [0.71.0] — 2026-12-01
 

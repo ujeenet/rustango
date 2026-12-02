@@ -173,6 +173,10 @@ connection's `search_path` is:
 joins only when it holds nothing but extension objects and no org names it,
 so other tenants' schemas never appear on the path.
 
+With engine v1, `public` with an extension stays on tenant paths (migrations
+always add it), so a table missing in the tenant schema reads `public`'s. Engine v2 keeps `public`
+off unless it holds nothing but extension objects, and a missing table fails.
+
 A tenant pool **refuses to open** when:
 
 - the schema is missing (run `migrate-tenants` for it);
