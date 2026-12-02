@@ -38,6 +38,7 @@ mod reserved;
 /// Validated names for tenant database and login DDL.
 pub mod server;
 mod sqlite;
+pub(crate) mod temp;
 mod vector;
 mod writers;
 #[doc(hidden)]
@@ -63,6 +64,8 @@ pub(crate) use mysql::ByServer;
 #[allow(unused_imports)]
 pub(crate) use dialect::quote_with;
 pub(crate) use dialect::split_qualified;
+#[doc(hidden)]
+pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
@@ -74,6 +77,7 @@ pub use server::{
     AdminRight, Collation, DatabaseName, InvalidName, Login, LoginName, LoginPassword,
     ServerAccount,
 };
+pub use temp::{TempConn, TempHost, TempModel, TempTableError};
 pub use vector::Vector;
 // Always-on: tri-dialect entry points + traits that don't pin on PG.
 #[cfg(feature = "_axum")]
@@ -98,9 +102,10 @@ pub(crate) use executor::select_key_batches;
 #[cfg(feature = "template_views")]
 pub(crate) use executor::select_stored_uuids;
 pub(crate) use executor::{
-    bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, execute_batches_tx,
-    execute_unprepared_pool, fetch_in_chunks, fetch_select_in_chunks, fetch_values_list_on,
-    inserted_pk, rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_tx, write_tx,
+    bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, count_stmt_on,
+    execute_batches_tx, execute_unprepared_pool, fetch_in_chunks, fetch_select_in_chunks,
+    fetch_values_list_on, inserted_pk, rows_per_batch, run_delete_statements_tx, truncate_refusal,
+    truncate_tx, write_tx,
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 pub(crate) use executor::{in_migration_step, migration_step};

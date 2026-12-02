@@ -43,14 +43,17 @@ impl CompiledStatement {
     ) -> Self {
         Self {
             sql: sql.into(),
-            params: BindParams(params.into_iter().map(SqlValue::String).collect()),
+            params: BindParams {
+                values: params.into_iter().map(SqlValue::String).collect(),
+                temps: Vec::new(),
+            },
         }
     }
 
     /// The binds, in placeholder order.
     #[must_use]
     pub fn params(&self) -> &[SqlValue] {
-        &self.params.0
+        &self.params.values
     }
 
     /// The text and the checked binds, for the executor.
@@ -62,8 +65,16 @@ impl CompiledStatement {
 /// Bind values checked against the dialect that will bind them: no raw
 /// `List`, and no Postgres-only value off Postgres. Only
 /// [`BindParams::check`] (and the text-only constructor) builds one.
+///
+/// It also carries the temp tables the statement names, since every path
+/// to the driver hands these to a binder: the binder refuses the statement
+/// off the [`TempConn`](crate::sql::TempConn) that holds them.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct BindParams(Vec<SqlValue>);
+pub struct BindParams {
+    values: Vec<SqlValue>,
+    /// Each temp-table reference, repeats kept (MySQL refuses a second).
+    temps: Vec<&'static str>,
+}
 
 impl BindParams {
     /// The one check for compiled and raw statements alike.
@@ -78,18 +89,37 @@ impl BindParams {
                 value,
                 dialect: d.name(),
             }),
-            None => Ok(Self(values)),
+            None => Ok(Self {
+                values,
+                temps: Vec::new(),
+            }),
         }
     }
 
     /// The binds, in placeholder order.
     #[must_use]
     pub fn as_slice(&self) -> &[SqlValue] {
-        &self.0
+        &self.values
     }
 
-    pub(crate) fn into_values(self) -> Vec<SqlValue> {
-        self.0
+    /// These binds for a statement naming the temp tables `temps`.
+    pub(crate) fn naming(mut self, temps: Vec<&'static str>) -> Self {
+        self.temps = temps;
+        self
+    }
+
+    /// The values to bind, once `held` (the running connection's temp
+    /// tables) admits every temp table the statement names.
+    ///
+    /// # Errors
+    /// [`TempTableError`](crate::sql::TempTableError) from [`crate::sql::temp::admit`].
+    pub(crate) fn into_values(
+        self,
+        held: &crate::sql::temp::Held,
+        reopen: bool,
+    ) -> Result<Vec<SqlValue>, crate::sql::TempTableError> {
+        crate::sql::temp::admit(&self.temps, held, reopen)?;
+        Ok(self.values)
     }
 }
 

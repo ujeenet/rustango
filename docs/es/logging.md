@@ -159,6 +159,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::shutdown` | Manejo de señales y hooks de apagado |
 | `rustango::sql` | Ejecución de consultas |
 | `rustango::sql::lock` | Cláusulas de bloqueo de fila |
+| `rustango::sql::temp` | Limpieza de tablas temporales de una `TempConn` sin terminar |
 | `rustango::sso` | Enlace de cuentas SSO |
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
 | `rustango::static_files` | Montajes de archivos estáticos |

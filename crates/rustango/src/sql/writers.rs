@@ -19,7 +19,7 @@ use crate::core::{
     WhereExpr, LIKE_ESCAPE_CLAUSE,
 };
 
-use super::{CompiledStatement, Dialect, DialectKind, SqlError};
+use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
 /// The SQL buffer and bind list every writer appends to. It carries
 /// the [`Dialect`], so helpers can ask for the right quoting,
@@ -65,6 +65,9 @@ pub(super) struct Sql<'d> {
     pub derive_dml_target: Option<usize>,
     /// Shallowest scope depth a correlated reference read since cleared.
     pub outer_reach: Option<usize>,
+    /// Each temp table the statement names, repeats kept; see
+    /// [`Self::write_model_table`].
+    temps: Vec<&'static str>,
     /// Reused for labels built from parts, so each skips an allocation.
     scratch: String,
 }
@@ -95,7 +98,7 @@ impl Scope {
     /// `<table>` or `<table> AS <alias>`, as a FROM item.
     fn write_from(self, b: &mut Sql<'_>) {
         let alias = (self.name != self.model.table).then_some(self.name);
-        b.write_table(self.model.table, alias);
+        b.write_model_table(self.model, alias);
     }
 
     /// An explicit `<table>.` reference to this scope's own table reads
@@ -150,6 +153,7 @@ impl<'d> Sql<'d> {
             read_dml_target: false,
             derive_dml_target: None,
             outer_reach: None,
+            temps: Vec::new(),
             scratch: String::new(),
         }
     }
@@ -172,6 +176,7 @@ impl<'d> Sql<'d> {
             read_dml_target: false,
             derive_dml_target: None,
             outer_reach: None,
+            temps: Vec::new(),
             scratch: String::new(),
         }
     }
@@ -269,16 +274,53 @@ impl<'d> Sql<'d> {
     /// item goes through here, so MySQL knows which subqueries hit 1093.
     /// `alias` is written as ` AS <alias>`.
     fn write_table(&mut self, name: &str, alias: Option<&str>) {
+        self.write_table_in(None, name, alias);
+    }
+
+    /// [`Self::write_table`] for `model`'s table, temp tables included.
+    fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
+        let schema = self.temp_schema_of(model);
+        self.write_table_in(schema, model.table, alias);
+    }
+
+    /// `model`'s table as an INSERT, UPDATE or DELETE target.
+    pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
+        let schema = self.temp_schema_of(model);
+        self.write_in(schema, model.table);
+    }
+
+    /// The one place a model's table name is resolved: a temp table is
+    /// recorded on the statement, for the binder's connection check, and
+    /// qualified where the dialect can, so on any other connection it is
+    /// an error, never a real table of the same name.
+    fn temp_schema_of(&mut self, model: &'static ModelSchema) -> Option<&'static str> {
+        if !model.temporary {
+            return None;
+        }
+        self.temps.push(model.table);
+        self.d.temp_schema()
+    }
+
+    /// `name`, under `schema` when given.
+    fn write_in(&mut self, schema: Option<&str>, name: &str) {
+        if let Some(schema) = schema {
+            self.write_ident(schema);
+            self.sql.push('.');
+        }
+        self.write_ident(name);
+    }
+
+    fn write_table_in(&mut self, schema: Option<&str>, name: &str, alias: Option<&str>) {
         let target = self.dml_target == Some(name);
         // A correlated derived table fails on MariaDB; a derived target does not.
         let derive = target && self.derive_dml_target == Some(self.scope_stack.len());
         self.read_dml_target |= target && !derive;
         if derive {
             self.sql.push_str("(SELECT * FROM ");
-            self.write_ident(name);
+            self.write_in(schema, name);
             self.sql.push(')');
         } else {
-            self.write_ident(name);
+            self.write_in(schema, name);
         }
         if let Some(alias) = alias.or(derive.then_some(name)) {
             self.sql.push_str(" AS ");
@@ -363,7 +405,8 @@ impl<'d> Sql<'d> {
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
     pub(super) fn finish(mut self) -> Result<CompiledStatement, SqlError> {
-        let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?;
+        let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
+            .naming(std::mem::take(&mut self.temps));
         if self.group_concat {
             // A statement-level hint: it covers the GROUP_CONCAT in any block.
             let start = self.sql.len() - self.sql.trim_start_matches('(').len();
@@ -547,63 +590,120 @@ fn write_empty_in(b: &mut Sql<'_>, op: Op) {
     });
 }
 
-/// The right side of `IN` / `NOT IN`. Where arrays bind, a list of one
-/// array-bindable type is `= ANY($1)` / `<> ALL($1)`, so every list length
-/// shares one statement; NULLs keep the same meaning either way.
+/// The right side of `IN` / `NOT IN`. A list of one bindable type is one
+/// bind where the dialect has a form for it (`= ANY($1)`, a JSON array), so
+/// every list length shares one statement; NULLs keep the same meaning.
 fn write_in_list(b: &mut Sql<'_>, op: Op, elements: &[SqlValue], cast: Option<BindCast>) {
     let negated = matches!(op, Op::NotIn);
-    if binds_as_array(b.d, elements) {
-        b.sql.push_str(if negated { " <> ALL(" } else { " = ANY(" });
-        b.write_bind(SqlValue::Array(elements.to_vec()));
-        if let Some(BindCast::Always(ty)) = cast {
-            b.sql.push_str("::");
-            b.sql.push_str(ty);
-            b.sql.push_str("[]");
+    match list_bind(b.d, elements) {
+        Some(ListBind::Array) => {
+            b.sql.push_str(if negated { " <> ALL(" } else { " = ANY(" });
+            b.write_bind(SqlValue::Array(elements.to_vec()));
+            if let Some(BindCast::Always(ty)) = cast {
+                b.sql.push_str("::");
+                b.sql.push_str(ty);
+                b.sql.push_str("[]");
+            }
+            b.sql.push(')');
         }
-        b.sql.push(')');
-        return;
-    }
-    b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
-    for (i, elem) in elements.iter().enumerate() {
-        if i > 0 {
-            b.sql.push_str(", ");
+        Some(ListBind::Json) => {
+            let numeric = !matches!(elements[0], SqlValue::String(_) | SqlValue::Uuid(_));
+            let p = b.bind(SqlValue::String(json_list(elements)));
+            b.d.write_in_json(&mut b.sql, &p, numeric, negated);
         }
-        b.push_param_typed(elem.clone(), cast);
+        None => {
+            b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
+            for (i, elem) in elements.iter().enumerate() {
+                if i > 0 {
+                    b.sql.push_str(", ");
+                }
+                b.push_param_typed(elem.clone(), cast);
+            }
+            b.sql.push(')');
+        }
     }
-    b.sql.push(')');
 }
 
-/// Whether `d` binds `elements` as one array, the `= ANY($1)` form.
-fn binds_as_array(d: &dyn Dialect, elements: &[SqlValue]) -> bool {
-    d.binds_pg_only_values() && array_bindable(elements)
+/// How `d` binds `elements` as one value: all one type it takes, with no
+/// NULL (an array or JSON list would drop it).
+fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
+    let first = elements.first()?;
+    let same = elements
+        .iter()
+        .all(|e| std::mem::discriminant(e) == std::mem::discriminant(first));
+    match d.list_bind(first).filter(|_| same)? {
+        ListBind::Json if json_item(first).is_none() => None,
+        bind => Some(bind),
+    }
 }
 
 /// The binds an `IN` list over `elements` takes on `d`.
 pub(crate) fn in_list_binds(d: &dyn Dialect, elements: &[SqlValue]) -> usize {
-    if binds_as_array(d, elements) {
+    if list_bind(d, elements).is_some() {
         1
     } else {
         elements.len()
     }
 }
 
-/// Whether `elements` bind as one typed array: all one type the array
-/// bind takes, with no NULL (an array would drop it).
-fn array_bindable(elements: &[SqlValue]) -> bool {
-    let Some(first) = elements.first() else {
-        return false;
-    };
-    matches!(
-        first,
-        SqlValue::I16(_)
-            | SqlValue::I32(_)
-            | SqlValue::I64(_)
-            | SqlValue::String(_)
-            | SqlValue::Bool(_)
-            | SqlValue::Uuid(_)
-    ) && elements
-        .iter()
-        .all(|e| std::mem::discriminant(e) == std::mem::discriminant(first))
+/// `elements` (all [`json_item`]s) as one JSON array text.
+fn json_list(elements: &[SqlValue]) -> String {
+    serde_json::Value::Array(elements.iter().filter_map(json_item).collect()).to_string()
+}
+
+/// One list element as JSON; a bool is `1`/`0`, as stored. `None` for a
+/// type no JSON list carries.
+fn json_item(e: &SqlValue) -> Option<serde_json::Value> {
+    use serde_json::Value as J;
+    Some(match e {
+        SqlValue::I16(n) => J::from(*n),
+        SqlValue::I32(n) => J::from(*n),
+        SqlValue::I64(n) => J::from(*n),
+        SqlValue::Bool(v) => J::from(u8::from(*v)),
+        SqlValue::String(s) => J::from(s.as_str()),
+        SqlValue::Uuid(u) => J::from(u.hyphenated().to_string()),
+        _ => return None,
+    })
+}
+
+/// `INSERT INTO <target> (cols) SELECT …`. The SELECT is written as a
+/// nested one, so it never widens its select list past `cols`.
+pub(super) fn write_insert_select(
+    b: &mut Sql<'_>,
+    query: &crate::core::InsertSelectQuery,
+) -> Result<(), SqlError> {
+    if query.columns.is_empty() {
+        return Err(SqlError::EmptyInsert);
+    }
+    if let Some(projection) = &query.source.projection {
+        let values = projection.len()
+            + query
+                .source
+                .joins
+                .iter()
+                .map(|j| j.project.len())
+                .sum::<usize>();
+        if values != query.columns.len() {
+            return Err(SqlError::InsertShapeMismatch {
+                columns: query.columns.len(),
+                values,
+            });
+        }
+    }
+    b.sql.push_str("INSERT INTO ");
+    b.write_model_target(query.model);
+    b.sql.push_str(" (");
+    for (i, column) in query.columns.iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(column);
+    }
+    b.sql.push_str(") ");
+    b.scope_stack.push(Scope::plain(query.model));
+    let r = write_select(b, &query.source);
+    b.scope_stack.pop();
+    r
 }
 
 // ---- SELECT ----
@@ -1629,8 +1729,8 @@ fn write_model_joins(b: &mut Sql<'_>, joins: &[crate::core::Join]) -> Result<(),
         b.sql.push(' ');
         b.sql.push_str(kind_kw);
         b.sql.push(' ');
-        b.write_table(
-            join.target.table,
+        b.write_model_table(
+            join.target,
             Some(&crate::core::joins::sql_label(join.alias)),
         );
         b.sql.push_str(" ON ");
@@ -2297,7 +2397,7 @@ fn write_insert_values(
     }
 
     b.sql.push_str("INSERT INTO ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
 
     if query.columns.is_empty() {
         b.sql.push_str(b.d.default_values_clause());
@@ -2381,7 +2481,7 @@ pub(super) fn write_bulk_insert(
     let rows = ValueRows::from(rows);
 
     b.sql.push_str("INSERT INTO ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
 
     if query.columns.is_empty() {
         let pk = query
@@ -2463,7 +2563,7 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("UPDATE ");
-        b.write_ident(query.model.table);
+        b.write_model_target(query.model);
         b.sql.push_str(" SET ");
 
         let mut first = true;
@@ -4656,7 +4756,7 @@ pub(super) fn write_delete(b: &mut Sql<'_>, query: &DeleteQuery) -> Result<(), S
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("DELETE FROM ");
-        b.write_ident(query.model.table);
+        b.write_model_target(query.model);
         write_where(b, &query.where_clause, Some(query.model))?;
         Ok(())
     })();
@@ -4759,7 +4859,7 @@ pub(super) fn write_bulk_update_sqlite(
         b.sql.push(')');
     }
     b.sql.push_str(") UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" SET ");
     let mut first_col = true;
     for col in &query.update_columns {
@@ -4818,7 +4918,7 @@ pub(super) fn write_bulk_update_pg(
     let (query, pk_field, rows) = split_bulk_update(query)?;
 
     b.sql.push_str("UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" SET ");
     let mut first = true;
     for col in &query.update_columns {

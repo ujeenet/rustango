@@ -35,10 +35,11 @@ pub(crate) use query::check_value_type;
 pub use query::{
     escape_like, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
     ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter, DeleteQuery, DerivedSource,
-    DistinctMode, Filter, InsertQuery, Join, JoinKind, LockMode, NullsOrder, Op, OrderClause,
-    OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp, SubqueryJoin,
-    UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
+    DistinctMode, Filter, InsertQuery, InsertSelectQuery, Join, JoinKind, LockMode, NullsOrder, Op,
+    OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
+    SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
 };
+pub(crate) use schema::is_temp_table_name;
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,
     DecimalSpec, ExclusionConstraint, FieldCast, FieldSchema, Fieldset, GenericRelation,

@@ -161,6 +161,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::shutdown` | Gestion des signaux et hooks d'arrêt |
 | `rustango::sql` | Exécution des requêtes |
 | `rustango::sql::lock` | Clauses de verrou de ligne |
+| `rustango::sql::temp` | Nettoyage des tables temporaires d'une `TempConn` inachevée |
 | `rustango::sso` | Liaison de comptes SSO |
 | `rustango::sso::landing` | Règles d'arrivée SSO : une règle sautée (id et tenant seulement) ou une table de règles illisible |
 | `rustango::static_files` | Montages de fichiers statiques |

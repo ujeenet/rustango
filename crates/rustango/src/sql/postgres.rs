@@ -18,7 +18,7 @@ use crate::core::{
 use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_pg, write_count, write_delete,
-    write_insert, write_select, write_update, Sql,
+    write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 
@@ -111,6 +111,20 @@ impl Dialect for Postgres {
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             self.quote_ident(db.as_str())
         ))
+    }
+
+    fn temp_schema(&self) -> Option<&'static str> {
+        Some("pg_temp")
+    }
+
+    fn temp_tables_end_with_transaction(&self) -> bool {
+        true
+    }
+
+    /// Autovacuum never analyzes a temp table.
+    fn analyze_temp_table_sql(&self, table: &str) -> Option<String> {
+        let target = crate::sql::TableTarget::in_schema(self.temp_schema(), table);
+        Some(format!("ANALYZE {}", target.quoted(self)))
     }
 
     fn database_exists_sql(&self, db: &DatabaseName) -> Option<CompiledStatement> {
@@ -634,6 +648,15 @@ impl Dialect for Postgres {
     ) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::with_capacity(self, query.columns.len() * query.rows.len());
         write_bulk_insert(&mut b, query)?;
+        b.finish()
+    }
+
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
         b.finish()
     }
 

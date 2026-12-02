@@ -184,6 +184,17 @@ impl std::fmt::Display for DialectKind {
     }
 }
 
+/// How a whole `IN` list binds as one value ([`Dialect::list_bind`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListBind {
+    /// One typed array: `= ANY($1)` / `<> ALL($1)` (PostgreSQL).
+    Array,
+    /// One JSON array text, read back by a table function (MySQL, SQLite).
+    Json,
+}
+
 /// Turns the dialect-neutral query IR into a parameterized statement,
 /// and supplies the DDL primitives the migration runner needs.
 ///
@@ -459,6 +470,30 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Postgres only; elsewhere the writer refuses them.
     fn binds_pg_only_values(&self) -> bool {
         true
+    }
+
+    /// How an `IN` list whose elements all share `first`'s type binds as
+    /// one value, so every length shares one statement and no bind cap
+    /// applies; `None` binds each element.
+    #[doc(hidden)]
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_) | V::Uuid(_)
+        )
+        .then_some(ListBind::Array)
+    }
+
+    /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
+    /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers.
+    #[doc(hidden)]
+    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
+        let _ = numeric;
+        sql.push_str(if negated { " NOT IN" } else { " IN" });
+        sql.push_str(" (SELECT value FROM json_each(");
+        sql.push_str(placeholder);
+        sql.push_str("))");
     }
 
     /// `true` if `ORDER BY … NULLS FIRST|LAST` is understood. MySQL
@@ -1314,6 +1349,41 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// The schema that names a connection's temp tables, where the backend
+    /// has one; MySQL has none, so a temp table there is unqualified.
+    fn temp_schema(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Temp tables are dropped at COMMIT (`ON COMMIT DROP`), so they never
+    /// outlive one transaction: safe behind a transaction-mode pooler.
+    fn temp_tables_end_with_transaction(&self) -> bool {
+        false
+    }
+
+    /// Drop the connection's temp tables `tables`, never a real table.
+    fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+        tables
+            .iter()
+            .map(|t| {
+                let target = TableTarget::in_schema(self.temp_schema(), t);
+                format!("DROP TABLE IF EXISTS {}", target.quoted(self))
+            })
+            .collect()
+    }
+
+    /// One row, one count: whether a real table `table` is in the current
+    /// database, where an unqualified temp table of that name would hide it.
+    fn real_table_exists_sql(&self, _table: &str) -> Option<CompiledStatement> {
+        None
+    }
+
+    /// Refresh the planner's statistics for the temp table `table`, where
+    /// they are not kept up by the server.
+    fn analyze_temp_table_sql(&self, _table: &str) -> Option<String> {
+        None
+    }
+
     /// One row, one count: whether `login` exists.
     fn login_exists_sql(&self, _login: &Login) -> Option<CompiledStatement> {
         None
@@ -1482,6 +1552,17 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// [`SqlError::EmptyUpdateSet`] when `set` is empty, or a filter
     /// error from the WHERE clause.
     fn compile_update(&self, query: &UpdateQuery) -> Result<CompiledStatement, SqlError>;
+
+    /// Compile an `InsertSelectQuery`: `INSERT INTO … SELECT …`.
+    ///
+    /// # Errors
+    /// [`SqlError::EmptyInsert`] with no columns,
+    /// [`SqlError::InsertShapeMismatch`] when the SELECT projects another
+    /// number of columns, or an error from the SELECT.
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError>;
 
     /// Compile a `DeleteQuery` for this dialect.
     ///

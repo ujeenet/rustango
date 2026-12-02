@@ -1648,6 +1648,7 @@ jobs:
           binary(=pool_acquire_ping_tri) |
           binary(=bulk_upsert_tri) |
           binary(=save_if_tri) |
+          binary(=temp_tables_tri) |
           binary(=write_edges_tri) |
           binary(=values_tri) |
           binary(=decimal_places_tri) |

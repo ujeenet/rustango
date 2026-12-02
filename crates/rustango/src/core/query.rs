@@ -1273,6 +1273,16 @@ pub struct InsertQuery {
     pub generated: Vec<&'static str>,
 }
 
+/// `INSERT INTO model (columns) <source>`: rows copied by one statement,
+/// never through the app. Built by [`crate::query::QuerySet::insert_from`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct InsertSelectQuery {
+    pub model: &'static ModelSchema,
+    pub columns: Vec<&'static str>,
+    pub source: SelectQuery,
+}
+
 impl InsertQuery {
     /// A plain single-row `INSERT`: no `RETURNING`, no `ON CONFLICT`.
     #[must_use]

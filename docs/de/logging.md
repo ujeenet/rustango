@@ -156,6 +156,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |
 | `rustango::sql::lock` | Row-Lock-Klauseln |
+| `rustango::sql::temp` | Aufräumen der Temp-Tabellen einer unfertigen `TempConn` |
 | `rustango::sso` | SSO-Kontoverknüpfung |
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
 | `rustango::static_files` | Statische Datei-Mounts |

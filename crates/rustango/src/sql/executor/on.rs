@@ -7,7 +7,39 @@ use futures_util::stream::{BoxStream, TryStreamExt as _};
 use super::atomic::{self, Gate, Stmt};
 use super::{Dialect, ExecError, InsertReturningPool, PoolTx, TxConn};
 use crate::core::{BulkInsertQuery, InsertQuery};
+use crate::sql::temp::{Held, NO_TEMPS};
 use crate::sql::{DeletePlan, Pool};
+
+/// sqlx's depth-tracked transaction control on a [`PoolConn`]'s driver
+/// connection: `depth`, or a `TransactionManager` method and its args.
+macro_rules! held_tx {
+    ($conn:expr, depth) => {
+        match &$conn.conn {
+            #[cfg(feature = "postgres")]
+            PooledConn::Postgres(c) => <<sqlx::Postgres as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::get_transaction_depth(c),
+            #[cfg(feature = "mysql")]
+            PooledConn::Mysql(c) => <<sqlx::MySql as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::get_transaction_depth(c),
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => <<sqlx::Sqlite as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::get_transaction_depth(c),
+        }
+    };
+    ($conn:expr, $op:ident $(, $arg:expr)*) => {
+        match &mut $conn.conn {
+            #[cfg(feature = "postgres")]
+            PooledConn::Postgres(c) => <<sqlx::Postgres as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+            #[cfg(feature = "mysql")]
+            PooledConn::Mysql(c) => <<sqlx::MySql as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => <<sqlx::Sqlite as sqlx::Database>::TransactionManager
+                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+        }
+    };
+}
 
 /// One connection held from a [`Pool`]. Every `_on` query given
 /// `&mut conn` runs on it, so a handler pays one checkout, not one per query.
@@ -30,6 +62,8 @@ use crate::sql::{DeletePlan, Pool};
 pub struct PoolConn {
     conn: PooledConn,
     pool: crate::sql::PoolId,
+    /// Its temp tables: only a [`TempConn`](crate::sql::TempConn)'s has any.
+    pub(crate) temps: Held,
 }
 
 /// The driver-typed connection inside a [`PoolConn`].
@@ -61,6 +95,7 @@ impl Pool {
         Ok(PoolConn {
             conn,
             pool: crate::sql::PoolId::of(self),
+            temps: Held::default(),
         })
     }
 }
@@ -98,6 +133,71 @@ impl PoolConn {
         }
     }
 
+    /// `conn`, checked out of the pool `pool` names.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
+        Self {
+            conn,
+            pool,
+            temps: Held::default(),
+        }
+    }
+
+    /// The driver connection and its pool.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
+        (self.conn, self.pool)
+    }
+
+    /// The pool this connection was checked out of.
+    pub(crate) fn pool_id(&self) -> &crate::sql::PoolId {
+        &self.pool
+    }
+
+    /// Run a bind-free statement, such as DDL, unprepared.
+    pub(crate) async fn execute_unprepared(&mut self, sql: &str) -> Result<(), sqlx::Error> {
+        use sqlx::Executor as _;
+        match &mut self.conn {
+            #[cfg(feature = "postgres")]
+            PooledConn::Postgres(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+            #[cfg(feature = "mysql")]
+            PooledConn::Mysql(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        }
+    }
+
+    /// Open a transaction that stays open across calls, tracked by the
+    /// driver, so a later [`Self::begin`] on this connection is a savepoint.
+    /// End it with [`Self::commit_held`] or [`Self::rollback_all`].
+    pub(crate) async fn begin_held(&mut self) -> Result<(), sqlx::Error> {
+        held_tx!(self, begin, None)
+    }
+
+    /// Commit the transaction [`Self::begin_held`] opened.
+    pub(crate) async fn commit_held(&mut self) -> Result<(), sqlx::Error> {
+        held_tx!(self, commit)
+    }
+
+    /// Roll back every transaction level open on this connection.
+    pub(crate) async fn rollback_all(&mut self) -> Result<(), sqlx::Error> {
+        while held_tx!(self, depth) > 0 {
+            held_tx!(self, rollback)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a failed statement aborted the open PostgreSQL transaction,
+    /// so a COMMIT would roll it back silently.
+    pub(crate) async fn held_tx_failed(&mut self) -> bool {
+        #[cfg(feature = "postgres")]
+        if matches!(self.conn, PooledConn::Postgres(_)) {
+            let probe = self.execute_unprepared(super::tx::PG_TX_PROBE).await;
+            return super::tx::pg_status(probe) != super::tx::TxStatus::Open;
+        }
+        false
+    }
+
     /// [`Self::begin`] that takes SQLite's write lock at `BEGIN`
     /// (`BEGIN IMMEDIATE`), so a write never fails part way on `SQLITE_BUSY`.
     ///
@@ -105,18 +205,20 @@ impl PoolConn {
     /// Driver errors from `BEGIN`.
     pub(crate) async fn begin_write(&mut self) -> Result<PoolTx<'_>, ExecError> {
         let pool = self.pool.clone();
-        match &mut self.conn {
+        let temps = self.temps.clone();
+        let tx = match &mut self.conn {
             #[cfg(feature = "sqlite")]
             PooledConn::Sqlite(c) => {
                 use sqlx::Connection as _;
                 let tx = (**c).begin_with("BEGIN IMMEDIATE").await?;
-                Ok(PoolTx::new(super::TxConn::Sqlite(tx), pool))
+                PoolTx::new(super::TxConn::Sqlite(tx), pool)
             }
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &pool).await,
+            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &pool).await?,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &pool).await,
-        }
+            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &pool).await?,
+        };
+        Ok(tx.holding(temps))
     }
 
     /// Open a transaction on this connection.
@@ -124,14 +226,16 @@ impl PoolConn {
     /// # Errors
     /// Driver errors from `BEGIN`.
     pub async fn begin(&mut self) -> Result<PoolTx<'_>, ExecError> {
-        match &mut self.conn {
+        let temps = self.temps.clone();
+        let tx = match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &self.pool).await,
+            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &self.pool).await,
+            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => PoolTx::begin_on(&mut **c, &self.pool).await,
-        }
+            PooledConn::Sqlite(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
+        };
+        Ok(tx.holding(temps))
     }
 }
 
@@ -361,6 +465,7 @@ impl<'t> ReusableExecutor for &mut PoolTx<'t> {
 #[cfg(feature = "postgres")]
 fn pg_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
     mut decode: F,
@@ -370,7 +475,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_pg(sqlx::query(sql), params) {
+    let q = match super::bind_pg(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -380,6 +485,7 @@ where
 #[cfg(feature = "mysql")]
 fn my_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
     mut decode: F,
@@ -389,7 +495,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_my(sqlx::query(sql), params) {
+    let q = match super::bind_my(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -399,6 +505,7 @@ where
 #[cfg(feature = "sqlite")]
 fn sq_rows<'c: 'e, 'e, 'q: 'e, E, U, F>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
     mut decode: F,
@@ -408,7 +515,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_sqlite(sqlx::query(sql), params) {
+    let q = match super::bind_sqlite(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -418,13 +525,14 @@ where
 #[cfg(feature = "postgres")]
 fn pg_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
 {
-    let q = match super::bind_pg(sqlx::query(sql), params) {
+    let q = match super::bind_pg(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -436,13 +544,14 @@ where
 #[cfg(feature = "mysql")]
 fn my_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::MySql>,
 {
-    let q = match super::bind_my(sqlx::query(sql), params) {
+    let q = match super::bind_my(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -454,13 +563,14 @@ where
 #[cfg(feature = "sqlite")]
 fn sq_exec<'c: 'e, 'e, 'q: 'e, E>(
     exec: E,
+    held: &Held,
     sql: &'q str,
     params: crate::sql::BindParams,
 ) -> BoxFuture<'e, Result<u64, ExecError>>
 where
     E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
 {
-    let q = match super::bind_sqlite(sqlx::query(sql), params) {
+    let q = match super::bind_sqlite(sqlx::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -539,11 +649,11 @@ where
             |tx| tx.fetch_rows(sql, params, decode).await,
             match pool {
                 #[cfg(feature = "postgres")]
-                Pool::Postgres(p) => pg_rows(p, sql, params, decode).await,
+                Pool::Postgres(p) => pg_rows(p, &NO_TEMPS, sql, params, decode).await,
                 #[cfg(feature = "mysql")]
-                Pool::Mysql(p) => my_rows(p, sql, params, decode).await,
+                Pool::Mysql(p) => my_rows(p, &NO_TEMPS, sql, params, decode).await,
                 #[cfg(feature = "sqlite")]
-                Pool::Sqlite(p) => sq_rows(p, sql, params, decode).await,
+                Pool::Sqlite(p) => sq_rows(p, &NO_TEMPS, sql, params, decode).await,
             }
         )
     })
@@ -748,13 +858,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         U: Send + 'e,
         F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
     {
+        let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => pg_rows(&mut **c, sql, params, decode),
+            PooledConn::Postgres(c) => pg_rows(&mut **c, held, sql, params, decode),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => my_rows(&mut **c, sql, params, decode),
+            PooledConn::Mysql(c) => my_rows(&mut **c, held, sql, params, decode),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sq_rows(&mut **c, sql, params, decode),
+            PooledConn::Sqlite(c) => sq_rows(&mut **c, held, sql, params, decode),
         }
     }
 
@@ -766,13 +877,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
     where
         'c: 'e,
     {
+        let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => pg_exec(&mut **c, sql, params),
+            PooledConn::Postgres(c) => pg_exec(&mut **c, held, sql, params),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => my_exec(&mut **c, sql, params),
+            PooledConn::Mysql(c) => my_exec(&mut **c, held, sql, params),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sq_exec(&mut **c, sql, params),
+            PooledConn::Sqlite(c) => sq_exec(&mut **c, held, sql, params),
         }
     }
 
@@ -868,13 +980,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         U: Send + 'e,
         F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
     {
+        let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(t) => pg_rows(&mut **t, sql, params, decode),
+            TxConn::Postgres(t) => pg_rows(&mut **t, held, sql, params, decode),
             #[cfg(feature = "mysql")]
-            TxConn::Mysql(t) => my_rows(&mut **t, sql, params, decode),
+            TxConn::Mysql(t) => my_rows(&mut **t, held, sql, params, decode),
             #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(t) => sq_rows(&mut **t, sql, params, decode),
+            TxConn::Sqlite(t) => sq_rows(&mut **t, held, sql, params, decode),
         }
     }
 
@@ -886,13 +999,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     where
         'c: 'e,
     {
+        let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(t) => pg_exec(&mut **t, sql, params),
+            TxConn::Postgres(t) => pg_exec(&mut **t, held, sql, params),
             #[cfg(feature = "mysql")]
-            TxConn::Mysql(t) => my_exec(&mut **t, sql, params),
+            TxConn::Mysql(t) => my_exec(&mut **t, held, sql, params),
             #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(t) => sq_exec(&mut **t, sql, params),
+            TxConn::Sqlite(t) => sq_exec(&mut **t, held, sql, params),
         }
     }
 
@@ -945,6 +1059,98 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     }
 }
 
+impl<C: crate::sql::TempHost> sealed::Reusable for &mut crate::sql::TempConn<C> {}
+impl<C: crate::sql::TempHost> ReusableExecutor for &mut crate::sql::TempConn<C> {
+    type Exec<'a>
+        = &'a mut crate::sql::TempConn<C>
+    where
+        Self: 'a;
+
+    fn again(&mut self) -> &mut crate::sql::TempConn<C> {
+        self
+    }
+}
+
+// A `TempConn` runs everything on its own connection, whose temp tables
+// the binder admits.
+impl<'c, C: crate::sql::TempHost> sealed::Sealed<'c> for &'c mut crate::sql::TempConn<C> {}
+impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempConn<C> {
+    fn dialect(&self) -> &'static dyn Dialect {
+        crate::sql::TempConn::<C>::dialect(self)
+    }
+
+    fetch_rows_or_count!(me => &mut *me);
+
+    fn fetch_rows<'e, 'q: 'e, U, F>(
+        self,
+        sql: &'q str,
+        params: crate::sql::BindParams,
+        decode: F,
+    ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
+    where
+        'c: 'e,
+        U: Send + 'e,
+        F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
+    {
+        self.conn_mut().fetch_rows(sql, params, decode)
+    }
+
+    fn execute_rows<'e, 'q: 'e>(
+        self,
+        sql: &'q str,
+        params: crate::sql::BindParams,
+    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    where
+        'c: 'e,
+    {
+        self.conn_mut().execute_rows(sql, params)
+    }
+
+    fn runs_plans(&self) -> bool {
+        true
+    }
+
+    fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+    where
+        'c: 'e,
+    {
+        self.conn_mut().run_delete_plan(plan)
+    }
+
+    fn run_batches<'e>(
+        self,
+        stmts: Vec<crate::sql::CompiledStatement>,
+    ) -> BoxFuture<'e, Result<u64, ExecError>>
+    where
+        'c: 'e,
+        Self: 'e,
+    {
+        self.conn_mut().run_batches(stmts)
+    }
+
+    fn insert_returning<'e>(
+        self,
+        query: InsertQuery,
+    ) -> BoxFuture<'e, Result<InsertReturningPool, ExecError>>
+    where
+        'c: 'e,
+        Self: 'e,
+    {
+        self.conn_mut().insert_returning(query)
+    }
+
+    fn bulk_insert<'e>(
+        self,
+        query: BulkInsertQuery,
+    ) -> BoxFuture<'e, Result<Vec<InsertReturningPool>, ExecError>>
+    where
+        'c: 'e,
+        Self: 'e,
+    {
+        self.conn_mut().bulk_insert(query)
+    }
+}
+
 // Any Postgres sqlx executor, so `fetch_on(t.conn().await?)` keeps compiling.
 #[cfg(feature = "postgres")]
 impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> sealed::Sealed<'c> for E {}
@@ -965,7 +1171,7 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
         U: Send + 'e,
         F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
     {
-        pg_rows(self, sql, params, decode)
+        pg_rows(self, &NO_TEMPS, sql, params, decode)
     }
 
     fn execute_rows<'e, 'q: 'e>(
@@ -976,7 +1182,7 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
     where
         'c: 'e,
     {
-        pg_exec(self, sql, params)
+        pg_exec(self, &NO_TEMPS, sql, params)
     }
 
     fn insert_returning<'e>(
@@ -988,7 +1194,8 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
         Self: 'e,
     {
         Box::pin(async move {
-            let row = super::pg_insert_returning(self, std::borrow::Cow::Owned(query)).await?;
+            let row =
+                super::pg_insert_returning(self, &NO_TEMPS, std::borrow::Cow::Owned(query)).await?;
             Ok(InsertReturningPool::PgRow(row))
         })
     }
@@ -1018,7 +1225,7 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
             }
             let stmt = stmts.remove(0);
             crate::test_assertions::query_counter::bump();
-            let q = super::bind_pg(sqlx::query(&stmt.sql), stmt.params)?;
+            let q = super::bind_pg(sqlx::query(&stmt.sql), stmt.params, &NO_TEMPS)?;
             if !returns {
                 q.execute(self).await?;
                 return Ok(Vec::new());
@@ -1035,6 +1242,19 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
 // A `DatabaseTenant` connection, so `fetch_on(t.conn())` works on every backend.
 macro_rules! database_conn_executor {
     ($feature:literal, $db:ty, $rows:ident, $exec:ident, $variant:ident, $dialect:path) => {
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl sealed::Reusable for &mut crate::tenancy::DatabaseConn<$db> {}
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl ReusableExecutor for &mut crate::tenancy::DatabaseConn<$db> {
+            type Exec<'a>
+                = &'a mut crate::tenancy::DatabaseConn<$db>
+            where
+                Self: 'a;
+
+            fn again(&mut self) -> &mut crate::tenancy::DatabaseConn<$db> {
+                self
+            }
+        }
         #[cfg(all(feature = "tenancy", feature = $feature))]
         impl<'c> sealed::Sealed<'c> for &'c mut crate::tenancy::DatabaseConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
@@ -1056,7 +1276,7 @@ macro_rules! database_conn_executor {
                 U: Send + 'e,
                 F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
             {
-                $rows(&mut ***self, sql, params, decode)
+                $rows(&mut ***self, &NO_TEMPS, sql, params, decode)
             }
 
             fn execute_rows<'e, 'q: 'e>(
@@ -1067,7 +1287,7 @@ macro_rules! database_conn_executor {
             where
                 'c: 'e,
             {
-                $exec(&mut ***self, sql, params)
+                $exec(&mut ***self, &NO_TEMPS, sql, params)
             }
 
             fn runs_plans(&self) -> bool {

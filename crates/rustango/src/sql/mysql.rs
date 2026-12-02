@@ -13,11 +13,11 @@ use crate::core::{
     FieldSchema, FieldType, InsertQuery, ModelSchema, SelectQuery, UpdateQuery,
 };
 
-use super::dialect::datetime_bucket_mask;
+use super::dialect::{datetime_bucket_mask, ListBind};
 use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
 use super::writers::{
-    write_aggregate, write_bulk_insert, write_count, write_delete, write_insert, write_select,
-    write_update, Sql,
+    write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
+    write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
@@ -139,6 +139,32 @@ impl Dialect for MySql {
 
     fn binds_pg_only_values(&self) -> bool {
         false
+    }
+
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_) | V::Uuid(_)
+        )
+        .then_some(ListBind::Json)
+    }
+
+    // Strings come back through `JSON_UNQUOTE`, which is coercible like a
+    // literal: the column's own collation decides the match, as for `IN (?, ?)`.
+    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
+        sql.push_str(if negated { " NOT IN" } else { " IN" });
+        sql.push_str(if numeric {
+            " (SELECT rg_in.v FROM JSON_TABLE("
+        } else {
+            " (SELECT JSON_UNQUOTE(rg_in.v) FROM JSON_TABLE("
+        });
+        sql.push_str(placeholder);
+        sql.push_str(if numeric {
+            ", '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
+        } else {
+            ", '$[*]' COLUMNS (v JSON PATH '$')) AS rg_in)"
+        });
     }
 
     fn default_values_clause(&self) -> &'static str {
@@ -265,6 +291,28 @@ impl Dialect for MySql {
         Some(format!(
             "ALTER USER {} DISCARD OLD PASSWORD",
             self.account(login)
+        ))
+    }
+
+    /// `TEMPORARY` drops only temp tables, so a real one is never hit.
+    fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+        if tables.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+        vec![format!(
+            "DROP TEMPORARY TABLE IF EXISTS {}",
+            names.join(", ")
+        )]
+    }
+
+    /// `information_schema` lists no temp table, only the real ones.
+    fn real_table_exists_sql(&self, table: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT count(*) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+                .to_owned(),
+            [table.to_owned()],
         ))
     }
 
@@ -1273,6 +1321,15 @@ impl Dialect for MySql {
         b.finish()
     }
 
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
+        b.finish()
+    }
+
     fn compile_update(&self, query: &UpdateQuery) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::new(self);
         write_update(&mut b, query)?;
@@ -1432,7 +1489,7 @@ fn write_mysql_bulk_update(
         .collect();
 
     b.sql.push_str("UPDATE ");
-    b.write_ident(query.model.table);
+    b.write_model_target(query.model);
     b.sql.push_str(" INNER JOIN (");
     // Both spellings bind the rows in the same order.
     let (mut my, mut maria) = (String::from("VALUES "), String::new());
@@ -2392,6 +2449,7 @@ mod tests {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }))
     }
 }

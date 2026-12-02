@@ -256,6 +256,10 @@ pub enum ExecError {
     #[error(transparent)]
     Driver(#[from] sqlx::Error),
 
+    /// A temporary-table operation refused; see [`super::TempConn`].
+    #[error(transparent)]
+    TempTable(#[from] super::TempTableError),
+
     /// A write that cannot record its audit rows, refused on an audited
     /// model rather than run unaudited (#1747).
     #[error("`{table}` is audited: {reason}")]

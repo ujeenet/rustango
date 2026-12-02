@@ -987,30 +987,30 @@ async fn carried_binds_alone_over_the_cap_are_refused(pool: &Pool) {
     );
 }
 
-/// Batching would apply a limit or offset per batch, so it is refused
-/// instead, on the query or on the head of a set operation. PG binds the
-/// keys as one array, so it needs no batches.
-async fn sliced_in_bulk_past_the_bind_cap_is_refused(pool: &Pool) {
+/// A sliced queryset cannot be batched (the limit would apply per batch),
+/// so its keys go in one list bind on every backend and the slice applies once.
+async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
+    seed_rows(pool, 0..10).await;
     let sliced = [
-        ("limit", Row::objects().limit(5)),
-        ("offset", Row::objects().offset(5)),
-        ("head limit", Row::objects().limit(5).union(Row::objects())),
+        ("limit", Row::objects().limit(5), 5),
+        ("offset", Row::objects().offset(5), 5),
+        (
+            "head limit",
+            Row::objects().limit(5).union(Row::objects()),
+            10,
+        ),
         (
             "head offset",
             Row::objects().offset(5).union(Row::objects()),
+            10,
         ),
     ];
-    for (what, qs) in sliced {
-        let got = qs.in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool).await;
-        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
-            got.unwrap_or_else(|e| panic!("{what}: one array bind on PG: {e}"));
-            continue;
-        }
-        let err = got.expect_err(what);
-        assert!(
-            matches!(err, ExecError::InListUnsplittable { keys: 70_000, .. }),
-            "{what}: {err}"
-        );
+    for (what, qs, want) in sliced {
+        let got = qs
+            .in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool)
+            .await
+            .unwrap_or_else(|e| panic!("{what}: one list bind: {e}"));
+        assert_eq!(got.len(), want, "{what}");
     }
 }
 
@@ -1069,17 +1069,12 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
         .expect("filtered prefetch batches its IN list");
     assert_eq!(kids_of_last(filtered), Some(1));
 
+    // One list bind on every backend, so the limit applies once.
     let limited = Child::objects().limit(1);
-    let got =
-        fetch_with_prefetch_filtered::<Row, Child>(Row::objects(), "row", limited, pool).await;
-    if ROWS as usize >= pool.dialect().max_bind_params() {
-        assert!(
-            matches!(got, Err(ExecError::InListUnsplittable { .. })),
-            "a limited child queryset over the cap is refused"
-        );
-    } else {
-        got.expect("under the cap the limit applies once");
-    }
+    let got = fetch_with_prefetch_filtered::<Row, Child>(Row::objects(), "row", limited, pool)
+        .await
+        .expect("a limited child queryset takes one list bind");
+    assert_eq!(got.iter().map(|(_, kids)| kids.len()).sum::<usize>(), 1);
 }
 
 /// A parent the parent query returns twice gets its children on each copy.
@@ -1692,7 +1687,7 @@ tri_dialect_test! {
         bare_f_on_joined_column_and_distinct_on,
         bulk_update_past_the_bind_cap,
         in_bulk_past_the_bind_cap,
-        sliced_in_bulk_past_the_bind_cap_is_refused,
+        sliced_in_bulk_past_the_bind_cap_binds_once,
         in_bulk_beside_carried_binds,
         carried_binds_alone_over_the_cap_are_refused,
         prefetch_past_the_bind_cap,
