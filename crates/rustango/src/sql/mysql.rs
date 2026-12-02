@@ -537,6 +537,10 @@ impl Dialect for MySql {
         }
     }
 
+    fn decimal_type(&self, spec: crate::core::DecimalSpec) -> String {
+        format!("DECIMAL({}, {})", spec.max_digits(), spec.decimal_places())
+    }
+
     // Case-insensitive only, as PG citext. The server picks: MySQL 8 runs
     // `/*!80000`, MariaDB 10.10+ only `/*M!101000`; older ones keep the
     // charset default `general_ci`, which also ignores accents and spaces.
@@ -2321,6 +2325,7 @@ mod tests {
                 validators: &[],
                 cast: None,
                 secret: None,
+                decimal: None,
             })
             .collect();
         let leaked: &'static [crate::core::FieldSchema] = Box::leak(field_vec.into_boxed_slice());

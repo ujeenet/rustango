@@ -2560,6 +2560,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         };
         let cfg = crate::core::AdminConfig::DEFAULT;
         let html = render_prefixed_input(&cfg, &f, "s3cret", ("c", 0, WriteKind::Update), false);

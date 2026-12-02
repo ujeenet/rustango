@@ -845,6 +845,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         }
     }
 
+    /// The column type of a sized `Decimal`: `NUMERIC(P, S)` on PG and SQLite.
+    fn decimal_type(&self, spec: crate::core::DecimalSpec) -> String {
+        format!("NUMERIC({}, {})", spec.max_digits(), spec.decimal_places())
+    }
+
     /// The column type for a case-insensitive text field: `CITEXT` on
     /// Postgres, `TEXT COLLATE NOCASE` on SQLite, a
     /// case-only `_as_ci` collation on MySQL and MariaDB.

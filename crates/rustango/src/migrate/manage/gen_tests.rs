@@ -812,6 +812,7 @@ fn field(name: &'static str, ty: crate::core::FieldType) -> crate::core::FieldSc
         validators: &[],
         cast: None,
         secret: None,
+        decimal: None,
     }
 }
 

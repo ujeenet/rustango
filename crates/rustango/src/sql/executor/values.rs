@@ -9,7 +9,7 @@ use crate::core::{AggregateQuery, SelectQuery, SqlValue};
 use crate::sql::Pool;
 use crate::sql::{DecodeModel, UpdaterPool as _};
 
-use super::decode::{RowReader, TypedCol};
+use super::decode::{Declared, RowReader, TypedCol};
 use crate::core::joins::joined_key;
 
 /// Cells of a value row: the projection, then each join's columns. Any
@@ -28,13 +28,11 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
     let model = query.model;
     // A projected `alias.col` reads back as `alias__col`, typed by its join.
     let typed = |c: &'static str| match c.split_once('.') {
-        None => (c.into(), model.field_by_column(c).map(|f| f.ty)),
+        None => (c.into(), model.field_by_column(c).map(Declared::of)),
         Some((alias, col)) => {
             let target = query.joins.iter().find(|j| j.alias == alias);
-            let ty = target
-                .and_then(|j| j.target.field_by_column(col))
-                .map(|f| f.ty);
-            (joined_key(alias, col).into(), ty)
+            let field = target.and_then(|j| j.target.field_by_column(col));
+            (joined_key(alias, col).into(), field.map(Declared::of))
         }
     };
     let mut cols: Vec<TypedCol> = match &query.projection {
@@ -43,8 +41,8 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
     };
     for j in &query.joins {
         cols.extend(j.project.iter().map(|&c| {
-            let ty = j.target.field_by_column(c).map(|f| f.ty);
-            (joined_key(j.alias, c).into(), ty)
+            let field = j.target.field_by_column(c);
+            (joined_key(j.alias, c).into(), field.map(Declared::of))
         }));
     }
     cols
@@ -55,10 +53,11 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
 /// model (#2322). MAX / MIN / ANY_VALUE take their column's type, as PG
 /// and MySQL report it (dialects-001); SUM / AVG over a Decimal stay
 /// Decimal, which SQLite would read as REAL; other aggregates stay untyped.
+/// SUM / MAX / MIN over a sized Decimal read at its scale; AVG keeps its digits.
 fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
     let model = query.model;
     let ty = |col: &str| match col.split_once('.') {
-        None => model.field_by_column(col).map(|f| f.ty),
+        None => model.field_by_column(col),
         Some((alias, c)) => {
             let target = if alias == model.table {
                 Some(model)
@@ -71,7 +70,7 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
                     .find(|j| j.alias == alias)
                     .map(|j| j.target)
             };
-            target.and_then(|m| m.field_by_column(c)).map(|f| f.ty)
+            target.and_then(|m| m.field_by_column(c))
         }
     };
     let groups = query.group_by.iter().map(|&col| {
@@ -79,18 +78,23 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
             None => col.into(),
             Some((alias, c)) => joined_key(alias, c).into(),
         };
-        (label, ty(col))
+        (label, ty(col).map(Declared::of))
     });
     fn declared(
         expr: &crate::core::AggregateExpr,
-        ty: &dyn Fn(&str) -> Option<crate::core::FieldType>,
-    ) -> Option<crate::core::FieldType> {
+        ty: &dyn Fn(&str) -> Option<&'static crate::core::FieldSchema>,
+    ) -> Option<Declared> {
         use crate::core::{AggregateExpr, FieldType};
+        let decimal = |c: &str| ty(c).filter(|f| f.ty == FieldType::Decimal);
         match expr {
-            AggregateExpr::Max(c) | AggregateExpr::Min(c) | AggregateExpr::AnyValue(c) => ty(c),
-            AggregateExpr::Sum(c) | AggregateExpr::Avg(c) => {
-                ty(c).filter(|t| *t == FieldType::Decimal)
+            AggregateExpr::Max(c) | AggregateExpr::Min(c) | AggregateExpr::AnyValue(c) => {
+                ty(c).map(Declared::of)
             }
+            AggregateExpr::Sum(c) => decimal(c).map(Declared::of),
+            AggregateExpr::Avg(c) => decimal(c).map(|f| Declared {
+                scale: None,
+                ..Declared::of(f)
+            }),
             AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
                 declared(inner, ty)
             }
@@ -248,6 +252,12 @@ pub trait FlatScalar: flat_sealed::Sealed + Send + Unpin + Sized {
     fn from_cell(cell: Self::Cell) -> Self;
     #[doc(hidden)]
     fn from_null(column: &str) -> Result<Self, sqlx::Error>;
+    /// The value at a sized decimal column's scale; only a `Decimal` changes.
+    #[doc(hidden)]
+    #[must_use]
+    fn rescaled(self, _spec: crate::core::DecimalSpec) -> Self {
+        self
+    }
 }
 
 /// The error PG and MySQL raise themselves, so all three agree.
@@ -309,6 +319,9 @@ impl FlatScalar for rust_decimal::Decimal {
     fn from_null(column: &str) -> Result<Self, sqlx::Error> {
         Err(unexpected_null(column))
     }
+    fn rescaled(self, spec: crate::core::DecimalSpec) -> Self {
+        spec.rescale(self)
+    }
 }
 impl FlatScalar for Option<rust_decimal::Decimal> {
     type Cell = DecimalCell;
@@ -317,6 +330,9 @@ impl FlatScalar for Option<rust_decimal::Decimal> {
     }
     fn from_null(_: &str) -> Result<Self, sqlx::Error> {
         Ok(None)
+    }
+    fn rescaled(self, spec: crate::core::DecimalSpec) -> Self {
+        self.map(|d| spec.rescale(d))
     }
 }
 // sqlx-postgres has no unsigned decode (MySQL reads them from UNSIGNED columns).
@@ -623,6 +639,25 @@ where
     row.try_get::<U::Cell, _>(name).map(U::from_cell)
 }
 
+/// [`try_get_flat`] at a sized decimal field's scale, for macro-emitted code.
+///
+/// # Errors
+/// As [`try_get_flat`].
+#[doc(hidden)]
+pub fn try_get_flat_scaled<R, U>(
+    row: &R,
+    name: &str,
+    spec: crate::core::DecimalSpec,
+) -> Result<U, sqlx::Error>
+where
+    R: sqlx::Row,
+    for<'n> &'n str: sqlx::ColumnIndex<R>,
+    U: FlatScalar,
+    U::Cell: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    try_get_flat::<R, U>(row, name).map(|v| v.rescaled(spec))
+}
+
 /// SQLite twin of [`try_get_flat_my`]: a UUID a column default wrote is TEXT.
 ///
 /// # Errors
@@ -682,15 +717,32 @@ pub(crate) async fn fetch_values_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     query: &SelectQuery,
 ) -> Result<Vec<U>, ExecError> {
     let stmt = exec.dialect().compile_select(query)?;
-    run_on(exec, &stmt.sql, stmt.params, |row| match row {
-        #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => decode_flat(r),
-        #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => decode_flat(r),
-        #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => decode_flat(r),
+    let spec = col_spec(&select_model_cols(query), 0);
+    run_on(exec, &stmt.sql, stmt.params, |row| {
+        let v: U = match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => decode_flat(r),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => decode_flat(r),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => decode_flat(r),
+        }?;
+        Ok(at_scale(v, spec))
     })
     .await
+}
+
+/// The decimal size of result column `i`'s field, if it has one.
+fn col_spec(cols: &[TypedCol], i: usize) -> Option<crate::core::DecimalSpec> {
+    cols.get(i).and_then(|(_, d)| d.and_then(|d| d.scale))
+}
+
+/// `v` at a sized decimal column's scale; one branch per row otherwise.
+fn at_scale<U: FlatScalar>(v: U, spec: Option<crate::core::DecimalSpec>) -> U {
+    match spec {
+        Some(spec) => v.rescaled(spec),
+        None => v,
+    }
 }
 
 /// [`fetch_values_flat_on`] for a one-column [`AggregateQuery`].
@@ -699,13 +751,17 @@ async fn fetch_aggregate_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     query: &AggregateQuery,
 ) -> Result<Vec<U>, ExecError> {
     let stmt = exec.dialect().compile_aggregate(query)?;
-    run_on(exec, &stmt.sql, stmt.params, |row| match row {
-        #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => decode_flat(r),
-        #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => decode_flat(r),
-        #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => decode_flat(r),
+    let spec = col_spec(&aggregate_cols(query), 0);
+    run_on(exec, &stmt.sql, stmt.params, |row| {
+        let v: U = match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => decode_flat(r),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => decode_flat(r),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => decode_flat(r),
+        }?;
+        Ok(at_scale(v, spec))
     })
     .await
 }
@@ -725,13 +781,18 @@ where
     V: FlatScalar,
 {
     let stmt = pool.dialect().compile_select(query)?;
-    run_on(pool, &stmt.sql, stmt.params, |row| match row {
-        #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => decode_pair(r),
-        #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => decode_pair(r),
-        #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => decode_pair(r),
+    let cols = select_model_cols(query);
+    let (ks, vs) = (col_spec(&cols, 0), col_spec(&cols, 1));
+    run_on(pool, &stmt.sql, stmt.params, |row| {
+        let (k, v): (K, V) = match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => decode_pair(r),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => decode_pair(r),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => decode_pair(r),
+        }?;
+        Ok((at_scale(k, ks), at_scale(v, vs)))
     })
     .await
 }

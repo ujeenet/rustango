@@ -11041,6 +11041,9 @@ struct FieldAttrs {
     /// `"+"` emits none, for a parent defined in another crate.
     related_name: Option<String>,
     max_length: Option<u32>,
+    /// `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal`.
+    max_digits: Option<u32>,
+    decimal_places: Option<u32>,
     /// `#[rustango(vector(dims = N))]` — pgvector column dimension (#824).
     /// Threaded into `FieldType::Vector(N)` at emission. `None` → an
     /// unconstrained `vector` column.
@@ -11166,6 +11169,8 @@ const FIELD_ATTR_KEYS: &[&str] = &[
     "on_delete",
     "related_name",
     "max_length",
+    "max_digits",
+    "decimal_places",
     "vector",
     "geometry",
     "min",
@@ -11299,6 +11304,8 @@ fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
         on_delete: None,
         related_name: None,
         max_length: None,
+        max_digits: None,
+        decimal_places: None,
         vector_dims: None,
         geometry_srid: None,
         min: None,
@@ -11411,6 +11418,16 @@ fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
             if meta.path.is_ident("max_length") {
                 let lit: syn::LitInt = meta.value()?.parse()?;
                 out.max_length = Some(lit.base10_parse::<u32>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("max_digits") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.max_digits = Some(lit.base10_parse::<u32>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("decimal_places") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.decimal_places = Some(lit.base10_parse::<u32>()?);
                 return Ok(());
             }
             // `#[rustango(vector(dims = N))]` — pgvector column
@@ -11889,6 +11906,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
         fk_inner,
     } = detect_field(field, &attrs)?;
     check_bound_compatibility(field, &attrs, kind)?;
+    let decimal_spec = decimal_spec(field, &attrs, kind, detected_auto || fk_inner.is_some())?;
     let auto = detected_auto;
     // Mixin attributes piggyback on the existing `Auto<T>` skip-on-
     // INSERT path: the user must wrap the field in `Auto<T>`, which
@@ -12041,6 +12059,12 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
         kind.variant_tokens()
     };
     let max_length = optional_u32(attrs.max_length);
+    let decimal = match decimal_spec {
+        Some((p, s)) => {
+            quote!(::core::option::Option::Some(#root::core::DecimalSpec::new(#p, #s)))
+        }
+        None => quote!(::core::option::Option::None),
+    };
     let min = optional_i64(attrs.min);
     let max = optional_i64(attrs.max);
     let default = optional_str(attrs.default.as_deref());
@@ -12139,12 +12163,26 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
             validators: &[ #( #root::core::__validator_names::#validators ),* ],
             cast: #cast,
             secret: #secret,
+            decimal: #decimal,
         })
     }};
 
     // sqlx-sqlite has no `Decimal` decode: it goes through `FlatScalar`'s cell.
     let decimal_column = kind == DetectedKind::Decimal && !detected_auto && fk_inner.is_none();
-    let (from_row_init, from_aliased_row_init) = if decimal_column {
+    // A sized one reads at its scale on every backend.
+    let (from_row_init, from_aliased_row_init) = if let Some((p, s)) = decimal_spec {
+        let spec = quote!(#root::core::DecimalSpec::new(#p, #s));
+        (
+            quote! { #ident: #root::sql::try_get_flat_scaled(row, #column_lit, #spec)? },
+            quote! {
+                #ident: #root::sql::try_get_flat_scaled(
+                    row,
+                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #spec,
+                )?
+            },
+        )
+    } else if decimal_column {
         (
             quote! { #ident: #root::sql::try_get_flat(row, #column_lit)? },
             quote! {
@@ -12273,6 +12311,46 @@ fn check_bound_compatibility(
         check_default_expr(default, kind).map_err(|msg| syn::Error::new_spanned(field, msg))?;
     }
     Ok(())
+}
+
+/// `(P, S)` from `max_digits` / `decimal_places`: both or neither, on a
+/// plain `Decimal`, with `1 <= P <= 28` (all `rust_decimal` holds) and `S <= P`.
+fn decimal_spec(
+    field: &syn::Field,
+    attrs: &FieldAttrs,
+    kind: DetectedKind,
+    wrapped: bool,
+) -> syn::Result<Option<(u32, u32)>> {
+    let err = |msg: String| Err(syn::Error::new_spanned(field, msg));
+    let (p, s) = match (attrs.max_digits, attrs.decimal_places) {
+        (None, None) => return Ok(None),
+        (Some(p), Some(s)) => (p, s),
+        _ => {
+            return err(
+                "`max_digits` and `decimal_places` go together: set both, as in \
+                 `#[rustango(max_digits = 10, decimal_places = 2)]`"
+                    .into(),
+            )
+        }
+    };
+    if kind != DetectedKind::Decimal || wrapped {
+        return err(
+            "`max_digits` / `decimal_places` are only valid on `Decimal` fields \
+             (or `Option<Decimal>`)"
+                .into(),
+        );
+    }
+    if !(1..=28).contains(&p) {
+        return err(format!(
+            "`max_digits = {p}` is out of range: it must be 1..=28, the digits a `Decimal` holds"
+        ));
+    }
+    if s > p {
+        return err(format!(
+            "`decimal_places = {s}` is greater than `max_digits = {p}`"
+        ));
+    }
+    Ok(Some((p, s)))
 }
 
 /// What a `text_enum` field refuses: the enum owns its values, so form
@@ -15328,6 +15406,41 @@ mod field_attr_tests {
         assert!(errs[1].as_deref().unwrap().contains("vector"), "{errs:?}");
         assert!(errs[2].as_deref().unwrap().contains("geometry"), "{errs:?}");
         assert_eq!(errs[3], None);
+    }
+
+    /// `max_digits` / `decimal_places`: both, on a `Decimal`, `1 <= P <= 28`, `S <= P`.
+    #[test]
+    fn decimal_size_attrs_are_checked() {
+        let f: syn::FieldsNamed = syn::parse_quote!({
+            #[rustango(max_digits = 10, decimal_places = 2)] a: Decimal,
+            #[rustango(max_digits = 28, decimal_places = 0)] b: Option<rust_decimal::Decimal>,
+            #[rustango(max_digits = 10)] c: Decimal,
+            #[rustango(decimal_places = 2)] d: Decimal,
+            #[rustango(max_digits = 2, decimal_places = 3)] e: Decimal,
+            #[rustango(max_digits = 29, decimal_places = 2)] g: Decimal,
+            #[rustango(max_digits = 0, decimal_places = 0)] h: Decimal,
+            #[rustango(max_digits = 10, decimal_places = 2)] i: f64,
+        });
+        let spec_for = |field: syn::Field| {
+            let attrs = parse_field_attrs(&field).unwrap();
+            let det = detect_field(&field, &attrs).unwrap();
+            let wrapped = det.auto || det.fk_inner.is_some();
+            decimal_spec(&field, &attrs, det.kind, wrapped).map_err(|e| e.to_string())
+        };
+        let got: Vec<_> = f.named.into_iter().map(spec_for).collect();
+        assert_eq!(got[0], Ok(Some((10, 2))));
+        assert_eq!(got[1], Ok(Some((28, 0))));
+        for (i, want) in [
+            (2, "go together"),
+            (3, "go together"),
+            (4, "greater than `max_digits = 2`"),
+            (5, "1..=28"),
+            (6, "1..=28"),
+            (7, "only valid on `Decimal`"),
+        ] {
+            let e = got[i].as_ref().unwrap_err();
+            assert!(e.contains(want), "{i}: {e}");
+        }
     }
 
     /// `manager(ext)` emitted a trait nobody could add methods to; it is refused (#2132).

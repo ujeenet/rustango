@@ -101,6 +101,7 @@ pro Dialekt ab, sodass dasselbe Modell auf PostgreSQL, MySQL und SQLite funktion
 | `uuid::Uuid` | `UUID` | `CHAR(36)` | `TEXT` |
 | `serde_json::Value` | `JSONB` | `JSON` | `TEXT` |
 | `rust_decimal::Decimal` | `NUMERIC` | `DECIMAL(65,28)` | `NUMERIC` |
+| `Decimal` + `max_digits = P, decimal_places = S` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | `NUMERIC(P,S)` |
 | `Vec<u8>` | `BYTEA` | `LONGBLOB` | `BLOB` |
 | `Option<T>` | `T NULL` | `T NULL` | `T` (nullable) |
 
@@ -136,6 +137,12 @@ pub struct Gadget {
 >
 > Ein `Decimal`-Feld braucht `rust_decimal` in deiner eigenen `Cargo.toml`
 > (`rust_decimal = "1"`): rustango exportiert es nicht erneut.
+>
+> **Feste Skala.** `#[rustango(max_digits = 10, decimal_places = 2)]` ergibt die Spalte
+> oben und liest jeden Wert auf jedem Backend mit 2 Nachkommastellen: `12.5` liest sich
+> als `12.50` in `find`, `values`, `SUM`/`MIN`/`MAX` und JSON. Ein Schreibvorgang mit
+> mehr als 2 Nachkommastellen oder mehr als 8 Vorkommastellen wird abgelehnt, nicht
+> gerundet. Beide oder keins setzen; `max_digits` ist 1 bis 28. Eine Änderung ist eine Migration.
 
 ### Nur-PostgreSQL-Typen
 
@@ -302,6 +309,7 @@ mit `select_related` (ebenfalls im ORM-Leitfaden).
 |---|---|---|
 | `primary_key` | `#[rustango(primary_key)]` | markiert den PK |
 | `max_length = N` | `#[rustango(max_length = 200)]` | `VARCHAR(N)` + Längenprüfung beim Schreiben |
+| `max_digits = P, decimal_places = S` | `#[rustango(max_digits = 10, decimal_places = 2)]` | `NUMERIC(P,S)` auf einem `Decimal`, mit Skala `S` gelesen, lehnt zusätzliche Stellen ab |
 | `default = "…"` | `#[rustango(default = "'draft'")]` | DB-Spaltenstandard (rohes SQL: Text in Anführungszeichen wie `'draft'`; ein nacktes Wort oder eine Nicht-Zahl auf einem Zahlenfeld ist ein Compile-Fehler) |
 | `unique` | `#[rustango(unique)]` | Unique-Constraint auf der Spalte |
 | `choices = "…"` | `#[rustango(choices = "draft:Draft, published:Published")]` | aufgezählte Werte (`value:Label`); Admin-`<select>` + Validierung |
@@ -501,6 +509,7 @@ spezifischer.
 | `primary_key` | Flag | markiert den PK |
 | `column` | `"name"` | die SQL-Spalte umbenennen |
 | `max_length` | `N` | `VARCHAR(N)` + Längenvalidierung |
+| `max_digits` / `decimal_places` | `P` / `S` | `NUMERIC(P,S)` auf einem `Decimal`: mit Skala `S` gelesen, zusätzliche Stellen abgelehnt |
 | `default` | `"sql literal"` | Spalten-DEFAULT |
 | `unique` | Flag | Unique-Constraint |
 | `index` / `index(...)` | Flag, oder `unique`, `name`, `method` | Einspaltiger Index auf diesem Feld |

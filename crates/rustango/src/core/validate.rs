@@ -1,5 +1,5 @@
-//! Per-field write-time checks: `max_length`, `min`, `max`, `choices`
-//! and the named validators.
+//! Per-field write-time checks: `max_length`, `min`, `max`, `choices`,
+//! decimal digits and the named validators.
 //!
 //! The query and SQL layers run these before binding a value. Type-shape
 //! checks (`FieldType` vs `SqlValue`) live elsewhere.
@@ -36,6 +36,7 @@ pub fn validate_value(
         SqlValue::I16(v) => check_int_range(model, field, i64::from(*v)),
         SqlValue::I32(v) => check_int_range(model, field, i64::from(*v)),
         SqlValue::I64(v) => check_int_range(model, field, *v),
+        SqlValue::Decimal(d) => check_decimal(model, field, d),
         // No declared bounds apply to these variants.
         SqlValue::Null
         | SqlValue::List(_)
@@ -49,7 +50,6 @@ pub fn validate_value(
         | SqlValue::Time(_)
         | SqlValue::Uuid(_)
         | SqlValue::Json(_)
-        | SqlValue::Decimal(_)
         | SqlValue::Binary(_)
         | SqlValue::HStore(_)
         | SqlValue::Vector(_)
@@ -168,6 +168,27 @@ fn check_named_validators(
     Ok(())
 }
 
+/// `NUMERIC(P, S)` bounds. Refused, not rounded: PG and MySQL round extra
+/// fraction digits silently and SQLite keeps them, so only a refusal is the same everywhere.
+fn check_decimal(
+    model: &'static str,
+    field: &FieldSchema,
+    value: &rust_decimal::Decimal,
+) -> Result<(), QueryError> {
+    let Some(spec) = field.decimal else {
+        return Ok(());
+    };
+    let (p, s) = (spec.max_digits() as usize, spec.decimal_places() as usize);
+    v::validate_decimal(&value.to_string(), Some(p), Some(s)).map_err(|e| {
+        QueryError::ValidatorFailed {
+            model,
+            field: field.name.to_owned(),
+            validator: e.code,
+            reason: e.message,
+        }
+    })
+}
+
 fn check_int_range(model: &'static str, field: &FieldSchema, value: i64) -> Result<(), QueryError> {
     let below = field.min.is_some_and(|m| value < m);
     let above = field.max.is_some_and(|m| value > m);
@@ -181,4 +202,39 @@ fn check_int_range(model: &'static str, field: &FieldSchema, value: i64) -> Resu
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{DecimalSpec, FieldType};
+
+    fn price(spec: Option<DecimalSpec>) -> FieldSchema {
+        let mut f = FieldSchema::new("amount", "amount", FieldType::Decimal);
+        f.decimal = spec;
+        f
+    }
+
+    fn check(f: &FieldSchema, text: &str) -> Result<(), &'static str> {
+        let v = SqlValue::Decimal(text.parse().unwrap());
+        validate_value("Price", f, &v).map_err(|e| match e {
+            QueryError::ValidatorFailed { validator, .. } => validator,
+            other => panic!("{other}"),
+        })
+    }
+
+    #[test]
+    fn a_sized_decimal_refuses_extra_digits() {
+        let f = price(Some(DecimalSpec::new(5, 2)));
+        assert_eq!(check(&f, "123.45"), Ok(()));
+        assert_eq!(check(&f, "-123.4"), Ok(()));
+        assert_eq!(check(&f, "1.2300"), Ok(()), "trailing zeros hold no digit");
+        assert_eq!(check(&f, "1.234"), Err("max_decimal_places"));
+        assert_eq!(check(&f, "1234.5"), Err("max_whole_digits"));
+    }
+
+    #[test]
+    fn an_unsized_decimal_takes_any_value() {
+        assert_eq!(check(&price(None), "123456789.123456789"), Ok(()));
+    }
 }

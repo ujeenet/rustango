@@ -5886,6 +5886,7 @@ mod lookup_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -5916,6 +5917,7 @@ mod lookup_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 

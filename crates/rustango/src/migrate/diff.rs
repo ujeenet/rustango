@@ -2171,11 +2171,7 @@ fn writes_ci_text(change: &SchemaChange, current: &SchemaSnapshot) -> bool {
 /// returns `TEXT` — `AlterColumnMaxLength` is the dedicated
 /// `VARCHAR(N)` rename op.
 fn pg_type_for_ty_name(ty: &str) -> String {
-    use crate::sql::Dialect as _;
-    match super::snapshot::field_type_from_name(ty) {
-        Some(t) => crate::sql::Postgres.column_type(t, None),
-        None => ty.to_uppercase(),
-    }
+    column_type_by_name(ty, None, &crate::sql::Postgres)
 }
 
 fn create_table_sql_from_snapshot_with_dialect(
@@ -2889,12 +2885,24 @@ pub(crate) fn sql_type_with_dialect(
     if is_ci_text(f) {
         return dialect.ci_text_type(f.max_length);
     }
-    if let Some(t) = ty {
-        return dialect.column_type(t, f.max_length);
+    column_type_by_name(&f.ty, f.max_length, dialect)
+}
+
+/// The column type a snapshot type name stands for; `decimal(10,2)` keeps its size.
+fn column_type_by_name(
+    name: &str,
+    max_length: Option<u32>,
+    dialect: &dyn crate::sql::Dialect,
+) -> String {
+    if let Some(spec) = super::snapshot::decimal_spec_from_name(name) {
+        return dialect.decimal_type(spec);
     }
-    // Unknown type string — fall through to upper-case (preserves
-    // pre-v0.38 behavior for any field type rustango doesn't model).
-    f.ty.to_uppercase()
+    match super::snapshot::field_type_from_name(name) {
+        Some(t) => dialect.column_type(t, max_length),
+        // Unknown type string — fall through to upper-case (preserves
+        // pre-v0.38 behavior for any field type rustango doesn't model).
+        None => name.to_uppercase(),
+    }
 }
 
 #[cfg(test)]
@@ -3759,6 +3767,45 @@ mod sql_type_tests {
             field_type_name(T::Geometry(4326)),
             field_type_name(T::Geometry(3857)),
             "an SRID change is not diffed"
+        );
+    }
+
+    /// A sized decimal keeps `(P, S)` in its type name, so a change is an
+    /// alter, and renders it on every backend.
+    #[test]
+    fn a_sized_decimal_keeps_its_size_in_file_migrations() {
+        use crate::core::{DecimalSpec, FieldSchema, FieldType};
+        use crate::migrate::snapshot::{column_type_name, field_type_from_name};
+        let mut field = FieldSchema::new("amount", "amount", FieldType::Decimal);
+        assert_eq!(column_type_name(&field), "decimal");
+        field.decimal = Some(DecimalSpec::new(10, 2));
+        let name = column_type_name(&field);
+        assert_eq!(name, "decimal(10,2)");
+        assert_eq!(field_type_from_name(&name), Some(FieldType::Decimal));
+        let f = fs(&name, false);
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::Postgres),
+            "NUMERIC(10, 2)"
+        );
+        assert_eq!(pg_type_for_ty_name(&name), "NUMERIC(10, 2)");
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::MySql),
+            "DECIMAL(10, 2)"
+        );
+        assert_eq!(
+            sql_type_with_dialect(&f, &crate::sql::Sqlite),
+            "NUMERIC(10, 2)"
+        );
+        let mut changes = Vec::new();
+        push_alter_changes(
+            "t",
+            &fs("decimal(10,2)", false),
+            &fs("decimal(12,3)", false),
+            &mut changes,
+        );
+        assert!(
+            matches!(&changes[..], [SchemaChange::AlterColumnType { to, .. }] if to == "decimal(12,3)"),
+            "{changes:?}"
         );
     }
 

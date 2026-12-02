@@ -849,6 +849,7 @@ mod tests {
         validators: &[],
         cast: None,
         secret: None,
+        decimal: None,
     }];
     static MODEL: ModelSchema = ModelSchema {
         name: "demo",
