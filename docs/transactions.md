@@ -95,6 +95,12 @@ the job claim, a task started with `tokio::spawn`, and a pool connected on its
 own (even to the same database). They do not see the block's writes, and they
 can wait on locks the block holds.
 
+`transaction_pool` and `write_transaction` on the block's pool return
+`ExecError::InAtomic`: a second transaction would miss the block's rows, and
+on a one-connection pool it would wait forever. Use a nested `atomic`, or
+`own_transaction(&pool)` for work that must commit on its own whatever the
+block does. It takes a second connection.
+
 A `DatabaseCache` on the block's own pool reads in the block and queues its
 writes until the block ends; it refuses `incr`, `add` and DDL there. A tenancy
 registry change inside a block on the registry pool is refused.
@@ -265,8 +271,9 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   Without a level, the block uses the server default (PostgreSQL: read
   committed; MySQL: repeatable read).
 - **Settings** (`TxSetting`) are PostgreSQL only, for example `app.account_id`
-  for row security policies. Each is set with `set_config(name, value, true)`
-  and is gone when the block ends. The value is bound. The name must be dotted
+  for row security policies. All are set in one statement after `BEGIN`, with
+  `set_config(name, value, true)`, and are gone when the block ends. The same
+  name given twice keeps the last value. The value is bound. The name must be dotted
   (`prefix.name`) with every part a plain identifier, so `search_path` or
   `role` return `ExecError::InvalidTxSetting`. On MySQL and SQLite, settings
   return `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)` before the
@@ -274,12 +281,39 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Nested blocks** cannot change these: `atomic_with` with options inside a
   block on the same pool returns `ExecError::InAtomic`.
 
+### A setting inside an open block
+
+`set_in_atomic(&pool, &setting)` sets one on the block already open on `pool`,
+for example in a POST handler under `atomic_requests` once it knows the account:
+
+```rust
+use rustango::sql::{set_in_atomic, TxSetting};
+
+set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
+```
+
+- It lasts until the outermost transaction ends. A nested block that rolls
+  back undoes it; one that commits keeps it.
+- One round trip, with no savepoint: a value PostgreSQL refuses aborts the
+  block.
+- Only a block on `pool` itself counts: a block on the registry pool sets
+  nothing on a tenant pool.
+- Outside a block it returns `ExecError::InAtomic`. On MySQL and SQLite it
+  returns `OperatorNotSupportedInDialect` first, with no query: MySQL
+  variables would outlive the transaction on a pooled connection.
+
+After a block, `current_setting('app.account_id', true)` reads `''` on a reused
+connection (`NULL` on a fresh one). Write policies that fail closed:
+`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
+never `... IS NULL OR ...`. Never build a setting name from request data.
+
 ## Is this code in a block?
 
 `rustango::sql::in_atomic(&pool)` is `true` while the running task is inside a
 block on `pool` (or a clone of it), so ORM calls given `pool` run on its
 transaction. It is `false` outside, and for any other pool. It stays `true` in
-a block that failed or ended early.
+a block that failed or ended early. A write request under `atomic_requests`
+counts as a block; a `tokio::spawn`ed task and `outside_atomic` work do not.
 
 ## Get or create in a transaction
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OwnedMutexGuard;
 
 use super::tx::TxStatus;
-use super::{transaction_pool, write_transaction, ExecError, PoolTx};
+use super::{ExecError, PoolTx};
 use crate::sql::{Pool, PoolId};
 
 type Callback = Box<dyn FnOnce() + Send>;
@@ -569,9 +569,9 @@ impl Drop for OpenSavepoint {
 }
 
 /// The innermost [`atomic`] block on `pool` around the running task.
+/// No pool clone: outside a block this is a task-local probe only.
 fn block_on(pool: &Pool) -> Option<Arc<Block>> {
-    let id = PoolId::of(pool);
-    std::iter::successors(current(), |b| b.enclosing.clone()).find(|b| b.pool.same(&id))
+    std::iter::successors(current(), |b| b.enclosing.clone()).find(|b| b.pool.is(pool))
 }
 
 /// Whether the running task is inside an [`atomic`] block on `pool`.
@@ -1077,8 +1077,10 @@ impl AtomicOptions {
         self
     }
 
-    /// A PG setting for the block's transaction only.
+    /// A PG setting for the block's transaction only. The same name again
+    /// replaces it: one statement sets them all, in no set order.
     pub fn setting(mut self, setting: TxSetting) -> Self {
+        self.settings.retain(|s| s.name != setting.name);
         self.settings.push(setting);
         self
     }
@@ -1121,10 +1123,20 @@ impl Isolation {
 /// security policies. The name must be dotted (`prefix.name`, more dots
 /// allowed), every part a plain identifier: that excludes the server's
 /// undotted settings such as `search_path` and `role`, not extension ones.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TxSetting {
     name: String,
     value: String,
+}
+
+/// The value may be an account id or a token: never logged.
+impl std::fmt::Debug for TxSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TxSetting")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 impl TxSetting {
@@ -1224,14 +1236,10 @@ async fn begin_block(
     top: bool,
 ) -> Result<PoolTx<'static>, ExecError> {
     super::refuse_in_migration_step()?;
-    if !opts.settings.is_empty() && pool.dialect().kind() != crate::sql::DialectKind::Postgres {
-        return Err(ExecError::Sql(
-            crate::sql::SqlError::OperatorNotSupportedInDialect {
-                op: "set_config",
-                dialect: pool.dialect().name(),
-            },
-        ));
-    }
+    let settings = match opts.settings.len() {
+        0 => None,
+        n => Some(settings_sql(pool, n)?),
+    };
     let mut tx = match (pool, opts.isolation) {
         #[cfg(feature = "postgres")]
         (Pool::Postgres(pg), Some(level)) => PoolTx::new(
@@ -1254,20 +1262,56 @@ async fn begin_block(
             PoolId::of(pool),
         ),
         // SQLite is always serializable.
-        _ if begin == Begin::Immediate && top => write_transaction(pool).await?,
-        _ => transaction_pool(pool).await?,
+        // `run` found no block on `pool`: this is its outermost transaction.
+        _ => super::tx::begin(pool, begin == Begin::Immediate && top).await?,
     };
-    for s in &opts.settings {
-        let d = tx.dialect();
-        let sql = format!(
-            "SELECT set_config({}, {}, true)",
-            d.placeholder(1),
-            d.placeholder(2)
-        );
-        let binds = vec![s.name.clone().into(), s.value.clone().into()];
-        super::raw_execute_tx(&mut tx, &sql, binds).await?;
+    if let Some(sql) = settings {
+        super::raw_execute_tx(&mut tx, &sql, setting_binds(&opts.settings)).await?;
     }
     Ok(tx)
+}
+
+/// The one statement setting `n` settings, or the dialect's refusal.
+fn settings_sql(pool: &Pool, n: usize) -> Result<String, ExecError> {
+    pool.dialect().set_tx_settings_sql(n).ok_or_else(|| {
+        ExecError::Sql(crate::sql::SqlError::OperatorNotSupportedInDialect {
+            op: "set_config",
+            dialect: pool.dialect().name(),
+        })
+    })
+}
+
+fn setting_binds(settings: &[TxSetting]) -> Vec<crate::core::SqlValue> {
+    settings
+        .iter()
+        .flat_map(|s| [s.name.clone().into(), s.value.clone().into()])
+        .collect()
+}
+
+/// Set `setting` on the open [`atomic`] block on `pool` until its outermost
+/// transaction ends, such as `app.account_id` once a POST under
+/// [`AtomicRequestLayer`](crate::atomic_request::AtomicRequestLayer) knows
+/// the account. A rollback of a nested block it ran in undoes it. One
+/// statement with no savepoint: a value PG refuses aborts the block.
+///
+/// Only a block on `pool` itself counts: one on the registry pool sets
+/// nothing on a tenant pool.
+///
+/// # Errors
+/// [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect)
+/// on MySQL and SQLite, before any block lookup; [`ExecError::InAtomic`] with
+/// no open block on `pool`; the driver's error.
+pub async fn set_in_atomic(pool: &Pool, setting: &TxSetting) -> Result<(), ExecError> {
+    let sql = settings_sql(pool, 1)?;
+    if !in_block(pool) {
+        return Err(ExecError::InAtomic {
+            op: "set_in_atomic",
+            reason: "there is no open block on this pool to set it on",
+        });
+    }
+    super::raw_execute_pool(pool, &sql, setting_binds(std::slice::from_ref(setting)))
+        .await
+        .map(drop)
 }
 
 async fn outermost<F, T>(
@@ -1594,4 +1638,19 @@ pub fn on_commit_pending() -> usize {
                 .len()
         })
         .sum()
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use crate::sql::pool::POOL_IDS_TAKEN;
+
+    /// Outside a block a statement's route probes the task-local only.
+    #[tokio::test]
+    async fn no_block_takes_no_pool_clone() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let before = POOL_IDS_TAKEN.with(std::cell::Cell::get);
+        assert!(!super::in_block(&pool));
+        assert!(super::join(&pool, super::Stmt::Plain).await.is_none());
+        assert_eq!(POOL_IDS_TAKEN.with(std::cell::Cell::get), before);
+    }
 }

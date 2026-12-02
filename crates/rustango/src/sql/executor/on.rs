@@ -780,8 +780,9 @@ enum WriteTxConn {
 pub async fn write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
     match atomic::join(pool, Stmt::Write).await {
         Some(w) => Ok(WriteTx(WriteTxConn::Joined(w?))),
+        // No block on `pool`: the write's own transaction.
         None => Ok(WriteTx(WriteTxConn::Own(
-            super::write_transaction(pool).await?,
+            super::tx::begin(pool, true).await?,
         ))),
     }
 }

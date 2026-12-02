@@ -621,6 +621,28 @@ impl Dialect for Postgres {
         Ok(())
     }
 
+    fn set_tx_settings_sql(&self, n: usize) -> Option<String> {
+        let calls: Vec<String> = (0..n)
+            .map(|i| {
+                let (name, value) = (self.placeholder(2 * i + 1), self.placeholder(2 * i + 2));
+                format!("set_config({name}, {value}, true)")
+            })
+            .collect();
+        Some(format!("SELECT {}", calls.join(", ")))
+    }
+
+    fn missing_dml_privileges_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT n.nspname || '.' || c.relname FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = ANY (current_schemas(false)) AND (\
+             (c.relkind IN ('r', 'p') \
+              AND NOT has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE')) \
+             OR (c.relkind = 'S' AND NOT has_sequence_privilege(c.oid, 'USAGE'))) \
+             ORDER BY 1",
+        )
+    }
+
     fn acquire_session_lock_sql(&self) -> Option<String> {
         Some(format!(
             "SELECT pg_try_advisory_lock({})",

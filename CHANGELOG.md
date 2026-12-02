@@ -4,6 +4,17 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection). Registry changes, the MySQL cache counter, test resets and `flush` use it.
+- `set_in_atomic(&pool, &setting)`: set a PostgreSQL transaction setting on the block already open on `pool`, such as a POST under `atomic_requests`. A nested rollback undoes it. MySQL and SQLite refuse it before any query.
+
+### Changed
+
+- `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool return `ExecError::InAtomic` instead of opening a second transaction that missed the block's rows (and hung on a one-connection pool).
+- `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
+- A pool statement outside any block no longer clones the pool to look for one.
+
 ## [0.73.0] — 2026-12-02
 
 ### Added

@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
+
 ---
 
 ## 0.73.0

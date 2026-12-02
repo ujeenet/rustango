@@ -285,7 +285,7 @@ async fn claim_extra_host_once(
 ) -> Result<Claimed, HostError> {
     let key = ClaimKey::Host(host.to_owned());
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::write_transaction(registry).await?;
+    let mut tx = crate::sql::own_transaction(registry).await?;
     let (row, _) = lock_key(&mut tx, &key, org_id, false)
         .await
         .map_err(ClaimError::into_host)?;
@@ -433,7 +433,7 @@ async fn claim_routing_holding_once(
     claimant: &mut Claimant<'_>,
 ) -> Result<crate::sql::PoolTx<'static>, ClaimError> {
     // A routing claim commits on its own, never with a caller's block.
-    let mut tx = crate::sql::write_transaction(registry).await?;
+    let mut tx = crate::sql::own_transaction(registry).await?;
     let org_id = claimant.begin(&mut tx).await?;
     lock_and_claim(&mut tx, keys, held, org_id).await?;
     Ok(tx)

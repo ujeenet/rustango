@@ -4,9 +4,10 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::sql::{
-    atomic_with, in_atomic, raw_query_pool, AtomicOptions, ExecError, Isolation, Pool, SqlError,
-    TxSetting,
+    atomic_with, in_atomic, outside_atomic, raw_query_pool, set_in_atomic, AtomicOptions,
+    ExecError, Isolation, Pool, SqlError, TxSetting,
 };
+use rustango::test_assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -198,6 +199,12 @@ async fn nested_options_are_refused(pool: &Pool) {
             matches!(nested, Err(ExecError::InAtomic { .. })),
             "got {nested:?}"
         );
+        let opts = AtomicOptions::new().setting(TxSetting::new("app.x", "1").unwrap());
+        let nested = atomic_with(&r, opts, |_sp| Box::pin(async move { Ok(()) })).await;
+        assert!(
+            matches!(nested, Err(ExecError::InAtomic { .. })),
+            "got {nested:?}"
+        );
         let opts = AtomicOptions::new();
         atomic_with(&r, opts, |_sp| Box::pin(async move { Ok(()) })).await?;
         Ok(())
@@ -219,6 +226,141 @@ async fn in_atomic_tells_the_block_apart(pool: &Pool) {
         .await
         .unwrap();
     assert!(!elsewhere, "another pool's block");
+    // A spawned task and `outside_atomic` work are outside the block.
+    let (q, r) = (pool.clone(), pool.clone());
+    let (seen_tx, seen) = tokio::sync::oneshot::channel();
+    let spawned = rustango::atomic!(pool, |_tx| {
+        let spawned = tokio::spawn(async move { in_atomic(&q) }).await.unwrap();
+        outside_atomic(async move {
+            let _ = seen_tx.send(in_atomic(&r));
+            Ok::<_, ExecError>(())
+        })
+        .await?;
+        Ok::<_, ExecError>(spawned)
+    })
+    .await
+    .unwrap();
+    assert!(!spawned, "a spawned task");
+    assert!(!seen.await.unwrap(), "outside_atomic work");
+}
+
+fn three_settings() -> AtomicOptions {
+    AtomicOptions::new()
+        .setting(TxSetting::new("app.a", "1").unwrap())
+        .setting(TxSetting::new("app.b", "2").unwrap())
+        .setting(TxSetting::new("app.c", "3").unwrap())
+}
+
+fn refused_by_dialect<T: std::fmt::Debug>(r: &Result<T, ExecError>) -> bool {
+    matches!(
+        r,
+        Err(ExecError::Sql(
+            SqlError::OperatorNotSupportedInDialect { .. }
+        ))
+    )
+}
+
+/// PG sets every setting in one statement after BEGIN; the others refuse
+/// before any. A repeated name keeps only its last value.
+async fn settings_are_one_statement(pool: &Pool) {
+    let p = one_conn(pool).await;
+    let (res, sent) = QueryCounter::scope(async {
+        let r = atomic_with(&p, three_settings(), |_tx| Box::pin(async move { Ok(()) })).await;
+        (r, QueryCounter::current())
+    })
+    .await;
+    if dialect(pool) == rustango::sql::DialectKind::Postgres {
+        res.unwrap();
+        assert_eq!(sent, 1, "one set_config statement for three settings");
+    } else {
+        assert!(refused_by_dialect(&res), "got {res:?}");
+        assert_eq!(sent, 0);
+    }
+    let twice = three_settings().setting(TxSetting::new("app.a", "4").unwrap());
+    let shown = format!("{twice:?}");
+    assert_eq!(shown.matches("\"app.a\"").count(), 1, "{shown}");
+}
+
+/// The current value of `app.account_id` on `pool` (`None` when unset).
+async fn account_id(pool: &Pool) -> Option<String> {
+    let rows: Vec<(Option<String>,)> = raw_query_pool(
+        "SELECT current_setting('app.account_id', true)",
+        vec![],
+        pool,
+    )
+    .await
+    .unwrap();
+    rows.into_iter().next().and_then(|(v,)| v)
+}
+
+fn account(v: &str) -> TxSetting {
+    TxSetting::new("app.account_id", v).unwrap()
+}
+
+/// `set_in_atomic` lasts until the block ends; a nested block's rollback
+/// undoes it, its release keeps it. The next block on the connection reads ''.
+async fn set_in_atomic_lasts_for_the_block(pool: &Pool) {
+    let p = one_conn(pool).await;
+    if dialect(pool) != rustango::sql::DialectKind::Postgres {
+        // The dialect refuses first, inside a block or not, with no query.
+        let q = p.clone();
+        let (inside, sent) = QueryCounter::scope(async {
+            let r = rustango::atomic!(&p, |_tx| {
+                Ok::<_, ExecError>(set_in_atomic(&q, &account("1")).await)
+            })
+            .await
+            .unwrap();
+            (r, QueryCounter::current())
+        })
+        .await;
+        assert!(refused_by_dialect(&inside), "got {inside:?}");
+        assert_eq!(sent, 0);
+        let outside = set_in_atomic(&p, &account("1")).await;
+        assert!(refused_by_dialect(&outside), "got {outside:?}");
+        return;
+    }
+    let outside = set_in_atomic(&p, &account("1")).await;
+    assert!(
+        matches!(outside, Err(ExecError::InAtomic { .. })),
+        "got {outside:?}"
+    );
+    let q = p.clone();
+    rustango::atomic!(&p, |_tx| {
+        set_in_atomic(&q, &account("42")).await?;
+        assert_eq!(account_id(&q).await.as_deref(), Some("42"));
+        let r = q.clone();
+        let undone: Result<(), ExecError> = rustango::atomic!(&q, |_sp| {
+            set_in_atomic(&r, &account("7")).await?;
+            Err(ExecError::Sql(SqlError::EmptyInList))
+        })
+        .await;
+        assert!(undone.is_err());
+        assert_eq!(
+            account_id(&q).await.as_deref(),
+            Some("42"),
+            "rollback undoes it"
+        );
+        let r = q.clone();
+        rustango::atomic!(&q, |_sp| { set_in_atomic(&r, &account("8")).await }).await?;
+        assert_eq!(
+            account_id(&q).await.as_deref(),
+            Some("8"),
+            "release keeps it"
+        );
+        Ok::<_, ExecError>(())
+    })
+    .await
+    .unwrap();
+    // One connection, so this is the next block on the same one.
+    let q = p.clone();
+    let next = rustango::atomic!(&p, |_tx| { Ok::<_, ExecError>(account_id(&q).await) })
+        .await
+        .unwrap();
+    assert_eq!(
+        next.as_deref(),
+        Some(""),
+        "the setting reached the next block"
+    );
 }
 
 tri_dialect_test! {
@@ -229,5 +371,7 @@ tri_dialect_test! {
         setting_names_are_checked,
         nested_options_are_refused,
         in_atomic_tells_the_block_apart,
+        settings_are_one_statement,
+        set_in_atomic_lasts_for_the_block,
     ],
 }

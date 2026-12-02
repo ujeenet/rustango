@@ -95,6 +95,12 @@ Estas se ejecutan **fuera** del bloque, en su propia conexión:
 pool conectado aparte (aunque sea a la misma base de datos). No ven las
 escrituras del bloque y pueden esperar bloqueos que el bloque retiene.
 
+`transaction_pool` y `write_transaction` sobre el pool del bloque devuelven
+`ExecError::InAtomic`: una segunda transacción no vería las filas del bloque y,
+en un pool de una conexión, esperaría para siempre. Use un `atomic` anidado, u
+`own_transaction(&pool)` para trabajo que debe hacer commit por su cuenta, haga
+lo que haga el bloque. Toma una segunda conexión.
+
 Un `DatabaseCache` sobre el pool del bloque lee dentro del bloque y deja sus
 escrituras en cola hasta que el bloque termina; ahí rechaza `incr`, `add` y el
 DDL. Un cambio del registro de tenancy dentro de un bloque sobre el pool del
@@ -275,8 +281,10 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   serializable. Sin nivel, el bloque usa el valor por defecto del servidor
   (PostgreSQL: read committed; MySQL: repeatable read).
 - **Los ajustes** (`TxSetting`) son solo de PostgreSQL, por ejemplo
-  `app.account_id` para políticas de seguridad de fila. Cada uno se fija con
-  `set_config(name, value, true)` y desaparece al terminar el bloque. El valor
+  `app.account_id` para políticas de seguridad de fila. Todos se fijan en una
+  sola sentencia tras `BEGIN`, con `set_config(name, value, true)`, y
+  desaparecen al terminar el bloque. El mismo nombre dado dos veces conserva el
+  último valor. El valor
   se enlaza. El nombre debe llevar punto (`prefix.name`) y cada parte ser un
   identificador simple, así que `search_path` o `role` devuelven
   `ExecError::InvalidTxSetting`. En MySQL y SQLite los ajustes devuelven
@@ -285,12 +293,43 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 - **Los bloques anidados** no pueden cambiarlos: `atomic_with` con opciones
   dentro de un bloque sobre el mismo pool devuelve `ExecError::InAtomic`.
 
+### Un ajuste dentro de un bloque abierto
+
+`set_in_atomic(&pool, &setting)` fija uno en el bloque ya abierto sobre `pool`,
+por ejemplo en un handler POST bajo `atomic_requests` cuando ya conoce la
+cuenta:
+
+```rust
+use rustango::sql::{set_in_atomic, TxSetting};
+
+set_in_atomic(&pool, &TxSetting::new("app.account_id", account_id.to_string())?).await?;
+```
+
+- Dura hasta que termina la transacción más externa. Un bloque anidado que
+  hace rollback lo deshace; uno que hace commit lo conserva.
+- Un viaje de ida y vuelta, sin savepoint: un valor que PostgreSQL rechaza
+  aborta el bloque.
+- Solo cuenta un bloque sobre el propio `pool`: un bloque sobre el pool del
+  registro no fija nada en un pool de tenant.
+- Fuera de un bloque devuelve `ExecError::InAtomic`. En MySQL y SQLite devuelve
+  primero `OperatorNotSupportedInDialect`, sin consulta: las variables de MySQL
+  sobrevivirían a la transacción en una conexión del pool.
+
+Tras un bloque, `current_setting('app.account_id', true)` lee `''` en una
+conexión reutilizada (`NULL` en una nueva). Escriba políticas que cierren por
+defecto:
+`account_id = NULLIF(current_setting('app.account_id', true), '')::bigint`,
+nunca `... IS NULL OR ...`. Nunca construya un nombre de ajuste con datos de la
+petición.
+
 ## ¿Este código está en un bloque?
 
 `rustango::sql::in_atomic(&pool)` es `true` mientras la tarea en curso está
 dentro de un bloque sobre `pool` (o un clon), de modo que las llamadas del ORM
 que reciben `pool` corren en su transacción. Es `false` fuera y para cualquier
 otro pool. Sigue siendo `true` en un bloque que falló o terminó antes de tiempo.
+Una petición de escritura bajo `atomic_requests` cuenta como bloque; una tarea
+lanzada con `tokio::spawn` y el trabajo de `outside_atomic`, no.
 
 ## Get or create en una transacción
 

@@ -301,39 +301,65 @@ impl<'a> PoolTx<'a> {
 /// macro to abstract the match for the common per-backend-mirror
 /// pattern.
 ///
+/// Inside an [`atomic`](super::atomic()) block on `pool` it is refused: the
+/// second transaction would not see the block's rows and could wait forever
+/// for a connection the block holds. Use a nested `atomic`, or
+/// [`own_transaction`] for work that must commit on its own.
+///
+/// # Errors
+/// Driver errors from `BEGIN`; [`ExecError::InAtomic`] inside a block on `pool`.
+pub async fn transaction_pool(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    refuse_second(pool, "transaction_pool")?;
+    begin(pool, false).await
+}
+
+/// [`transaction_pool`] that takes SQLite's write lock at `BEGIN`. Use it
+/// for read-then-write work such as `select_for_update`: on SQLite a
+/// deferred one fails its first write with `SQLITE_BUSY` when another
+/// transaction wrote since its read. Refused inside a block on `pool`, as
+/// [`transaction_pool`] is.
+///
+/// # Errors
+/// Driver errors from `BEGIN`; [`ExecError::InAtomic`] inside a block on `pool`.
+pub async fn write_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    refuse_second(pool, "write_transaction")?;
+    begin(pool, true).await
+}
+
+/// [`write_transaction`] that commits on its own even inside an
+/// [`atomic`](super::atomic()) block on `pool`: a registry change or an
+/// audit row that must survive the caller's rollback. It takes a second
+/// connection, so it waits forever on a one-connection pool the block holds.
+///
 /// # Errors
 /// Driver errors from `BEGIN`.
-pub async fn transaction_pool(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+pub async fn own_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    begin(pool, true).await
+}
+
+fn refuse_second(pool: &Pool, op: &'static str) -> Result<(), ExecError> {
+    super::atomic::refuse_in_block(
+        pool,
+        op,
+        "use a nested atomic() on the same pool, or own_transaction() to commit on its own",
+    )
+}
+
+/// `BEGIN` on a connection of its own; `immediate` takes SQLite's write lock.
+#[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+pub(crate) async fn begin(pool: &Pool, immediate: bool) -> Result<PoolTx<'static>, ExecError> {
     super::refuse_in_migration_step()?;
     let conn = match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => TxConn::Postgres(pg.begin().await?),
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => TxConn::Mysql(my.begin().await?),
+        // Take the write lock up front: a deferred tx that reads first
+        // fails at once on a busy WAL database instead of waiting.
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(sq) if immediate => TxConn::Sqlite(sq.begin_with("BEGIN IMMEDIATE").await?),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => TxConn::Sqlite(sq.begin().await?),
     };
     Ok(PoolTx::new(conn, PoolId::of(pool)))
-}
-
-/// [`transaction_pool`] that takes SQLite's write lock at `BEGIN`. Use it
-/// for read-then-write work such as `select_for_update`: on SQLite a
-/// deferred one fails its first write with `SQLITE_BUSY` when another
-/// transaction wrote since its read.
-///
-/// # Errors
-/// Driver errors from `BEGIN`.
-pub async fn write_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
-    super::refuse_in_migration_step()?;
-    match pool {
-        // Take the write lock up front: a deferred tx that reads first
-        // fails at once on a busy WAL database instead of waiting.
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(sq) => Ok(PoolTx::new(
-            TxConn::Sqlite(sq.begin_with("BEGIN IMMEDIATE").await?),
-            PoolId::of(pool),
-        )),
-        #[allow(unreachable_patterns)]
-        _ => transaction_pool(pool).await,
-    }
 }

@@ -66,7 +66,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::sql::{raw_execute_tx, write_transaction, AtomicTx, ExecError, Pool};
+use crate::sql::{own_transaction, raw_execute_tx, AtomicTx, ExecError, Pool};
 
 /// Run `f` in a transaction that ALWAYS rolls back when the closure
 /// returns, on `Ok` and on `Err` alike. The rollback happens after
@@ -195,7 +195,7 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
         return Ok(());
     }
     // A test reset commits on its own.
-    let mut tx = write_transaction(pool).await?;
+    let mut tx = own_transaction(pool).await?;
     for sql in pool.dialect().clear_tables_sql(tables) {
         raw_execute_tx(&mut tx, &sql, Vec::new()).await?;
     }

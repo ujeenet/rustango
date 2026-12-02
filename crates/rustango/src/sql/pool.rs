@@ -117,8 +117,16 @@ pub enum Pool {
 #[derive(Clone)]
 pub(crate) struct PoolId(Pool);
 
+#[cfg(test)]
+thread_local! {
+    /// [`PoolId::of`] calls on this thread, so a test can pin a path to none.
+    pub(crate) static POOL_IDS_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl PoolId {
     pub(crate) fn of(pool: &Pool) -> Self {
+        #[cfg(test)]
+        POOL_IDS_TAKEN.with(|n| n.set(n.get() + 1));
         Self(pool.clone())
     }
 

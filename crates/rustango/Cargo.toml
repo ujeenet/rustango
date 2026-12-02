@@ -734,6 +734,11 @@ harness           = false
 required-features = ["sqlite", "postgres", "runserver"]
 
 [[bench]]
+name              = "atomic_route"
+harness           = false
+required-features = ["sqlite"]
+
+[[bench]]
 name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]
