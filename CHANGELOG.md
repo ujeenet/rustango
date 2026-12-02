@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- A ViewSet JSON write body and `ModelFormFor::from_json` keep each value's JSON type to the column: a number, bool, array or object that does not fit its field (`true` or `5` on a string field, `1` on a bool) is refused (a ViewSet 400, a `from_json` field error) instead of being stored as text. JSON strings and form posts read as before.
+
 ## [0.73.0] — 2026-12-02
 
 ### Added

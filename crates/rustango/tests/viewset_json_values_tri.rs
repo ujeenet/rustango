@@ -1,5 +1,6 @@
 //! A `ViewSet` JSON body stores values as sent: `""` is not `null`, a
-//! decimal number keeps its digits, and a non-finite float is refused.
+//! decimal number keeps its digits, a non-finite float is refused, and a
+//! JSON value that does not fit its field is refused, not turned into text.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -29,6 +30,7 @@ pub struct Item {
     /// NOT NULL but `blank`: a `null` must not slip in as `""`.
     #[rustango(blank, max_length = 32, default = "'x'")]
     pub label: String,
+    pub flag: bool,
 }
 
 async fn setup(pool: &Pool) {
@@ -38,7 +40,7 @@ async fn setup(pool: &Pool) {
 async fn send(pool: &Pool, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
     let app = ViewSet::for_model(
         Item::SCHEMA,
-        &["id", "nickname", "amount", "ratio", "qty", "label"],
+        &["id", "nickname", "amount", "ratio", "qty", "label", "flag"],
     )
     .allow_anonymous()
     .router("/items", pool.clone());
@@ -165,6 +167,7 @@ async fn stored_exact(pool: &Pool, text: &str) -> Option<Decimal> {
         ratio: None,
         qty: 0,
         label: String::new(),
+        flag: false,
     };
     item.insert(pool).await.expect("insert");
     let id = *item.id.get().expect("pk");
@@ -297,9 +300,136 @@ async fn null_on_a_not_null_field_is_refused(pool: &Pool) {
     clear(pool).await;
 }
 
+async fn post_form(pool: &Pool, body: &str) -> StatusCode {
+    let app = ViewSet::for_model(Item::SCHEMA, &["id", "nickname", "qty", "label", "flag"])
+        .allow_anonymous()
+        .router("/items", pool.clone());
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/items")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    app.oneshot(req).await.unwrap().status()
+}
+
+/// A number, bool, array or object is refused where it does not fit, on
+/// create, bulk create and PATCH; JSON strings and form posts read as before.
+async fn a_json_value_keeps_its_type(pool: &Pool) {
+    let (status, body) = send(pool, Method::POST, "/items", r#"{"nickname":"n"}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = rows(pool).await[0].id.get().copied().unwrap();
+    let item = format!("/items/{id}");
+    for (method, uri, body) in [
+        (Method::POST, "/items", r#"{"nickname":5}"#),
+        (Method::POST, "/items", r#"{"nickname":1e2}"#),
+        (Method::POST, "/items", r#"{"nickname":true}"#),
+        (Method::POST, "/items", r#"{"nickname":["a"]}"#),
+        (Method::POST, "/items", r#"{"nickname":{"a":1}}"#),
+        (Method::POST, "/items", r#"{"flag":1}"#),
+        (
+            Method::POST,
+            "/items",
+            r#"[{"nickname":"ok"},{"nickname":5}]"#,
+        ),
+        (Method::PATCH, item.as_str(), r#"{"nickname":false}"#),
+        (Method::PATCH, item.as_str(), r#"{"flag":0}"#),
+    ] {
+        let (status, resp) = send(pool, method.clone(), uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {body}: {resp}");
+    }
+    let got = rows(pool).await;
+    assert_eq!(got.len(), 1, "a refused write stored a row");
+    assert_eq!(
+        (got[0].nickname.as_deref(), got[0].flag),
+        (Some("n"), false)
+    );
+    clear(pool).await;
+
+    // Unchanged: a JSON bool, and text a field parses.
+    for body in [
+        r#"{"flag":true,"qty":2}"#,
+        r#"{"flag":"true","qty":"7","nickname":"5"}"#,
+    ] {
+        let (status, resp) = send(pool, Method::POST, "/items", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}: {resp}");
+    }
+    // Unchanged form posts: text, a ticked box, blank as NULL.
+    assert_eq!(
+        post_form(pool, "nickname=5&flag=on&qty=3").await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        post_form(pool, "nickname=&flag=&qty=4").await,
+        StatusCode::CREATED
+    );
+    let got: Vec<_> = rows(pool)
+        .await
+        .into_iter()
+        .map(|r| (r.nickname, r.flag, r.qty))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (None, true, 2),
+            (Some("5".to_owned()), true, 7),
+            (Some("5".to_owned()), true, 3),
+            (None, false, 4),
+        ]
+    );
+    clear(pool).await;
+}
+
+/// `ModelFormFor::from_json` applies the same type rules as a ViewSet body.
+async fn a_model_form_json_value_keeps_its_type(pool: &Pool) {
+    use rustango::forms::ModelFormFor;
+    for body in [
+        serde_json::json!({"nickname": 5}),
+        serde_json::json!({"nickname": true}),
+        serde_json::json!({"nickname": ["a"]}),
+        serde_json::json!({"nickname": {"a": 1}}),
+        serde_json::json!({"flag": 1}),
+        serde_json::json!({"qty": true}),
+    ] {
+        let mut body = body;
+        if body.get("qty").is_none() {
+            body["qty"] = 0.into();
+        }
+        body["label"] = "x".into();
+        assert!(ModelFormFor::<Item>::from_json(&body).is_err(), "{body}");
+    }
+    // Unchanged: JSON strings a field parses, `""` apart from `null`.
+    for body in [
+        serde_json::json!({"nickname": "5", "flag": "true", "qty": "7", "label": "x"}),
+        serde_json::json!({"nickname": "", "flag": true, "qty": 2, "label": "x"}),
+        serde_json::json!({"nickname": null, "flag": false, "qty": 3, "label": "x"}),
+    ] {
+        let mf = ModelFormFor::<Item>::from_json(&body).expect("valid");
+        rustango::sql::insert_pool(pool, &mf.into_insert_query())
+            .await
+            .expect("insert");
+    }
+    let got: Vec<_> = rows(pool)
+        .await
+        .into_iter()
+        .map(|r| (r.nickname, r.flag, r.qty))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some("5".to_owned()), true, 7),
+            (Some(String::new()), true, 2),
+            (None, false, 3),
+        ]
+    );
+    clear(pool).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_json_value_keeps_its_type,
+        a_model_form_json_value_keeps_its_type,
         writes_roll_back_with_the_callers_block,
         a_nul_byte_in_a_body_is_400,
         null_on_a_not_null_field_is_refused,

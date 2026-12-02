@@ -132,9 +132,10 @@ use crate::core::{
     Assignment, CountQuery, FieldType, Filter, InsertQuery, ModelSchema, Op, SearchClause,
     SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
+use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{
-    absent_takes_default, collect_insert_values_with, json_number_text, parse_body_value,
-    parse_form_value, parse_pk_string, Encoding, FormError, RawMembers,
+    absent_takes_default, collect_insert_values_with, parse_form_value, parse_pk_string, Encoding,
+    FormError, RawMembers,
 };
 use crate::sql::Pool;
 
@@ -1892,10 +1893,7 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
 ///
 /// Returns `None` when nothing needs renaming, which is the common
 /// case and costs no allocation.
-fn serializer_input_renamed_form(
-    state: &ViewSetState,
-    form: &HashMap<String, String>,
-) -> Option<HashMap<String, String>> {
+fn serializer_input_renamed_form(state: &ViewSetState, form: &BodyMap) -> Option<BodyMap> {
     let bridge = state.vs.serializer.as_ref()?;
     let names = bridge.writable_field_names();
     // The two lists are parallel: JSON keys and model columns. They
@@ -1988,7 +1986,7 @@ fn serializer_validate(
 
 /// The body the serializer validates: the JSON as sent, or a form
 /// typed by its model fields, so a form cannot skip validation (#1993).
-fn write_json(state: &ViewSetState, form: &HashMap<String, String>, json: Option<Value>) -> Value {
+fn write_json(state: &ViewSetState, form: &BodyMap, json: Option<Value>) -> Value {
     if let Some(json) = json {
         return json;
     }
@@ -2003,13 +2001,13 @@ fn write_json(state: &ViewSetState, form: &HashMap<String, String>, json: Option
             .find(|(n, _)| **n == key)
             .map(|(_, m)| *m)
     };
-    let typed = |key: &str, raw: &String| {
-        // Unparseable stays a string, so the serializer reports it.
+    let typed = |key: &str, raw: &BodyValue| {
+        // Unparseable stays as sent, so the serializer reports it.
         model_name(key)
             .and_then(|m| state.vs.schema.field(m))
-            .and_then(|f| parse_form_value(f, Some(raw)).ok())
+            .and_then(|f| raw.read(f).ok())
             .and_then(SqlValue::into_json)
-            .unwrap_or_else(|| Value::String(raw.clone()))
+            .unwrap_or_else(|| raw.json())
     };
     Value::Object(form.iter().map(|(k, v)| (k.clone(), typed(k, v))).collect())
 }
@@ -2196,13 +2194,13 @@ impl WriteSet {
     }
 
     /// `true` when `form` carries a field this principal may not write.
-    fn sends_locked(&self, form: &HashMap<String, String>) -> bool {
+    fn sends_locked(&self, form: &BodyMap) -> bool {
         self.superuser_only.iter().any(|n| form.contains_key(*n))
     }
 
     /// `true` when `form` sets a locked field the INSERT cannot leave out
     /// (NOT NULL, no default): the create could only fail, so it is a 403.
-    fn sends_required_locked(&self, form: &HashMap<String, String>) -> bool {
+    fn sends_required_locked(&self, form: &BodyMap) -> bool {
         self.superuser_only
             .iter()
             .filter(|n| form.contains_key(**n))
@@ -4214,7 +4212,7 @@ async fn create_one(
     state: &Arc<ViewSetState>,
     acq: &mut AcquiredConn,
     (write_set, add_hooks): (&WriteSet, &WrittenRow),
-    (form, json, encoding): (&HashMap<String, String>, &Value, Encoding),
+    (form, json, encoding): (&BodyMap, &Value, Encoding),
     pk_field: &'static crate::core::FieldSchema,
     read_back: &ReadBack,
     collection: &str,
@@ -4229,12 +4227,7 @@ async fn create_one(
     if write_set.sends_required_locked(form) {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     }
-    let nulls = json_nulls(state, json, encoding);
-    let body = FormBody {
-        form,
-        encoding,
-        nulls: &nulls,
-    };
+    let body = FormBody { form, encoding };
     let mut collected = match write_set.insert_values(body) {
         Ok(v) => v,
         Err(e) => return e.into_response(state, None),
@@ -4285,7 +4278,7 @@ async fn create_many(
     state: &Arc<ViewSetState>,
     acq: &mut AcquiredConn,
     (write_set, add_hooks): (&WriteSet, &WrittenRow),
-    rows: &[(HashMap<String, String>, Value)],
+    rows: &[(BodyMap, Value)],
     pk_field: &'static crate::core::FieldSchema,
     read_back: &ReadBack,
 ) -> Response {
@@ -4308,11 +4301,9 @@ async fn create_many(
             return json_error(StatusCode::FORBIDDEN, "forbidden");
         }
         // A bulk body is always JSON.
-        let nulls = json_nulls(state, json, Encoding::Json);
         let body = FormBody {
             form: row,
             encoding: Encoding::Json,
-            nulls: &nulls,
         };
         let mut collected = match write_set.insert_values(body) {
             Ok(v) => v,
@@ -4621,12 +4612,7 @@ async fn update_inner(
     let renamed = serializer_input_renamed_form(&state, &form);
     let form = renamed.as_ref().unwrap_or(&form);
 
-    let nulls = json_nulls(&state, &json, encoding);
-    let body = FormBody {
-        form,
-        encoding,
-        nulls: &nulls,
-    };
+    let body = FormBody { form, encoding };
     let mut assignments = match write_set.update_assignments(body, partial) {
         Ok(a) => a,
         Err(e) => return e.into_response(&state, None),
@@ -5017,7 +5003,7 @@ async fn extract_form_body(
     parts: axum::http::request::Parts,
     body: Body,
     typed: Option<BodyTypes>,
-) -> Result<(HashMap<String, String>, Option<Value>), BodyError> {
+) -> Result<(BodyMap, Option<Value>), BodyError> {
     match extract_create_body(parts, body, typed).await? {
         CreateBody::Single(form, json) => Ok((form, json)),
         CreateBody::Bulk(_) => Err("expected a JSON object; got an array".into()),
@@ -5032,11 +5018,11 @@ async fn extract_form_body(
 /// single records (multi-row form encoding doesn't have a portable
 /// shape).
 pub(crate) enum CreateBody {
-    /// `(stringified form, raw JSON value)`. The JSON value is `Some`
+    /// `(typed members, raw JSON value)`. The JSON value is `Some`
     /// for `application/json` bodies (used for typed serializer
     /// validation) and `None` for form-urlencoded.
-    Single(HashMap<String, String>, Option<Value>),
-    Bulk(Vec<(HashMap<String, String>, Option<Value>)>),
+    Single(BodyMap, Option<Value>),
+    Bulk(Vec<(BodyMap, Option<Value>)>),
 }
 
 /// Create/update body cap when no `BodyLimitLayer` sets one.
@@ -5098,18 +5084,17 @@ pub(crate) async fn extract_create_body(
                 Vec::new()
             };
             // Bulk shape: each element must be an object. Keep the raw
-            // JSON entry alongside the stringified form for serializer
+            // JSON entry alongside the typed members for serializer
             // validation.
-            let mut bulk: Vec<(HashMap<String, String>, Option<Value>)> =
-                Vec::with_capacity(array.len());
+            let mut bulk: Vec<(BodyMap, Option<Value>)> = Vec::with_capacity(array.len());
             for (i, entry) in array.iter().enumerate() {
                 let obj = entry
                     .as_object()
                     .ok_or_else(|| format!("bulk entry {i} is not a JSON object"))?;
                 let raw = raw.get(i).and_then(Option::as_ref);
-                let form = json_object_to_form(obj, typed, raw)
+                let members = json_object_to_body(obj, typed, raw)
                     .map_err(|e| format!("bulk entry {i}: {e}"))?;
-                bulk.push((form, Some(entry.clone())));
+                bulk.push((members, Some(entry.clone())));
             }
             return Ok(CreateBody::Bulk(bulk));
         }
@@ -5120,7 +5105,7 @@ pub(crate) async fn extract_create_body(
             .then(|| serde_json::from_slice::<RawMembers<'_>>(&bytes).ok())
             .flatten();
         Ok(CreateBody::Single(
-            json_object_to_form(obj, typed, raw.as_ref())?,
+            json_object_to_body(obj, typed, raw.as_ref())?,
             Some(value),
         ))
     } else {
@@ -5128,83 +5113,49 @@ pub(crate) async fn extract_create_body(
         let form = serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
             .map_err(|e| e.to_string())?;
         crate::list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
+        let form = form
+            .into_iter()
+            .map(|(k, v)| (k, BodyValue::Text(v)))
+            .collect();
         Ok(CreateBody::Single(form, None))
     }
 }
 
-/// Flatten a JSON object's top-level values into the
-/// `HashMap<String, String>` shape every existing collector expects.
-/// Numeric / boolean / null primitives stringify; nested objects /
-/// arrays serialize back to JSON text (caller can re-parse if it
-/// needs typed access). Extracted from the inlined `extract_form_body`
-/// path so both single and bulk codepaths share it.
+/// A JSON object's top-level members, typed as sent.
 ///
 /// With `typed`, keys are decoded by their model field (#2530): null on
-/// a NOT NULL field is refused, and a Json field keeps the value as JSON.
-fn json_object_to_form(
+/// a NOT NULL field is refused, and a Decimal number keeps its digits.
+fn json_object_to_body(
     obj: &serde_json::Map<String, Value>,
     typed: Option<BodyTypes>,
     raw: Option<&RawMembers<'_>>,
-) -> Result<HashMap<String, String>, String> {
-    let mut form = HashMap::with_capacity(obj.len());
+) -> Result<BodyMap, String> {
+    let mut members = HashMap::with_capacity(obj.len());
     for (k, v) in obj {
         // Server-set columns are never read from the body.
         let field = typed
             .and_then(|t| t.field(k))
             .filter(|f| !f.auto && f.generated_as.is_none());
-        let s = match (v, field) {
-            (Value::Null, Some(f)) if !f.nullable => {
-                return Err(format!("field `{k}` may not be null"));
-            }
-            (Value::Null, _) => String::new(),
-            (other, Some(f)) if f.ty == FieldType::Json => other.to_string(),
-            (Value::String(s), _) => s.clone(),
-            (Value::Number(n), Some(f)) => {
-                json_number_text(f, n, raw.and_then(|r| r.get(k)).copied())
-            }
-            (Value::Number(n), None) => n.to_string(),
-            (Value::Bool(b), _) => b.to_string(),
-            (other, _) => other.to_string(),
-        };
-        form.insert(k.clone(), s);
+        if v.is_null() && field.is_some_and(|f| !f.nullable) {
+            return Err(format!("field `{k}` may not be null"));
+        }
+        let raw = raw.and_then(|r| r.get(k)).copied();
+        members.insert(k.clone(), BodyValue::from_json(v, field, raw));
     }
-    Ok(form)
+    Ok(members)
 }
 
-/// A write body's form map and how its values read.
+/// A write body's members and how an absent one reads.
 #[derive(Clone, Copy)]
 struct FormBody<'a> {
-    form: &'a HashMap<String, String>,
+    form: &'a BodyMap,
     encoding: Encoding,
-    /// Fields a JSON body set to `null`; the form holds them as `""`.
-    nulls: &'a [&'static str],
 }
 
 impl FormBody<'_> {
     fn read(&self, field: &crate::core::FieldSchema) -> Result<SqlValue, FormError> {
-        if field.nullable && self.nulls.contains(&field.name) {
-            return Ok(SqlValue::Null);
-        }
-        parse_body_value(
-            field,
-            self.form.get(field.name).map(String::as_str),
-            self.encoding,
-        )
+        read_member(field, self.form.get(field.name), self.encoding)
     }
-}
-
-/// The model fields a JSON body sets to `null`, by field name as the
-/// renamed form map keys them.
-fn json_nulls(state: &ViewSetState, json: &Value, encoding: Encoding) -> Vec<&'static str> {
-    let (Encoding::Json, Some(obj)) = (encoding, json.as_object()) else {
-        return Vec::new();
-    };
-    let types = body_types(state);
-    obj.iter()
-        .filter(|(_, v)| v.is_null())
-        .filter_map(|(k, _)| types.field(k))
-        .map(|f| f.name)
-        .collect()
 }
 
 /// How a JSON body's keys find their model field: by name, or by a
