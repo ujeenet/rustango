@@ -143,6 +143,8 @@ pub(crate) async fn scoped<F: std::future::Future>(nonce: &str, f: F) -> F::Outp
 /// ` nonce="…"` for an inline tag built in Rust; empty outside the layer.
 /// The nonce is base64url, so it needs no escaping.
 #[must_use]
+// Its callers (admin pages, livereload, member auth) are gated off a bare `csp-nonce` build.
+#[cfg_attr(not(feature = "admin"), allow(dead_code))]
 pub(crate) fn nonce_attr() -> String {
     current().map_or_else(String::new, |n| format!(r#" nonce="{n}""#))
 }

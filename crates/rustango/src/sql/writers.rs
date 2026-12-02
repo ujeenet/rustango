@@ -3503,13 +3503,13 @@ fn write_function(
             b.sql.push_str(&b.d.utc_now_sql());
             Ok(())
         }
-        F::ExtractYear
-        | F::ExtractMonth
-        | F::ExtractDay
-        | F::ExtractHour
-        | F::ExtractMinute
-        | F::ExtractSecond
-        | F::ExtractWeek => write_extract_int(b, kind, args),
+        F::ExtractYear => write_extract_int(b, ExtractField::Year, args),
+        F::ExtractMonth => write_extract_int(b, ExtractField::Month, args),
+        F::ExtractDay => write_extract_int(b, ExtractField::Day, args),
+        F::ExtractHour => write_extract_int(b, ExtractField::Hour, args),
+        F::ExtractMinute => write_extract_int(b, ExtractField::Minute, args),
+        F::ExtractSecond => write_extract_int(b, ExtractField::Second, args),
+        F::ExtractWeek => write_extract_int(b, ExtractField::Week, args),
         F::ExtractWeekDay => write_extract_weekday(b, args),
         F::ExtractQuarter => {
             if args.len() != 1 {
@@ -3519,13 +3519,7 @@ fn write_function(
                     got: args.len(),
                 });
             }
-            if b.d.kind() == DialectKind::Sqlite {
-                // strftime has no quarter token, so derive it from
-                // the month.
-                write_extract_quarter_sqlite(b, &args[0])
-            } else {
-                write_extract_int(b, kind, args)
-            }
+            write_extract_int(b, ExtractField::Quarter, args)
         }
         F::TruncDate => {
             if args.len() != 1 {
@@ -3545,7 +3539,9 @@ fn write_function(
             b.sql.push(')');
             Ok(())
         }
-        F::TruncYear | F::TruncMonth | F::TruncDay => write_trunc(b, kind, args),
+        F::TruncYear => write_trunc(b, TruncUnit::Year, args),
+        F::TruncMonth => write_trunc(b, TruncUnit::Month, args),
+        F::TruncDay => write_trunc(b, TruncUnit::Day, args),
         F::JsonArrayLength => {
             if args.len() != 1 {
                 return Err(SqlError::FunctionArityMismatch {
@@ -4397,15 +4393,44 @@ fn write_extract_quarter_sqlite(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Re
     Ok(())
 }
 
+/// The fields `EXTRACT` reads through `write_extract_int`; a new one has to be
+/// spelled for every dialect before the match compiles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExtractField {
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    Week,
+    Quarter,
+}
+
+impl ExtractField {
+    /// The PG `EXTRACT` field and MySQL function name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Year => "YEAR",
+            Self::Month => "MONTH",
+            Self::Day => "DAY",
+            Self::Hour => "HOUR",
+            Self::Minute => "MINUTE",
+            Self::Second => "SECOND",
+            Self::Week => "WEEK",
+            Self::Quarter => "QUARTER",
+        }
+    }
+}
+
 /// Emit an `EXTRACT(<field> FROM x)` call. PG uses the standard
 /// syntax with a cast to integer, MySQL has a function per field,
 /// and SQLite goes through `strftime` plus a cast.
 fn write_extract_int(
     b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
+    field: ExtractField,
     args: &[crate::core::Expr],
 ) -> Result<(), SqlError> {
-    use crate::core::ScalarFn as F;
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "EXTRACT",
@@ -4413,29 +4438,19 @@ fn write_extract_int(
             got: args.len(),
         });
     }
-    let field = match kind {
-        F::ExtractYear => "YEAR",
-        F::ExtractMonth => "MONTH",
-        F::ExtractDay => "DAY",
-        F::ExtractHour => "HOUR",
-        F::ExtractMinute => "MINUTE",
-        F::ExtractSecond => "SECOND",
-        F::ExtractWeek => "WEEK",
-        F::ExtractQuarter => "QUARTER",
-        _ => unreachable!("write_extract_int called with non-extract kind: {kind:?}"),
-    };
+    let field_name = field.name();
     match b.d.kind() {
         DialectKind::Postgres => {
             // EXTRACT returns NUMERIC; cast to INTEGER for return-type
             // parity with MySQL's per-field functions. SECOND has a
             // fraction the cast would round (59.7 to 60), so FLOOR it.
-            let floor = field == "SECOND";
+            let floor = field == ExtractField::Second;
             b.sql.push_str(if floor {
                 "CAST(FLOOR(EXTRACT("
             } else {
                 "CAST(EXTRACT("
             });
-            b.sql.push_str(field);
+            b.sql.push_str(field_name);
             b.sql.push_str(" FROM ");
             write_pg_utc_arg(b, &args[0])?;
             b.sql.push_str(if floor {
@@ -4445,28 +4460,34 @@ fn write_extract_int(
             });
         }
         DialectKind::Mysql => {
-            b.sql.push_str(field);
+            b.sql.push_str(field_name);
             b.sql.push('(');
             write_expr(b, &args[0], None)?;
             // Mode 3 is ISO 8601, as PG's EXTRACT(WEEK).
-            b.sql.push_str(if field == "WEEK" { ", 3)" } else { ")" });
-        }
-        DialectKind::Sqlite if field == "WEEK" => {
-            // ISO week: the day of year of this week's Thursday, over seven.
-            b.sql.push_str("((CAST(strftime('%j', date(");
-            write_expr(b, &args[0], None)?;
-            b.sql
-                .push_str(", '-3 days', 'weekday 4')) AS INTEGER) - 1) / 7 + 1)");
+            b.sql.push_str(if field == ExtractField::Week {
+                ", 3)"
+            } else {
+                ")"
+            });
         }
         DialectKind::Sqlite => {
             let token = match field {
-                "YEAR" => "%Y",
-                "MONTH" => "%m",
-                "DAY" => "%d",
-                "HOUR" => "%H",
-                "MINUTE" => "%M",
-                "SECOND" => "%S",
-                _ => unreachable!("sqlite extract: {field}"),
+                ExtractField::Week => {
+                    // ISO week: the day of year of this week's Thursday, over seven.
+                    b.sql.push_str("((CAST(strftime('%j', date(");
+                    write_expr(b, &args[0], None)?;
+                    b.sql
+                        .push_str(", '-3 days', 'weekday 4')) AS INTEGER) - 1) / 7 + 1)");
+                    return Ok(());
+                }
+                // strftime has no quarter token, so derive it from the month.
+                ExtractField::Quarter => return write_extract_quarter_sqlite(b, &args[0]),
+                ExtractField::Year => "%Y",
+                ExtractField::Month => "%m",
+                ExtractField::Day => "%d",
+                ExtractField::Hour => "%H",
+                ExtractField::Minute => "%M",
+                ExtractField::Second => "%S",
             };
             b.sql.push_str("CAST(strftime('");
             b.sql.push_str(token);
@@ -4509,15 +4530,41 @@ fn write_extract_weekday(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<
     Ok(())
 }
 
+/// The units `write_trunc` rounds down to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TruncUnit {
+    Year,
+    Month,
+    Day,
+}
+
+impl TruncUnit {
+    fn pg_unit(self) -> &'static str {
+        match self {
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+        }
+    }
+
+    /// The `DATE_FORMAT` / `strftime` pattern MySQL and SQLite format with.
+    fn format_str(self) -> &'static str {
+        match self {
+            Self::Year => "%Y-01-01",
+            Self::Month => "%Y-%m-01",
+            Self::Day => "%Y-%m-%d",
+        }
+    }
+}
+
 /// The `DATE_TRUNC` family. PG returns a timestamp from
 /// `DATE_TRUNC('unit', x)`. MySQL and SQLite have no such function,
 /// so they format the value instead and return **text**.
 fn write_trunc(
     b: &mut Sql<'_>,
-    kind: crate::core::ScalarFn,
+    unit: TruncUnit,
     args: &[crate::core::Expr],
 ) -> Result<(), SqlError> {
-    use crate::core::ScalarFn as F;
     if args.len() != 1 {
         return Err(SqlError::FunctionArityMismatch {
             func: "DATE_TRUNC",
@@ -4525,22 +4572,10 @@ fn write_trunc(
             got: args.len(),
         });
     }
-    let pg_unit = match kind {
-        F::TruncYear => "year",
-        F::TruncMonth => "month",
-        F::TruncDay => "day",
-        _ => unreachable!("write_trunc: non-trunc kind: {kind:?}"),
-    };
-    let format_str = match kind {
-        F::TruncYear => "%Y-01-01",
-        F::TruncMonth => "%Y-%m-01",
-        F::TruncDay => "%Y-%m-%d",
-        _ => unreachable!(),
-    };
     match b.d.kind() {
         DialectKind::Postgres => {
             b.sql.push_str("DATE_TRUNC('");
-            b.sql.push_str(pg_unit);
+            b.sql.push_str(unit.pg_unit());
             b.sql.push_str("', ");
             write_expr(b, &args[0], None)?;
             // Truncate a timestamptz in UTC, not the session TimeZone.
@@ -4550,7 +4585,7 @@ fn write_trunc(
             b.sql.push(')');
         }
         DialectKind::Mysql => {
-            if matches!(kind, F::TruncDay) {
+            if unit == TruncUnit::Day {
                 b.sql.push_str("DATE(");
                 write_expr(b, &args[0], None)?;
                 b.sql.push(')');
@@ -4558,18 +4593,18 @@ fn write_trunc(
                 b.sql.push_str("DATE_FORMAT(");
                 write_expr(b, &args[0], None)?;
                 b.sql.push_str(", '");
-                b.sql.push_str(format_str);
+                b.sql.push_str(unit.format_str());
                 b.sql.push_str("')");
             }
         }
         DialectKind::Sqlite => {
-            if matches!(kind, F::TruncDay) {
+            if unit == TruncUnit::Day {
                 b.sql.push_str("date(");
                 write_expr(b, &args[0], None)?;
                 b.sql.push(')');
             } else {
                 b.sql.push_str("strftime('");
-                b.sql.push_str(format_str);
+                b.sql.push_str(unit.format_str());
                 b.sql.push_str("', ");
                 write_expr(b, &args[0], None)?;
                 b.sql.push(')');

@@ -1086,6 +1086,15 @@ jobs:
           - sqlite,config,storage
           # Both enable `crypto` and did not compile alone.
           - sqlite,csrf
+          # Middleware features build on axum alone, without `admin`.
+          - sqlite,cache
+          - sqlite,sessions
+          - sqlite,passkey
+          - sqlite,compression
+          - sqlite,csp-nonce
+          - sqlite,hmac-auth
+          - sqlite,uploads
+          - sqlite,websocket
           - sqlite,totp
           # `_signing` without axum broke `messages` (#1797, #1719).
           - sqlite,webhook-delivery

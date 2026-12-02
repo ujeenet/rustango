@@ -47,17 +47,39 @@ type ConnSource<DB> = Arc<
 
 /// Where a [`Tenant`] keeps its connection.
 ///
-/// Every backend starts `Deferred` and takes a connection only when a
+/// Every backend starts with no connection and takes one only when a
 /// handler asks, through [`Tenant::conn`], [`Tenant::pool_conn`] or
 /// [`Tenant::into_conn`]. A handler that queries only through
 /// [`Tenant::pool`] then holds no connection at all, so a request
 /// cannot pin a pool slot it never uses. That used to deadlock the
 /// pool once concurrency reached `max_conn`.
-enum TenantConnCell<DB: Database> {
-    /// A connection is held, after the first ask.
-    Ready(TenantConn<DB>),
-    /// No connection yet.
-    Deferred(ConnSource<DB>),
+struct TenantConnCell<DB: Database> {
+    source: ConnSource<DB>,
+    /// Held after the first ask.
+    held: Option<TenantConn<DB>>,
+}
+
+impl<DB: Database> TenantConnCell<DB> {
+    fn new(source: ConnSource<DB>) -> Self {
+        Self { source, held: None }
+    }
+
+    /// The held connection, taken from the source first if none is held.
+    async fn ready(&mut self) -> Result<&mut TenantConn<DB>, TenancyError> {
+        let conn = match self.held.take() {
+            Some(conn) => conn,
+            None => (self.source)().await?,
+        };
+        Ok(self.held.insert(conn))
+    }
+
+    /// [`Self::ready`], handing the connection out.
+    async fn into_ready(self) -> Result<TenantConn<DB>, TenancyError> {
+        match self.held {
+            Some(conn) => Ok(conn),
+            None => (self.source)().await,
+        }
+    }
 }
 
 /// Finds the request's tenant and gives the handler a connection
@@ -104,24 +126,8 @@ impl<DB: Database> Tenant<DB> {
             "Tenant::pool_conn",
             "use `Tenant::conn`: it lends the block's connection",
         )?;
-        self.ensure_conn().await?;
-        match &mut self.conn {
-            TenantConnCell::Ready(conn) => Ok(conn),
-            TenantConnCell::Deferred(_) => {
-                unreachable!("ensure_conn just populated the connection")
-            }
-        }
-    }
-
-    /// Take a connection if none is held yet. Does nothing once the
-    /// cell is `Ready`.
-    async fn ensure_conn(&mut self) -> Result<(), TenancyError> {
-        let source = match &self.conn {
-            TenantConnCell::Ready(_) => return Ok(()),
-            TenantConnCell::Deferred(source) => source.clone(),
-        };
-        self.conn = TenantConnCell::Ready(source().await?);
-        Ok(())
+        let conn = self.conn.ready().await?;
+        Ok(conn)
     }
 
     /// Take the connection out, so the pool gets it back when it is
@@ -133,18 +139,12 @@ impl<DB: Database> Tenant<DB> {
     /// The pool acquire can fail when the connection was deferred. Inside an
     /// `atomic` block on [`Tenant::pool`] it is refused with
     /// [`ExecError::InAtomic`](crate::sql::ExecError::InAtomic).
-    pub async fn into_conn(mut self) -> Result<TenantConn<DB>, TenancyError> {
+    pub async fn into_conn(self) -> Result<TenantConn<DB>, TenancyError> {
         self.refuse_in_block(
             "Tenant::into_conn",
             "its writes would leave the block's transaction",
         )?;
-        self.ensure_conn().await?;
-        match self.conn {
-            TenantConnCell::Ready(conn) => Ok(conn),
-            TenantConnCell::Deferred(_) => {
-                unreachable!("ensure_conn just populated the connection")
-            }
-        }
+        self.conn.into_ready().await
     }
 
     /// Borrow the tenant's [`crate::sql::Pool`]. Use it for ORM calls
@@ -213,7 +213,7 @@ impl<DB: Database> Tenant<DB> {
         Self {
             org,
             pool: erased,
-            conn: TenantConnCell::Deferred(source),
+            conn: TenantConnCell::new(source),
             lent: std::sync::Mutex::new(None),
         }
     }
@@ -287,7 +287,7 @@ impl Tenant<sqlx::Postgres> {
         });
         Self {
             org,
-            conn: TenantConnCell::Deferred(source),
+            conn: TenantConnCell::new(source),
             pool,
             lent: std::sync::Mutex::new(None),
         }
@@ -373,13 +373,8 @@ macro_rules! tenant_conn {
                         _ => unreachable!("a tenant's pool is its backend's"),
                     };
                 }
-                self.ensure_conn().await?;
-                match &mut self.conn {
-                    TenantConnCell::Ready(conn) => Ok(conn),
-                    TenantConnCell::Deferred(_) => {
-                        unreachable!("ensure_conn just populated the connection")
-                    }
-                }
+                let conn = self.conn.ready().await?;
+                Ok(conn)
             }
         }
     };
