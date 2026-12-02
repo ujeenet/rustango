@@ -207,9 +207,8 @@ pub(crate) use sqlite::encode_datetime;
 #[cfg(feature = "sqlite")]
 pub(crate) use sqlite::is_now_expr;
 pub use sqlite::Sqlite;
-/// The sweep's "already canonical?" shape test. Gated with its only
-/// reader, which needs a live `SQLite` pool.
-#[cfg(feature = "sqlite")]
+/// The "already canonical?" shape test. Ungated: the `save_if` guard
+/// renders it through `Dialect` in every build.
 pub(crate) use sqlite::SQLITE_CANONICAL_GLOB;
 /// The one text shape a `SQLite` datetime column may hold.
 /// `pub(crate)` because the migration sweep and `audit`'s retention

@@ -85,7 +85,6 @@ pub(crate) fn encode_datetime(d: chrono::DateTime<chrono::Utc>) -> String {
 ///
 /// `?` matches one character and `[0-9]` a digit, so the pattern is
 /// exact: the date, `T`, the time, six fraction digits and `+00:00`.
-#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 pub(crate) const SQLITE_CANONICAL_GLOB: &str =
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00";
 
