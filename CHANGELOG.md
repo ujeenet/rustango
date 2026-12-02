@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Migrations on MySQL restate an altered column once per field change, not once per attribute, so a retype with a new null or default copies the table once. A NULL fill after a retype still takes a second `MODIFY`, so the fill value lands in the new type.
 - Migrations on MySQL fill NULLs before a `MODIFY` only when the column turns NOT NULL, not on every change to a NOT NULL column with a default (a full-table `UPDATE`).
 - Migrations on MySQL that retype and resize an FK column add its FK back once; the second add failed with error 1826.
+- Migrations retyping a unique string key to an integer, with an FK column on it, run on MySQL (no in-between TEXT key check) and on Postgres, which now drops the FKs on and to a retyped column and adds them back at the end.
 
 ## [0.72.0] — 2026-12-02
 

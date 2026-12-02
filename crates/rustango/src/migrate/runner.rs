@@ -3525,6 +3525,8 @@ fn render_step(
             Some(table.as_str())
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
+        // A retype looks its FK up, and adds it back, by the names at this op.
+        SC::AlterColumnType { table, .. } if retype_moves_fks(dialect) => Some(table.as_str()),
         _ => modified.filter(|_| dialect.modifies_whole_column()),
     };
     // Both take the table's shape at this op, not at the end (#2121, #2149).
@@ -3575,9 +3577,9 @@ fn render_step(
             .filter(|(table, column)| has_fk(table, column))
             .map(|(table, column)| at_column(table, column)),
     };
-    // MySQL's MODIFY of a column other tables' FKs reference fails 3780 under them.
+    // A retype of a column other tables' FKs reference fails under them.
     let drop_referencing = match change {
-        SC::AlterColumnType { table, column, .. } if dialect.modifies_whole_column() => {
+        SC::AlterColumnType { table, column, .. } if retype_moves_fks(dialect) => {
             Some((table.clone(), column.clone()))
         }
         _ => None,
@@ -3606,6 +3608,13 @@ fn render_step(
         _ => None,
     };
     let mut batch = render(snap).map_err(MigrateError::Validation)?;
+    // MySQL's MODIFY render re-adds a retyped column's own FK; PG's ALTER TYPE does not.
+    if let (SC::AlterColumnType { table, column, .. }, Some(_)) = (change, &drop_fks) {
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+            .map_err(MigrateError::Validation)?
+            .filter(|fk| !batch.deferred_fks.contains(fk));
+        batch.deferred_fks.extend(own);
+    }
     if let Some(at) = at_op.filter(|_| dialect.check_blocks_column_rename()) {
         let hoisted = hoisted_check_drops(ops);
         if hoisted.iter().any(|(_, drop)| *drop == at) {
@@ -3662,10 +3671,11 @@ fn render_step(
         });
     let readded =
         readds_fk(change, dialect).filter(|_| renamed && !column_renamed && drop_fks.is_some());
-    // On MySQL, unless a later op re-adds it, it waits for the end under the end
-    // names: re-added now, it could precede a later retype of its key (3780).
+    // On MySQL, or after a PG retype, unless a later op re-adds it, it waits for the
+    // end under the end names: re-added now, it could precede a later retype of its key.
+    let retyped = matches!(change, SC::AlterColumnType { .. }) && retype_moves_fks(dialect);
     let at_end = readded
-        .filter(|_| dialect.modifies_whole_column())
+        .filter(|_| dialect.modifies_whole_column() || retyped)
         .filter(|(t, c)| !fk_readded_later(t, c, later, dialect));
     let readded_now = readded
         .filter(|_| at_end.is_none())
@@ -4093,8 +4103,10 @@ fn readds_fk<'a>(
     use super::SchemaChange as SC;
     match change {
         SC::AlterFkOnDelete { table, column, .. } => Some((table, column)),
-        SC::AlterColumnType { table, column, .. }
-        | SC::AlterColumnMaxLength { table, column, .. }
+        SC::AlterColumnType { table, column, .. } if retype_moves_fks(dialect) => {
+            Some((table, column))
+        }
+        SC::AlterColumnMaxLength { table, column, .. }
         | SC::AlterColumnUnique {
             table,
             column,
@@ -4102,6 +4114,12 @@ fn readds_fk<'a>(
         } if dialect.modifies_whole_column() => Some((table, column)),
         _ => None,
     }
+}
+
+/// Whether a retype moves the FKs on and to its column off and back: MySQL
+/// refuses it under them (3780), PG when the new types no longer compare.
+fn retype_moves_fks(dialect: &dyn crate::sql::Dialect) -> bool {
+    dialect.referencing_foreign_keys_sql().is_some()
 }
 
 /// Whether an op of `ops` other than the one `at` adds the FK of `t.c`
@@ -4333,7 +4351,7 @@ macro_rules! step_statements {
             dialect.referencing_foreign_keys_sql(),
         ) {
             let fks: Vec<(String, String)> = sqlx::query_as(sql)
-                .bind(table)
+                .bind(dialect.catalog_table(super::diff::target(schema, table)))
                 .bind(column)
                 .fetch_all(&mut *$conn)
                 .await?;
@@ -6691,6 +6709,52 @@ mod tests {
             )
             .unwrap();
             assert_eq!((adds(&my), adds(&batch.deferred_fks)), (1, 1), "{my:#?}");
+        }
+    }
+
+    /// A unique string key and the FK column on it, both retyped to BIGINT:
+    /// PG drops the FK before either retype and adds it back once at the end.
+    #[cfg(all(feature = "mysql", feature = "postgres"))]
+    #[test]
+    fn string_key_and_its_fk_retype_around_the_fk() {
+        use crate::migrate::SchemaSnapshot;
+        let snap = |ty: &str, max: Option<u32>| -> SchemaSnapshot {
+            let id = serde_json::json!({ "name": "id", "column": "id", "ty": "i64",
+                "nullable": false, "primary_key": true });
+            serde_json::from_value(serde_json::json!({ "tables": [
+                { "name": "parent", "model": "P", "fields": [id, { "name": "k", "column": "k",
+                  "ty": ty, "nullable": false, "primary_key": false, "unique": true,
+                  "max_length": max }] },
+                { "name": "child", "model": "C", "fields": [id, { "name": "p", "column": "p",
+                  "ty": ty, "nullable": false, "primary_key": false, "max_length": max,
+                  "fk": { "kind": "fk", "to": "parent", "on": "k" } }] },
+            ] }))
+            .unwrap()
+        };
+        let (before, after) = (snap("string", Some(20)), snap("i64", None));
+        let changes = crate::migrate::diff::detect_changes(&before, &after);
+        for d in [
+            &crate::sql::Postgres as &dyn crate::sql::Dialect,
+            &crate::sql::MySql,
+        ] {
+            let out = super::render_changes_between(&changes, &before, &after, d).unwrap();
+            let at = |want: &dyn Fn(&str) -> bool| out.iter().position(|s| want(s));
+            let drop =
+                at(&|s| s.contains("DROP") && s.contains("child_p_fkey")).expect("FK dropped");
+            let add = at(&|s| s.contains("ADD CONSTRAINT") && s.contains("FOREIGN KEY"))
+                .expect("FK added");
+            let retypes: Vec<usize> = out
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.contains("BIGINT"))
+                .map(|(i, _)| i)
+                .collect();
+            assert!(retypes.iter().all(|i| drop < *i && *i < add), "{out:#?}");
+            let adds = out
+                .iter()
+                .filter(|s| s.contains("FOREIGN KEY") && !s.contains("DROP"))
+                .count();
+            assert_eq!(adds, 1, "{out:#?}");
         }
     }
 }
