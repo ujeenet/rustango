@@ -155,6 +155,10 @@ untouched.
 
 ## Unreleased
 
+---
+
+## 0.73.0
+
 - `Op` has a new variant, `SameInstant` (`Op` is `#[non_exhaustive]`; add a wildcard arm to exhaustive matches).
 - Engine v1 on MySQL writes one `MODIFY COLUMN` per altered field (two when NULLs are filled after a retype). `sqlmigrate` output for such migrations is shorter; the end schema is the same.
 - `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`. A model whose table starts with `tmp_` must be `temporary`: rename such a table.

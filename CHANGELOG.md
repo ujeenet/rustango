@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.73.0] — 2026-12-02
+
 ### Added
 
 - Temporary tables: `#[rustango(temporary, table = "tmp_…")]` models live on one `TempConn` (`open`, `create`, `analyze`, `finish`), which runs every `_on` query. A statement naming a temp table anywhere else is refused before it is sent (`ExecError::TempTable`). PostgreSQL keeps them in one transaction (`ON COMMIT DROP`); MySQL and SQLite for the connection. Registered models may not use the `tmp_` prefix; a temp model's foreign keys are plain columns, followed by an explicit `join(Join)`, not a lookup.
