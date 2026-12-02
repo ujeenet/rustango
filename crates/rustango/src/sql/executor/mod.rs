@@ -1028,6 +1028,12 @@ async fn insert_mysql_auto_id(
             .collect(),
         _ => Vec::new(),
     };
+    // A PK in the INSERT (Rust-filled) is the row's key; `last_insert_id` is
+    // 0 for it. Else the OK packet's id names the row.
+    let submitted_pk = model.primary_key().and_then(|pk| {
+        let i = query.columns.iter().position(|c| *c == pk.column)?;
+        Some(query.values[i].clone())
+    });
     let stmt = super::mysql::DIALECT.compile_insert_auto_id(query)?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         sqlx::query(&stmt.sql);
@@ -1042,10 +1048,13 @@ async fn insert_mysql_auto_id(
     let Some(pk) = model.primary_key().filter(|_| !extra.is_empty()) else {
         return Ok(InsertReturningPool::MySqlAutoId(id));
     };
-    let mut select =
-        crate::core::SelectQuery::new(model).where_clause(crate::core::WhereExpr::Predicate(
-            crate::core::Filter::new(pk.column, crate::core::Op::Eq, SqlValue::I64(id)),
-        ));
+    let mut select = crate::core::SelectQuery::new(model).where_clause(
+        crate::core::WhereExpr::Predicate(crate::core::Filter::new(
+            pk.column,
+            crate::core::Op::Eq,
+            submitted_pk.unwrap_or(SqlValue::I64(id)),
+        )),
+    );
     select.projection = Some(extra);
     let stmt = super::mysql::DIALECT.compile_select(&select)?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
