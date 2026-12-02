@@ -101,6 +101,35 @@ pub fn try_get_returning<T>(row: &PgReturningRow, _name: &str) -> Result<T, sqlx
     match *row {}
 }
 
+/// Whether a RETURNING row carries `name`: an upsert's extra columns are
+/// absent from a plain insert's row.
+#[cfg(feature = "postgres")]
+#[must_use]
+pub fn returning_has_pg(row: &PgReturningRow, name: &str) -> bool {
+    use sqlx::Row as _;
+    row.try_column(name).is_ok()
+}
+
+#[cfg(not(feature = "postgres"))]
+#[must_use]
+pub fn returning_has_pg(row: &PgReturningRow, _name: &str) -> bool {
+    match *row {}
+}
+
+/// SQLite counterpart of [`returning_has_pg`].
+#[cfg(feature = "sqlite")]
+#[must_use]
+pub fn returning_has_sqlite(row: &SqliteReturningRow, name: &str) -> bool {
+    use sqlx::Row as _;
+    row.try_column(name).is_ok()
+}
+
+#[cfg(not(feature = "sqlite"))]
+#[must_use]
+pub fn returning_has_sqlite(row: &SqliteReturningRow, _name: &str) -> bool {
+    match *row {}
+}
+
 /// MySQL counterpart of [`try_get_returning`] — used by the audit
 /// save_pool path to decode BEFORE-snapshot columns from a MySqlRow
 /// without leaking `#[cfg]` into the macro output.
