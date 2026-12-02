@@ -1483,7 +1483,7 @@ mod tests {
 
     #[tokio::test]
     async fn operator_allowlist_does_not_open_a_subscription() {
-        let _g = crate::outbound::ENV_LOCK.lock().await;
+        let mut g = crate::error::test_env::lock();
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
         let app = Router::new().route(
@@ -1494,9 +1494,9 @@ mod tests {
             }),
         );
         let (base, srv) = serve(app).await;
-        std::env::set_var(crate::outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
+        g.set(crate::outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
         let err = deliver(&event(format!("{base}/hook"), false)).await;
-        std::env::remove_var(crate::outbound::ALLOW_ENV);
+        g.remove(crate::outbound::ALLOW_ENV);
         assert!(matches!(err, Err(JobError::Fatal(_))), "{err:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "request reached the server");
         srv.abort();

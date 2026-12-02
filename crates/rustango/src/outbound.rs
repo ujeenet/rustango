@@ -86,18 +86,6 @@ fn normalize_host(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Held by tests that set or read [`ALLOW_ENV`].
-#[cfg(all(
-    test,
-    any(
-        feature = "webhook-delivery",
-        feature = "sso",
-        feature = "oauth2",
-        feature = "http-client"
-    )
-))]
-pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// Which addresses a target may resolve to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TargetPolicy {
@@ -673,14 +661,14 @@ mod tests {
     #[cfg(any(feature = "oauth2", feature = "http-client"))]
     #[tokio::test]
     async fn public_ignores_the_allow_list() {
-        let _g = ENV_LOCK.lock().await;
-        std::env::set_var(ALLOW_ENV, "10.0.0.0/8");
+        let mut g = crate::error::test_env::lock();
+        g.set(ALLOW_ENV, "10.0.0.0/8");
         let public = Egress::public().unwrap().check("http://10.0.0.1/").await;
         let allowed = Egress::public_or_allowed()
             .unwrap()
             .check("http://10.0.0.1/")
             .await;
-        std::env::remove_var(ALLOW_ENV);
+        g.remove(ALLOW_ENV);
         assert!(matches!(public.err(), Some(TargetError::Blocked)));
         assert!(allowed.is_ok());
     }

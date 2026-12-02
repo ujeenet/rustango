@@ -111,30 +111,85 @@ pub(crate) fn debug_details_enabled() -> bool {
 /// nothing.
 #[cfg(test)]
 pub(crate) mod test_env {
-    /// Suite-wide lock. Env vars are process-global, so every test
-    /// that sets one takes this first.
-    pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
-        use std::sync::{Mutex, OnceLock};
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    /// Holds the suite-wide env lock and puts every var it touched
+    /// back on drop, panic included. One std mutex serves sync and
+    /// async tests: `#[tokio::test]` runs on one thread, so holding
+    /// it across `.await` cannot deadlock.
+    pub(crate) struct EnvGuard {
+        saved: Vec<(String, Option<OsString>)>,
+        // Declared last so vars are restored before the lock frees.
+        _lock: MutexGuard<'static, ()>,
     }
 
-    /// Set `key` while `f` runs, then put it back. The calls stay
-    /// bare because the workspace forbids `unsafe`, which the
-    /// edition-2024 form of these needs.
+    /// Take the suite-wide lock. Env vars are process-global, so every
+    /// lib test that sets or removes one starts here.
+    pub(crate) fn lock() -> EnvGuard {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let g = LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        EnvGuard {
+            saved: Vec::new(),
+            _lock: g,
+        }
+    }
+
+    impl EnvGuard {
+        fn remember(&mut self, key: &str) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_owned(), std::env::var_os(key)));
+            }
+        }
+
+        /// Set `key` until the guard drops. The calls stay bare
+        /// because the workspace forbids `unsafe`, which the
+        /// edition-2024 form needs: this is the one place to change.
+        pub(crate) fn set(&mut self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            self.remember(key);
+            std::env::set_var(key, val);
+        }
+
+        /// Unset `key` until the guard drops.
+        pub(crate) fn remove(&mut self, key: &str) {
+            self.remember(key);
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.drain(..).rev() {
+                match v {
+                    Some(v) => std::env::set_var(&k, v),
+                    None => std::env::remove_var(&k),
+                }
+            }
+        }
+    }
+
+    /// Set `key` while `f` runs, then put it back (panic included).
+    /// Takes no lock: hold [`lock`] around it.
     pub(crate) fn with<F: FnOnce()>(key: &str, val: Option<&str>, f: F) {
-        let prev = std::env::var(key).ok();
+        // Own guard without the mutex: reuse the restore logic.
+        struct Restore(String, Option<OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.1.take() {
+                    Some(v) => std::env::set_var(&self.0, v),
+                    None => std::env::remove_var(&self.0),
+                }
+            }
+        }
+        let _r = Restore(key.to_owned(), std::env::var_os(key));
         match val {
             Some(v) => std::env::set_var(key, v),
             None => std::env::remove_var(key),
         }
         f();
-        match prev {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
     }
 }
 

@@ -183,37 +183,31 @@ impl Secrets for InMemorySecrets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    fn env_lock() -> &'static Mutex<()> {
-        static M: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
-        M.get_or_init(|| Mutex::new(()))
-    }
 
     #[tokio::test]
     async fn env_secrets_no_prefix_reads_var() {
-        let _g = env_lock().lock().unwrap();
-        std::env::set_var("RUSTANGO_TEST_SECRET_PLAIN", "foo");
+        let mut g = crate::error::test_env::lock();
+        g.set("RUSTANGO_TEST_SECRET_PLAIN", "foo");
         let s = EnvSecrets::new();
         let v = s.get("RUSTANGO_TEST_SECRET_PLAIN").await.unwrap();
         assert_eq!(v.as_deref(), Some("foo"));
-        std::env::remove_var("RUSTANGO_TEST_SECRET_PLAIN");
+        g.remove("RUSTANGO_TEST_SECRET_PLAIN");
     }
 
     #[tokio::test]
     async fn env_secrets_with_prefix_prepends() {
-        let _g = env_lock().lock().unwrap();
-        std::env::set_var("MYAPP_DB_PASSWORD", "hunter2");
+        let mut g = crate::error::test_env::lock();
+        g.set("MYAPP_DB_PASSWORD", "hunter2");
         let s = EnvSecrets::with_prefix("MYAPP_");
         let v = s.get("DB_PASSWORD").await.unwrap();
         assert_eq!(v.as_deref(), Some("hunter2"));
-        std::env::remove_var("MYAPP_DB_PASSWORD");
+        g.remove("MYAPP_DB_PASSWORD");
     }
 
     #[tokio::test]
     async fn env_secrets_missing_returns_none() {
-        let _g = env_lock().lock().unwrap();
-        std::env::remove_var("RUSTANGO_TEST_MISSING_SECRET");
+        let mut g = crate::error::test_env::lock();
+        g.remove("RUSTANGO_TEST_MISSING_SECRET");
         let s = EnvSecrets::new();
         let v = s.get("RUSTANGO_TEST_MISSING_SECRET").await.unwrap();
         assert_eq!(v, None);
@@ -221,8 +215,8 @@ mod tests {
 
     #[tokio::test]
     async fn require_errors_when_missing() {
-        let _g = env_lock().lock().unwrap();
-        std::env::remove_var("RUSTANGO_TEST_REQUIRED_MISSING");
+        let mut g = crate::error::test_env::lock();
+        g.remove("RUSTANGO_TEST_REQUIRED_MISSING");
         let s = EnvSecrets::new();
         let r = s.require("RUSTANGO_TEST_REQUIRED_MISSING").await;
         assert!(r.is_err());
@@ -230,12 +224,12 @@ mod tests {
 
     #[tokio::test]
     async fn require_returns_value_when_present() {
-        let _g = env_lock().lock().unwrap();
-        std::env::set_var("RUSTANGO_TEST_REQUIRED_OK", "value");
+        let mut g = crate::error::test_env::lock();
+        g.set("RUSTANGO_TEST_REQUIRED_OK", "value");
         let s = EnvSecrets::new();
         let r = s.require("RUSTANGO_TEST_REQUIRED_OK").await.unwrap();
         assert_eq!(r, "value");
-        std::env::remove_var("RUSTANGO_TEST_REQUIRED_OK");
+        g.remove("RUSTANGO_TEST_REQUIRED_OK");
     }
 
     #[tokio::test]

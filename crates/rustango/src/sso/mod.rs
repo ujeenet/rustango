@@ -855,9 +855,9 @@ mod tests {
     /// a shared one does. Discovery and the token exchange both.
     #[tokio::test]
     async fn tenant_rows_ignore_the_operator_allowlist() {
-        let _g = crate::outbound::ENV_LOCK.lock().await;
+        let mut g = crate::error::test_env::lock();
         let (base, hits) = issuer(0).await;
-        std::env::set_var(crate::outbound::ALLOW_ENV, "127.0.0.1");
+        g.set(crate::outbound::ALLOW_ENV, "127.0.0.1");
         let tenant = build_provider_for(&oidc(&base, "t"), LinkSource::Tenant).await;
         let shared = build_provider_for(&oidc(&base, "s"), LinkSource::Shared).await;
         let mut preset = build_provider_for(&cfg("google"), LinkSource::Tenant)
@@ -867,11 +867,11 @@ mod tests {
         let (_, flow) = preset.begin();
         let state = flow.state.clone();
         let done = preset.complete(&flow, "code", &state).await;
-        std::env::remove_var(crate::outbound::ALLOW_ENV);
+        g.remove(crate::outbound::ALLOW_ENV);
         // Only the tenant allowlist opens a private host to a tenant row.
-        std::env::set_var(crate::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
+        g.set(crate::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
         let opted = build_provider_for(&oidc(&base, "o"), LinkSource::Tenant).await;
-        std::env::remove_var(crate::outbound::TENANT_ALLOW_ENV);
+        g.remove(crate::outbound::TENANT_ALLOW_ENV);
         assert!(tenant.is_err(), "tenant row reached an allowlisted host");
         assert!(shared.is_ok(), "{:?}", shared.err());
         assert!(opted.is_ok(), "{:?}", opted.err());

@@ -2298,12 +2298,12 @@ fn deploy_audit_warns_on_disclosure_switches() {
 /// The snapshot reads the same switches the server does.
 #[test]
 fn the_deploy_env_reads_the_disclosure_switches() {
-    let _g = crate::error::test_env::lock();
-    std::env::set_var("RUSTANGO_DISCLOSE_ERRORS", "1");
-    std::env::set_var("RUSTANGO_TEMPLATE_DEBUG", "true");
+    let mut g = crate::error::test_env::lock();
+    g.set("RUSTANGO_DISCLOSE_ERRORS", "1");
+    g.set("RUSTANGO_TEMPLATE_DEBUG", "true");
     let on = deploy_audit_env(false);
-    std::env::remove_var("RUSTANGO_DISCLOSE_ERRORS");
-    std::env::remove_var("RUSTANGO_TEMPLATE_DEBUG");
+    g.remove("RUSTANGO_DISCLOSE_ERRORS");
+    g.remove("RUSTANGO_TEMPLATE_DEBUG");
     let off = deploy_audit_env(false);
     assert!(on.disclose_errors && on.template_debug);
     assert!(!off.disclose_errors && !off.template_debug);
