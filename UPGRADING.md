@@ -162,6 +162,7 @@ untouched.
 - A share lock with `nowait` or `skip_locked` now emits it; on MySQL it is spelled `/*!80000 FOR SHARE … */ /*M! LOCK IN SHARE MODE … */`. A query that relied on the flag being ignored now fails fast or skips locked rows.
 - Form and path values with a NUL byte are refused with a 400 on more routes (operator console, admin login, MCP token, media tag paths).
 - `tenancy::SchemaName` is new. Tenant migrate (both engines) checks a schema-mode row's stored name before it creates the schema, so a row naming `public` or a `pg_*` schema is refused instead of migrated into it.
+- MySQL: migrating through a pool whose URL names no database now fails before the lock with `the MySQL URL names no database`; it failed at the ledger before. The lock name is unchanged, so older builds and this one still exclude each other.
 
 ---
 

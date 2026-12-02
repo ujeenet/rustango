@@ -1621,6 +1621,87 @@ async fn sqlite_without_a_writable_dir_migrates_unlocked() {
         .is_empty());
 }
 
+/// The MySQL URL without its database name.
+#[cfg(feature = "mysql")]
+fn mysql_url_without_database() -> Option<String> {
+    let url = Backend::MySql.url()?;
+    let (server, _db) = url.split('?').next()?.rsplit_once('/')?;
+    Some(server.to_owned())
+}
+
+/// A MySQL URL with no database is refused before the lock: every such
+/// pool would share one lock name.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_url_without_a_database_is_refused() {
+    let Some(url) = mysql_url_without_database() else {
+        eprintln!("skipping: MYSQL_TEST_URL unset");
+        return;
+    };
+    let pool = pool_of(&url, 2).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = migrate_pool_with_ledger(&pool, dir.path(), "mr_nodb_ledger")
+        .await
+        .expect_err("no database");
+    assert!(err.to_string().contains("names no database"), "{err}");
+}
+
+/// The lock name binds the URL's database, the same name builds that read
+/// `DATABASE()` take, so their runs and these still exclude each other.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_lock_name_is_the_one_older_builds_take() {
+    let Some(url) = Backend::MySql.url() else {
+        eprintln!("skipping: MYSQL_TEST_URL unset");
+        return;
+    };
+    let pool = pool_of(&url, 2).await;
+    let (t, ledger) = ("mr_name_item", "mr_name_ledger");
+    let dir = fresh(&pool, &[t], ledger).await;
+    let initial = make_migrations_from(dir.path(), &snap(vec![table(t, vec![id()])]), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(&pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    write(
+        dir.path(),
+        &Migration {
+            name: "0002_slow".into(),
+            prev: Some(initial.name.clone()),
+            atomic: false,
+            forward: vec![Operation::Callback(CallbackOp {
+                name: "mr_slow".into(),
+                reverse_name: None,
+            })],
+            ..initial
+        },
+    );
+    let run = tokio::spawn({
+        let (pool, dir) = (pool.clone(), dir.path().to_owned());
+        async move { migrate_pool_with_ledger(&pool, &dir, ledger).await }
+    });
+    let mut seen = false;
+    for _ in 0..40 {
+        let held: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT IS_USED_LOCK(CONCAT('rustango_migrate_', SHA1(DATABASE()))) IS NOT NULL",
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .expect("probe");
+        if held[0].0 == 1 {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    run.await.expect("join").expect("slow run");
+    assert!(seen, "the run never held the name `DATABASE()` gives");
+    drop_table(&pool, t).await;
+    drop_table(&pool, ledger).await;
+}
+
 /// A lock connection to a server that never answers gives up like the pool would.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 #[tokio::test]

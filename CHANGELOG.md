@@ -19,6 +19,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A share lock (`LockMode { share: true, .. }`) keeps `nowait` and `skip_locked` on Postgres, MySQL 8 (as `FOR SHARE`) and MariaDB instead of dropping them.
 - `select_one_row_pool` asks the database for one row instead of reading every match.
 - `select_one_row_as_json` (and the admin and audit reads built on it) asks the database for one row instead of reading every match.
+- The MySQL migrate lock is named from the URL's database, not the session's `DATABASE()`. A URL with no database is refused before the lock, so such pools no longer share one lock name.
 
 ## [0.71.0] — 2026-12-01
 
