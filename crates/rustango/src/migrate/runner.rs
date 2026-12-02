@@ -788,48 +788,27 @@ fn preview_schema_op(
             );
         }
     }
-    // So does a MySQL key MODIFY with the FKs other tables point at it.
-    if let (Some((table, column)), Some(_)) = (
-        &step.drop_referencing,
-        dialect.referencing_foreign_keys_sql(),
-    ) {
-        let later = ops
-            .iter()
-            .position(|op| matches!(op, Operation::Schema(c) if std::ptr::eq(c, change)))
-            .map_or(&[][..], |i| &ops[i + 1..]);
-        let at_end = |t: &str, c: &str| {
-            let c = super::rebuild::columns_at_end(t, &[c.to_owned()], later).remove(0);
-            (super::rebuild::name_at_end(t, later), c)
-        };
-        let (end, end_column) = at_end(table, column);
-        let refs = referencing_columns(after, &end, &end_column);
-        for (t, c) in live.columns() {
-            if refs.contains(&at_end(&t, &c)) {
-                if let Some(name) = live.take(&t, &c) {
-                    statements.extend(
-                        dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name),
-                    );
-                }
-            }
-        }
-    }
-    // A PG retype whose types stop comparing: apply moves what the catalog
-    // holds; this is what the snapshots know, back under the names at the end.
+    // A key change moves the FKs apply finds in the catalog; these are the
+    // ones the snapshots know, back under the names at the end.
     let mut moved = Vec::new();
-    if let Some(cd) = &step.move_fks {
-        let at_end = |t: &str, c: &str| {
-            let c = super::rebuild::columns_at_end(t, &[c.to_owned()], &cd.renames).remove(0);
-            (super::rebuild::name_at_end(t, &cd.renames), c)
-        };
-        let (end, end_column) = at_end(&cd.table, &cd.column);
+    if let Some(mv) = &step.move_fks {
+        let (end, end_column) = mv.at_end(&mv.table, &mv.column);
         let refs = referencing_columns(after, &end, &end_column);
         for (t, c) in live.columns() {
-            let ends = at_end(&t, &c);
-            if (t == cd.table && c == cd.column) || refs.contains(&ends) {
-                if let Some(name) = live.take(&t, &c) {
-                    statements.extend(
-                        dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name),
-                    );
+            let ends = mv.at_end(&t, &c);
+            let own = t == mv.table && c == mv.column;
+            let moves = match mv.singles {
+                Singles::All => own || refs.contains(&ends),
+                Singles::Referencing => !own && refs.contains(&ends),
+                Singles::None => false,
+            };
+            if !moves {
+                continue;
+            }
+            if let Some(name) = live.take(&t, &c) {
+                statements
+                    .extend(dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name));
+                if !mv.back.contains(&ends) {
                     moved.extend(
                         super::diff::column_fk_sql(after, &ends.0, &ends.1, dialect, None)
                             .map_err(MigrateError::Validation)?,
@@ -2998,16 +2977,10 @@ struct Step {
     /// Live FKs on a column to drop by catalog name before the step.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
     drop_fks: Option<ColumnRef>,
-    /// A column whose referencing FKs are dropped first, found in the catalog.
+    /// A key change the FKs on or to its column refuse: they drop first and
+    /// come back as the catalog had them.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
-    drop_referencing: Option<(String, String)>,
-    /// A MySQL MODIFY's column: composite FKs on or to it drop first, from the catalog.
-    #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-    drop_composites: Option<Box<CompositeDrop>>,
-    /// A PG retype whose types stop comparing: the FKs on and to the column
-    /// drop first and come back as the catalog had them.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    move_fks: Option<Box<CompositeDrop>>,
+    move_fks: Option<Box<MoveFks>>,
     /// A dropped single-column UNIQUE, found by name in the catalog (#1676).
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
     drop_unique: Option<ColumnRef>,
@@ -3554,7 +3527,7 @@ fn render_step(
             Some(table.as_str())
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
-        // A PG retype renders, and moves its FKs, by the names at this op.
+        // A retype renders, and moves its FKs, by the names at this op.
         SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql().is_some() => {
             Some(table.as_str())
         }
@@ -3608,37 +3581,23 @@ fn render_step(
             .filter(|(table, column)| has_fk(table, column))
             .map(|(table, column)| at_column(table, column)),
     };
-    // A retype of a column other tables' FKs reference fails under them.
-    let drop_referencing = match change {
-        SC::AlterColumnType { table, column, .. } if dialect.modifies_whole_column() => {
-            Some((table.clone(), column.clone()))
+    // MySQL's MODIFY refuses composite FKs on or to the column, and a retype
+    // the single-column ones to it too; a PG retype all, unless types still compare.
+    let singles = match change {
+        SC::AlterColumnType { .. } if dialect.modifies_whole_column() => Some(Singles::Referencing),
+        SC::AlterColumnMaxLength { .. } if dialect.modifies_whole_column() => Some(Singles::None),
+        SC::AlterColumnType { from, to, .. } if !super::diff::pg_retype_keeps_fks(from, to) => {
+            Some(Singles::All)
         }
         _ => None,
     };
     let move_fks = match change {
-        SC::AlterColumnType {
-            table,
-            column,
-            from,
-            to,
-        } if dialect.moved_foreign_keys_sql().is_some()
-            && !super::diff::pg_retype_keeps_fks(from, to) =>
-        {
-            Some(Box::new(CompositeDrop {
-                table: table.clone(),
-                column: column.clone(),
-                renames: later.iter().filter(|op| is_rename(op)).cloned().collect(),
-            }))
-        }
+        SC::AlterColumnType { table, column, .. }
+        | SC::AlterColumnMaxLength { table, column, .. } => singles
+            .filter(|_| dialect.moved_foreign_keys_sql().is_some())
+            .map(|singles| Box::new(MoveFks::new(table, column, singles, later, after, dialect))),
         _ => None,
     };
-    let drop_composites = modified_column(change, dialect).map(|(table, column)| {
-        Box::new(CompositeDrop {
-            table: table.to_owned(),
-            column: column.to_owned(),
-            renames: later.iter().filter(|op| is_rename(op)).cloned().collect(),
-        })
-    });
     let drop_unique = match change {
         SC::AlterColumnUnique {
             table,
@@ -3754,21 +3713,16 @@ fn render_step(
         batch.immediate.extend(fks);
     }
     batch.deferred_fks.extend(end_fks);
-    // The declared ones come back at the end, unless another op brings them.
-    if let Some((table, column)) = &drop_referencing {
-        let end = super::rebuild::name_at_end(table, later);
-        let end_column = super::rebuild::columns_at_end(table, std::slice::from_ref(column), later);
-        for (t, c) in referencing_columns(after, &end, &end_column[0]) {
+    // A junction column takes a widened pk's width before its FK comes back.
+    let widens =
+        |mv: &&Box<MoveFks>| mv.singles != Singles::None && dialect.fk_needs_same_int_width();
+    if let Some(mv) = move_fks.as_ref().filter(widens) {
+        let (end, end_column) = mv.at_end(&mv.table, &mv.column);
+        for (t, c) in referencing_columns(after, &end, &end_column) {
             if !fk_comes_back_elsewhere(&t, &c, ops, at_op, dialect) {
-                if dialect.fk_needs_same_int_width() {
-                    batch
-                        .deferred_fks
-                        .extend(super::diff::junction_modify_sql(after, &t, &c, dialect));
-                }
-                batch.deferred_fks.extend(
-                    super::diff::column_fk_sql(after, &t, &c, dialect, schema)
-                        .map_err(MigrateError::Validation)?,
-                );
+                batch
+                    .deferred_fks
+                    .extend(super::diff::junction_modify_sql(after, &t, &c, dialect));
             }
         }
     }
@@ -3791,8 +3745,6 @@ fn render_step(
         batch,
         retry,
         drop_fks,
-        drop_referencing,
-        drop_composites,
         move_fks,
         drop_unique,
         drop_composite_fks,
@@ -3986,23 +3938,6 @@ fn restate(
     })
 }
 
-/// The column a MySQL `MODIFY` restates: a composite FK on or to it fails 3780.
-fn modified_column<'a>(
-    change: &'a super::SchemaChange,
-    dialect: &dyn crate::sql::Dialect,
-) -> Option<(&'a str, &'a str)> {
-    use super::SchemaChange as SC;
-    match change {
-        SC::AlterColumnType { table, column, .. }
-        | SC::AlterColumnMaxLength { table, column, .. }
-            if dialect.modifies_whole_column() =>
-        {
-            Some((table, column))
-        }
-        _ => None,
-    }
-}
-
 /// Whether `op` renames a table or column.
 fn is_rename(op: &Operation) -> bool {
     use super::SchemaChange as SC;
@@ -4012,83 +3947,263 @@ fn is_rename(op: &Operation) -> bool {
     )
 }
 
-/// A column whose live FKs come off first and back, as the catalog had them,
-/// at the migration's end: MySQL's composite ones around a `MODIFY`, PG's
-/// single-column ones around a retype. Boxed in [`Step`].
-#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
-struct CompositeDrop {
-    table: String,
-    column: String,
-    /// The migration's renames after the op, for the names at the end.
-    renames: Vec<Operation>,
+/// Which single-column FKs a [`MoveFks`] moves; composite ones always move.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Singles {
+    All,
+    /// Those referencing the column; its own stay with [`Step::drop_fks`].
+    Referencing,
+    None,
 }
 
-/// One live composite FK, as the catalog describes it.
-#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-struct LiveCompositeFk {
+/// A column whose live FKs come off before its step and back, as the
+/// catalog had them, at the migration's end. Boxed in [`Step`].
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+struct MoveFks {
+    table: String,
+    column: String,
+    singles: Singles,
+    /// The migration's later renames and drops, for the names at the end.
+    later: Vec<Operation>,
+    /// Columns, under the names at the end, whose FK a later op adds back itself.
+    back: Vec<(String, String)>,
+}
+
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+impl MoveFks {
+    fn new(
+        table: &str,
+        column: &str,
+        singles: Singles,
+        later: &[Operation],
+        after: &SchemaSnapshot,
+        dialect: &dyn crate::sql::Dialect,
+    ) -> Self {
+        use super::SchemaChange as SC;
+        let kept = later.iter().filter(|op| {
+            is_rename(op)
+                || matches!(
+                    op,
+                    Operation::Schema(SC::DropTable(_) | SC::DropColumn { .. })
+                )
+        });
+        let mut mv = Self {
+            table: table.to_owned(),
+            column: column.to_owned(),
+            singles,
+            later: kept.cloned().collect(),
+            back: Vec::new(),
+        };
+        let own = mv.at_end(table, column);
+        let has_fk = after
+            .table(&own.0)
+            .and_then(|t| t.field(&own.1))
+            .is_some_and(|f| f.fk.is_some());
+        let refs = referencing_columns(after, &own.0, &own.1);
+        mv.back = has_fk
+            .then_some(own)
+            .into_iter()
+            .chain(refs)
+            .filter(|(t, c)| fk_comes_back_elsewhere(t, c, later, None, dialect))
+            .collect();
+        mv
+    }
+
+    /// `table.column` under the names at the end.
+    fn at_end(&self, table: &str, column: &str) -> (String, String) {
+        let c = super::rebuild::columns_at_end(table, &[column.to_owned()], &self.later).remove(0);
+        (super::rebuild::name_at_end(table, &self.later), c)
+    }
+
+    /// Whether a later op drops `table` or one of its `columns`.
+    fn dropped_later(&self, table: &str, columns: &[String]) -> bool {
+        use super::SchemaChange as SC;
+        self.later.iter().enumerate().any(|(i, op)| {
+            let before = &self.later[..i];
+            let t = super::rebuild::name_at_end(table, before);
+            match op {
+                Operation::Schema(SC::DropTable(dropped)) => *dropped == t,
+                Operation::Schema(SC::DropColumn {
+                    table: dropped,
+                    column,
+                }) => {
+                    *dropped == t
+                        && super::rebuild::columns_at_end(table, columns, before).contains(column)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// The drops of the catalog's `rows` this moves, and the statements adding
+    /// them back as they were: in their own schema, under the names at the end.
+    /// Not one a later op drops or adds back itself.
+    fn plan(
+        &self,
+        rows: Vec<LiveFkRow>,
+        dialect: &dyn crate::sql::Dialect,
+        schema: Option<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        use crate::sql::TableTarget;
+        let (mut drops, mut readds) = (Vec::new(), Vec::new());
+        for fk in LiveFk::from_rows(rows) {
+            let single = fk.columns.len() == 1;
+            let own = single
+                && fk.schema.is_none()
+                && fk.table == self.table
+                && fk.columns[0] == self.column;
+            let moves = !single
+                || match self.singles {
+                    Singles::All => true,
+                    Singles::Referencing => !own,
+                    Singles::None => false,
+                };
+            if !moves {
+                continue;
+            }
+            let at = |nsp: &Option<String>, table: &str| match nsp {
+                Some(nsp) => TableTarget::in_schema(Some(nsp), table).quoted(dialect),
+                None => super::diff::target(schema, table).quoted(dialect),
+            };
+            let drop_target = match &fk.schema {
+                Some(nsp) => TableTarget::in_schema(Some(nsp), &fk.table),
+                None => super::diff::target(schema, &fk.table),
+            };
+            drops.extend(dialect.drop_foreign_key_sql(drop_target, &fk.name));
+            // Only the migrating schema's tables take its renames and drops.
+            let local = |nsp: &Option<String>, table: &str, columns: &[String]| match nsp {
+                Some(_) => (table.to_owned(), columns.to_vec(), false),
+                None => (
+                    super::rebuild::name_at_end(table, &self.later),
+                    super::rebuild::columns_at_end(table, columns, &self.later),
+                    self.dropped_later(table, columns),
+                ),
+            };
+            let (table, columns, gone) = local(&fk.schema, &fk.table, &fk.columns);
+            let (to, to_columns, to_gone) = local(&fk.to_schema, &fk.to, &fk.to_columns);
+            let back = single
+                && fk.schema.is_none()
+                && self.back.contains(&(table.clone(), columns[0].clone()));
+            if gone || to_gone || back {
+                continue;
+            }
+            let cols = |cs: &[String]| {
+                cs.iter()
+                    .map(|c| dialect.quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            readds.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}){} ON DELETE {} ON UPDATE {}{}",
+                at(&fk.schema, &table),
+                dialect.quote_ident(&fk.name),
+                cols(&columns),
+                at(&fk.to_schema, &to),
+                cols(&to_columns),
+                fk.matching,
+                rule(&fk.on_delete),
+                rule(&fk.on_update),
+                fk.options,
+            ));
+        }
+        (drops, readds)
+    }
+}
+
+/// A referential action from the catalog, as SQL; anything else is the default.
+fn rule(r: &str) -> &'static str {
+    match r {
+        "CASCADE" => "CASCADE",
+        "SET NULL" => "SET NULL",
+        "RESTRICT" => "RESTRICT",
+        "SET DEFAULT" => "SET DEFAULT",
+        _ => "NO ACTION",
+    }
+}
+
+/// The catalog's trailing FK options, rebuilt from the ones known.
+fn clauses(options: &str) -> String {
+    let deferral = if options.contains(" INITIALLY DEFERRED") {
+        " DEFERRABLE INITIALLY DEFERRED"
+    } else if options.contains(" DEFERRABLE") {
+        " DEFERRABLE"
+    } else {
+        ""
+    };
+    let valid = if options.contains(" NOT VALID") {
+        " NOT VALID"
+    } else {
+        ""
+    };
+    format!("{deferral}{valid}")
+}
+
+/// A [`crate::sql::Dialect::moved_foreign_keys_sql`] row.
+type LiveFkRow = (
+    Option<String>,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+/// One live FK, as the catalog describes it.
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+struct LiveFk {
+    schema: Option<String>,
     table: String,
     name: String,
     columns: Vec<String>,
+    to_schema: Option<String>,
     to: String,
     to_columns: Vec<String>,
     on_delete: String,
     on_update: String,
+    /// The `MATCH` clause, before the actions.
+    matching: &'static str,
+    /// What follows the actions: `DEFERRABLE`, `NOT VALID`.
+    options: String,
 }
 
-#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-impl LiveCompositeFk {
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+impl LiveFk {
     /// Group the catalog's rows, one per column in key order, by constraint.
-    fn from_rows(rows: Vec<(String, String, String, String, String, String, String)>) -> Vec<Self> {
+    fn from_rows(rows: Vec<LiveFkRow>) -> Vec<Self> {
         let mut out: Vec<Self> = Vec::new();
-        for (table, name, column, to, to_column, on_delete, on_update) in rows {
+        for (schema, table, name, column, to_schema, to, to_column, del, upd, matching, options) in
+            rows
+        {
             match out.last_mut() {
-                Some(fk) if fk.table == table && fk.name == name => {
+                Some(fk) if fk.schema == schema && fk.table == table && fk.name == name => {
                     fk.columns.push(column);
                     fk.to_columns.push(to_column);
                 }
                 _ => out.push(Self {
+                    schema,
                     table,
                     name,
                     columns: vec![column],
+                    to_schema,
                     to,
                     to_columns: vec![to_column],
-                    on_delete,
-                    on_update,
+                    on_delete: del,
+                    on_update: upd,
+                    matching: if matching == " MATCH FULL" {
+                        " MATCH FULL"
+                    } else {
+                        ""
+                    },
+                    options: clauses(&options),
                 }),
             }
         }
         out
-    }
-
-    /// `ADD CONSTRAINT` restoring it as it was, under the names after `renames`.
-    fn add_sql(&self, dialect: &dyn crate::sql::Dialect, renames: &[Operation]) -> String {
-        let cols = |cs: &[String]| {
-            cs.iter()
-                .map(|c| dialect.quote_ident(c))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        // Rules come from the catalog: CASCADE, SET NULL, RESTRICT, NO ACTION, SET DEFAULT.
-        let rule = |r: &str| {
-            if matches!(
-                r,
-                "CASCADE" | "SET NULL" | "RESTRICT" | "NO ACTION" | "SET DEFAULT"
-            ) {
-                r.to_owned()
-            } else {
-                "NO ACTION".to_owned()
-            }
-        };
-        format!(
-            "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE {} ON UPDATE {}",
-            dialect.quote_ident(&super::rebuild::name_at_end(&self.table, renames)),
-            dialect.quote_ident(&self.name),
-            cols(&super::rebuild::columns_at_end(&self.table, &self.columns, renames)),
-            dialect.quote_ident(&super::rebuild::name_at_end(&self.to, renames)),
-            cols(&super::rebuild::columns_at_end(&self.to, &self.to_columns, renames)),
-            rule(&self.on_delete),
-            rule(&self.on_update),
-        )
     }
 }
 
@@ -4351,15 +4466,27 @@ async fn run_step_sqlite(
 }
 
 /// `step`'s statements on `$conn`, after dropping its live FKs by their
-/// catalog names, which renames and old 64-byte names don't match.
+/// catalog names, which renames and old 64-byte names don't match. The
+/// exact re-adds of the FKs it moves go to `$moved`.
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 macro_rules! step_statements {
-    ($conn:expr, $step:expr, $dialect:expr) => {{
+    ($conn:expr, $step:expr, $dialect:expr, $moved:expr) => {{
         use crate::sql::Dialect as _;
         let (step, dialect): (&Step, _) = ($step, $dialect);
         // Looked up and dropped in the step's schema, not whatever `search_path` finds.
         let schema = step.schema.as_deref();
         let mut out = Vec::new();
+        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql()) {
+            let rows: Vec<LiveFkRow> = sqlx::query_as(sql)
+                .bind(dialect.catalog_table(super::diff::target(schema, &mv.table)))
+                .bind(&mv.column)
+                .bind(schema)
+                .fetch_all(&mut *$conn)
+                .await?;
+            let (drops, readds) = mv.plan(rows, &dialect, schema);
+            out.extend(drops);
+            readds.into_iter().for_each(|sql| $moved.push(sql));
+        }
         if let (Some(fk), Some(sql)) = (&step.drop_fks, dialect.foreign_key_names_sql()) {
             let names: Vec<String> = sqlx::query_scalar(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
@@ -4370,20 +4497,6 @@ macro_rules! step_statements {
                 names
                     .iter()
                     .filter_map(|n| dialect.drop_foreign_key_sql(super::diff::target(schema, &fk.table), n)),
-            );
-        }
-        if let (Some((table, column)), Some(sql)) = (
-            &step.drop_referencing,
-            dialect.referencing_foreign_keys_sql(),
-        ) {
-            let fks: Vec<(String, String)> = sqlx::query_as(sql)
-                .bind(table)
-                .bind(column)
-                .fetch_all(&mut *$conn)
-                .await?;
-            out.extend(
-                fks.iter()
-                    .filter_map(|(t, n)| dialect.drop_foreign_key_sql(super::diff::target(schema, t), n)),
             );
         }
         if let (Some(u), Some(sql)) = (&step.drop_unique, dialect.unique_index_names_sql()) {
@@ -4445,7 +4558,7 @@ macro_rules! step_statements {
     }};
 }
 
-/// `step`'s statements on MySQL. The composite FKs its MODIFY drops go to
+/// `step`'s statements on MySQL. The FKs its MODIFY moves go to
 /// `dropped`, to be added back as they were once the migration's ops ran.
 #[cfg(feature = "mysql")]
 async fn mysql_statements(
@@ -4457,57 +4570,11 @@ async fn mysql_statements(
         Some(ix) => Box::pin(mysql_index_fks(conn, ix)).await?,
         None => (Vec::new(), Vec::new()),
     };
-    if let Some(cd) = &step.drop_composites {
-        out.extend(Box::pin(mysql_composite_drops(conn, cd, dropped)).await?);
-    }
-    let rest: Result<Vec<String>, MigrateError> = step_statements!(conn, step, crate::sql::MySql);
+    let rest: Result<Vec<String>, MigrateError> =
+        step_statements!(conn, step, crate::sql::MySql, dropped);
     out.extend(rest?);
     out.extend(readd);
     Ok(out)
-}
-
-/// Drops of the live composite FKs on or to `cd`'s column, each one's exact
-/// re-add pushed to `dropped`. Boxed by the caller.
-#[cfg(feature = "mysql")]
-async fn mysql_composite_drops(
-    conn: &mut sqlx::MySqlConnection,
-    cd: &CompositeDrop,
-    dropped: &mut DroppedFks,
-) -> Result<Vec<String>, sqlx::Error> {
-    use crate::sql::Dialect as _;
-    let dialect = crate::sql::MySql;
-    let Some(sql) = dialect.composite_foreign_keys_sql() else {
-        return Ok(Vec::new());
-    };
-    let rows = sqlx::query_as(sql)
-        .bind(&cd.table)
-        .bind(&cd.column)
-        .bind(&cd.table)
-        .bind(&cd.column)
-        .fetch_all(&mut *conn)
-        .await?;
-    let fks = LiveCompositeFk::from_rows(rows);
-    if !fks.is_empty() {
-        let names: Vec<String> = fks
-            .iter()
-            .map(|f| format!("{}.{}", f.table, f.name))
-            .collect();
-        tracing::warn!(
-            target: "rustango::migrate",
-            fks = %names.join(", "),
-            "changing `{}.{}` drops these composite foreign keys; they are added back when the migration ends",
-            cd.table,
-            cd.column,
-        );
-    }
-    let mut drops = Vec::new();
-    for fk in fks {
-        drops.extend(
-            dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&fk.table), &fk.name),
-        );
-        dropped.push(fk.add_sql(&dialect, &cd.renames));
-    }
-    Ok(drops)
 }
 
 /// [`IndexFks::plan`] for the index's first column, when no other index
@@ -4576,116 +4643,7 @@ async fn pg_statements(
     step: &Step,
     readds: &mut Vec<String>,
 ) -> Result<Vec<String>, MigrateError> {
-    let mut out = match &step.move_fks {
-        Some(cd) => pg_moved_fks(conn, cd, step.schema.as_deref(), readds).await?,
-        None => Vec::new(),
-    };
-    let rest: Result<Vec<String>, MigrateError> =
-        step_statements!(conn, step, crate::sql::Postgres);
-    out.extend(rest?);
-    Ok(out)
-}
-
-/// Drops of the live single-column FKs on or to `cd`'s column, each one's
-/// exact re-add, in its own schema and under the names at the end, pushed to `readds`.
-#[cfg(feature = "postgres")]
-async fn pg_moved_fks(
-    conn: &mut sqlx::PgConnection,
-    cd: &CompositeDrop,
-    schema: Option<&str>,
-    readds: &mut Vec<String>,
-) -> Result<Vec<String>, sqlx::Error> {
-    use crate::sql::{Dialect as _, TableTarget};
-    type Row = (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-    );
-    let dialect = crate::sql::Postgres;
-    let Some(sql) = dialect.moved_foreign_keys_sql() else {
-        return Ok(Vec::new());
-    };
-    let rows: Vec<Row> = sqlx::query_as(sql)
-        .bind(dialect.catalog_table(super::diff::target(schema, &cd.table)))
-        .bind(&cd.column)
-        .bind(schema)
-        .fetch_all(&mut *conn)
-        .await?;
-    let rule = |r: &str| match r {
-        "r" => "RESTRICT",
-        "c" => "CASCADE",
-        "n" => "SET NULL",
-        "d" => "SET DEFAULT",
-        _ => "NO ACTION",
-    };
-    // A table in the migrating schema takes the migration's later renames.
-    let at_end = |local: bool, table: &str, column: &str| {
-        if !local {
-            return (table.to_owned(), column.to_owned());
-        }
-        let c = super::rebuild::columns_at_end(table, &[column.to_owned()], &cd.renames).remove(0);
-        (super::rebuild::name_at_end(table, &cd.renames), c)
-    };
-    let mut drops = Vec::new();
-    for (
-        nsp,
-        table,
-        name,
-        column,
-        fnsp,
-        ftable,
-        fcolumn,
-        del,
-        upd,
-        mat,
-        deferrable,
-        deferred,
-        valid,
-        local,
-        flocal,
-    ) in rows
-    {
-        drops.extend(
-            dialect.drop_foreign_key_sql(TableTarget::in_schema(Some(&nsp), &table), &name),
-        );
-        let (table, column) = at_end(local, &table, &column);
-        let (ftable, fcolumn) = at_end(flocal, &ftable, &fcolumn);
-        let mut add = format!(
-            "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) MATCH {} ON DELETE {} ON UPDATE {}",
-            TableTarget::in_schema(Some(&nsp), &table).quoted(&dialect),
-            dialect.quote_ident(&name),
-            dialect.quote_ident(&column),
-            TableTarget::in_schema(Some(&fnsp), &ftable).quoted(&dialect),
-            dialect.quote_ident(&fcolumn),
-            if mat == "f" { "FULL" } else { "SIMPLE" },
-            rule(&del),
-            rule(&upd),
-        );
-        if deferrable {
-            add.push_str(if deferred {
-                " DEFERRABLE INITIALLY DEFERRED"
-            } else {
-                " DEFERRABLE"
-            });
-        }
-        if !valid {
-            add.push_str(" NOT VALID");
-        }
-        readds.push(add);
-    }
-    Ok(drops)
+    step_statements!(conn, step, crate::sql::Postgres, readds)
 }
 
 /// Where a migration's transaction records it in the ledger.
@@ -6669,6 +6627,67 @@ mod tests {
             .position(|s| s.contains("ADD CONSTRAINT"))
             .expect("add");
         assert!(add < rename, "{pg:?}");
+    }
+
+    /// A moved FK comes back unless a later op drops it or adds it back
+    /// itself; its own single-column FK stays when only referencing ones move.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn moved_fks_skip_what_later_ops_handle() {
+        use super::{MoveFks, Operation, Singles};
+        use crate::migrate::SchemaChange as SC;
+        let row = |table: &str, name: &str, column: &str, to: &str, to_column: &str| {
+            let s = |v: &str| v.to_owned();
+            let (del, upd) = (s("SET NULL"), s("CASCADE"));
+            (
+                None,
+                s(table),
+                s(name),
+                s(column),
+                None,
+                s(to),
+                s(to_column),
+                del,
+                upd,
+                s(""),
+                s(""),
+            )
+        };
+        let mv = MoveFks {
+            table: "p".into(),
+            column: "k".into(),
+            singles: Singles::Referencing,
+            later: vec![
+                Operation::Schema(SC::DropColumn {
+                    table: "gone".into(),
+                    column: "pk".into(),
+                }),
+                Operation::Schema(SC::RenameTable {
+                    old_name: "p".into(),
+                    new_name: "q".into(),
+                }),
+            ],
+            back: vec![("c".into(), "pk".into())],
+        };
+        let rows = vec![
+            row("c", "c_fk", "pk", "p", "k"),
+            row("gone", "gone_fk", "pk", "p", "k"),
+            row("p", "own_fk", "k", "o", "id"),
+            row("raw", "raw_fk", "a", "p", "k"),
+            row("raw", "raw_fk", "b", "p", "b"),
+        ];
+        let (drops, readds) = mv.plan(rows, &crate::sql::MySql, None);
+        let names: Vec<&str> = ["c_fk", "gone_fk", "raw_fk"].into();
+        assert_eq!(drops.len(), 3, "{drops:?}");
+        assert!(
+            names.iter().zip(&drops).all(|(n, d)| d.contains(n)),
+            "{drops:?}"
+        );
+        assert_eq!(
+            readds,
+            ["ALTER TABLE `raw` ADD CONSTRAINT `raw_fk` FOREIGN KEY (`a`, `b`) REFERENCES `q` (`k`, `b`) \
+              ON DELETE SET NULL ON UPDATE CASCADE"]
+        );
     }
 
     /// One AlterField restates a MySQL column once, carrying every changed
