@@ -1798,18 +1798,19 @@ impl ViewSetState {
         }
     }
 
-    /// The tables a hard delete cascades into whose `delete` codename the
+    /// The tables a hard delete reaches whose codename for the reach the
     /// caller lacks; none when destroy names no codenames.
     async fn cascade_denied(
         &self,
         parts: &axum::http::request::Parts,
         conn: &AcquiredConn,
-    ) -> Result<Vec<&'static str>, PermOutcome> {
+    ) -> Result<Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>, PermOutcome>
+    {
         if self.vs.perms.destroy.is_empty() {
             return Ok(Vec::new());
         }
         let caller = Self::caller(parts, conn)?;
-        crate::access::lacking_cascade_delete(self.vs.schema, caller.as_ref(), &conn.pool).await
+        crate::access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool).await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -4812,8 +4813,8 @@ async fn handle_destroy(
         );
         match refusal.await {
             Ok(None) => {}
-            Ok(Some(table)) => {
-                let msg = crate::object_permissions::cascade::refusal_message(table);
+            Ok(Some((table, how))) => {
+                let msg = crate::object_permissions::cascade::refusal_message(table, how.perm());
                 return json_error(StatusCode::FORBIDDEN, &msg);
             }
             Err(e) => return json_server_error("viewset::destroy::cascade", &e),

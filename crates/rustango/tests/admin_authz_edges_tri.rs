@@ -86,6 +86,28 @@ pub struct Book {
     pub shelf_id: i64,
 }
 
+/// Goes with its line.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_lnote")]
+#[allow(dead_code)]
+pub struct LineNote {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aae_line", on = "id", on_delete = "cascade")]
+    pub line_id: i64,
+}
+
+/// Loses its shelf when the shelf goes.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_label")]
+#[allow(dead_code)]
+pub struct Label {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aae_shelf", on = "id", on_delete = "set_null")]
+    pub shelf_id: Option<i64>,
+}
+
 rustango::register_admin_inline!(
     parent = "aae_order",
     child = "aae_line",
@@ -96,13 +118,17 @@ rustango::register_admin_inline!(
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     fresh_table::<Widget>(pool).await;
+    drop_table(pool, "aae_lnote").await;
     drop_table(pool, "aae_line").await;
     fresh_table::<Order>(pool).await;
     fresh_table::<Line>(pool).await;
+    fresh_table::<LineNote>(pool).await;
     fresh_table::<Key>(pool).await;
     drop_table(pool, "aae_book").await;
+    drop_table(pool, "aae_label").await;
     fresh_table::<Shelf>(pool).await;
     fresh_table::<Book>(pool).await;
+    fresh_table::<Label>(pool).await;
 }
 
 async fn send(app: axum::Router, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
@@ -333,10 +359,104 @@ async fn cascade_into_child_rows_needs_the_child_delete_perm(pool: &Pool) {
     assert!(Book::objects().fetch(pool).await.expect("books").is_empty());
 }
 
+/// An inline child delete that cascades into grandchild rows needs the
+/// grandchild's delete perm, as the child's own delete does.
+async fn inline_delete_cascade_needs_the_grandchild_delete_perm(pool: &Pool) {
+    let o = order(pool).await;
+    let mut l = Line {
+        id: Auto::default(),
+        order_id: o,
+        qty: 1,
+        flag: false,
+    };
+    l.insert(pool).await.expect("line");
+    let line = *l.id.get().expect("pk");
+    let mut n = LineNote {
+        id: Auto::default(),
+        line_id: line,
+    };
+    n.insert(pool).await.expect("note");
+    let with = |extra: &[&str]| {
+        let mut p = perms(&[
+            "aae_order.view",
+            "aae_order.change",
+            "aae_line.view",
+            "aae_line.change",
+            "aae_line.delete",
+        ]);
+        p.extend(perms(extra));
+        admin(pool).with_user_perms(p).build()
+    };
+    let form = format!(
+        "name=o&aae_line-TOTAL_FORMS=1&aae_line-INITIAL_FORMS=1\
+         &aae_line-0-id={line}&aae_line-0-qty=1&aae_line-0-DELETE=on"
+    );
+    let (status, body) = send(with(&[]), "POST", &format!("/aae_order/{o}"), &form).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("aae_lnote"), "{body}");
+    assert_eq!(Line::objects().fetch(pool).await.expect("lines").len(), 1);
+    assert_eq!(
+        LineNote::objects().fetch(pool).await.expect("notes").len(),
+        1
+    );
+    let (status, body) = send(
+        with(&["aae_lnote.delete"]),
+        "POST",
+        &format!("/aae_order/{o}"),
+        &form,
+    )
+    .await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert!(Line::objects().fetch(pool).await.expect("lines").is_empty());
+    assert!(LineNote::objects()
+        .fetch(pool)
+        .await
+        .expect("notes")
+        .is_empty());
+}
+
+/// A delete that sets a child's FK to NULL needs the child's change perm.
+async fn set_null_into_child_rows_needs_the_child_change_perm(pool: &Pool) {
+    let id = shelf(pool, 0).await;
+    let mut l = Label {
+        id: Auto::default(),
+        shelf_id: Some(id),
+    };
+    l.insert(pool).await.expect("label");
+    let with = |extra: &[&str]| {
+        let mut p = perms(&["aae_shelf.view", "aae_shelf.change", "aae_shelf.delete"]);
+        p.extend(perms(extra));
+        admin(pool).with_user_perms(p).build()
+    };
+    let bulk = format!("action=delete_selected&_selected={id}");
+    for (uri, form) in [
+        (format!("/aae_shelf/{id}/delete"), String::new()),
+        ("/aae_shelf/__action".to_owned(), bulk.clone()),
+    ] {
+        let (status, body) = send(with(&[]), "POST", &uri, &form).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert!(body.contains("change rows of"), "{uri}: {body}");
+    }
+    let labels = Label::objects().fetch(pool).await.expect("labels");
+    assert_eq!(labels[0].shelf_id, Some(id), "a refused delete set the FK");
+    let (status, body) = send(
+        with(&["aae_label.change"]),
+        "POST",
+        "/aae_shelf/__action",
+        &bulk,
+    )
+    .await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let labels = Label::objects().fetch(pool).await.expect("labels");
+    assert_eq!(labels[0].shelf_id, None);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
         cascade_into_child_rows_needs_the_child_delete_perm,
+        inline_delete_cascade_needs_the_grandchild_delete_perm,
+        set_null_into_child_rows_needs_the_child_change_perm,
         extension_session_locks_superuser_fields,
         inline_add_defaults_a_locked_flag,
         hidden_child_is_not_rendered_or_written,

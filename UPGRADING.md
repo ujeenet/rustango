@@ -167,6 +167,11 @@ untouched.
 - MySQL: migrating through a pool whose URL names no database now fails before the lock with `the MySQL URL names no database`; it failed at the ledger before. The lock name is unchanged, so older builds and this one still exclude each other.
 - Engine v1 refuses to create a `hash` index on MySQL, where InnoDB built a btree. Declare it `btree` to run on MySQL.
 - Engine v1 on MySQL drops the index a composite FK's drop used to leave behind, unless another FK leads with its column.
+- `template_views::BulkActionHandler` has a new `Tx` variant: an exhaustive `match` on it needs an arm.
+- `AdminError::CascadeForbidden` has a new `action` field (`"delete"` or `"change"`): add it to literals, or `..` to patterns.
+- A hard delete that sets a child's FK to NULL or its default now needs `{child}.change` and passes the child's "change" hook. Grant `change` on such children to staff who delete the parent.
+- An admin inline child delete now checks the grandchild rows it cascades into, as a direct delete does.
+- `totp_store::redeem_code` returns `false` for an unconfirmed device; finish enrollment with `confirm_with_code`.
 
 ---
 
