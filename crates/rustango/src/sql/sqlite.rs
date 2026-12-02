@@ -16,10 +16,10 @@ use crate::core::{
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
 
-use super::dialect::datetime_bucket_mask;
+use super::dialect::{datetime_bucket_mask, ListBind};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_sqlite, write_count, write_delete,
-    write_insert, write_select, write_update, Sql,
+    write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
@@ -85,7 +85,6 @@ pub(crate) fn encode_datetime(d: chrono::DateTime<chrono::Utc>) -> String {
 ///
 /// `?` matches one character and `[0-9]` a digit, so the pattern is
 /// exact: the date, `T`, the time, six fraction digits and `+00:00`.
-#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 pub(crate) const SQLITE_CANONICAL_GLOB: &str =
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00";
 
@@ -116,6 +115,10 @@ pub static DIALECT: &Sqlite = &Sqlite;
 impl super::dialect::sealed::Sealed for Sqlite {}
 
 impl Dialect for Sqlite {
+    fn temp_schema(&self) -> Option<&'static str> {
+        Some("temp")
+    }
+
     fn kind(&self) -> DialectKind {
         DialectKind::Sqlite
     }
@@ -252,6 +255,16 @@ impl Dialect for Sqlite {
 
     fn binds_pg_only_values(&self) -> bool {
         false
+    }
+
+    // A `Uuid` binds as a 16-byte BLOB here, which a JSON string never equals.
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_)
+        )
+        .then_some(ListBind::Json)
     }
 
     /// UTC, in the shape every write path stores, so text compares sort.
@@ -650,6 +663,15 @@ impl Dialect for Sqlite {
         b.finish()
     }
 
+    fn compile_insert_select(
+        &self,
+        query: &crate::core::InsertSelectQuery,
+    ) -> Result<CompiledStatement, SqlError> {
+        let mut b = Sql::new(self);
+        write_insert_select(&mut b, query)?;
+        b.finish()
+    }
+
     fn compile_update(&self, query: &UpdateQuery) -> Result<CompiledStatement, SqlError> {
         let mut b = Sql::new(self);
         write_update(&mut b, query)?;
@@ -885,6 +907,7 @@ mod tests {
         extra_permissions: &[],
         global_scopes: &[],
         access: None,
+        temporary: false,
     };
 
     /// #2416: SQLite has no `DEFAULT` in VALUES; NULL fills an integer PK.

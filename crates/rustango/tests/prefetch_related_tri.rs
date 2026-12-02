@@ -359,7 +359,7 @@ async fn m2m_prefetch_past_the_bind_cap(pool: &Pool) {
         let rows: Vec<(Post, Vec<Tag>)> =
             fetch_with_prefetch_related(Post::objects(), "tags", pool)
                 .await
-                .expect("the IN list is chunked");
+                .expect("the IN list binds once");
         (rows, QueryCounter::current())
     })
     .await;
@@ -367,12 +367,7 @@ async fn m2m_prefetch_past_the_bind_cap(pool: &Pool) {
     for (post, tags) in &rows {
         assert_eq!(tags.len() as i64, post.id % 4, "post {}", post.id);
     }
-    let want = match pool.dialect().kind() {
-        rustango::sql::DialectKind::Postgres => 2,
-        rustango::sql::DialectKind::Mysql => 3,
-        rustango::sql::DialectKind::Sqlite => 4,
-    };
-    assert_eq!(queries, want, "one parent query, then one per IN chunk");
+    assert_eq!(queries, 2, "one parent query, then one list-bound IN");
 }
 
 async fn m2m_string_keys(pool: &Pool) {
@@ -564,7 +559,7 @@ async fn reverse_split_keys_load_each_child_once(pool: &Pool) {
     let rows: Vec<(Bin, Vec<Part>)> =
         fetch_with_prefetch_related(Bin::objects().order_by(&[("id", false)]), "parts", pool)
             .await
-            .expect("the IN list is chunked");
+            .expect("the IN list binds once");
     let parts: Vec<i64> = rows[0].1.iter().map(|p| p.id).collect();
     assert_eq!(parts, [1], "bin abc");
 }

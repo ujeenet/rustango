@@ -116,8 +116,9 @@ mod tests {
 
     #[test]
     fn round_trips_and_refuses_another_tag_key_or_tamper() {
-        let t = SealedToken::<P>::seal(b"k", b"a", &live());
-        assert_eq!(SealedToken::<P>::open(b"k", b"a", &t), Ok(live()));
+        let p = live();
+        let t = SealedToken::<P>::seal(b"k", b"a", &p);
+        assert_eq!(SealedToken::<P>::open(b"k", b"a", &t), Ok(p));
         assert_eq!(
             SealedToken::<P>::open(b"k", b"b", &t),
             Err(SealError::BadSignature)

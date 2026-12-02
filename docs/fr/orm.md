@@ -1253,7 +1253,7 @@ Pour une liste de parents, `fetch_with_prefetch_related` charge par son nom une 
 
 `rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` renvoie `Vec<(Post, Vec<Tag>)>`. Pour filtrer ou trier les lignes liées, passez un queryset à `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)` ; une limite sur celui-ci s'applique à tous les parents ensemble. `crates/rustango/tests/prefetch_related_tri.rs` exécute les deux sur PostgreSQL, MySQL et SQLite.
 
-- Les clés des parents vont dans une seule liste `IN`, découpée en lots au-delà de la limite de binds du backend (65 535 sur MySQL, 32 766 sur SQLite ; PostgreSQL lie un seul tableau).
+- Les clés des parents vont dans une seule liste `IN`, liée comme une seule valeur : un tableau PostgreSQL, un tableau JSON sur MySQL et SQLite. Les clés qu'une telle liste ne contient pas (dates, décimaux, UUID sous SQLite) sont liées une par une et découpées en lots au-delà de la limite de binds (65 535 sur MySQL, 32 766 sur SQLite).
 - Un many-to-many joint sa table de liaison, donc un tag partagé par de nombreux posts revient une fois sous chaque post. Les clés entières, `String` et `Uuid` fonctionnent toutes.
 - Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String>` avec `on = "code"`) sont groupés correctement.
 - Un nom inconnu donne `QueryError::UnknownField` ; demander le mauvais modèle enfant donne `ExecError::PrefetchTargetMismatch`.
@@ -1862,6 +1862,14 @@ Tant que vous tenez un `PoolConn`, passez-le à chaque requête : une méthode
 `max_connections` requêtes de ce type à la fois, chacune en tient une et en
 attend une autre, et toutes expirent. Libérez la connexion avant d'appeler du
 code qui prend `&Pool`.
+
+### Tables temporaires
+
+Un modèle marqué `#[rustango(temporary, table = "tmp_…")]` est une table qui vit sur une seule connexion. Chargez-y des clés ou un import et joignez-la aux vraies tables en SQL, au lieu d'envoyer une longue liste `IN`. Ouvrez une `TempConn` sur une connexion à vous (`let mut t = TempConn::open(pool.acquire().await?).await?;`), appelez `t.create::<ImportRow>().await?`, remplissez-la avec `ImportRow::bulk_insert_on(&rows, &mut t)` ou directement depuis une requête avec `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (un seul `INSERT … SELECT` ; `source` est un `values_list(...).compile()?` dans le même ordre, et `execute(&pool)` fait de même entre vraies tables) et interrogez-la avec n'importe quelle méthode `_on` sur `&mut t` : `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` ou un `Join` sur `ImportRow::SCHEMA`. `t.finish().await?` supprime les tables et rend la connexion propre. La `DatabaseConn` d'un tenant en mode base de données fonctionne de la même façon.
+
+La table n'existe que sur cette connexion. Une requête qui la nomme ailleurs (`&pool`, une autre connexion, une transaction) est refusée avant l'envoi, avec `ExecError::TempTable(TempTableError::OnWrongConnection)`. Sur PostgreSQL, une `TempConn` est une seule transaction et ses tables sont `ON COMMIT DROP`, donc sûres derrière PgBouncer en mode transaction ; les écritures sur de vraies tables faites dessus sont validées à `finish()`. MySQL et SQLite gardent les tables pour la connexion, et `finish()` les supprime. Abandonnée sans `finish()`, elle annule ou supprime ses tables dans une tâche de fond, et ferme la connexion si cela échoue.
+
+Limites : les migrations, l'admin et le registre des modèles ne voient jamais un modèle temporaire, et lui seul peut porter le préfixe `tmp_`. Ses clés étrangères sont de simples colonnes sans contrainte : suivez-les avec un `Join`, pas avec un lookup ni `select_related`. `open` est refusé dans un bloc `atomic` sur le même pool. PostgreSQL et MySQL refusent un modèle temporaire nommé comme une vraie table de la base (`TempTableError::ShadowsTable`) ; SQLite garde les deux séparées. MySQL ne peut pas nommer une table temporaire deux fois dans une instruction (auto-jointure, ou sous-requête sur la table lue) : c'est `TempTableError::Reopened`. Les logins des tenants en mode schéma sur PostgreSQL ne peuvent pas créer de tables temporaires (`NotPermitted`). Chaque création coûte du travail de catalogue sur PostgreSQL : utilisez une `TempConn` par requête HTTP, pas une par requête SQL, appelez `t.analyze::<ImportRow>()` après un gros chargement et limitez l'espace temporaire avec `temp_file_limit`. Pour une anti-jointure, utilisez `where_not_exists`, pas `NOT IN`, qui ne trouve plus rien dès que la liste contient un NULL.
 
 ---
 

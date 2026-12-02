@@ -1255,7 +1255,7 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 
 `rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` returns `Vec<(Post, Vec<Tag>)>`. To filter or order the related rows, pass a queryset to `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; a limit on it applies to all parents together. `crates/rustango/tests/prefetch_related_tri.rs` runs both on PostgreSQL, MySQL and SQLite.
 
-- The parent keys go in one `IN` list, split into batches past the backend's bind limit (65,535 on MySQL, 32,766 on SQLite; PostgreSQL binds one array).
+- The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
 - A many-to-many joins its through table, so a tag shared by many posts comes back once under each post. Integer, `String` and `Uuid` keys all work.
 - A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String>` with `on = "code"`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
@@ -1862,6 +1862,14 @@ While you hold a `PoolConn`, pass it to every query: a `&Pool` method in the
 same handler checks out a second connection. With `max_connections` such
 requests at once, each holds one and waits for another, and all of them time
 out. Drop the conn before calling code that takes `&Pool`.
+
+### Temporary tables
+
+A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)` or straight from a query with `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (one `INSERT … SELECT`; `source` is a `values_list(...).compile()?` in the same order, and `execute(&pool)` does the same between real tables), and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean. A database-mode tenant's `DatabaseConn` works the same way.
+
+The table exists only on that connection. A query that names it anywhere else (`&pool`, another connection, a transaction) is refused before it is sent, with `ExecError::TempTable(TempTableError::OnWrongConnection)`. On PostgreSQL a `TempConn` is one transaction and its tables are `ON COMMIT DROP`, so it is safe behind PgBouncer in transaction mode; writes to real tables made on it commit at `finish()`. MySQL and SQLite keep the tables for the connection, and `finish()` drops them. Dropped without `finish()`, it rolls back or drops its tables on a background task, and closes the connection if that fails.
+
+Limits: migrations, the admin and the model registry never see a temp model, and only it may use the `tmp_` prefix. Its foreign keys are plain columns with no constraint: follow them with a `Join`, not a lookup or `select_related`. `open` is refused inside an `atomic` block on the same pool. PostgreSQL and MySQL refuse a temp model named like a real table in the database (`TempTableError::ShadowsTable`); SQLite keeps the two apart. MySQL cannot name a temp table twice in one statement (a self-join, or a subquery over the table being read): that is `TempTableError::Reopened`. PostgreSQL schema-tenant logins may not create temp tables (`NotPermitted`). Each create adds catalog work on PostgreSQL: use one `TempConn` per request, not one per query, call `t.analyze::<ImportRow>()` after a large load, and cap temp space with `temp_file_limit`. For an anti-join use `where_not_exists`, not `NOT IN`, which matches nothing once the list holds a NULL.
 
 ---
 

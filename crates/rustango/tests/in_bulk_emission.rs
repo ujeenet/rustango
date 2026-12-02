@@ -60,10 +60,12 @@ fn in_bulk_emits_where_in_on_mysql() {
     let q = build_in_filter(Book::id, vec![SqlValue::I64(1), SqlValue::I64(2)]);
     let stmt = MySql.compile_select(&q).unwrap();
     assert!(
-        stmt.sql.contains("WHERE `id` IN (?, ?)"),
-        "MySQL: WHERE id IN list (backticks): {}",
+        stmt.sql
+            .contains("WHERE `id` IN (SELECT rg_in.v FROM JSON_TABLE(?,"),
+        "MySQL: WHERE id IN one JSON list (backticks): {}",
         stmt.sql
     );
+    assert_eq!(stmt.params().len(), 1);
 }
 
 #[cfg(feature = "sqlite")]
@@ -78,10 +80,12 @@ fn in_bulk_emits_where_in_on_sqlite() {
     );
     let stmt = Sqlite.compile_select(&q).unwrap();
     assert!(
-        stmt.sql.contains(r#"WHERE "isbn" IN (?, ?)"#),
-        "SQLite: WHERE isbn IN list: {}",
+        stmt.sql
+            .contains(r#"WHERE "isbn" IN (SELECT value FROM json_each(?))"#),
+        "SQLite: WHERE isbn IN one JSON list: {}",
         stmt.sql
     );
+    assert_eq!(stmt.params().len(), 1);
 }
 
 /// Empty ids → short-circuit returns an empty map with no SQL. A raw empty

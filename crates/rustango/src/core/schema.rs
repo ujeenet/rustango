@@ -1110,6 +1110,16 @@ pub struct ModelSchema {
     /// `#[rustango(access = "open" | "admin_only" | "never")]`. `None`
     /// (undeclared) serves as [`TableAccess::Open`]; see [`Self::table_access`].
     pub access: Option<TableAccess>,
+    /// `#[rustango(temporary)]`: the table lives on one
+    /// [`crate::sql::TempConn`], so migrations and the registry never see it.
+    pub temporary: bool,
+}
+
+/// Whether `table` carries the `tmp_` prefix kept for temporary tables, so a
+/// temp table never shares a name with a registered one.
+pub(crate) const fn is_temp_table_name(table: &str) -> bool {
+    let (t, p) = (table.as_bytes(), b"tmp_");
+    t.len() >= p.len() && t[0] == p[0] && t[1] == p[1] && t[2] == p[2] && t[3] == p[3]
 }
 
 /// One auto-applied query filter, from
@@ -1173,10 +1183,11 @@ impl ModelSchema {
 
 impl ModelSchema {
     /// `true` when migrations create and alter this model's table:
-    /// not a view, not `managed = false`, not a proxy of another model.
+    /// not a view, not `managed = false`, not a proxy of another model,
+    /// not a temporary table.
     #[must_use]
     pub const fn owns_table(&self) -> bool {
-        !self.is_view && self.managed && !self.proxy
+        !self.is_view && self.managed && !self.proxy && !self.temporary
     }
 
     /// A table-backed, tenant-scoped, `managed` model with no fields
@@ -1196,6 +1207,10 @@ impl ModelSchema {
     /// ```
     #[must_use]
     pub const fn new(name: &'static str, table: &'static str) -> Self {
+        assert!(
+            !is_temp_table_name(table),
+            "the `tmp_` table prefix is for `#[rustango(temporary)]` models only"
+        );
         Self {
             name,
             table,
@@ -1230,6 +1245,7 @@ impl ModelSchema {
             extra_permissions: &[],
             global_scopes: &[],
             access: None,
+            temporary: false,
         }
     }
 
@@ -2260,6 +2276,7 @@ pub struct ModelSchemaParts {
     pub extra_permissions: &'static [(&'static str, &'static str)],
     pub global_scopes: &'static [GlobalScope],
     pub access: Option<TableAccess>,
+    pub temporary: bool,
 }
 
 impl ModelSchema {
@@ -2301,7 +2318,17 @@ impl ModelSchema {
             extra_permissions,
             global_scopes,
             access,
+            temporary,
         } = parts;
+        // A temp table is created by its connection, never a view or someone else's.
+        assert!(
+            !temporary || (!is_view && !proxy && managed),
+            "`temporary` cannot be combined with `view`, `proxy` or `managed = false`"
+        );
+        assert!(
+            temporary == is_temp_table_name(table),
+            "the `tmp_` table prefix is for `#[rustango(temporary)]` models only, and they need it"
+        );
         Self {
             name,
             table,
@@ -2336,6 +2363,7 @@ impl ModelSchema {
             extra_permissions,
             global_scopes,
             access,
+            temporary,
         }
     }
 }
@@ -2432,5 +2460,19 @@ mod tests {
         assert_eq!(infer("my_app"), None);
         assert_eq!(infer("my_app::models"), None);
         assert_eq!(infer("my_app::views"), None);
+    }
+
+    #[test]
+    fn temp_prefix_is_exact() {
+        use super::is_temp_table_name as temp;
+        assert!(temp("tmp_x") && temp("tmp_"));
+        assert!(!temp("tmp") && !temp("tmpx") && !temp("item_tmp_") && !temp(""));
+    }
+
+    #[test]
+    #[should_panic(expected = "`tmp_` table prefix")]
+    fn a_plain_schema_may_not_take_the_temp_prefix() {
+        let table = std::hint::black_box("tmp_real");
+        let _ = super::ModelSchema::new("Real", table);
     }
 }

@@ -157,6 +157,16 @@ untouched.
 
 ---
 
+## 0.73.0
+
+- `Op` has a new variant, `SameInstant` (`Op` is `#[non_exhaustive]`; add a wildcard arm to exhaustive matches).
+- Engine v1 on MySQL writes one `MODIFY COLUMN` per altered field (two when NULLs are filled after a retype). `sqlmigrate` output for such migrations is shorter; the end schema is the same.
+- `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`. A model whose table starts with `tmp_` must be `temporary`: rename such a table.
+- MySQL and SQLite write an `IN` list of one bindable type as `IN (SELECT … FROM JSON_TABLE(?…))` / `IN (SELECT value FROM json_each(?))` with one bind. Code that matched the SQL text or counted binds sees the new form.
+- Engine v1 on Postgres: a retype to a type that no longer compares with the old one (a string to an integer) drops the single-column FKs on and to the column, including ones no model declares, and adds them back at the end of the migration as they were (validated again). One that cannot follow the new type fails the migration, which rolls back.
+
+---
+
 ## 0.72.0
 
 - `save_partial` returns `RowNotFound` instead of `Ok(0)` when no row matches the PK (an `Unset` PK, or a deleted row). Callers that matched on `Ok(0)` must handle the error.
