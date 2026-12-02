@@ -297,41 +297,41 @@ impl RustangoError {
 impl fmt::Display for RustangoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Sql(e) => write!(f, "sql: {e}"),
-            Self::Migrate(e) => write!(f, "migrate: {e}"),
+            Self::Sql(e) => fmt::Display::fmt(e, f),
+            Self::Migrate(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "forms")]
-            Self::Forms(e) => write!(f, "form: {e}"),
+            Self::Forms(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "cache")]
-            Self::Cache(e) => write!(f, "cache: {e}"),
+            Self::Cache(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "email")]
-            Self::Mail(e) => write!(f, "mail: {e}"),
+            Self::Mail(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "storage")]
-            Self::Storage(e) => write!(f, "storage: {e}"),
+            Self::Storage(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "tenancy")]
-            Self::Auth(e) => write!(f, "auth: {e}"),
+            Self::Auth(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "tenancy")]
-            Self::JwtIssue(e) => write!(f, "jwt: {e}"),
+            Self::JwtIssue(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "passwords")]
-            Self::Password(e) => write!(f, "password: {e}"),
+            Self::Password(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "api_keys")]
-            Self::ApiKey(e) => write!(f, "api_key: {e}"),
+            Self::ApiKey(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "signed_url")]
-            Self::SignedUrl(e) => write!(f, "signed_url: {e}"),
+            Self::SignedUrl(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "auth_flows")]
-            Self::AuthFlow(e) => write!(f, "auth_flow: {e}"),
+            Self::AuthFlow(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "admin")]
-            Self::IpFilter(e) => write!(f, "ip_filter: {e}"),
+            Self::IpFilter(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "jobs")]
-            Self::Job(e) => write!(f, "job: {e}"),
-            Self::Fixture(e) => write!(f, "fixture: {e}"),
-            Self::I18n(e) => write!(f, "i18n: {e}"),
-            Self::Env(e) => write!(f, "env: {e}"),
+            Self::Job(e) => fmt::Display::fmt(e, f),
+            Self::Fixture(e) => fmt::Display::fmt(e, f),
+            Self::I18n(e) => fmt::Display::fmt(e, f),
+            Self::Env(e) => fmt::Display::fmt(e, f),
             #[cfg(feature = "secrets")]
-            Self::Secrets(e) => write!(f, "secrets: {e}"),
-            Self::Io(e) => write!(f, "io: {e}"),
-            Self::Serde(e) => write!(f, "serde: {e}"),
-            // No label of its own: shows the wrapped error, whose causes follow.
-            Self::Other(e) => e.fmt(f),
+            Self::Secrets(e) => fmt::Display::fmt(e, f),
+            Self::Io(e) => fmt::Display::fmt(e, f),
+            Self::Serde(e) => fmt::Display::fmt(e, f),
+            // The wrapped error alone, so a chain prints each cause once (`source()` skips it).
+            Self::Other(e) => fmt::Display::fmt(e, f),
         }
     }
 }
@@ -339,39 +339,39 @@ impl fmt::Display for RustangoError {
 impl std::error::Error for RustangoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Sql(e) => Some(e),
-            Self::Migrate(e) => Some(e),
+            Self::Sql(e) => e.source(),
+            Self::Migrate(e) => e.source(),
             #[cfg(feature = "forms")]
-            Self::Forms(e) => Some(e),
+            Self::Forms(e) => e.source(),
             #[cfg(feature = "cache")]
-            Self::Cache(e) => Some(e),
+            Self::Cache(e) => e.source(),
             #[cfg(feature = "email")]
-            Self::Mail(e) => Some(e),
+            Self::Mail(e) => e.source(),
             #[cfg(feature = "storage")]
-            Self::Storage(e) => Some(e),
+            Self::Storage(e) => e.source(),
             #[cfg(feature = "tenancy")]
-            Self::Auth(e) => Some(e),
+            Self::Auth(e) => e.source(),
             #[cfg(feature = "tenancy")]
-            Self::JwtIssue(e) => Some(e),
+            Self::JwtIssue(e) => e.source(),
             #[cfg(feature = "passwords")]
-            Self::Password(e) => Some(e),
+            Self::Password(e) => e.source(),
             #[cfg(feature = "api_keys")]
-            Self::ApiKey(e) => Some(e),
+            Self::ApiKey(e) => e.source(),
             #[cfg(feature = "signed_url")]
-            Self::SignedUrl(e) => Some(e),
+            Self::SignedUrl(e) => e.source(),
             #[cfg(feature = "auth_flows")]
-            Self::AuthFlow(e) => Some(e),
+            Self::AuthFlow(e) => e.source(),
             #[cfg(feature = "admin")]
-            Self::IpFilter(e) => Some(e),
+            Self::IpFilter(e) => e.source(),
             #[cfg(feature = "jobs")]
-            Self::Job(e) => Some(e),
-            Self::Fixture(e) => Some(e),
-            Self::I18n(e) => Some(e),
-            Self::Env(e) => Some(e),
+            Self::Job(e) => e.source(),
+            Self::Fixture(e) => e.source(),
+            Self::I18n(e) => e.source(),
+            Self::Env(e) => e.source(),
             #[cfg(feature = "secrets")]
-            Self::Secrets(e) => Some(e),
-            Self::Io(e) => Some(e),
-            Self::Serde(e) => Some(e),
+            Self::Secrets(e) => e.source(),
+            Self::Io(e) => e.source(),
+            Self::Serde(e) => e.source(),
             Self::Other(e) => e.source(),
         }
     }
@@ -731,6 +731,11 @@ mod tests {
             format!("`t` audit write failed: {}", exec())
         );
         assert_each_cause_once(&RustangoError::other_from(io()));
+        assert_each_cause_once(&RustangoError::Sql(audit));
+        assert_each_cause_once(&RustangoError::Migrate(crate::migrate::MigrateError::Io(
+            io(),
+        )));
+        assert_each_cause_once(&RustangoError::Io(io()));
         #[cfg(feature = "config")]
         {
             let cfg = crate::config::ConfigError::Io {
@@ -774,7 +779,7 @@ mod tests {
         let io = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
         let e: RustangoError = io.into();
         assert!(matches!(e, RustangoError::Io(_)));
-        assert!(e.to_string().contains("io: "));
+        assert_eq!(e.to_string(), "missing");
     }
 
     #[test]
@@ -818,10 +823,20 @@ mod tests {
     #[test]
     fn source_chain_for_serde() {
         let res: Result<i64, _> = serde_json::from_str("not-json");
-        let e: RustangoError = res.unwrap_err().into();
+        let serde_err = res.unwrap_err();
+        let e: RustangoError = serde_err.into();
+        assert!(e.source().is_none(), "serde_json::Error has no cause");
+        // A labelled variant hands out the wrapped error's cause, not the wrapped error.
+        let inner = crate::sql::ExecError::AuditWrite {
+            table: "t",
+            source: Box::new(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound)),
+        };
+        let wrapped_text = inner.to_string();
+        let e = RustangoError::Sql(inner);
+        assert_eq!(e.to_string(), wrapped_text);
         assert!(
             e.source().is_some(),
-            "RustangoError should expose source for chained errors"
+            "the wrapped error's cause stays reachable"
         );
     }
 

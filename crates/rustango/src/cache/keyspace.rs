@@ -82,6 +82,8 @@ impl KeySpace {
     /// mounted). `Err` when resolution failed: nothing may be shared then.
     #[cfg(feature = "_axum")]
     #[allow(clippy::unused_async)]
+    // Its callers (idempotency, the page cache) need `admin`.
+    #[cfg_attr(not(feature = "admin"), allow(dead_code))]
     pub(crate) async fn of_request(_parts: &mut axum::http::request::Parts) -> Result<Self, ()> {
         #[cfg(feature = "tenancy")]
         {
@@ -97,6 +99,7 @@ impl KeySpace {
     }
 
     /// The tenant's `#org:<id>:<slug>`; `None` for global.
+    #[cfg_attr(not(feature = "admin"), allow(dead_code))]
     pub(crate) fn namespace(&self) -> Option<String> {
         match self {
             Self::Global => None,

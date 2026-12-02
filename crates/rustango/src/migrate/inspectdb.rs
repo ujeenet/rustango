@@ -1155,38 +1155,34 @@ fn mysql_udt(data_type: &str, column_type: &str) -> String {
     }
 }
 
-/// A MySQL `COLUMN_DEFAULT` as SQL. MySQL reports a literal unquoted
-/// (`pending`) and an expression bare (`uuid()`), which DDL needs in parens.
+/// A MySQL `COLUMN_DEFAULT` as SQL, read as the v2 catalog reads it, without
+/// the `_utf8mb4` introducer MySQL adds to each string in an expression.
 #[cfg(any(feature = "mysql", test))]
 pub(crate) fn mysql_default_sql(default: &str, data_type: &str, extra: &str) -> String {
-    let numeric = matches!(
-        data_type.to_ascii_lowercase().as_str(),
-        "tinyint"
-            | "smallint"
-            | "mediumint"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "decimal"
-            | "numeric"
-            | "float"
-            | "double"
-            | "real"
-    );
-    if extra.to_ascii_uppercase().contains("DEFAULT_GENERATED") {
-        if default
-            .to_ascii_uppercase()
-            .starts_with("CURRENT_TIMESTAMP")
+    let sql = super::v2::norm::mysql_catalog_default_sql(default, data_type, extra);
+    drop_utf8mb4_introducers(&sql)
+}
+
+/// `_utf8mb4'x'` as `'x'`: the connection charset's introducer, which only
+/// MySQL parses. Other charsets change the value, so they stay.
+#[cfg(any(feature = "mysql", test))]
+fn drop_utf8mb4_introducers(sql: &str) -> String {
+    use super::v2::norm::{tokenize, Tok};
+    let Ok(toks) = tokenize(crate::sql::DialectKind::Mysql, sql) else {
+        return sql.to_owned();
+    };
+    let mut out = String::with_capacity(sql.len());
+    let mut at = 0;
+    for w in toks.windows(2) {
+        if matches!(&w[0].tok, Tok::Ident(id) if id == "_utf8mb4")
+            && matches!(w[1].tok, Tok::Str(_))
         {
-            default.to_owned()
-        } else {
-            format!("({default})")
+            out.push_str(&sql[at..w[0].start]);
+            at = w[1].start;
         }
-    } else if numeric {
-        default.to_owned()
-    } else {
-        format!("'{}'", default.replace('\\', "\\\\").replace('\'', "''"))
     }
+    out.push_str(&sql[at..]);
+    out
 }
 
 /// A MariaDB `COLUMN_DEFAULT` as SQL: literals come quoted, no default is
@@ -1204,12 +1200,11 @@ fn mariadb_default_sql(default: &str, data_type: &str) -> Option<String> {
         let bare = upper.strip_suffix("()").unwrap_or(&upper);
         return Some(bare.to_owned());
     }
-    let extra = if default.contains('(') {
-        "DEFAULT_GENERATED"
-    } else {
-        ""
-    };
-    Some(mysql_default_sql(default, data_type, extra))
+    // MariaDB does not escape an expression the way MySQL does.
+    if default.contains('(') {
+        return Some(format!("({default})"));
+    }
+    Some(mysql_default_sql(default, data_type, ""))
 }
 
 /// Map a MySQL type token (see [`mysql_udt`]) to a `(rust_type, notes)` tuple.
@@ -1757,6 +1752,20 @@ mod tests {
         assert_eq!(
             mysql_default_sql("CURRENT_TIMESTAMP", "datetime", "DEFAULT_GENERATED"),
             "CURRENT_TIMESTAMP"
+        );
+    }
+
+    /// An expression default comes back as SQL that parses: the catalog's
+    /// escapes undone, the `_utf8mb4` introducer dropped, others kept.
+    #[test]
+    fn mysql_expression_default_drops_catalog_escapes() {
+        let expr = |raw: &str| mysql_default_sql(raw, "json", "DEFAULT_GENERATED");
+        assert_eq!(expr(r"_utf8mb4\'{}\'"), "('{}')");
+        assert_eq!(expr(r"_UTF8MB4\'[]\'"), "('[]')");
+        assert_eq!(expr(r"_latin1\'{}\'"), "(_latin1'{}')");
+        assert_eq!(
+            expr(r"concat(_utf8mb4\'_utf8mb4\\\'x\',_utf8mb4\'y\')"),
+            r"(concat('_utf8mb4\'x','y'))"
         );
     }
 

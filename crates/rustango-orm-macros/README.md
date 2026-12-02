@@ -16,9 +16,9 @@ The framework-only derives (`Serializer`, `ViewSet`, `Q!`, `#[rustango::main]`) 
 
 ```toml
 [dependencies]
-rustango-orm-macros = "0.71"
+rustango-orm-macros = "0.72"
 # There is no standalone `rustango-orm` runtime crate — pull in `rustango`:
-rustango = { version = "0.71", default-features = false, features = ["sqlite"] }
+rustango = { version = "0.72", default-features = false, features = ["sqlite"] }
 ```
 
 ```rust

@@ -99,6 +99,7 @@ type par dialecte, si bien que le même modèle fonctionne sur PostgreSQL, MySQL
 | `uuid::Uuid` | `UUID` | `CHAR(36)` | `TEXT` |
 | `serde_json::Value` | `JSONB` | `JSON` | `TEXT` |
 | `rust_decimal::Decimal` | `NUMERIC` | `DECIMAL(65,28)` | `NUMERIC` |
+| `Decimal` + `max_digits = P, decimal_places = S` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | `NUMERIC(P,S)` |
 | `Vec<u8>` | `BYTEA` | `LONGBLOB` | `BLOB` |
 | `Option<T>` | `T NULL` | `T NULL` | `T` (nullable) |
 
@@ -133,6 +134,12 @@ pub struct Gadget {
 >
 > Un champ `Decimal` demande `rust_decimal` dans votre propre `Cargo.toml`
 > (`rust_decimal = "1"`) : rustango ne le réexporte pas.
+>
+> **Échelle fixe.** `#[rustango(max_digits = 10, decimal_places = 2)]` donne la colonne
+> ci-dessus et lit chaque valeur avec 2 décimales sur chaque backend : `12.5` se lit
+> `12.50` dans `find`, `values`, `SUM`/`MIN`/`MAX` et le JSON. Une écriture avec plus
+> de 2 décimales ou plus de 8 chiffres entiers est refusée, pas arrondie. Mettez les
+> deux ou aucun ; `max_digits` va de 1 à 28. Les changer est une migration.
 
 ### Types spécifiques à PostgreSQL
 
@@ -237,7 +244,8 @@ pub id: Auto<uuid::Uuid>,
 ```
 
 Un `INSERT` brut qui omet une colonne `auto_uuid` reçoit le `DEFAULT` de la base : un v4 sur Postgres et
-SQLite, mais le `UUID()` de MySQL est un v1 (basé sur l'heure et l'hôte).
+SQLite, mais le `UUID()` de MySQL est un v1 (basé sur l'heure et l'hôte). Tout comme les valeurs qu'une
+migration MySQL remplit en ajoutant une telle colonne. `default_uuid_v7` génère les ids en Rust, sur chaque backend.
 
 ### Clés primaires composites
 
@@ -297,6 +305,7 @@ type différent, précisez-le : `ForeignKey<User, String>`. Un modèle peut poin
 |---|---|---|
 | `primary_key` | `#[rustango(primary_key)]` | marque la PK |
 | `max_length = N` | `#[rustango(max_length = 200)]` | `VARCHAR(N)` + vérification de longueur à l'écriture |
+| `max_digits = P, decimal_places = S` | `#[rustango(max_digits = 10, decimal_places = 2)]` | `NUMERIC(P,S)` sur un `Decimal`, lu à l'échelle `S`, refuse les chiffres en trop |
 | `default = "…"` | `#[rustango(default = "'draft'")]` | valeur par défaut de la colonne en base (SQL brut : texte entre apostrophes, `'draft'` ; un mot nu ou une non-valeur numérique sur un champ numérique est une erreur de compilation) |
 | `unique` | `#[rustango(unique)]` | contrainte d'unicité sur la colonne |
 | `choices = "…"` | `#[rustango(choices = "draft:Draft, published:Published")]` | valeurs énumérées (`value:Label`) ; `<select>` de l'admin + validation |
@@ -496,6 +505,7 @@ ci-dessus ; voici la liste complète, y compris les avancées/spécifiques à Po
 | `primary_key` | indicateur | marque la PK |
 | `column` | `"name"` | renomme la colonne SQL |
 | `max_length` | `N` | `VARCHAR(N)` + validation de longueur |
+| `max_digits` / `decimal_places` | `P` / `S` | `NUMERIC(P,S)` sur un `Decimal` : lu à l'échelle `S`, chiffres en trop refusés |
 | `default` | `"sql literal"` | DEFAULT de colonne |
 | `unique` | indicateur | contrainte d'unicité |
 | `index` / `index(...)` | indicateur, ou `unique`, `name`, `method` | index mono-colonne sur ce champ |

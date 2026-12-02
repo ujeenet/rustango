@@ -7,10 +7,26 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::RowRef;
-use crate::core::{FieldType, SqlValue};
+use crate::core::{FieldSchema, FieldType, SqlValue};
 
-/// A leading result column: its output name and the type its model declares.
-pub(super) type TypedCol = (Cow<'static, str>, Option<FieldType>);
+/// A leading result column: its output name and what its model declares.
+pub(super) type TypedCol = (Cow<'static, str>, Option<Declared>);
+
+/// A result column's declared type, and the scale it reads at when sized.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Declared {
+    pub(super) ty: FieldType,
+    pub(super) scale: Option<crate::core::DecimalSpec>,
+}
+
+impl Declared {
+    pub(super) fn of(field: &FieldSchema) -> Self {
+        Self {
+            ty: field.ty,
+            scale: field.decimal,
+        }
+    }
+}
 
 /// How one result column decodes. Some variants are one backend's only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +46,8 @@ pub(super) enum Cell {
     F64,
     Bool,
     Decimal,
+    /// A sized `Decimal` field: read as `Decimal`, then at its scale.
+    ScaledDecimal(crate::core::DecimalSpec),
     Uuid,
     /// A UUID kept as text (MySQL `CHAR(36)`).
     UuidText,
@@ -80,9 +98,11 @@ impl RowPlan {
                 let own = typed.get(i).filter(|(name, _)| {
                     name == c.name() || crate::core::joins::sql_label(name) == c.name()
                 });
-                let declared = own.and_then(|(_, ty)| *ty).filter(|_| use_types);
+                let decl = own.and_then(|(_, d)| *d);
+                let declared = decl.map(|d| d.ty).filter(|_| use_types);
                 let name = own.map_or_else(|| c.name().to_owned(), |(n, _)| n.to_string());
-                (name, first.plan_cell(i, declared))
+                let scale = decl.and_then(|d| d.scale);
+                (name, scaled(first.plan_cell(i, declared), scale))
             })
             .unzip();
         Self { names, cells }
@@ -149,6 +169,23 @@ impl<F: Fn() -> Vec<TypedCol>> RowReader<F> {
             #[cfg(feature = "sqlite")]
             RowRef::Sqlite(r) => self.plan(r, true).dict(r),
         }
+    }
+}
+
+/// `cell` at a sized decimal's scale. Planned once per result set, so a
+/// column without one costs nothing per row.
+fn scaled(cell: Cell, scale: Option<crate::core::DecimalSpec>) -> Cell {
+    match (cell, scale) {
+        (Cell::Decimal, Some(spec)) => Cell::ScaledDecimal(spec),
+        _ => cell,
+    }
+}
+
+/// A decoded decimal at `spec`'s scale; NULL or unparsed text stays as is.
+fn rescaled(v: SqlValue, spec: crate::core::DecimalSpec) -> SqlValue {
+    match v {
+        SqlValue::Decimal(d) => SqlValue::Decimal(spec.rescale(d)),
+        other => other,
     }
 }
 
@@ -273,6 +310,7 @@ impl DecodeRow for sqlx::postgres::PgRow {
             Cell::TextArray => get::<_, Vec<String>>(self, i).map(array),
             Cell::I64Array => get::<_, Vec<i64>>(self, i).map(array),
             Cell::I32Array => get::<_, Vec<i32>>(self, i).map(array),
+            Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
             other => decode_common(self, i, other),
         }
         .unwrap_or(SqlValue::Null)
@@ -341,6 +379,7 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             Cell::Decimal => {
                 get::<_, super::values::DecimalCell>(self, i).map(|d| SqlValue::Decimal(d.0))
             }
+            Cell::ScaledDecimal(spec) => return rescaled(self.decode_cell(i, Cell::Decimal), spec),
             other => decode_common(self, i, other),
         }
         .unwrap_or(SqlValue::Null)
@@ -433,6 +472,9 @@ fn sqlite_text(row: &sqlx::sqlite::SqliteRow, i: usize, cell: Cell) -> SqlValue 
         Cell::Uuid => uuid::Uuid::parse_str(&s).map_or(SqlValue::String(s), SqlValue::Uuid),
         Cell::Json => serde_json::from_str(&s).map_or(SqlValue::String(s), SqlValue::Json),
         Cell::Decimal => s.parse().map_or(SqlValue::String(s), SqlValue::Decimal),
+        Cell::ScaledDecimal(spec) => s
+            .parse()
+            .map_or(SqlValue::String(s), |d| SqlValue::Decimal(spec.rescale(d))),
         _ => SqlValue::String(s),
     }
 }
@@ -448,6 +490,7 @@ fn sqlite_int(v: i64, cell: Cell) -> SqlValue {
         Cell::F32 => SqlValue::F32(v as f32),
         Cell::F64 => SqlValue::F64(v as f64),
         Cell::Decimal => SqlValue::Decimal(v.into()),
+        Cell::ScaledDecimal(spec) => rescaled(sqlite_int(v, Cell::Decimal), spec),
         _ => SqlValue::I64(v),
     }
 }
@@ -461,6 +504,7 @@ fn sqlite_real(v: f64, cell: Cell) -> SqlValue {
         Cell::Decimal => {
             rust_decimal::Decimal::try_from(v).map_or(SqlValue::F64(v), SqlValue::Decimal)
         }
+        Cell::ScaledDecimal(spec) => rescaled(sqlite_real(v, Cell::Decimal), spec),
         _ => SqlValue::F64(v),
     }
 }
@@ -478,5 +522,17 @@ mod tests {
         assert_eq!(sqlite_real(12.34, Cell::Decimal), d("12.34"));
         assert_eq!(sqlite_real(12.34, Cell::Dynamic), SqlValue::F64(12.34));
         assert_eq!(sqlite_int(70_000, Cell::I16), SqlValue::I64(70_000));
+    }
+
+    /// A sized field's cell prints at its scale, as PG and MySQL send it.
+    #[test]
+    fn sqlite_scaled_decimal_cells_print_at_scale() {
+        let cell = Cell::ScaledDecimal(crate::core::DecimalSpec::new(10, 2));
+        let text = |v: SqlValue| match v {
+            SqlValue::Decimal(d) => d.to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(sqlite_real(12.5, cell)), "12.50");
+        assert_eq!(text(sqlite_int(3, cell)), "3.00");
     }
 }

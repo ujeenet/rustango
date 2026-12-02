@@ -655,6 +655,7 @@ mod tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 

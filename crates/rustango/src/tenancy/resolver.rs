@@ -74,6 +74,49 @@ pub trait OrgResolver: Send + Sync + 'static {
     ) -> Result<Option<Org>, TenancyError> {
         self.resolve(parts, registry.pool()).await
     }
+
+    /// [`Self::resolve_in`], sharing the org a resolver caches instead of
+    /// copying it. The default wraps what `resolve_in` returns.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    async fn resolve_shared_in(
+        &self,
+        parts: &Parts,
+        registry: &TenantRegistry,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
+        Ok(self.resolve_in(parts, registry).await?.map(Arc::new))
+    }
+}
+
+/// The owned answer for the public `resolve`: one copy, at the API boundary.
+fn owned(found: Result<Option<Arc<Org>>, TenancyError>) -> Result<Option<Org>, TenancyError> {
+    found.map(|o| o.map(Arc::unwrap_or_clone))
+}
+
+/// [`OrgResolver`] for a built-in resolver: `resolve` and
+/// `resolve_shared_in`, both from its inherent `shared` lookup.
+macro_rules! shared_resolver {
+    ($t:ty) => {
+        #[async_trait]
+        impl OrgResolver for $t {
+            async fn resolve(
+                &self,
+                parts: &Parts,
+                registry: &Pool,
+            ) -> Result<Option<Org>, TenancyError> {
+                owned(self.shared(parts, registry).await)
+            }
+
+            async fn resolve_shared_in(
+                &self,
+                parts: &Parts,
+                registry: &TenantRegistry,
+            ) -> Result<Option<Arc<Org>>, TenancyError> {
+                self.shared(parts, registry.pool()).await
+            }
+        }
+    };
 }
 
 // ---------------- SubdomainResolver ----------------
@@ -105,9 +148,14 @@ impl SubdomainResolver {
     }
 }
 
-#[async_trait]
-impl OrgResolver for SubdomainResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(SubdomainResolver);
+
+impl SubdomainResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         let Some(host) = host_from_parts(parts) else {
             return Ok(None);
         };
@@ -132,7 +180,9 @@ impl OrgResolver for SubdomainResolver {
             Cached::Hit(org) => return Ok(Some(org)),
             Cached::Absent => {}
         }
-        let found = find_active_org_by(registry, &st, Org::host_pattern.eq(host.clone())).await?;
+        let found = find_active_org_by(registry, &st, Org::host_pattern.eq(host.clone()))
+            .await?
+            .map(Arc::new);
         // Cache the miss too: this resolver runs first for *every*
         // request, so an unregistered host would otherwise be a free
         // registry query per request. See `RegistryState::org_cache`.
@@ -187,22 +237,22 @@ struct RegistryState {
     /// it cost one registry `SELECT` per request — the registry's hot-path
     /// SPOF. The whole `Org` is stored, not its id, so a hit costs zero
     /// queries. Bounded and negatively cached: the keys are attacker-supplied.
-    org_cache: HostTtlCache<Org>,
+    org_cache: HostTtlCache<Arc<Org>>,
     /// Extra hostname → [`Org`] (`None` = known miss). Same reasons as
     /// `org_cache`; negative entries matter most here, as only hosts the
     /// base resolver missed reach this one.
-    host_cache: HostTtlCache<Org>,
+    host_cache: HostTtlCache<Arc<Org>>,
     /// `/<first segment>` → [`Org`] by `path_prefix` (`None` = known miss).
     /// The apex dispatch asks it on every apex request.
-    prefix_cache: HostTtlCache<Org>,
+    prefix_cache: HostTtlCache<Arc<Org>>,
     /// Header slug → [`Org`] by `slug` (`None` = known miss). The page cache
     /// resolves on every hit, so uncached it cost one registry query each.
-    slug_cache: HostTtlCache<Org>,
+    slug_cache: HostTtlCache<Arc<Org>>,
     /// Listener port → [`Org`] by `port` (`None` = known miss).
-    port_cache: HostTtlCache<Org>,
+    port_cache: HostTtlCache<Arc<Org>>,
     /// Org id → active [`Org`] (`None` = gone or inactive). Long-lived MCP
     /// streams re-check their tenant here instead of querying each.
-    id_cache: HostTtlCache<Org>,
+    id_cache: HostTtlCache<Arc<Org>>,
     /// Last `rustango_orgs` fingerprint seen, so this pod notices another
     /// pod's writes without a shared cache. See [`sync_org_generation`].
     org_gen: GenerationPoll<super::org::OrgGeneration>,
@@ -500,9 +550,14 @@ pub fn invalidate_host_cache() {
     each_state(|s| s.host_cache.clear());
 }
 
-#[async_trait]
-impl OrgResolver for RegisteredHostResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(RegisteredHostResolver);
+
+impl RegisteredHostResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         let Some(host) = host_from_parts(parts) else {
             return Ok(None);
         };
@@ -564,7 +619,9 @@ impl OrgResolver for RegisteredHostResolver {
         // Caching `row.org_id` instead would make every later hit pay
         // this same fetch — the 2.00-queries-per-request a cache hit
         // used to cost.
-        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id)).await?;
+        let found = find_active_org_by(registry, &st, Org::id.eq(row.org_id))
+            .await?
+            .map(Arc::new);
         st.host_cache.put(&host, found.clone());
         Ok(found)
     }
@@ -581,9 +638,14 @@ impl OrgResolver for RegisteredHostResolver {
 /// before lookup. Empty path or apex (`"/"`) returns `Ok(None)`.
 pub struct PathPrefixResolver;
 
-#[async_trait]
-impl OrgResolver for PathPrefixResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(PathPrefixResolver);
+
+impl PathPrefixResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         let path = parts.uri.path();
         let Some(first) = path
             .trim_start_matches('/')
@@ -608,10 +670,10 @@ impl OrgResolver for PathPrefixResolver {
 async fn cached_org_by<F>(
     registry: &Pool,
     st: &RegistryState,
-    cache: &HostTtlCache<Org>,
+    cache: &HostTtlCache<Arc<Org>>,
     key: &str,
     filter: impl FnOnce() -> F,
-) -> Result<Option<Org>, TenancyError>
+) -> Result<Option<Arc<Org>>, TenancyError>
 where
     F: Into<rustango::core::TypedFilter<Org>>,
 {
@@ -627,7 +689,9 @@ where
         Cached::Hit(org) => return Ok(Some(org)),
         Cached::Absent => {}
     }
-    let found = find_active_org_by(registry, st, filter()).await?;
+    let found = find_active_org_by(registry, st, filter())
+        .await?
+        .map(Arc::new);
     cache.put(key, found.clone());
     Ok(found)
 }
@@ -644,10 +708,12 @@ pub(crate) async fn active_org_by_id(
     id: i64,
 ) -> Result<Option<Org>, TenancyError> {
     let st = state(registry);
-    cached_org_by(registry, &st, &st.id_cache, &id.to_string(), || {
-        Org::id.eq(id)
-    })
-    .await
+    owned(
+        cached_org_by(registry, &st, &st.id_cache, &id.to_string(), || {
+            Org::id.eq(id)
+        })
+        .await,
+    )
 }
 
 /// Whether `candidate` (`/<segment>`) was looked up and cached, hit or miss.
@@ -668,13 +734,18 @@ impl ApexPathPrefixResolver {
     }
 }
 
-#[async_trait]
-impl OrgResolver for ApexPathPrefixResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(ApexPathPrefixResolver);
+
+impl ApexPathPrefixResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         if !host_is_apex(&parts.headers, &parts.uri, &self.apex) {
             return Ok(None);
         }
-        PathPrefixResolver.resolve(parts, registry).await
+        PathPrefixResolver.shared(parts, registry).await
     }
 }
 
@@ -743,9 +814,14 @@ impl Default for HeaderResolver {
     }
 }
 
-#[async_trait]
-impl OrgResolver for HeaderResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(HeaderResolver);
+
+impl HeaderResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         let Some(value) = parts.headers.get(&self.header_name) else {
             return Ok(None);
         };
@@ -788,9 +864,14 @@ pub struct PortResolver;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListenerPort(pub u16);
 
-#[async_trait]
-impl OrgResolver for PortResolver {
-    async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
+shared_resolver!(PortResolver);
+
+impl PortResolver {
+    async fn shared(
+        &self,
+        parts: &Parts,
+        registry: &Pool,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         let Some(ListenerPort(port)) = parts.extensions.get::<ListenerPort>().copied() else {
             return Ok(None);
         };
@@ -864,8 +945,10 @@ impl Default for ChainResolver {
 #[async_trait]
 impl OrgResolver for ChainResolver {
     async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
-        self.resolve_in(parts, &TenantRegistry::new(registry.clone()))
-            .await
+        owned(
+            self.resolve_shared_in(parts, &TenantRegistry::new(registry.clone()))
+                .await,
+        )
     }
 
     async fn resolve_in(
@@ -873,8 +956,16 @@ impl OrgResolver for ChainResolver {
         parts: &Parts,
         registry: &TenantRegistry,
     ) -> Result<Option<Org>, TenancyError> {
+        owned(self.resolve_shared_in(parts, registry).await)
+    }
+
+    async fn resolve_shared_in(
+        &self,
+        parts: &Parts,
+        registry: &TenantRegistry,
+    ) -> Result<Option<Arc<Org>>, TenancyError> {
         for resolver in &self.resolvers {
-            match resolver.resolve_in(parts, registry).await? {
+            match resolver.resolve_shared_in(parts, registry).await? {
                 Some(org) => {
                     // The one funnel every request path goes through —
                     // extractors, tenant admin, operator console. Publish
@@ -1181,6 +1272,38 @@ mod tests {
         hit.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(chain.resolve_in(&parts, &registry).await.unwrap().is_none());
         assert!(hit.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A cache hit shares the cached org: no copy of it per request.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_cache_hit_shares_the_cached_org() {
+        let _iso = isolated().await;
+        let pool = Pool::connect("sqlite:file:resolver_shared_hit?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<Org>(&pool)
+            .await
+            .unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.slug = "shr".into();
+            o.host_pattern = Some("shr.app.test".into());
+        });
+        org.insert(&pool).await.unwrap();
+        let parts = http::Request::builder()
+            .uri("/")
+            .header(http::header::HOST, "shr.app.test")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let registry = TenantRegistry::new(pool);
+        let chain = ChainResolver::standard("app.test");
+        let first = chain.resolve_shared_in(&parts, &registry).await.unwrap();
+        let again = chain.resolve_shared_in(&parts, &registry).await.unwrap();
+        let (first, again) = (first.expect("resolved"), again.expect("cached"));
+        assert_eq!(again.slug, "shr");
+        assert!(Arc::ptr_eq(&first, &again), "the hit copied the org");
     }
 
     /// An IPv6 `Host` keeps its address, not just `[` (#2043).

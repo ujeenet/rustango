@@ -103,6 +103,7 @@ SQLite:
 | `uuid::Uuid` | `UUID` | `CHAR(36)` | `TEXT` |
 | `serde_json::Value` | `JSONB` | `JSON` | `TEXT` |
 | `rust_decimal::Decimal` | `NUMERIC` | `DECIMAL(65,28)` | `NUMERIC` |
+| `Decimal` + `max_digits = P, decimal_places = S` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | `NUMERIC(P,S)` |
 | `Vec<u8>` | `BYTEA` | `LONGBLOB` | `BLOB` |
 | `Option<T>` | `T NULL` | `T NULL` | `T` (nullable) |
 
@@ -137,6 +138,12 @@ pub struct Gadget {
 >
 > Un campo `Decimal` necesita `rust_decimal` en tu propio `Cargo.toml`
 > (`rust_decimal = "1"`): rustango no lo reexporta.
+>
+> **Escala fija.** `#[rustango(max_digits = 10, decimal_places = 2)]` da la columna de
+> arriba y lee cada valor con 2 decimales en todos los backends: `12.5` se lee como
+> `12.50` en `find`, `values`, `SUM`/`MIN`/`MAX` y JSON. Una escritura con más de
+> 2 decimales o más de 8 dígitos enteros se rechaza, no se redondea. Pon los dos o
+> ninguno; `max_digits` va de 1 a 28. Cambiarlos es una migración.
 
 ### Tipos exclusivos de PostgreSQL
 
@@ -242,7 +249,8 @@ pub id: Auto<uuid::Uuid>,
 ```
 
 Un `INSERT` en crudo que omite una columna `auto_uuid` recibe el `DEFAULT` de la base: un v4 en Postgres y
-SQLite, pero el `UUID()` de MySQL es un v1 (basado en la hora y el host).
+SQLite, pero el `UUID()` de MySQL es un v1 (basado en la hora y el host). También lo son los valores que una
+migración de MySQL rellena al añadir esa columna. `default_uuid_v7` genera los ids en Rust, en todos los backends.
 
 ### Claves primarias compuestas
 
@@ -303,6 +311,7 @@ filas relacionadas con `select_related` (también en la guía del ORM).
 |---|---|---|
 | `primary_key` | `#[rustango(primary_key)]` | marca la PK |
 | `max_length = N` | `#[rustango(max_length = 200)]` | `VARCHAR(N)` + comprobación de longitud en escritura |
+| `max_digits = P, decimal_places = S` | `#[rustango(max_digits = 10, decimal_places = 2)]` | `NUMERIC(P,S)` en un `Decimal`, leído con escala `S`, rechaza dígitos de más |
 | `default = "…"` | `#[rustango(default = "'draft'")]` | valor por defecto de columna en la BD (SQL en bruto: texto entre comillas, `'draft'`; una palabra suelta o un no-número en un campo numérico es un error de compilación) |
 | `unique` | `#[rustango(unique)]` | restricción de unicidad sobre la columna |
 | `choices = "…"` | `#[rustango(choices = "draft:Draft, published:Published")]` | valores enumerados (`value:Label`); `<select>` del admin + validación |
@@ -501,6 +510,7 @@ la lista completa, incluyendo las avanzadas/específicas de PostgreSQL.
 | `primary_key` | flag | marca la PK |
 | `column` | `"name"` | renombrar la columna SQL |
 | `max_length` | `N` | `VARCHAR(N)` + validación de longitud |
+| `max_digits` / `decimal_places` | `P` / `S` | `NUMERIC(P,S)` en un `Decimal`: leído con escala `S`, dígitos de más rechazados |
 | `default` | `"sql literal"` | DEFAULT de columna |
 | `unique` | flag | restricción de unicidad |
 | `index` / `index(...)` | flag, o `unique`, `name`, `method` | índice de una sola columna sobre este campo |

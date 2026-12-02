@@ -492,3 +492,41 @@ async fn a_decorator_permission_read_error_is_a_503() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
     }
 }
+
+/// The tenant and client IP auth scopes its backends with stay with the
+/// backends: an anonymous request reaches the handler without them.
+#[tokio::test]
+async fn optional_auth_leaves_no_backend_scope_behind() {
+    async fn scope(parts: axum::http::request::Parts) -> String {
+        let tenant = parts.extensions.get::<rustango::tenancy::TenantSlug>();
+        let ip = parts.extensions.get::<rustango::login_throttle::ClientIp>();
+        format!("{}/{}", tenant.is_some(), ip.is_some())
+    }
+    let template = "sqlite:file:xtenant_optscope_{slug}?mode=memory&cache=shared";
+    let ctx = Arc::new(DatabaseTenantContext {
+        pools: Arc::new(
+            DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(template),
+        ),
+        resolver: ChainResolver::new().push(HostResolver),
+        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+        registry: rustango::sql::Pool::Sqlite(
+            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        ),
+    });
+    let _alpha = tenant_db(&template.replace("{slug}", "alpha"), None).await;
+    let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
+    let app = Router::new()
+        .route("/scope", get(scope))
+        .optional_auth(backends)
+        .layer(axum::Extension(ctx));
+    let req = Request::builder()
+        .uri("/scope")
+        .header(HOST, "alpha.localhost")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+    assert_eq!(&body[..], b"false/false");
+}

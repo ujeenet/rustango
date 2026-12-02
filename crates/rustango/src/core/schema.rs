@@ -200,6 +200,117 @@ pub struct FieldSchema {
     /// `#[rustango(secret)]` is `Some(true)`, `secret = false` is `Some(false)`
     /// (overrides the name rules); `None` leaves it to [`Self::is_credential`]'s names.
     pub secret: Option<bool>,
+    /// `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal`
+    /// field; `None` keeps an unsized `NUMERIC` read at the value's own scale.
+    pub decimal: Option<DecimalSpec>,
+}
+
+/// The `NUMERIC(P, S)` shape of a `Decimal` column: writes with more than
+/// `S` fraction or `P - S` whole digits are refused, reads come back at scale `S`.
+///
+/// ```
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_price")]
+/// pub struct Price {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_digits = 10, decimal_places = 2)]
+///     pub amount: rust_decimal::Decimal,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Both attributes are needed:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_price")]
+/// pub struct Price {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_digits = 10)]
+///     pub amount: rust_decimal::Decimal,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// `decimal_places` cannot exceed `max_digits`:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_price")]
+/// pub struct Price {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_digits = 2, decimal_places = 3)]
+///     pub amount: rust_decimal::Decimal,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Only a `Decimal` field takes them:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_price")]
+/// pub struct Price {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_digits = 10, decimal_places = 2)]
+///     pub amount: f64,
+/// }
+/// # fn main() {}
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DecimalSpec {
+    max_digits: u32,
+    decimal_places: u32,
+}
+
+impl DecimalSpec {
+    /// `rust_decimal` holds every 28-digit value, so no column is wider.
+    pub const MAX_DIGITS: u32 = 28;
+
+    /// `NUMERIC(max_digits, decimal_places)`.
+    ///
+    /// # Panics
+    /// When `max_digits` is not in `1..=28` or `decimal_places > max_digits`;
+    /// in a `const` that is a compile error.
+    #[must_use]
+    pub const fn new(max_digits: u32, decimal_places: u32) -> Self {
+        assert!(
+            max_digits >= 1 && max_digits <= Self::MAX_DIGITS,
+            "max_digits must be 1..=28"
+        );
+        assert!(
+            decimal_places <= max_digits,
+            "decimal_places cannot exceed max_digits"
+        );
+        Self {
+            max_digits,
+            decimal_places,
+        }
+    }
+
+    /// `P`: total digits.
+    #[must_use]
+    pub const fn max_digits(self) -> u32 {
+        self.max_digits
+    }
+
+    /// `S`: digits after the point.
+    #[must_use]
+    pub const fn decimal_places(self) -> u32 {
+        self.decimal_places
+    }
+
+    /// `d` at scale `S`, as PG and MySQL send a `NUMERIC(P, S)` cell; the
+    /// one read rescale, so every backend prints the same text.
+    #[must_use]
+    pub fn rescale(self, mut d: rust_decimal::Decimal) -> rust_decimal::Decimal {
+        d.rescale(self.decimal_places);
+        d
+    }
 }
 
 /// How a `Cast<C>` field stores its value.
@@ -361,6 +472,7 @@ impl FieldSchema {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -2040,6 +2152,7 @@ pub struct FieldSchemaParts {
     pub validators: &'static [&'static str],
     pub cast: Option<FieldCast>,
     pub secret: Option<bool>,
+    pub decimal: Option<DecimalSpec>,
 }
 
 impl FieldSchema {
@@ -2073,6 +2186,7 @@ impl FieldSchema {
             validators,
             cast,
             secret,
+            decimal,
         } = parts;
         Self {
             name,
@@ -2100,6 +2214,7 @@ impl FieldSchema {
             validators,
             cast,
             secret,
+            decimal,
         }
     }
 }

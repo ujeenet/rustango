@@ -260,6 +260,7 @@ where
             // `select!` picks among ready branches at random, so a reply
             // queued behind a long send may lose to the overdue tick: read it first.
             _ = ticks.tick() => match awaiting_reply.then(|| socket.recv().now_or_never()).flatten() {
+
                 Some(incoming) => Step::Peer(incoming),
                 None => Step::Tick,
             },
@@ -774,48 +775,58 @@ mod tests {
         assert_eq!(dropped, 0, "{dropped}/16 peers dropped despite a pong");
     }
 
+    /// One server frame: its opcode and payload; `None` once the socket closes.
+    async fn read_frame(read: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<(u8, Vec<u8>)> {
+        use tokio::io::AsyncReadExt as _;
+        let mut h = [0u8; 2];
+        read.read_exact(&mut h).await.ok()?;
+        let len = match h[1] & 0x7f {
+            126 => usize::from(read.read_u16().await.ok()?),
+            127 => usize::try_from(read.read_u64().await.ok()?).ok()?,
+            n => usize::from(n),
+        };
+        let mut body = vec![0u8; len];
+        read.read_exact(&mut body).await.ok()?;
+        Some((h[0] & 0x0f, body))
+    }
+
     /// One run: `true` if the connection survived.
     async fn pong_behind_blocked_send() -> bool {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::io::AsyncWriteExt as _;
         const PONG: [u8; 6] = [0x8A, 0x80, 1, 2, 3, 4];
-        // Wide enough that a loaded runner still pongs within one interval.
+        const PING: u8 = 0x9;
         let keepalive = Duration::from_millis(600);
         let hub = WsHub::new(EventBus::<String>::new(64)).keepalive(keepalive);
         let (mut read, mut write) = open(hub.clone()).await.into_split();
         // Wait for the first ping: the server now awaits a reply.
-        loop {
-            let mut h = [0u8; 2];
-            read.read_exact(&mut h).await.unwrap();
-            let mut body = vec![0u8; usize::from(h[1] & 0x7f)];
-            read.read_exact(&mut body).await.unwrap();
-            if h[0] & 0x0f == 0x9 {
-                break;
-            }
-        }
-        // Block the server in a send, queue the pong behind it, let the tick go overdue.
+        while read_frame(&mut read).await.expect("the first ping").0 != PING {}
+        let pinged = tokio::time::Instant::now();
+        // Block the server in a send and queue the pong behind it.
         // 15 MiB, past what loopback buffers hold on Linux and macOS; under the bus's 64.
         let big = "y".repeat(256 * 1024);
         for _ in 0..60 {
             hub.broadcast(big.clone());
         }
-        tokio::time::sleep(keepalive / 3).await;
         write.write_all(&PONG).await.unwrap();
-        tokio::time::sleep(keepalive * 2).await;
-        let drain = tokio::spawn(async move {
-            let mut buf = vec![0u8; 64 * 1024];
-            while read.read(&mut buf).await.is_ok_and(|n| n > 0) {}
-        });
-        // Keep answering so only the race can close the socket.
-        let ponger = tokio::spawn(async move {
-            while write.write_all(&PONG).await.is_ok() {
-                tokio::time::sleep(keepalive / 4).await;
+        // The next tick is due one keepalive after the ping; a longer wait only
+        // makes it more overdue, so a slow runner cannot undo the setup.
+        tokio::time::sleep_until(pinged + keepalive * 2).await;
+        // Drain, answering each ping at once so only the race can close the socket.
+        let alive = hub.clone();
+        let pings = tokio::time::timeout(Duration::from_secs(30), async move {
+            let mut pings = 0;
+            while pings < 3 {
+                let (opcode, _) = read_frame(&mut read).await?;
+                if opcode == PING {
+                    write.write_all(&PONG).await.ok()?;
+                    pings += 1;
+                }
             }
-        });
-        tokio::time::sleep(keepalive * 2).await;
-        let alive = hub.receiver_count() == 1;
-        drain.abort();
-        ponger.abort();
-        alive
+            // Checked before the halves drop and close the socket.
+            Some(alive.receiver_count() == 1)
+        })
+        .await;
+        matches!(pings, Ok(Some(true)))
     }
 
     #[test]

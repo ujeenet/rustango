@@ -36,6 +36,7 @@
 //! assert_eq!(lang.as_deref(), Some("fr"));
 //! ```
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{PoisonError, RwLock};
@@ -61,8 +62,12 @@ pub struct Locale(String);
 impl Locale {
     #[must_use]
     pub fn new(s: impl Into<String>) -> Self {
-        // `pt_BR` (a file stem) and `pt-BR` (a header) are one locale.
-        Self(s.into().to_lowercase().replace('_', "-"))
+        let s = s.into();
+        let owned = match normalized(&s) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(o) => Some(o),
+        };
+        Self(owned.unwrap_or(s))
     }
 
     #[must_use]
@@ -73,7 +78,7 @@ impl Locale {
     /// The base language portion of a locale: `"en-US"` → `"en"`.
     #[must_use]
     pub fn base_language(&self) -> &str {
-        self.0.split('-').next().unwrap_or(&self.0)
+        base_of(&self.0)
     }
 
     /// `true` for right-to-left scripts. The check is on the base
@@ -102,6 +107,32 @@ impl Locale {
     }
 }
 
+/// Catalogs are keyed by `Locale`; a normalized `&str` looks one up as is.
+impl std::borrow::Borrow<str> for Locale {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+/// `tag` as a [`Locale`] spells it, borrowed when it already is: a
+/// negotiated locale costs no allocation per lookup.
+fn normalized(tag: &str) -> Cow<'_, str> {
+    if tag
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase() && b != b'_')
+    {
+        Cow::Borrowed(tag)
+    } else {
+        // `pt_BR` (a file stem) and `pt-BR` (a header) are one locale.
+        Cow::Owned(tag.to_lowercase().replace('_', "-"))
+    }
+}
+
+/// The base language of a normalized tag: `"en-us"` → `"en"`.
+fn base_of(tag: &str) -> &str {
+    tag.split('-').next().unwrap_or(tag)
+}
+
 /// `true` for an RTL base-language code. Public so callers that
 /// only have a bare `&str` (e.g. a context-injected `LANG`) can
 /// route through the same table without first allocating a
@@ -109,7 +140,7 @@ impl Locale {
 /// region subtag.
 #[must_use]
 pub fn is_rtl_language(locale: &str) -> bool {
-    is_rtl_base(Locale::new(locale).base_language())
+    is_rtl_base(base_of(&normalized(locale)))
 }
 
 /// `"rtl"` / `"ltr"` for a bare locale string — the bidi sibling of
@@ -222,8 +253,8 @@ fn canonical_base(base: &str) -> &str {
 /// The [`LANGUAGE_NAMES`] row for a bare locale string (region-stripped,
 /// alias-resolved), or `None` when core has no metadata for the language.
 fn language_row(locale: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    let locale = Locale::new(locale);
-    let base = canonical_base(locale.base_language());
+    let locale = normalized(locale);
+    let base = canonical_base(base_of(&locale));
     LANGUAGE_NAMES.iter().find(|(code, _, _)| *code == base)
 }
 
@@ -464,10 +495,12 @@ impl Translator {
     /// `params` substitutes `{name}` placeholders in the result.
     #[must_use]
     pub fn translate(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
-        let template = self
-            .resolve(&Locale::new(locale), |_| (key, None))
-            .unwrap_or_else(|| key.to_owned());
-        substitute(&template, params)
+        self.resolve(
+            &normalized(locale),
+            |_| (key, None),
+            |t| substitute(t, params),
+        )
+        .unwrap_or_else(|| substitute(key, params))
     }
 
     /// The one lookup order: each locale of exact → base language →
@@ -475,11 +508,14 @@ impl Translator {
     /// plural entry (when a category is set), then the flat file entry.
     /// `lookup` names the key and plural category per locale, so a plural
     /// form follows the rule of the locale the text comes from.
-    fn resolve<'k>(
+    /// `render` runs on the template found, under the catalog locks, so
+    /// nothing is copied on the way.
+    fn resolve<'k, R>(
         &self,
-        req: &Locale,
-        lookup: impl Fn(&Locale) -> (&'k str, Option<&'static str>),
-    ) -> Option<String> {
+        req: &str,
+        lookup: impl Fn(&str) -> (&'k str, Option<&'static str>),
+        render: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let ov = self
             .overrides
             .read()
@@ -489,41 +525,34 @@ impl Translator {
             .plural_catalogs
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        // Within a plural entry: the exact category, then `other`; past that the
-        // flat entry decides, never an arbitrary form in HashMap order.
-        let pick = |entry: &HashMap<String, String>, category: &str| -> Option<String> {
-            entry.get(category).or_else(|| entry.get("other")).cloned()
-        };
         // `zh-hant-tw`, then `zh-hant`, then `zh` (RFC 4647 lookup).
-        let truncated = truncations(&req.0);
-        let mut seen: Vec<&Locale> = Vec::with_capacity(self.fallback_chain.len() + 3);
-        let order = std::iter::once(req)
-            .chain(&truncated)
-            .chain(&self.fallback_chain)
-            .chain(std::iter::once(&self.default_locale));
-        for loc in order {
-            if seen.contains(&loc) {
-                continue;
+        let order = || {
+            std::iter::once(req)
+                .chain(truncations(req))
+                .chain(self.fallback_chain.iter().map(Locale::as_str))
+                .chain(std::iter::once(self.default_locale.as_str()))
+        };
+        let found = order().enumerate().find_map(|(i, loc)| {
+            // A locale met earlier in the order was already asked.
+            if order().take(i).any(|seen| seen == loc) {
+                return None;
             }
-            seen.push(loc);
             let (key, category) = lookup(loc);
             if let Some(v) = ov.get(loc).and_then(|c| c.get(key)) {
-                return Some(v.clone());
+                return Some(v);
             }
             if let Some(category) = category {
                 if let Some(v) = pc
                     .get(loc)
                     .and_then(|c| c.get(key))
-                    .and_then(|e| pick(e, category))
+                    .and_then(|e| plural_form(e, category))
                 {
                     return Some(v);
                 }
             }
-            if let Some(v) = cats.get(loc).and_then(|c| c.get(key)) {
-                return Some(v.clone());
-            }
-        }
-        None
+            cats.get(loc).and_then(|c| c.get(key))
+        });
+        found.map(|v| render(v.as_str()))
     }
 
     /// Count-aware translation (#1102) — the `ngettext` shape. Picks the plural
@@ -551,26 +580,12 @@ impl Translator {
         n: i64,
         params: &[(&str, &str)],
     ) -> String {
-        let template = self
-            .resolve(&Locale::new(locale), |loc| {
-                (key, Some(plural_category(loc.as_str(), n)))
-            })
-            .unwrap_or_else(|| key.to_owned());
-        substitute(&template, params)
-    }
-
-    /// The `ngettext` pick: at each locale the key its own rule selects; with
-    /// no entry anywhere, the source pair by the default locale's rule.
-    fn ngettext_template(&self, locale: &str, singular: &str, plural: &str, count: i64) -> String {
-        let pick = |loc: &Locale| {
-            if plural_category(loc.as_str(), count) == "one" {
-                singular
-            } else {
-                plural
-            }
-        };
-        self.resolve(&Locale::new(locale), |loc| (pick(loc), None))
-            .unwrap_or_else(|| pick(&self.default_locale).to_owned())
+        self.resolve(
+            &normalized(locale),
+            |loc| (key, Some(plural_category(loc, n))),
+            |t| substitute(t, params),
+        )
+        .unwrap_or_else(|| substitute(key, params))
     }
 
     /// `true` when strings are registered for `locale` (or its base
@@ -579,17 +594,17 @@ impl Translator {
     /// [`Self::load_overrides`] is reported as available too.
     #[must_use]
     pub fn has_locale(&self, locale: &str) -> bool {
-        let req = Locale::new(locale);
-        let base = Locale::new(req.base_language());
+        let req = normalized(locale);
+        let base = base_of(&req);
         let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
-        if cats.contains_key(&req) || cats.contains_key(&base) {
+        if cats.contains_key(&*req) || cats.contains_key(base) {
             return true;
         }
         let ov = self
             .overrides
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        ov.contains_key(&req) || ov.contains_key(&base)
+        ov.contains_key(&*req) || ov.contains_key(base)
     }
 
     /// All registered locale identifiers (for `negotiate_language`).
@@ -867,13 +882,32 @@ impl Translator {
         count: i64,
         params: &[(&str, &str)],
     ) -> String {
-        let template = self.ngettext_template(locale, singular, plural, count);
         let count_str = count.to_string();
         let mut all: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 1);
         all.push(("count", &count_str));
         all.extend_from_slice(params);
-        substitute(&template, &all)
+        // At each locale the key its own rule selects; with no entry
+        // anywhere, the source pair by the default locale's rule.
+        let pick = |loc: &str| {
+            if plural_category(loc, count) == "one" {
+                singular
+            } else {
+                plural
+            }
+        };
+        self.resolve(
+            &normalized(locale),
+            |loc| (pick(loc), None),
+            |t| substitute(t, &all),
+        )
+        .unwrap_or_else(|| substitute(pick(self.default_locale.as_str()), &all))
     }
+}
+
+/// Within a plural entry: the exact category, then `other`; past that the
+/// flat entry decides, never an arbitrary form in HashMap order.
+fn plural_form<'e>(entry: &'e HashMap<String, String>, category: &str) -> Option<&'e String> {
+    entry.get(category).or_else(|| entry.get("other"))
 }
 
 /// Substitute `{name}` placeholders in `template` with values from `params`.
@@ -957,12 +991,12 @@ enum PluralFamily {
     Slovenian,
 }
 
-fn plural_family(locale: &Locale) -> Option<PluralFamily> {
+fn plural_family(locale: &str) -> Option<PluralFamily> {
     // European Portuguese counts 0 as plural, unlike `pt` / `pt-BR`.
-    if locale.as_str() == "pt-pt" {
+    if locale == "pt-pt" {
         return Some(PluralFamily::OneOther);
     }
-    match locale.base_language() {
+    match base_of(locale) {
         "zh" | "ja" | "ko" | "th" | "vi" | "id" | "ms" | "lo" | "km" | "my" => {
             Some(PluralFamily::NoDistinction)
         }
@@ -981,7 +1015,7 @@ fn plural_family(locale: &Locale) -> Option<PluralFamily> {
 
 #[must_use]
 pub fn plural_category(locale: &str, n: i64) -> &'static str {
-    let locale = Locale::new(locale);
+    let locale = normalized(locale);
     let n = n.unsigned_abs();
     let r10 = n % 10;
     let r100 = n % 100;
@@ -1082,7 +1116,7 @@ pub fn plural_category(locale: &str, n: i64) -> &'static str {
 /// "basic one/other", not an error. Backs [`LocaleInfo::has_plural_rules`].
 #[must_use]
 pub fn plural_category_is_explicit(locale: &str) -> bool {
-    plural_family(&Locale::new(locale)).is_some()
+    plural_family(&normalized(locale)).is_some()
 }
 
 /// `dir`'s `*.json` catalogs by locale, sorted by file name. A second
@@ -1174,9 +1208,9 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
         // The tag, then one subtag less at a time (`zh-hant-tw` takes `zh-hant`
         // before `zh`): the bare base language beats a sibling region, `en-US`
         // takes `en` over `en-GB` (#2289).
-        if let Some(matched) = std::iter::once(lang_lower.clone())
-            .chain(truncations(&lang_lower).into_iter().map(|l| l.0))
-            .find_map(|cand| avail_lower.iter().find(|a| **a == cand))
+        if let Some(matched) = std::iter::once(lang_lower.as_str())
+            .chain(truncations(&lang_lower))
+            .find_map(|cand| avail_lower.iter().find(|a| *a == cand))
         {
             return Some(matched.clone());
         }
@@ -1190,14 +1224,10 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
 }
 
 /// `tag` with its last subtag dropped, repeatedly, down to the base language.
-fn truncations(tag: &str) -> Vec<Locale> {
-    let mut out = Vec::new();
-    let mut rest = tag;
-    while let Some((head, _)) = rest.rsplit_once('-') {
-        out.push(Locale(head.to_owned()));
-        rest = head;
-    }
-    out
+fn truncations(tag: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(tag.rsplit_once('-').map(|(head, _)| head), |rest| {
+        rest.rsplit_once('-').map(|(head, _)| head)
+    })
 }
 
 /// `(tag, q)` with q in thousandths, so a hostile `q=NaN` cannot break the sort.

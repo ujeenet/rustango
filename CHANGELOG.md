@@ -4,16 +4,40 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.72.0] — 2026-12-02
+
 ### Added
 
+- `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
+- `OrgResolver::resolve_shared_in` resolves to an `Arc<Org>`. The built-in resolvers share their cached org instead of copying it.
+- `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal` field: a `NUMERIC(P,S)` column read at scale `S` on every backend (`12.5` reads as `12.50`), and writes with extra fraction or whole digits refused. Changing it is a migration.
+- `ListView::action_tx`: a custom bulk action whose handler gets the write's transaction, with the selected rows locked and judged by the hooks in it. It runs under `router` and `tenant_router` alike; `action` and `tenant_action_pool` still work.
 - `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
 
 ### Fixed
 
+- `save_partial` on a row with an `Unset` `Auto` PK, or whose row is gone, returns `RowNotFound` like `save`, not `Ok(0)`.
+- An `upsert` that lands on an existing row reads back its `auto_now_add` column: from `RETURNING` on Postgres and SQLite, and by one extra `SELECT` by PK on the same connection on MySQL.
+- The `compression`, `csp-nonce`, `hmac-auth`, `uploads` and `websocket` features build on axum alone and no longer turn `admin` on; `cache`, `sessions`, `passkey` and `csrf` use the base64 capability.
+- An audited `save` whose `UPDATE` matches no row (deleted after the audit read it) no longer writes an audit row.
+- `auto_now`, `auto_now_add` and soft-delete stamps are kept to microseconds on `self`, so they equal the stored value.
 - A NUL byte in an operator console form (hosts, operators, two-factor, shared SSO, login), the admin login, password and two-factor forms, the MCP token form, or a slug or name in a console, member SSO or media URL is a 400 instead of a Postgres 500.
-- An error with a cause no longer prints the cause twice through `source()` chains (anyhow's `{:#}`): wrappers show the wrapped error, or only their own context.
+- An error with a cause no longer prints the cause twice through `source()` chains (anyhow's `{:#}`): wrappers show the wrapped error, or only their own context, and `RustangoError` shows the wrapped error without a label.
 - A share lock (`LockMode { share: true, .. }`) keeps `nowait` and `skip_locked` on Postgres, MySQL 8 (as `FOR SHARE`) and MariaDB instead of dropping them.
 - `select_one_row_pool` asks the database for one row instead of reading every match.
+- `select_one_row_as_json` (and the admin and audit reads built on it) asks the database for one row instead of reading every match.
+- A tenant request no longer copies its `Org` per layer: the dispatcher, extractors, `require_auth` and atomic requests share one, and the public tenant extractors copy it once. `require_auth` no longer copies the request's headers and extensions.
+- The error-page layer keeps only the request's cookies on an HTML or htmx request, not every header, unless it must resolve the tenant again.
+- `translate`, `translate_plural` and `ngettext` allocate only their result for a normalized locale (about six allocations before); the Tera `translate` tags borrow their string arguments.
+- `dictsort` no longer copies each key it compares; `Session::get`, `jwt::Claims::get` and `JwtClaims::get_custom` decode the stored value without copying it first.
+- The MySQL migrate lock is named from the URL's database, not the session's `DATABASE()`. A URL with no database is refused before the lock, so such pools no longer share one lock name.
+- `inspectdb` on MySQL writes an expression default as SQL that parses: the catalog's backslash escapes and the `_utf8mb4` introducer are gone.
+- Engine v1 refuses a `hash` index on MySQL: InnoDB took `USING HASH` and built a btree.
+- Engine v1 drops the index MySQL made for a composite FK when it drops that FK, instead of leaving it behind.
+- A schema tenant migrated by engine v2 keeps `public` off its runtime `search_path` too, unless `public` holds only extension objects; a table missing in the tenant schema fails instead of reading `public`'s.
+- An admin inline child delete that cascades into grandchild rows needs the grandchild's delete permission, as the child's own delete does.
+- A hard delete that sets a child's FK (`SET NULL` / `SET DEFAULT`) needs the child's `change` permission and passes its "change" hook, in the admin, ViewSets and template views.
+- `totp_store::redeem_code` no longer accepts a code for an enrolling, unconfirmed device.
 
 ## [0.71.0] — 2026-12-01
 

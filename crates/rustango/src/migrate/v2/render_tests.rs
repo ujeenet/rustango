@@ -312,6 +312,16 @@ pub(super) fn cases(b: Backend) -> Vec<Case> {
                     "changes": {"default": {"from": "'new'", "to": "'open'"}}}]),
         ),
         case(
+            "alter_column_decimal_size",
+            json!([s3_t(
+                json!([col("amount", "decimal(10,2)", json!({}))]),
+                json!({})
+            )]),
+            vec!["INSERT INTO s3_t (id, amount) VALUES (1, 12.5)"],
+            json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "amount",
+                    "changes": {"ty": {"from": "decimal(10,2)", "to": "decimal(12,3)"}}}]),
+        ),
+        case(
             "add_index",
             json!([s3_t(
                 json!([

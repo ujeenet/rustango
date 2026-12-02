@@ -1488,7 +1488,7 @@ enum Scope {
     /// A static pool: no tenant.
     Static,
     #[cfg(feature = "tenancy")]
-    Tenant(Box<crate::tenancy::Org>),
+    Tenant(std::sync::Arc<crate::tenancy::Org>),
     /// No tenant matched: throttled by client, then a `404`.
     #[cfg(feature = "tenancy")]
     Unknown,
@@ -1728,7 +1728,7 @@ impl ViewSetState {
             PoolSource::Tenant => {
                 use crate::extractors::TenantRejection;
                 match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
-                    Some(Ok(Some(org))) => Ok(Scope::Tenant(Box::new(org))),
+                    Some(Ok(Some(org))) => Ok(Scope::Tenant(org)),
                     Some(Ok(None)) => Ok(Scope::Unknown),
                     Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
                     None => Err(TenantRejection::MissingContext.into_response()),
@@ -1798,18 +1798,19 @@ impl ViewSetState {
         }
     }
 
-    /// The tables a hard delete cascades into whose `delete` codename the
+    /// The tables a hard delete reaches whose codename for the reach the
     /// caller lacks; none when destroy names no codenames.
     async fn cascade_denied(
         &self,
         parts: &axum::http::request::Parts,
         conn: &AcquiredConn,
-    ) -> Result<Vec<&'static str>, PermOutcome> {
+    ) -> Result<Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>, PermOutcome>
+    {
         if self.vs.perms.destroy.is_empty() {
             return Ok(Vec::new());
         }
         let caller = Self::caller(parts, conn)?;
-        crate::access::lacking_cascade_delete(self.vs.schema, caller.as_ref(), &conn.pool).await
+        crate::access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool).await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -4812,8 +4813,8 @@ async fn handle_destroy(
         );
         match refusal.await {
             Ok(None) => {}
-            Ok(Some(table)) => {
-                let msg = crate::object_permissions::cascade::refusal_message(table);
+            Ok(Some((table, how))) => {
+                let msg = crate::object_permissions::cascade::refusal_message(table, how.perm());
                 return json_error(StatusCode::FORBIDDEN, &msg);
             }
             Err(e) => return json_server_error("viewset::destroy::cascade", &e),
@@ -5886,6 +5887,7 @@ mod lookup_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 
@@ -5916,6 +5918,7 @@ mod lookup_tests {
             validators: &[],
             cast: None,
             secret: None,
+            decimal: None,
         }
     }
 

@@ -1594,7 +1594,8 @@ pub(crate) async fn resolve(
 ) -> (axum::http::Request<axum::body::Body>, Resolution) {
     use crate::tenancy::OrgResolver as _;
     let (mut parts, body) = req.into_parts();
-    let found = resolver.resolve(&parts, registry).await;
+    let registry = crate::tenancy::TenantRegistry::new(registry.clone());
+    let found = resolver.resolve_shared_in(&parts, &registry).await;
     let mut prefix = None;
     let resolution = match &found {
         Ok(None) => Resolution::None,
@@ -2333,7 +2334,7 @@ mod strip_prefix_tests {
         let org = crate::testkit::org_with(|o| o.slug = "acme".into());
         crate::tenancy::request_tenant::store_dispatched::<()>(
             req.extensions_mut(),
-            Ok(Some(org)),
+            Ok(Some(std::sync::Arc::new(org))),
             prefix,
         );
         super::strip_tenant_prefix(req).uri().to_string()
