@@ -156,6 +156,7 @@ untouched.
 ## Unreleased
 
 - `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`. A model whose table starts with `tmp_` must be `temporary`: rename such a table.
+- MySQL and SQLite write an `IN` list of one bindable type as `IN (SELECT … FROM JSON_TABLE(?…))` / `IN (SELECT value FROM json_each(?))` with one bind. Code that matched the SQL text or counted binds sees the new form.
 
 ---
 

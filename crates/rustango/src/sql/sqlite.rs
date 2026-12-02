@@ -16,7 +16,7 @@ use crate::core::{
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
 
-use super::dialect::datetime_bucket_mask;
+use super::dialect::{datetime_bucket_mask, ListBind};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_sqlite, write_count, write_delete,
     write_insert, write_select, write_update, Sql,
@@ -256,6 +256,16 @@ impl Dialect for Sqlite {
 
     fn binds_pg_only_values(&self) -> bool {
         false
+    }
+
+    // A `Uuid` binds as a 16-byte BLOB here, which a JSON string never equals.
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_)
+        )
+        .then_some(ListBind::Json)
     }
 
     /// UTC, in the shape every write path stores, so text compares sort.

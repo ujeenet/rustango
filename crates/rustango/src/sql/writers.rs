@@ -19,7 +19,7 @@ use crate::core::{
     WhereExpr, LIKE_ESCAPE_CLAUSE,
 };
 
-use super::{CompiledStatement, Dialect, DialectKind, SqlError};
+use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
 /// The SQL buffer and bind list every writer appends to. It carries
 /// the [`Dialect`], so helpers can ask for the right quoting,
@@ -590,63 +590,80 @@ fn write_empty_in(b: &mut Sql<'_>, op: Op) {
     });
 }
 
-/// The right side of `IN` / `NOT IN`. Where arrays bind, a list of one
-/// array-bindable type is `= ANY($1)` / `<> ALL($1)`, so every list length
-/// shares one statement; NULLs keep the same meaning either way.
+/// The right side of `IN` / `NOT IN`. A list of one bindable type is one
+/// bind where the dialect has a form for it (`= ANY($1)`, a JSON array), so
+/// every list length shares one statement; NULLs keep the same meaning.
 fn write_in_list(b: &mut Sql<'_>, op: Op, elements: &[SqlValue], cast: Option<BindCast>) {
     let negated = matches!(op, Op::NotIn);
-    if binds_as_array(b.d, elements) {
-        b.sql.push_str(if negated { " <> ALL(" } else { " = ANY(" });
-        b.write_bind(SqlValue::Array(elements.to_vec()));
-        if let Some(BindCast::Always(ty)) = cast {
-            b.sql.push_str("::");
-            b.sql.push_str(ty);
-            b.sql.push_str("[]");
+    match list_bind(b.d, elements) {
+        Some(ListBind::Array) => {
+            b.sql.push_str(if negated { " <> ALL(" } else { " = ANY(" });
+            b.write_bind(SqlValue::Array(elements.to_vec()));
+            if let Some(BindCast::Always(ty)) = cast {
+                b.sql.push_str("::");
+                b.sql.push_str(ty);
+                b.sql.push_str("[]");
+            }
+            b.sql.push(')');
         }
-        b.sql.push(')');
-        return;
-    }
-    b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
-    for (i, elem) in elements.iter().enumerate() {
-        if i > 0 {
-            b.sql.push_str(", ");
+        Some(ListBind::Json) => {
+            let numeric = !matches!(elements[0], SqlValue::String(_) | SqlValue::Uuid(_));
+            let p = b.bind(SqlValue::String(json_list(elements)));
+            b.d.write_in_json(&mut b.sql, &p, numeric, negated);
         }
-        b.push_param_typed(elem.clone(), cast);
+        None => {
+            b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
+            for (i, elem) in elements.iter().enumerate() {
+                if i > 0 {
+                    b.sql.push_str(", ");
+                }
+                b.push_param_typed(elem.clone(), cast);
+            }
+            b.sql.push(')');
+        }
     }
-    b.sql.push(')');
 }
 
-/// Whether `d` binds `elements` as one array, the `= ANY($1)` form.
-fn binds_as_array(d: &dyn Dialect, elements: &[SqlValue]) -> bool {
-    d.binds_pg_only_values() && array_bindable(elements)
+/// How `d` binds `elements` as one value: all one type it takes, with no
+/// NULL (an array or JSON list would drop it).
+fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
+    let first = elements.first()?;
+    let same = elements
+        .iter()
+        .all(|e| std::mem::discriminant(e) == std::mem::discriminant(first));
+    match d.list_bind(first).filter(|_| same)? {
+        ListBind::Json if json_item(first).is_none() => None,
+        bind => Some(bind),
+    }
 }
 
 /// The binds an `IN` list over `elements` takes on `d`.
 pub(crate) fn in_list_binds(d: &dyn Dialect, elements: &[SqlValue]) -> usize {
-    if binds_as_array(d, elements) {
+    if list_bind(d, elements).is_some() {
         1
     } else {
         elements.len()
     }
 }
 
-/// Whether `elements` bind as one typed array: all one type the array
-/// bind takes, with no NULL (an array would drop it).
-fn array_bindable(elements: &[SqlValue]) -> bool {
-    let Some(first) = elements.first() else {
-        return false;
-    };
-    matches!(
-        first,
-        SqlValue::I16(_)
-            | SqlValue::I32(_)
-            | SqlValue::I64(_)
-            | SqlValue::String(_)
-            | SqlValue::Bool(_)
-            | SqlValue::Uuid(_)
-    ) && elements
-        .iter()
-        .all(|e| std::mem::discriminant(e) == std::mem::discriminant(first))
+/// `elements` (all [`json_item`]s) as one JSON array text.
+fn json_list(elements: &[SqlValue]) -> String {
+    serde_json::Value::Array(elements.iter().filter_map(json_item).collect()).to_string()
+}
+
+/// One list element as JSON; a bool is `1`/`0`, as stored. `None` for a
+/// type no JSON list carries.
+fn json_item(e: &SqlValue) -> Option<serde_json::Value> {
+    use serde_json::Value as J;
+    Some(match e {
+        SqlValue::I16(n) => J::from(*n),
+        SqlValue::I32(n) => J::from(*n),
+        SqlValue::I64(n) => J::from(*n),
+        SqlValue::Bool(v) => J::from(u8::from(*v)),
+        SqlValue::String(s) => J::from(s.as_str()),
+        SqlValue::Uuid(u) => J::from(u.hyphenated().to_string()),
+        _ => return None,
+    })
 }
 
 // ---- SELECT ----

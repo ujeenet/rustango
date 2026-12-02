@@ -1253,7 +1253,7 @@ Pour une liste de parents, `fetch_with_prefetch_related` charge par son nom une 
 
 `rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` renvoie `Vec<(Post, Vec<Tag>)>`. Pour filtrer ou trier les lignes liées, passez un queryset à `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)` ; une limite sur celui-ci s'applique à tous les parents ensemble. `crates/rustango/tests/prefetch_related_tri.rs` exécute les deux sur PostgreSQL, MySQL et SQLite.
 
-- Les clés des parents vont dans une seule liste `IN`, découpée en lots au-delà de la limite de binds du backend (65 535 sur MySQL, 32 766 sur SQLite ; PostgreSQL lie un seul tableau).
+- Les clés des parents vont dans une seule liste `IN`, liée comme une seule valeur : un tableau PostgreSQL, un tableau JSON sur MySQL et SQLite. Les clés qu'une telle liste ne contient pas (dates, décimaux, UUID sous SQLite) sont liées une par une et découpées en lots au-delà de la limite de binds (65 535 sur MySQL, 32 766 sur SQLite).
 - Un many-to-many joint sa table de liaison, donc un tag partagé par de nombreux posts revient une fois sous chaque post. Les clés entières, `String` et `Uuid` fonctionnent toutes.
 - Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String>` avec `on = "code"`) sont groupés correctement.
 - Un nom inconnu donne `QueryError::UnknownField` ; demander le mauvais modèle enfant donne `ExecError::PrefetchTargetMismatch`.

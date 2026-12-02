@@ -366,8 +366,8 @@ async fn long_select_related_chains(pool: &Pool) {
     assert_eq!(label(&mid.second_hop_relation_two).as_deref(), Some("two"));
 }
 
-/// `in_bulk_on` refuses one `IN` list past the bind cap instead of sending it;
-/// PG binds the keys as one array.
+/// `in_bulk_on` sends a list past the bind cap as one bind on every backend
+/// (a PG array, a JSON array on MySQL and SQLite).
 async fn in_bulk_on_past_the_bind_cap(pool: &Pool) {
     for id in [1, 2] {
         Bucket { id }.insert(pool).await.expect("bucket");
@@ -381,15 +381,7 @@ async fn in_bulk_on_past_the_bind_cap(pool: &Pool) {
     let got = Bucket::objects()
         .in_bulk_on(Bucket::id, 0..70_000_i64, |b| b.id, &mut conn)
         .await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
-        assert_eq!(got.expect("one array bind on PG").len(), 2);
-        return;
-    }
-    let err = got.expect_err("past the bind cap");
-    assert!(
-        matches!(err, ExecError::InListUnsplittable { .. }),
-        "{err:?}"
-    );
+    assert_eq!(got.expect("one list bind").len(), 2);
 }
 
 /// `prefetch_soft` takes the FK's column, which may differ from its field.
@@ -409,8 +401,8 @@ async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     assert_eq!(grouped.get(&1).map(Vec::len), Some(1));
 }
 
-/// `IN` lists match the same rows on every backend, NULLs included; on PG
-/// they bind one array, so each list length reuses one statement.
+/// `IN` lists match the same rows on every backend, NULLs included; they
+/// bind as one value, so each list length reuses one statement.
 async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     use rustango::core::SqlValue;
     let ids: Vec<uuid::Uuid> = (0..4).map(|_| uuid::Uuid::new_v4()).collect();
@@ -476,13 +468,45 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
             .expect("compile");
         pool.dialect().compile_select(&q).expect("sql")
     };
+    // SQLite binds a UUID as a BLOB, which no JSON list holds: one bind each.
     let (two, four) = (sql(2), sql(4));
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        assert_eq!(four.params().len(), 4);
+    } else {
         assert_eq!(two.sql, four.sql);
         assert_eq!(four.params().len(), 1);
-    } else {
-        assert_eq!(four.params().len(), 4);
     }
+    let ranks = |len: i32| {
+        let q = count("rank", Op::NotIn, (0..len).map(SqlValue::I32).collect())
+            .compile()
+            .expect("compile");
+        pool.dialect().compile_select(&q).expect("sql")
+    };
+    let (two, four) = (ranks(2), ranks(4));
+    assert_eq!(two.sql, four.sql);
+    assert_eq!(four.params().len(), 1);
+
+    // Bools bind as one list too, and match as stored.
+    for (id, shown) in [(1, true), (2, false), (3, true)] {
+        Doc { id, shown }.insert(pool).await.expect("doc");
+    }
+    let docs = |list: Vec<bool>, op: Op| async move {
+        let list = list.into_iter().map(SqlValue::Bool).collect();
+        let mut ids: Vec<i64> = Doc::objects()
+            .without_global_scopes()
+            .filter_op("shown", op, SqlValue::List(list))
+            .fetch(pool)
+            .await
+            .expect("docs")
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(docs(vec![true], Op::In).await, [1, 3]);
+    assert_eq!(docs(vec![false, false], Op::In).await, [2]);
+    assert_eq!(docs(vec![true], Op::NotIn).await, [2]);
 }
 
 /// Reverse generic prefetch groups by the PK column's row key.
@@ -1225,8 +1249,8 @@ async fn get_or_create_keeps_a_violation_on_another_key(pool: &Pool) {
     assert!(wanted.is_empty());
 }
 
-/// `where_not_in` cannot split its list: past the bind cap it is refused,
-/// unless dropping duplicates makes it fit. PG binds one array.
+/// `where_not_in` cannot split its list, so it binds it once on every
+/// backend; duplicates are dropped either way.
 async fn where_not_in_past_the_bind_cap(pool: &Pool) {
     for id in [1, 2, 3] {
         Bucket { id }.insert(pool).await.expect("bucket");
@@ -1242,15 +1266,7 @@ async fn where_not_in_past_the_bind_cap(pool: &Pool) {
         .expect("duplicates fit");
     assert_eq!(ids(left), [1, 3]);
     let got = Bucket::where_not_in("id", 3..70_003_i64, pool).await;
-    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
-        assert_eq!(ids(got.expect("one array bind on PG")), [1, 2]);
-        return;
-    }
-    let err = got.expect_err("past the bind cap");
-    assert!(
-        matches!(err, ExecError::InListUnsplittable { .. }),
-        "{err:?}"
-    );
+    assert_eq!(ids(got.expect("one list bind")), [1, 2]);
 }
 
 /// `destroy` past the bind cap is all or none: a refused last batch keeps

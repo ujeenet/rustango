@@ -184,6 +184,17 @@ impl std::fmt::Display for DialectKind {
     }
 }
 
+/// How a whole `IN` list binds as one value ([`Dialect::list_bind`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListBind {
+    /// One typed array: `= ANY($1)` / `<> ALL($1)` (PostgreSQL).
+    Array,
+    /// One JSON array text, read back by a table function (MySQL, SQLite).
+    Json,
+}
+
 /// Turns the dialect-neutral query IR into a parameterized statement,
 /// and supplies the DDL primitives the migration runner needs.
 ///
@@ -459,6 +470,30 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Postgres only; elsewhere the writer refuses them.
     fn binds_pg_only_values(&self) -> bool {
         true
+    }
+
+    /// How an `IN` list whose elements all share `first`'s type binds as
+    /// one value, so every length shares one statement and no bind cap
+    /// applies; `None` binds each element.
+    #[doc(hidden)]
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_) | V::Uuid(_)
+        )
+        .then_some(ListBind::Array)
+    }
+
+    /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
+    /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers.
+    #[doc(hidden)]
+    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
+        let _ = numeric;
+        sql.push_str(if negated { " NOT IN" } else { " IN" });
+        sql.push_str(" (SELECT value FROM json_each(");
+        sql.push_str(placeholder);
+        sql.push_str("))");
     }
 
     /// `true` if `ORDER BY … NULLS FIRST|LAST` is understood. MySQL

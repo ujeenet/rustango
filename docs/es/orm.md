@@ -1253,7 +1253,7 @@ Para una lista de padres, `fetch_with_prefetch_related` carga por nombre una rel
 
 `rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` devuelve `Vec<(Post, Vec<Tag>)>`. Para filtrar u ordenar las filas relacionadas, pasa un queryset a `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; un límite en él se aplica a todos los padres juntos. `crates/rustango/tests/prefetch_related_tri.rs` ejecuta ambos en PostgreSQL, MySQL y SQLite.
 
-- Las claves de los padres van en una sola lista `IN`, dividida en lotes al superar el límite de binds del backend (65.535 en MySQL, 32.766 en SQLite; PostgreSQL enlaza un array).
+- Las claves de los padres van en una sola lista `IN`, enlazada como un solo valor: un array de PostgreSQL, un array JSON en MySQL y SQLite. Las claves que esa lista no admite (fechas, decimales, UUID en SQLite) se enlazan una a una y se dividen en lotes al superar el límite de binds (65.535 en MySQL, 32.766 en SQLite).
 - Una muchos-a-muchos une su tabla intermedia, así que una etiqueta compartida por muchos posts vuelve una vez bajo cada post. Funcionan claves enteras, `String` y `Uuid`.
 - Una FK inversa se indexa por el `self_pk_column` de la relación, así que los hijos que apuntan a una columna única (`ForeignKey<Shop, String>` con `on = "code"`) se agrupan correctamente.
 - Un nombre desconocido es `QueryError::UnknownField`; pedir el modelo hijo equivocado es `ExecError::PrefetchTargetMismatch`.

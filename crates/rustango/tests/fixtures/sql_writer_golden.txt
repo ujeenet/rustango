@@ -155,20 +155,20 @@ SELECT "id", "author", "category", "title", "slug", "body", "views", "published"
 SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" = ANY($1)
 [Array([I64(1), I64(2), I64(3)])]
 == views__in / mysql ==
-SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE `views` IN (?, ?, ?)
-[I64(1), I64(2), I64(3)]
+SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE `views` IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)
+[String("[1,2,3]")]
 == views__in / sqlite ==
-SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" IN (?, ?, ?)
-[I64(1), I64(2), I64(3)]
+SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" IN (SELECT value FROM json_each(?))
+[String("[1,2,3]")]
 == views__not_in / postgres ==
 SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" <> ALL($1)
 [Array([I64(4), I64(5)])]
 == views__not_in / mysql ==
-SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE `views` NOT IN (?, ?)
-[I64(4), I64(5)]
+SELECT `id`, `author`, `category`, `title`, `slug`, `body`, `views`, `published`, `created`, `data` FROM `gold_post` WHERE `views` NOT IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)
+[String("[4,5]")]
 == views__not_in / sqlite ==
-SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" NOT IN (?, ?)
-[I64(4), I64(5)]
+SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE "views" NOT IN (SELECT value FROM json_each(?))
+[String("[4,5]")]
 == views__in / postgres ==
 SELECT "id", "author", "category", "title", "slug", "body", "views", "published", "created", "data" FROM "gold_post" WHERE 1 = 0
 []
@@ -527,11 +527,11 @@ WITH __data("id", "slug", "views") AS (VALUES (?, ?, ?), (?, ?, ?)) UPDATE "gold
 UPDATE "gold_post" SET "views" = ("views" + $1), "title" = CASE WHEN "published" = $2 THEN $3 ELSE $4 END, "category" = $5::BIGINT WHERE "id" = ANY($6)
 [I64(1), Bool(true), String("P"), String("D"), Null, Array([I64(1), I64(2)])]
 == update_expr_case / mysql ==
-UPDATE `gold_post` SET `views` = (`views` + ?), `title` = CASE WHEN `published` = ? THEN ? ELSE ? END, `category` = ? WHERE `id` IN (?, ?)
-[I64(1), Bool(true), String("P"), String("D"), Null, I64(1), I64(2)]
+UPDATE `gold_post` SET `views` = (`views` + ?), `title` = CASE WHEN `published` = ? THEN ? ELSE ? END, `category` = ? WHERE `id` IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)
+[I64(1), Bool(true), String("P"), String("D"), Null, String("[1,2]")]
 == update_expr_case / sqlite ==
-UPDATE "gold_post" SET "views" = ("views" + ?), "title" = CASE WHEN "published" = ? THEN ? ELSE ? END, "category" = ? WHERE "id" IN (?, ?)
-[I64(1), Bool(true), String("P"), String("D"), Null, I64(1), I64(2)]
+UPDATE "gold_post" SET "views" = ("views" + ?), "title" = CASE WHEN "published" = ? THEN ? ELSE ? END, "category" = ? WHERE "id" IN (SELECT value FROM json_each(?))
+[I64(1), Bool(true), String("P"), String("D"), Null, String("[1,2]")]
 == update_queryset / postgres ==
 UPDATE "gold_post" SET "published" = $1 WHERE "slug" LIKE $2 ESCAPE '!'
 [Bool(false), String("old%")]

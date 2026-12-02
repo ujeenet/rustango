@@ -13,7 +13,7 @@ use crate::core::{
     FieldSchema, FieldType, InsertQuery, ModelSchema, SelectQuery, UpdateQuery,
 };
 
-use super::dialect::datetime_bucket_mask;
+use super::dialect::{datetime_bucket_mask, ListBind};
 use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert, write_select,
@@ -139,6 +139,32 @@ impl Dialect for MySql {
 
     fn binds_pg_only_values(&self) -> bool {
         false
+    }
+
+    fn list_bind(&self, first: &crate::core::SqlValue) -> Option<ListBind> {
+        use crate::core::SqlValue as V;
+        matches!(
+            first,
+            V::I16(_) | V::I32(_) | V::I64(_) | V::String(_) | V::Bool(_) | V::Uuid(_)
+        )
+        .then_some(ListBind::Json)
+    }
+
+    // Strings come back through `JSON_UNQUOTE`, which is coercible like a
+    // literal: the column's own collation decides the match, as for `IN (?, ?)`.
+    fn write_in_json(&self, sql: &mut String, placeholder: &str, numeric: bool, negated: bool) {
+        sql.push_str(if negated { " NOT IN" } else { " IN" });
+        sql.push_str(if numeric {
+            " (SELECT rg_in.v FROM JSON_TABLE("
+        } else {
+            " (SELECT JSON_UNQUOTE(rg_in.v) FROM JSON_TABLE("
+        });
+        sql.push_str(placeholder);
+        sql.push_str(if numeric {
+            ", '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
+        } else {
+            ", '$[*]' COLUMNS (v JSON PATH '$')) AS rg_in)"
+        });
     }
 
     fn default_values_clause(&self) -> &'static str {
