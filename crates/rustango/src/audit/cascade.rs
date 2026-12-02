@@ -128,7 +128,37 @@ fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
     graph
 }
 
-/// Every `ON DELETE CASCADE` edge out of `table`, audited or not.
+/// What a hard delete does to a row an FK action reaches.
+#[cfg(feature = "admin")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cascaded {
+    /// `ON DELETE CASCADE` deletes it.
+    Deleted,
+    /// `SET NULL` / `SET DEFAULT` changes its FK.
+    Set,
+}
+
+#[cfg(feature = "admin")]
+impl Cascaded {
+    /// The permission the reached row needs.
+    pub(crate) fn perm(self) -> &'static str {
+        match self {
+            Self::Deleted => "delete",
+            Self::Set => "change",
+        }
+    }
+
+    fn of(edge: &Edge) -> Self {
+        if edge.sets {
+            Self::Set
+        } else {
+            Self::Deleted
+        }
+    }
+}
+
+/// Every `ON DELETE CASCADE`, `SET NULL` and `SET DEFAULT` edge out of
+/// `table`, audited or not.
 #[cfg(feature = "admin")]
 fn cascade_edges(table: &str) -> &'static [Edge] {
     static GRAPH: OnceLock<HashMap<&'static str, Vec<Edge>>> = OnceLock::new();
@@ -136,14 +166,17 @@ fn cascade_edges(table: &str) -> &'static [Edge] {
         .get_or_init(|| {
             let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
             for (child, fk_column, action, to, on) in on_delete_refs(canonical_entries()) {
-                if action == OnDeleteAction::Cascade {
-                    graph.entry(to).or_default().push(Edge {
-                        child,
-                        fk_column,
-                        on,
-                        sets: false,
-                    });
-                }
+                let sets = match action {
+                    OnDeleteAction::Cascade => false,
+                    OnDeleteAction::SetNull | OnDeleteAction::SetDefault => true,
+                    _ => continue,
+                };
+                graph.entry(to).or_default().push(Edge {
+                    child,
+                    fk_column,
+                    on,
+                    sets,
+                });
             }
             graph
         })
@@ -151,17 +184,22 @@ fn cascade_edges(table: &str) -> &'static [Edge] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// The tables a hard delete of `table` rows may cascade into, transitively.
+/// The tables a hard delete of `table` rows may delete from or set an FK
+/// in, transitively; a set row's own FKs are not followed.
 #[cfg(feature = "admin")]
-pub(crate) fn cascade_tables(table: &str) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
+pub(crate) fn cascade_tables(table: &str) -> Vec<(&'static str, Cascaded)> {
+    let mut out: Vec<(&'static str, Cascaded)> = Vec::new();
     let mut frontier = vec![table];
     while let Some(parent) = frontier.pop() {
         for edge in cascade_edges(parent) {
-            let child = edge.child.schema.table;
-            if child != table && !out.contains(&child) {
-                out.push(child);
-                frontier.push(child);
+            let reach = (edge.child.schema.table, Cascaded::of(edge));
+            // The caller holds `table.delete` already.
+            if reach == (table, Cascaded::Deleted) || out.contains(&reach) {
+                continue;
+            }
+            out.push(reach);
+            if !edge.sets {
+                frontier.push(reach.0);
             }
         }
     }
@@ -169,13 +207,14 @@ pub(crate) fn cascade_tables(table: &str) -> Vec<&'static str> {
 }
 
 /// The rows a hard delete of `rows` of `model` takes with it through
-/// `ON DELETE CASCADE`, per child table and chunk of keys, read locked in `tx`.
+/// `ON DELETE CASCADE`, or sets through `SET NULL` / `SET DEFAULT`, per child
+/// table and chunk of keys, read locked in `tx`.
 #[cfg(feature = "admin")]
 pub(crate) async fn cascaded_rows(
     tx: &mut PoolTx<'_>,
     model: &'static ModelSchema,
     rows: WhereExpr,
-) -> Result<Vec<(&'static ModelSchema, WhereExpr)>, ExecError> {
+) -> Result<Vec<(&'static ModelSchema, WhereExpr, Cascaded)>, ExecError> {
     let mut out = Vec::new();
     // Per edge, the keys already followed: a cycle ends when no key is new.
     let mut seen: HashSet<(&'static str, &'static str, String)> = HashSet::new();
@@ -195,8 +234,10 @@ pub(crate) async fn cascaded_rows(
                     Op::In,
                     SqlValue::List(chunk.to_vec()),
                 ));
-                out.push((child, reached.clone()));
-                frontier.push((child, reached));
+                out.push((child, reached.clone(), Cascaded::of(edge)));
+                if !edge.sets {
+                    frontier.push((child, reached));
+                }
             }
         }
     }

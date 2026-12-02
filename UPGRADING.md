@@ -170,6 +170,11 @@ untouched.
 - Engine v1 refuses to create a `hash` index on MySQL, where InnoDB built a btree. Declare it `btree` to run on MySQL.
 - Engine v1 on MySQL drops the index a composite FK's drop used to leave behind, unless another FK leads with its column.
 - Engine v2 schema tenants: runtime pools leave `public` off the `search_path` once the tenant has its v2 ledger, as its migrations do. An extension still in `public` is no longer reached from those tenants; move it with `ALTER EXTENSION <name> SET SCHEMA extensions`. Engine v1 tenants are unchanged.
+- `template_views::BulkActionHandler` has a new `Tx` variant: an exhaustive `match` on it needs an arm.
+- `AdminError::CascadeForbidden` has a new `action` field (`"delete"` or `"change"`): add it to literals, or `..` to patterns.
+- A hard delete that sets a child's FK to NULL or its default now needs `{child}.change` and passes the child's "change" hook. Grant `change` on such children to staff who delete the parent.
+- An admin inline child delete now checks the grandchild rows it cascades into, as a direct delete does.
+- `totp_store::redeem_code` returns `false` for an unconfirmed device; finish enrollment with `confirm_with_code`.
 
 ---
 

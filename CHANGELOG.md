@@ -9,6 +9,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
 - `OrgResolver::resolve_shared_in` resolves to an `Arc<Org>`. The built-in resolvers share their cached org instead of copying it.
 - `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal` field: a `NUMERIC(P,S)` column read at scale `S` on every backend (`12.5` reads as `12.50`), and writes with extra fraction or whole digits refused. Changing it is a migration.
+- `ListView::action_tx`: a custom bulk action whose handler gets the write's transaction, with the selected rows locked and judged by the hooks in it. It runs under `router` and `tenant_router` alike; `action` and `tenant_action_pool` still work.
 - `tenancy::SchemaName`: a checked schema-mode tenant schema name (`parse` for a new one, `existing` for a stored one). Creating and dropping a tenant schema take one, so `DROP SCHEMA` never sees `public` or another reserved name.
 
 ### Fixed
@@ -32,6 +33,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v1 refuses a `hash` index on MySQL: InnoDB took `USING HASH` and built a btree.
 - Engine v1 drops the index MySQL made for a composite FK when it drops that FK, instead of leaving it behind.
 - A schema tenant migrated by engine v2 keeps `public` off its runtime `search_path` too, unless `public` holds only extension objects; a table missing in the tenant schema fails instead of reading `public`'s.
+- An admin inline child delete that cascades into grandchild rows needs the grandchild's delete permission, as the child's own delete does.
+- A hard delete that sets a child's FK (`SET NULL` / `SET DEFAULT`) needs the child's `change` permission and passes its "change" hook, in the admin, ViewSets and template views.
+- `totp_store::redeem_code` no longer accepts a code for an enrolling, unconfirmed device.
 
 ## [0.71.0] — 2026-12-01
 

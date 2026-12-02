@@ -2937,6 +2937,12 @@ pub(crate) async fn update_submit(
                         action,
                     })
                 }
+                E::Cascade { table, how } => {
+                    return Err(AdminError::CascadeForbidden {
+                        table: table.to_owned(),
+                        action: how.perm(),
+                    })
+                }
             };
             return Ok(refused(format!("Nothing was saved: {why}")).await);
         }
@@ -3199,9 +3205,9 @@ pub(crate) async fn delete_submit(
     Ok(Redirect::to(&list_url).into_response())
 }
 
-/// A 403 naming the table when `query`, a hard delete, would cascade into
-/// rows this user may not delete: no `{child}.delete`, or a child row its
-/// scopes or hooks keep from them.
+/// A 403 naming the table when `query`, a hard delete, would reach rows
+/// this user may not delete (or, for a set FK, change): no `{child}.<perm>`,
+/// or a child row its scopes or hooks keep from them.
 async fn refuse_cascade(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -3209,17 +3215,27 @@ async fn refuse_cascade(
     query: &DeleteQuery,
 ) -> Result<(), AdminError> {
     use crate::object_permissions::{cascade, Hooks};
-    let denied: Vec<&'static str> = cascade::cascade_tables(query.model)
-        .into_iter()
-        .filter(|t| !state.can_delete(t))
-        .collect();
+    let denied = cascade_denied(state, query.model);
     let rows = query.where_clause.clone();
     match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
-        Some(table) => Err(AdminError::CascadeForbidden {
+        Some((table, how)) => Err(AdminError::CascadeForbidden {
             table: table.to_owned(),
+            action: how.perm(),
         }),
         None => Ok(()),
     }
+}
+
+/// The tables a hard delete of `model` reaches whose `{table}.<perm>` this
+/// user lacks.
+pub(super) fn cascade_denied(
+    state: &AppState,
+    model: &crate::core::ModelSchema,
+) -> Vec<(&'static str, crate::object_permissions::cascade::Cascaded)> {
+    crate::object_permissions::cascade::cascade_tables(model)
+        .into_iter()
+        .filter(|(t, how)| !state.allows(t, how.perm()))
+        .collect()
 }
 
 /// The SSO links a hard delete of `model`'s users takes with it (soft delete keeps them).

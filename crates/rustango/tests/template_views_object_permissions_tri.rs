@@ -124,6 +124,19 @@ pub struct Reply {
 }
 rustango::register_object_permission!("tvop_reply", "view", view);
 
+/// Loses its post when the post goes; a "locked" one may not change.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_mark", app = "tvop")]
+pub struct Mark {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "set_null")]
+    pub post: Option<ForeignKey<Post>>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+}
+rustango::register_object_permission!("tvop_mark", "change", change);
+
 /// A field stored under another column name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tvop_alias", app = "tvop")]
@@ -145,8 +158,10 @@ const CSRF: &str = "tvop-csrf-token-tvop-csrf-token-tvop-csrf-x";
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
     rustango::testkit::matrix::drop_table(pool, Reply::SCHEMA.table).await;
+    rustango::testkit::matrix::drop_table(pool, Mark::SCHEMA.table).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
     rustango::testkit::matrix::fresh_table::<Member>(pool).await;
     rustango::testkit::matrix::fresh_table::<Alias>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
@@ -271,6 +286,15 @@ fn app(pool: &Pool) -> axum::Router {
             .router("/touch", t.clone(), pool.clone()),
     )
     .merge(
+        ListView::for_model(Note::SCHEMA)
+            .allow_anonymous()
+            .template("list.html")
+            .bulk_actions(true)
+            .action_tx("touch", "Touch", Arc::new(touch_rows_tx))
+            .action_tx("spoil", "Spoil", Arc::new(spoil_rows))
+            .router("/touchtx", t.clone(), pool.clone()),
+    )
+    .merge(
         CreateView::for_model(Member::SCHEMA, &["name", "boss"])
             .allow_anonymous()
             .template("page.html")
@@ -335,6 +359,42 @@ fn touch_rows<'a>(
             .map(drop)
             .map_err(|e| e.to_string())
     })
+}
+
+/// `touch` in the action's transaction.
+fn touch_rows_tx<'a>(
+    tx: &'a mut rustango::sql::PoolTx<'static>,
+    pks: &'a [SqlValue],
+) -> rustango::template_views::BulkActionFuture<'a> {
+    Box::pin(retitle(tx, pks, "touched"))
+}
+
+/// Retitles its rows, then fails: the write must roll back.
+fn spoil_rows<'a>(
+    tx: &'a mut rustango::sql::PoolTx<'static>,
+    pks: &'a [SqlValue],
+) -> rustango::template_views::BulkActionFuture<'a> {
+    Box::pin(async move {
+        retitle(tx, pks, "spoiled").await?;
+        Err("spoiled".to_owned())
+    })
+}
+
+async fn retitle(
+    tx: &mut rustango::sql::PoolTx<'static>,
+    pks: &[SqlValue],
+    title: &str,
+) -> Result<(), String> {
+    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
+    let q = UpdateQuery::new(
+        Note::SCHEMA,
+        vec![Assignment::new("title", SqlValue::from(title))],
+        WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
+    );
+    rustango::sql::update_tx(tx, &q)
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 async fn send(app: &axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
@@ -770,6 +830,107 @@ async fn a_custom_action_runs_the_change_and_named_hooks(pool: &Pool) {
     );
 }
 
+/// A transaction action judges its rows as `touch` does, and a failing
+/// handler's writes roll back.
+async fn a_tx_action_runs_the_hooks_and_rolls_back_on_error(pool: &Pool) {
+    let ids = notes(pool, &["locked-a", "nope-b", "open-c", "hidden-d"]).await;
+    let app = app(pool);
+    let pick = |action: &str, pks: &[i64]| {
+        let picks: String = pks
+            .iter()
+            .map(|p| format!("&_selected_action={p}"))
+            .collect();
+        format!("action={action}{picks}")
+    };
+    for refused in [ids[0], ids[1]] {
+        let form = pick("touch", &[refused, ids[2]]);
+        let (status, body) = send(&app, Method::POST, "/touchtx", &form).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, body) = send(&app, Method::POST, "/touchtx", &pick("spoil", &[ids[2]])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        titles(pool).await,
+        ["hidden-d", "locked-a", "nope-b", "open-c"],
+        "a refused or failed action wrote"
+    );
+    let form = pick("touch", &[ids[2], ids[3]]);
+    let (status, body) = send(&app, Method::POST, "/touchtx", &form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(
+        titles(pool).await,
+        ["hidden-d", "locked-a", "nope-b", "touched"]
+    );
+}
+
+/// A transaction action judges its rows locked in its transaction: one that
+/// waits on a concurrent change sees it. SQLite serializes writers.
+async fn a_tx_action_judges_rows_after_a_concurrent_change(pool: &Pool) {
+    use rustango::core::{Assignment, UpdateQuery, WhereExpr};
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let ids = notes(pool, &["open-1"]).await;
+    let app = app(pool);
+    let mut tx = rustango::sql::write_transaction(pool).await.expect("tx");
+    let edit = UpdateQuery::new(
+        Note::SCHEMA,
+        vec![Assignment::new("title", SqlValue::from("locked-1"))],
+        WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(ids[0]))),
+    );
+    rustango::sql::update_tx(&mut tx, &edit)
+        .await
+        .expect("edit");
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let call = tokio::spawn({
+        let (app, barrier) = (app.clone(), barrier.clone());
+        let form = format!("action=touch&_selected_action={}", ids[0]);
+        async move {
+            barrier.wait().await;
+            send(&app, Method::POST, "/touchtx", &form).await.0
+        }
+    });
+    barrier.wait().await;
+    // Long enough for the request to block on the row lock.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tx.commit().await.expect("commit");
+    assert_eq!(call.await.unwrap(), StatusCode::FORBIDDEN);
+    assert_eq!(titles(pool).await, ["locked-1"]);
+}
+
+/// A delete that sets a child's FK to NULL runs the child's "change" hook.
+async fn a_set_null_delete_runs_the_child_change_hook(pool: &Pool) {
+    let app = app(pool);
+    let mut ids = Vec::new();
+    for title in ["locked-m", "fine-m"] {
+        let id = post_with(pool, &[]).await;
+        let mut m = Mark {
+            id: Auto::default(),
+            post: Some(ForeignKey::unloaded(id)),
+            title: title.to_owned(),
+        };
+        m.insert(pool).await.expect("seed mark");
+        ids.push(id);
+    }
+    let (status, body) = send(&app, Method::POST, &format!("/posts/{}/delete", ids[0]), "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("change rows of `tvop_mark`"), "{body}");
+    let picks = format!("action=delete_selected&_selected_action={}", ids[0]);
+    let (status, _) = send(&app, Method::POST, "/posts", &picks).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&app, Method::POST, &format!("/posts/{}/delete", ids[1]), "").await;
+    assert!(status.is_redirection(), "{status}");
+    let mut posts: Vec<Option<i64>> = Mark::objects()
+        .fetch(pool)
+        .await
+        .expect("marks")
+        .into_iter()
+        .map(|m| m.post.map(|p| p.pk()))
+        .collect();
+    posts.sort();
+    assert_eq!(posts, [None, Some(ids[0])]);
+}
+
 async fn post_with(pool: &Pool, replies: &[&str]) -> i64 {
     let mut p = Post {
         id: Auto::default(),
@@ -845,6 +1006,9 @@ tri_dialect_test!(
         the_validator_sees_what_is_written,
         superuser_only_fields_stay_locked,
         a_custom_action_runs_the_change_and_named_hooks,
+        a_tx_action_runs_the_hooks_and_rolls_back_on_error,
+        a_tx_action_judges_rows_after_a_concurrent_change,
+        a_set_null_delete_runs_the_child_change_hook,
         a_delete_cannot_cascade_past_the_child_hooks,
         a_bulk_soft_delete_audits_only_the_rows_it_stamps,
         a_create_runs_the_add_hook,

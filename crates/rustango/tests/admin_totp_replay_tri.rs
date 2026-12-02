@@ -155,6 +155,22 @@ async fn confirming_burns_the_code(pool: &Pool) {
         .unwrap());
 }
 
+/// An enrolling, unconfirmed device's code is no second factor yet.
+async fn an_unconfirmed_code_does_not_redeem(pool: &Pool) {
+    let secret = TotpSecret::generate();
+    totp_store::start_enrollment(pool, UID, &secret)
+        .await
+        .unwrap();
+    let code = totp::generate(&secret, 30, 6);
+    assert!(!totp_store::redeem_code(pool, UID, &secret, &code)
+        .await
+        .unwrap());
+    // The code stays unused, so it can still finish the enrollment.
+    assert!(totp_store::confirm_with_code(pool, UID, &secret, &code)
+        .await
+        .unwrap());
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -318,6 +334,7 @@ tri_dialect_test! {
         ensure_table_adds_the_column,
         a_code_redeems_only_against_the_stored_secret,
         confirming_burns_the_code,
+        an_unconfirmed_code_does_not_redeem,
         a_pending_reenroll_keeps_the_old_factor,
         finishing_a_reenroll_swaps_the_secret,
         ensure_table_adds_the_pending_column,
