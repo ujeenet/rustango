@@ -163,7 +163,7 @@ untouched.
 - Engine v1 on MySQL writes one `MODIFY COLUMN` per altered field (two when NULLs are filled after a retype). `sqlmigrate` output for such migrations is shorter; the end schema is the same.
 - `ModelSchema` has a new field, `temporary` (and `ModelSchemaParts` with it); `ExecError` a new variant, `TempTable`. `ModelSchema::new` sets `temporary: false`. A model whose table starts with `tmp_` must be `temporary`: rename such a table.
 - MySQL and SQLite write an `IN` list of one bindable type as `IN (SELECT … FROM JSON_TABLE(?…))` / `IN (SELECT value FROM json_each(?))` with one bind. Code that matched the SQL text or counted binds sees the new form.
-- Engine v1 on Postgres drops the single-column FKs on and to a retyped column and adds them back at the end of the migration (validated again). After a later table rename in the same migration the FK comes back named for the new table.
+- Engine v1 on Postgres: a retype to a type that no longer compares with the old one (a string to an integer) drops the single-column FKs on and to the column, including ones no model declares, and adds them back at the end of the migration as they were (validated again). One that cannot follow the new type fails the migration, which rolls back.
 
 ---
 

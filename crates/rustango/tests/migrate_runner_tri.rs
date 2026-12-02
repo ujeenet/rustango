@@ -1482,6 +1482,138 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
     }
 }
 
+/// The FK definitions PG holds on `table`, by name.
+async fn pg_fk_defs(pool: &Pool, table: &str) -> Vec<(String, String)> {
+    rustango::sql::raw_query_pool(
+        &format!(
+            "SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint \
+             WHERE contype = 'f' AND conrelid = '{table}'::regclass ORDER BY conname"
+        ),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("FK defs")
+}
+
+/// PG keeps FKs a retype cannot rebuild from the snapshot: one from a table no
+/// model owns, and options the snapshot does not hold (DEFERRABLE, ON UPDATE).
+async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    let (p, c, raw) = ("mr_pf_parent", "mr_pf_child", "mr_pf_raw");
+    let ledger = "mr_pf_ledger";
+    let dir = fresh(pool, &[raw, c, p], ledger).await;
+    let with = |id: &str, k: &str| {
+        let max = (k == "string").then_some(20);
+        let pid =
+            json!({"name": "id", "column": "id", "ty": id, "nullable": false, "primary_key": true});
+        let key = json!({"name": "k", "column": "k", "ty": k, "nullable": false,
+            "primary_key": false, "unique": true, "max_length": max});
+        let cid = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+        let fk = json!({"name": "p", "column": "p", "ty": k, "nullable": false,
+            "primary_key": false, "max_length": max,
+            "fk": {"kind": "fk", "to": p, "on": "k"}});
+        snap(vec![table(p, vec![pid, key]), table(c, vec![cid, fk])])
+    };
+    let step = |id: &str, k: &str| {
+        make_migrations_from(dir.path(), &with(id, k), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step("i32", "string");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(pool, &format!("CREATE TABLE {raw} (id BIGINT PRIMARY KEY, pid INTEGER REFERENCES {p} (id) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED)"))
+        .await
+        .unwrap();
+    exec(
+        pool,
+        &format!("ALTER TABLE {c} ALTER CONSTRAINT {c}_p_fkey DEFERRABLE INITIALLY DEFERRED"),
+    )
+    .await
+    .unwrap();
+    let (raw_fks, child_fks) = (pg_fk_defs(pool, raw).await, pg_fk_defs(pool, c).await);
+    // INTEGER to BIGINT still compares: PG keeps the FK on its own.
+    step("i64", "string");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("widen");
+    assert_eq!(
+        pg_fk_defs(pool, raw).await,
+        raw_fks,
+        "the unmanaged FK is kept"
+    );
+    // A string key to BIGINT: the managed FK comes back as it was, DEFERRABLE.
+    step("i64", "i64");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("retype");
+    assert_eq!(
+        pg_fk_defs(pool, c).await,
+        child_fks,
+        "the managed FK as it was"
+    );
+    assert_eq!(pg_fk_defs(pool, raw).await, raw_fks);
+    for t in [raw, c, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// An FK from another schema to a retyped PG key is dropped and added back
+/// there, not in the migrating schema; it cannot follow, so the retype fails whole.
+async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    let (p, other) = ("mr_ps_parent", "mr_ps_other");
+    let ledger = "mr_ps_ledger";
+    exec(pool, &format!("DROP SCHEMA IF EXISTS {other} CASCADE"))
+        .await
+        .unwrap();
+    let dir = fresh(pool, &[p], ledger).await;
+    let with = |k: &str| {
+        let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+        let key = json!({"name": "k", "column": "k", "ty": k, "nullable": false,
+            "primary_key": false, "unique": true, "max_length": (k == "string").then_some(20)});
+        snap(vec![table(p, vec![id, key])])
+    };
+    let step = |k: &str| {
+        make_migrations_from(dir.path(), &with(k), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step("string");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(pool, &format!("CREATE SCHEMA {other}")).await.unwrap();
+    exec(pool, &format!("CREATE TABLE {other}.x (id BIGINT PRIMARY KEY, k VARCHAR(20) CONSTRAINT mr_ps_x_fk REFERENCES {p} (k))"))
+        .await
+        .unwrap();
+    step("i64");
+    let err = migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect_err("the other schema's FK cannot follow");
+    assert!(err.to_string().contains("mr_ps_x_fk"), "{err}");
+    let kept: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        &format!("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'mr_ps_x_fk'"),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept[0].0, 1, "rolled back with its FK");
+    exec(pool, &format!("DROP SCHEMA {other} CASCADE"))
+        .await
+        .unwrap();
+    for t in [p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
 /// PG's `TYPE TEXT` before a string column's retype rewrites nothing:
 /// VARCHAR(n) to TEXT keeps the table's file.
 async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
@@ -2155,5 +2287,7 @@ tri_dialect_test!(
         multi_attribute_alter_keeps_rows,
         pg_varchar_to_text_keeps_its_file,
         string_key_and_its_fk_retype_to_bigint,
+        pg_retype_keeps_fks_as_they_were,
+        pg_retype_moves_fks_in_their_schema,
     ]
 );

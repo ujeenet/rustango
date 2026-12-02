@@ -1135,10 +1135,21 @@ pub(crate) fn render_changes_split_for_empty(
 pub(crate) enum RunModify<'a> {
     /// Not in a run: the changes rendered say it all.
     Own,
-    /// Writes it; `not_null` when another op of the run turns the column NOT NULL.
-    Emit { not_null: bool },
+    /// Writes it; `not_null` when another op of the run turns the column NOT
+    /// NULL, `fill_after` when the run retypes it too, so NULLs fill in the new type.
+    Emit { not_null: bool, fill_after: bool },
     /// Another op of the run writes it for `(table, column)`.
     Skip(&'a str, &'a str),
+}
+
+/// Where a MySQL `MODIFY` fills the column's NULLs with its default.
+#[derive(Clone, Copy, PartialEq)]
+enum NullFill {
+    /// It is not turning NOT NULL: a column that already is holds no NULL.
+    None,
+    Before,
+    /// Between a NULL-able retype and the NOT NULL one.
+    AfterRetype,
 }
 
 /// The runner's render of one op, with its share of a run's `MODIFY`.
@@ -1210,8 +1221,7 @@ fn alter_column_elsewhere(
     schema: Option<&str>,
     unique_names: &UniqueNames,
     restated: &mut Vec<(String, String)>,
-    // A column already NOT NULL holds no NULL to fill.
-    turns_not_null: bool,
+    fill: NullFill,
     out: &mut RenderedBatch,
 ) -> Result<(), String> {
     let unique = match change {
@@ -1264,15 +1274,31 @@ fn alter_column_elsewhere(
         None if restated.iter().any(|(t, c)| t == table && *c == f.column) => {}
         None => {
             restated.push((table.to_owned(), f.column.clone()));
-            if turns_not_null && !f.nullable && f.default.is_some() {
-                out.immediate
-                    .push(fill_nulls_sql(table, f, dialect, schema));
+            let modify = |f: &FieldSnapshot| {
+                format!(
+                    "ALTER TABLE {} MODIFY COLUMN {}",
+                    dialect.quote_ident(table),
+                    column_definition(f, dialect, DefaultText::Translate)
+                )
+            };
+            let fills = fill != NullFill::None && !f.nullable && f.default.is_some();
+            match fill {
+                // The fill value may not fit the old type: retype NULL-able first.
+                NullFill::AfterRetype if fills => {
+                    let open = FieldSnapshot {
+                        nullable: true,
+                        ..f.clone()
+                    };
+                    out.immediate.push(modify(&open));
+                    out.immediate
+                        .push(fill_nulls_sql(table, f, dialect, schema));
+                }
+                _ if fills => out
+                    .immediate
+                    .push(fill_nulls_sql(table, f, dialect, schema)),
+                _ => {}
             }
-            out.immediate.push(format!(
-                "ALTER TABLE {} MODIFY COLUMN {}",
-                dialect.quote_ident(table),
-                column_definition(f, dialect, DefaultText::Translate)
-            ));
+            out.immediate.push(modify(f));
         }
     }
     Ok(())
@@ -1495,7 +1521,13 @@ fn render_changes_split_inner(
             _ => None,
         })
         .collect();
-    let run_not_null = matches!(run, RunModify::Emit { not_null: true });
+    let (run_not_null, run_fill_after) = match run {
+        RunModify::Emit {
+            not_null,
+            fill_after,
+        } => (not_null, fill_after),
+        _ => (false, false),
+    };
     let unique_names = UniqueNames::new(current);
     let fk_names = FkNames::new(current, dialect);
     // Once, before the first change that writes a CITEXT column (#2240).
@@ -1504,10 +1536,7 @@ fn render_changes_split_inner(
         if writes_ci_text(change, current) {
             out.immediate.extend(ci_extension.take().map(str::to_owned));
         }
-        // A skipped op of a run writes no DDL: its in-between column never exists.
-        if !matches!(run, RunModify::Skip(..)) {
-            check_key_sizes(change, current, dialect)?;
-        }
+        check_key_sizes(change, current, dialect)?;
         match change {
             SchemaChange::CreateTable(name) => {
                 let table = current.table(name).ok_or_else(|| {
@@ -1715,7 +1744,15 @@ fn render_changes_split_inner(
                     schema,
                     &unique_names,
                     &mut restated,
-                    run_not_null || not_null.contains(&(table.as_str(), column.as_str())),
+                    match () {
+                        _ if !run_not_null
+                            && !not_null.contains(&(table.as_str(), column.as_str())) =>
+                        {
+                            NullFill::None
+                        }
+                        _ if run_fill_after => NullFill::AfterRetype,
+                        _ => NullFill::Before,
+                    },
                     &mut out,
                 )?;
             }
@@ -2264,6 +2301,25 @@ fn writes_ci_text(change: &SchemaChange, current: &SchemaSnapshot) -> bool {
 /// `VARCHAR(N)` rename op.
 fn pg_type_for_ty_name(ty: &str) -> String {
     column_type_by_name(ty, None, &crate::sql::Postgres)
+}
+
+/// Whether PG still compares the old and new values of a retyped column with
+/// the FKs on or to it (one btree family), so `ALTER TYPE` keeps them itself.
+/// A CITEXT flip retypes a string to a string, and does not.
+pub(crate) fn pg_retype_keeps_fks(from: &str, to: &str) -> bool {
+    fn family(ty: &str) -> String {
+        let t = pg_type_for_ty_name(ty);
+        let base = t.split('(').next().unwrap_or(&t).trim().to_owned();
+        match base.as_str() {
+            "SMALLINT" | "INTEGER" | "BIGINT" | "SMALLSERIAL" | "SERIAL" | "BIGSERIAL" => {
+                "int".into()
+            }
+            "REAL" | "DOUBLE PRECISION" => "float".into(),
+            "TEXT" | "VARCHAR" | "CHAR" | "CHARACTER VARYING" => "text".into(),
+            _ => base,
+        }
+    }
+    from != to && family(from) == family(to)
 }
 
 fn create_table_sql_from_snapshot_with_dialect(
