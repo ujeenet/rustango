@@ -156,6 +156,7 @@ untouched.
 ## Unreleased
 
 - ViewSet JSON writes and `ModelFormFor::from_json` refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (a ViewSet 400, a `from_json` field error). Send such values as JSON strings.
+- Engine v1 on MySQL (any retype or resize) and Postgres (a retype to a type that no longer compares) drops the FKs on and to the column, composite ones and ones no model declares included, and adds them back at the end as they were. One that cannot follow the new type, such as a column of a table no model owns, fails the migration: Postgres rolls back; MySQL logs the statements that restore the rest. Retype such a column in the same migration (`RunSQL`).
 
 ---
 
