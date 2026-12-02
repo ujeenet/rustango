@@ -1126,7 +1126,7 @@ pub(super) async fn provision_run_stream(
                 Err(e) => {
                     // Driver text is logged, not streamed (#2193).
                     let msg = withheld_in(
-                        &tracing::error_span!("operator_console", run_id),
+                        &tracing::error_span!(target: "rustango::tenancy::operator_console::provisioning", "operator_console", run_id),
                         "operator_console::provision_stream",
                         "Could not read the run",
                         &e,

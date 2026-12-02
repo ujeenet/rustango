@@ -1535,7 +1535,7 @@ impl<DB: Database> TenantPools<DB> {
         }
         // Cache miss — instrument so the cold path is visible in
         // tracing output. (#60, v0.27.7)
-        let span = tracing::info_span!("tenant_pool_init", slug = %org.slug, mode = "database");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "database");
         // `.instrument`, not `enter()`: a guard held across `.await`
         // tags other tasks' events with this tenant (#1884).
         async {
@@ -1734,7 +1734,7 @@ where
     /// are surfaced in [`PrewarmReport`] without aborting the loop.
     pub async fn prewarm_database_tenants(&self) -> Result<PrewarmReport, TenancyError> {
         use crate::core::Column as _;
-        let span = tracing::info_span!("tenant_pools_prewarm");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pools_prewarm");
         async {
             let started = std::time::Instant::now();
             let registry_pool = self.registry_pool();
@@ -1983,7 +1983,7 @@ impl TenantPools<sqlx::Postgres> {
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
-        let span = tracing::info_span!("tenant_pool_init", slug = %org.slug, mode = "schema");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "schema");
         async {
             let connect_start = std::time::Instant::now();
             // Bounded like the tenant pool's own acquire: the registry may not answer.
@@ -3418,7 +3418,7 @@ mod tests {
         });
         let (res, ()) = tokio::join!(pools.pool_for_database_mode(&org), async {
             tokio::task::yield_now().await;
-            tracing::info!("other-task-event");
+            tracing::info!(target: "rustango::tenancy::pools::tests", "other-task-event");
             gate.notify_one();
         });
         assert!(res.is_err());

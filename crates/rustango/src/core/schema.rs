@@ -2462,6 +2462,21 @@ mod tests {
         assert_eq!(infer("my_app::views"), None);
     }
 
+    /// A framework model's label must not follow its module path, or a
+    /// module move renames its content type, fixtures and admin group.
+    /// Test-only models (in `tests` modules) are out of scope.
+    #[test]
+    fn every_framework_model_names_its_app() {
+        let test_only = |p: &str| p.split("::").any(|s| s == "tests" || s.ends_with("_tests"));
+        let missing: Vec<String> = inventory::iter::<super::ModelEntry>
+            .into_iter()
+            .filter(|e| e.is_framework() && !test_only(e.module_path))
+            .filter(|e| e.schema.app_label.is_none())
+            .map(|e| format!("{} ({})", e.schema.table, e.module_path))
+            .collect();
+        assert!(missing.is_empty(), "add `app = \"..\"` to: {missing:#?}");
+    }
+
     #[test]
     fn temp_prefix_is_exact() {
         use super::is_temp_table_name as temp;

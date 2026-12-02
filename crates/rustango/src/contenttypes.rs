@@ -52,6 +52,7 @@ use crate::Model;
 #[derive(Debug, Clone, Model)]
 #[rustango(
     table = "rustango_content_types",
+    app = "contenttypes",
     access = "open",
     unique_together(
         columns = "app_label, model_name",

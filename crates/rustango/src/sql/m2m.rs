@@ -161,7 +161,7 @@ impl M2MManager {
         let locks = self.source_locks(&src);
         if locks.is_empty() {
             tracing::warn!(
-                through = self.through,
+                target: "rustango::sql::m2m", through = self.through,
                 src_col = self.src_col,
                 "M2M set: no registered source model, so concurrent sets are not serialized"
             );

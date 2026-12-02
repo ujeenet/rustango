@@ -666,11 +666,11 @@ async fn sso_begin_in(
     let resolved = match resolve_by_slug(pool, slug, redirect_uri).await {
         Ok(Some(r)) => r,
         Ok(None) => {
-            tracing::warn!(slug, "SSO provider not found / disabled");
+            tracing::warn!(target: "rustango::tenancy::member_auth", slug, "SSO provider not found / disabled");
             return sso_error(SsoFailure::UnknownProvider, &mount);
         }
         Err(e) => {
-            tracing::error!(error = %e, slug, "resolve_by_slug failed");
+            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, slug, "resolve_by_slug failed");
             return sso_error(SsoFailure::Unavailable, &mount);
         }
     };
@@ -678,7 +678,7 @@ async fn sso_begin_in(
     let provider = match build_provider_for(&resolved.sso, LinkSource::Tenant).await {
         Ok(p) => p,
         Err(e) => {
-            tracing::error!(error = %e, slug, "build_provider failed");
+            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, slug, "build_provider failed");
             return sso_error(SsoFailure::Unavailable, &mount);
         }
     };
@@ -730,7 +730,7 @@ async fn sso_callback_in(
     };
 
     if let Some(err) = params.error {
-        tracing::warn!(slug, error = %err, "IdP returned an error");
+        tracing::warn!(target: "rustango::tenancy::member_auth", slug, error = %err, "IdP returned an error");
         return sso_error(SsoFailure::Denied, &mount);
     }
     let (Some(code), Some(state)) = (params.code, params.state) else {
@@ -750,7 +750,7 @@ async fn sso_callback_in(
     ) {
         Ok(f) => f,
         Err(e) => {
-            tracing::warn!(error = %e, "open_flow failed");
+            tracing::warn!(target: "rustango::tenancy::member_auth", error = %e, "open_flow failed");
             return sso_error(SsoFailure::Expired, &mount);
         }
     };
@@ -764,7 +764,7 @@ async fn sso_callback_in(
         };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::sso::claim_flow(&flow) {
-        tracing::warn!(slug, "SSO flow already used");
+        tracing::warn!(target: "rustango::tenancy::member_auth", slug, "SSO flow already used");
         return clear_flow(sso_error(SsoFailure::Expired, &mount));
     }
 
@@ -778,7 +778,7 @@ async fn sso_callback_in(
     let provider = match build_provider_for(&resolved.sso, LinkSource::Tenant).await {
         Ok(p) => p,
         Err(e) => {
-            tracing::error!(error = %e, "build_provider failed on callback");
+            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "build_provider failed on callback");
             return clear_flow(sso_error(SsoFailure::Unavailable, &mount));
         }
     };
@@ -786,7 +786,7 @@ async fn sso_callback_in(
     let identity = match provider.complete(&flow, &code, &state).await {
         Ok((user, tokens)) => Identity::from_handshake(&provider, user, &tokens, &flow).await,
         Err(e) => {
-            tracing::error!(error = %e, "oauth2 complete failed");
+            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "oauth2 complete failed");
             let failure = match e {
                 crate::oauth2::OAuthError::StateMismatch
                 | crate::oauth2::OAuthError::FlowExpired => SsoFailure::Expired,
@@ -832,7 +832,7 @@ async fn sso_callback_in(
             return clear_flow(sso_error(SsoFailure::Refused, &mount));
         }
         Err(e) => {
-            tracing::error!(error = %e, "find-or-provision member failed");
+            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "find-or-provision member failed");
             return clear_flow(sso_error(SsoFailure::Incomplete, &mount));
         }
     };
@@ -840,11 +840,11 @@ async fn sso_callback_in(
     let member = match tenant_user(pool, member_id).await {
         Some(u) if u.active => u,
         Some(_) => {
-            tracing::warn!(member_id, "member deactivated during sign-in");
+            tracing::warn!(target: "rustango::tenancy::member_auth", member_id, "member deactivated during sign-in");
             return clear_flow(sso_error(SsoFailure::Refused, &mount));
         }
         None => {
-            tracing::warn!(member_id, "member missing after sign-in");
+            tracing::warn!(target: "rustango::tenancy::member_auth", member_id, "member missing after sign-in");
             return clear_flow(sso_error(SsoFailure::Incomplete, &mount));
         }
     };

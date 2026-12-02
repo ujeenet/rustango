@@ -232,12 +232,12 @@ pub(crate) async fn mint_agent_jwt(
             return Err(MintError::Refused(LoginRefused::Busy))
         }
         Err(e) => {
-            tracing::warn!(error = %e, "mcp agent authentication failed");
+            tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp agent authentication failed");
             return Err(MintError::Internal);
         }
     };
     let agent_id = agent.id.require().map_err(|e| {
-        tracing::error!(error = %e, "mcp agent row has no id");
+        tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp agent row has no id");
         MintError::Internal
     })?;
     // A user-owned key takes its capabilities from the owner's
@@ -247,7 +247,7 @@ pub(crate) async fn mint_agent_jwt(
         None => crate::tenancy::resolve_agent_grants_pool(pool, agent_id).await,
     };
     let (skills, tools) = grants.map_err(|e| {
-        tracing::warn!(error = %e, "mcp grant resolution failed");
+        tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp grant resolution failed");
         MintError::Internal
     })?;
     let token = issue_agent_token(
@@ -260,7 +260,7 @@ pub(crate) async fn mint_agent_jwt(
         &agent.secret_prefix,
     )
     .map_err(|e| {
-        tracing::error!(error = %e, "mcp token issuance failed");
+        tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp token issuance failed");
         MintError::Internal
     })?;
     Ok(MintedToken {
@@ -338,14 +338,14 @@ impl From<AgentError> for BearerRejection {
         if matches!(e, AgentError::Tenancy(TenancyError::Busy)) {
             return Self::Refused(LoginRefused::Busy);
         }
-        tracing::warn!(error = %e, "mcp raw-key check failed");
+        tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp raw-key check failed");
         Self::CheckFailed
     }
 }
 
 impl From<crate::sql::UnsavedRow> for BearerRejection {
     fn from(e: crate::sql::UnsavedRow) -> Self {
-        tracing::error!(error = %e, "mcp agent row has no id");
+        tracing::error!(target: "rustango::mcp::auth", error = %e, "mcp agent row has no id");
         Self::CheckFailed
     }
 }
@@ -421,7 +421,7 @@ pub(crate) async fn authenticate_bearer_until(
                 }
                 Ok(_) => return Err(BearerRejection::Unauthorized),
                 Err(e) => {
-                    tracing::warn!(error = %e, "mcp agent liveness re-check failed");
+                    tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp agent liveness re-check failed");
                     return Err(BearerRejection::CheckFailed);
                 }
             };
@@ -811,13 +811,13 @@ fn agent_secret(raw: Option<&str>, tier: &str, disk: &std::path::Path) -> Vec<u8
     use rand::RngCore;
     match unusable {
         Some(e) => tracing::warn!(
-            reason = %e,
+            target: "rustango::mcp::auth", reason = %e,
             "RUSTANGO_SESSION_SECRET is not a valid base64 key, so MCP agent tokens do not \
              sign with it; they use an ephemeral per-process key. Generate one with: \
              openssl rand -base64 32"
         ),
         None => tracing::warn!(
-            "RUSTANGO_SESSION_SECRET unset or <32 bytes; MCP agent tokens \
+            target: "rustango::mcp::auth", "RUSTANGO_SESSION_SECRET unset or <32 bytes; MCP agent tokens \
              are signed with an ephemeral per-process key (tokens won't \
              survive a restart and won't verify across instances)"
         ),

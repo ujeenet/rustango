@@ -23,6 +23,7 @@ use super::{BackendKind, Org, SecretsResolver as _, StorageMode, TenantSecrets};
 #[derive(crate::Model, Clone)]
 #[rustango(
     table = "rustango_db_servers",
+    app = "tenancy",
     access = "never",
     scope = "registry",
     display = "name"
@@ -107,6 +108,7 @@ pub struct DbServer {
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_tenant_databases",
+    app = "tenancy",
     access = "never",
     scope = "registry",
     display = "database_name",

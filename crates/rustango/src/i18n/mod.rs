@@ -1137,7 +1137,7 @@ fn catalog_files(dir: &Path) -> Result<Vec<(Locale, std::path::PathBuf)>, I18nEr
         let locale = Locale::new(stem);
         if out.iter().any(|(l, _)| *l == locale) {
             tracing::warn!(
-                file = %p.display(),
+                target: "rustango::i18n", file = %p.display(),
                 locale = locale.as_str(),
                 "i18n: duplicate catalog for one locale in the same directory, ignored"
             );

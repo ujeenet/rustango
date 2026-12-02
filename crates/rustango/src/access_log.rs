@@ -809,7 +809,7 @@ mod observability_mount_tests {
             Router::new().route(
                 "/",
                 get(|| async {
-                    tracing::info!("in handler");
+                    tracing::info!(target: "rustango::access_log::observability_mount_tests", "in handler");
                     "ok"
                 }),
             ),

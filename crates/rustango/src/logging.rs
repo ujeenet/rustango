@@ -937,7 +937,8 @@ mod rendered {
             // Inside a span and with a target: `Compact` differs from
             // `Full` only in how it renders those, so a bare event
             // cannot tell them apart.
-            let span = tracing::info_span!("req", route = "/x");
+            let span =
+                tracing::info_span!(target: "rustango::logging::rendered", "req", route = "/x");
             let _g = span.enter();
             tracing::info!(target: "demo::target", answer = 42, "hello");
         });

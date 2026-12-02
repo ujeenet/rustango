@@ -296,7 +296,7 @@ impl Drop for LockGuard {
         // Log it, since the caller probably meant to release.
         if !self.released.load(std::sync::atomic::Ordering::SeqCst) {
             tracing::debug!(
-                key = %self.key,
+                target: "rustango::distributed_lock", key = %self.key,
                 "DistributedLock guard dropped without release(); waiting for TTL"
             );
         }

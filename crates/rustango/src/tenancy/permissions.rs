@@ -89,7 +89,7 @@ const AUTH_NAMESPACE: &str = "auth";
 /// migration engine owns it like every other framework table.
 #[derive(Model, Debug, Clone)]
 #[rustango(
-    table = "rustango_permissions", access = "open",
+    table = "rustango_permissions", app = "tenancy", access = "open",
     display = "codename",
     // `unique_together` values are emitted verbatim as index columns
     // (no field→column resolution in the macro), so use the DB column
@@ -135,6 +135,7 @@ pub struct Permission {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_roles",
+    app = "tenancy",
     access = "open",
     display = "name",
     admin(
@@ -170,6 +171,7 @@ pub struct Role {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_role_permissions",
+    app = "tenancy",
     access = "open",
     display = "codename",
     unique_together = "role_id, codename",
@@ -201,6 +203,7 @@ pub struct RolePermission {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_user_roles",
+    app = "tenancy",
     access = "open",
     unique_together = "user_id, role_id",
     admin(list_display = "user_id, role_id", ordering = "user_id, role_id",)
@@ -225,6 +228,7 @@ pub struct UserRole {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_user_permissions",
+    app = "tenancy",
     access = "open",
     display = "codename",
     unique_together = "user_id, codename",

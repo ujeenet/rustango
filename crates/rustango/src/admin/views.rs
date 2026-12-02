@@ -651,7 +651,7 @@ pub(crate) async fn table_view(
                     })
                     .or_else(|| {
                         tracing::warn!(
-                            table = model.table,
+                            target: "rustango::admin::views", table = model.table,
                             name = %name,
                             "list_display names `{name}`, which is not a field, a \
                              registered computed field, a generic_fk, or a dotted \

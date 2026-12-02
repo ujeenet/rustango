@@ -16,6 +16,7 @@ use crate::Model;
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_operator_totp",
+    app = "tenancy",
     access = "never",
     managed = false,
     scope = "registry"

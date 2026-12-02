@@ -140,7 +140,7 @@ mod tests {
 
         scope(async {
             let span = tracing::info_span!(
-                "http.request",
+                target: "rustango::tenant_log::tests", "http.request",
                 tenant = tracing::field::Empty,
                 org_id = tracing::field::Empty,
             );
@@ -149,7 +149,7 @@ mod tests {
             record("acme", Some(7));
             record("acme", Some(7));
             record("acme", Some(7));
-            tracing::info!("handled");
+            tracing::info!(target: "rustango::tenant_log::tests", "handled");
         })
         .await;
 

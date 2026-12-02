@@ -378,6 +378,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango --features tenancy \
             --test branding_urls_are_escaped \
+            --test clippy_disallowed_paths_exist \
             --test database_url_one_resolver \
             --test dialect_branches_use_kind \
             --test docs_links \

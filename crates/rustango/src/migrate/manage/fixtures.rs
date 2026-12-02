@@ -838,7 +838,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                     abort = Some(msg);
                     break;
                 }
-                tracing::warn!("{msg}");
+                tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
                 skipped += 1;
                 continue;
             }
@@ -901,7 +901,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                 abort = Some(msg);
                 break;
             }
-            tracing::warn!("{msg}");
+            tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
             skipped += 1;
             continue;
         }
@@ -931,7 +931,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                 abort = Some(msg);
                 break;
             }
-            tracing::warn!("{msg}");
+            tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
             skipped += 1;
             continue;
         }
@@ -1000,7 +1000,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                     abort = Some(msg);
                     break;
                 }
-                tracing::warn!("{msg}");
+                tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
                 skipped += 1;
             }
         }
@@ -1014,7 +1014,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
         };
         if let Err(e) = res {
             let msg = format!("loaddata: {what} link: {e}");
-            tracing::warn!("{msg}");
+            tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
             loaded -= 1;
             skipped += 1;
             if parsed.on_error == OnRowError::Abort && abort.is_none() {
@@ -1038,7 +1038,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                     abort = Some(msg);
                     break 'rels;
                 }
-                tracing::warn!("{msg}");
+                tracing::warn!(target: "rustango::migrate::manage::fixtures", "{msg}");
             }
             skipped += lost;
         }

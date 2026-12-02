@@ -183,10 +183,10 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 `rustango::tenancy::operator_console::action`, ein Event pro Änderung; mit
 `RUST_LOG=rustango::tenancy::operator_console::action=info` sehen Sie nur diese.
 
-Das sind die Targets, die das Framework explizit benennt. Events ohne eigenes
-Target erben ihren Modulpfad, was dieselbe Form ergibt —
+Das sind die Subsystem-Targets. Alle anderen Events des Frameworks setzen fest
+den Modulpfad, in dem sie geschrieben wurden, was dieselbe Form ergibt —
 `rustango::access_log` und `rustango::tracing_layer` sind genauso erreichbar wie
-die Zeilen oben.
+die Zeilen oben und behalten ihr Target, wenn Code verschoben wird.
 
 > **Ein Target ist ein String, kein Pfad.** `target: "crate::cache"` kompiliert
 > anstandslos und liegt dann in einem Namensraum, auf den kein Filter passt.

@@ -67,7 +67,7 @@ where
         Ok(None) => {}
         Err(e) => {
             tracing::warn!(
-                cache_key = %key,
+                target: "rustango::cache_fragment", cache_key = %key,
                 error = %e,
                 "cache_fragment: backend `get` failed; recomputing",
             );
@@ -76,7 +76,7 @@ where
     let computed = compute().await;
     if let Err(e) = cache.set(key, &computed, ttl).await {
         tracing::warn!(
-            cache_key = %key,
+            target: "rustango::cache_fragment", cache_key = %key,
             error = %e,
             "cache_fragment: backend `set` failed; serving fresh value anyway",
         );

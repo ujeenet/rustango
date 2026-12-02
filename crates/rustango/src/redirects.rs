@@ -135,7 +135,7 @@ impl RedirectMap {
             }
             let mut parts = line.splitn(3, ',').map(str::trim);
             let (Some(from), Some(to)) = (parts.next(), parts.next()) else {
-                tracing::warn!(line_no = line_no + 1, "redirect CSV: missing from/to");
+                tracing::warn!(target: "rustango::redirects", line_no = line_no + 1, "redirect CSV: missing from/to");
                 continue;
             };
             let permanent = parts

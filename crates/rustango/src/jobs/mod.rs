@@ -920,7 +920,7 @@ pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     let name = dl.name;
     if let Err(panic) = crate::panic_guard::catch_unwind(cb(dl)).await {
         let msg = crate::panic_guard::panic_message(&*panic);
-        tracing::error!(job = name, panic = msg, "dead-letter callback panicked");
+        tracing::error!(target: "rustango::jobs", job = name, panic = msg, "dead-letter callback panicked");
     }
 }
 
@@ -1115,7 +1115,7 @@ impl JobQueue for InMemoryJobQueue {
                 lock(&ledger).commit(&id);
                 if let Err(e) = enqueue(&tx, &pending, envelope) {
                     lock(&ledger).finish(&id);
-                    tracing::error!(error = %e, "job dispatched in a committed block was lost");
+                    tracing::error!(target: "rustango::jobs", error = %e, "job dispatched in a committed block was lost");
                 }
             });
             return Ok(Enqueued::Queued(id));
@@ -1168,7 +1168,7 @@ impl JobQueue for InMemoryJobQueue {
             // Still counted in `pending`; back on the queue for the next
             // start, with the run spent as on the DB queue.
             if let Some(mut job) = current[n].lock().unwrap().take() {
-                tracing::warn!(job = job.name, "job aborted at shutdown; re-queued");
+                tracing::warn!(target: "rustango::jobs", job = job.name, "job aborted at shutdown; re-queued");
                 lock(&self.ledger).requeue(&job.id);
                 job.attempt += 1;
                 let _ = self.tx.send(job);
@@ -1386,7 +1386,7 @@ async fn dead_letter_job(
         // The callback sees who enqueued the job, as the job did.
         job.context.install(deliver_dead_letter(cb, dl)).await;
     } else {
-        tracing::error!(job = job.name, attempts, error = %error, "job dead-lettered");
+        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error = %error, "job dead-lettered");
     }
 }
 

@@ -9,7 +9,12 @@ use crate::sql::{ExistsPool as _, Pool};
 
 /// One spent id; the row can go once `exp` has passed.
 #[derive(crate::Model, Debug, Clone)]
-#[rustango(table = "rustango_used_jti", access = "never", scope = "registry")]
+#[rustango(
+    table = "rustango_used_jti",
+    app = "tenancy",
+    access = "never",
+    scope = "registry"
+)]
 pub struct UsedJti {
     #[rustango(primary_key, max_length = 128)]
     #[rustango(help_text = "The spent token id.")]

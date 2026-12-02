@@ -513,7 +513,7 @@ async fn one_operator(
 /// [`super::withheld`], logged under the acting operator (#2171).
 fn withheld(op: &auth::Operator, what: &str, e: &dyn std::fmt::Display) -> String {
     super::withheld_in(
-        &tracing::error_span!("operator_console", operator = %op.username),
+        &tracing::error_span!(target: "rustango::tenancy::operator_console::operators", "operator_console", operator = %op.username),
         "operator_console::operators",
         what,
         e,

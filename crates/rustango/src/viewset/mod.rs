@@ -629,7 +629,7 @@ impl ViewSetFilter for OwnedBy {
             // The column named at mount time is not on this model.
             // Deny: there is no owner to scope to.
             tracing::error!(
-                model = schema.table,
+                target: "rustango::viewset", model = schema.table,
                 column = self.column,
                 "OwnedBy names a column this model does not have — denying every row"
             );
@@ -2097,7 +2097,7 @@ impl WriteSet {
                             Some((_, v)) if *v == value => {}
                             Some(_) => {
                                 tracing::error!(
-                                    model = schema.table,
+                                    target: "rustango::viewset", model = schema.table,
                                     field,
                                     "two write pins disagree on one field — denying"
                                 );
@@ -2106,7 +2106,7 @@ impl WriteSet {
                         },
                         None => {
                             tracing::error!(
-                                model = schema.table,
+                                target: "rustango::viewset", model = schema.table,
                                 field,
                                 "write pin names a field this model does not have — denying"
                             );

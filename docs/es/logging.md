@@ -186,10 +186,10 @@ Los cambios en la consola van también a
 `rustango::tenancy::operator_console::action`, un evento por cambio;
 `RUST_LOG=rustango::tenancy::operator_console::action=info` muestra solo esos.
 
-Esos son los targets que el framework nombra explícitamente. Los eventos que no
-nombran ninguno heredan su ruta de módulo, lo que da la misma forma:
+Esos son los targets de subsistema. Los demás eventos del framework fijan la
+ruta de módulo donde se escribieron, lo que da la misma forma:
 `rustango::access_log` y `rustango::tracing_layer` se alcanzan igual que las
-filas de arriba.
+filas de arriba y conservan su target cuando el código se mueve.
 
 > **Un target es una cadena, no una ruta.** `target: "crate::cache"` compila sin
 > problema y luego se queda en un espacio de nombres que ningún filtro casa.

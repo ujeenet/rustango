@@ -93,7 +93,7 @@ impl SessionSecret {
             match Self::from_b64(&raw) {
                 Ok(secret) => return secret,
                 Err(e) => {
-                    tracing::warn!(error = %e, "RUSTANGO_SESSION_SECRET unusable — falling back to random");
+                    tracing::warn!(target: "rustango::session", error = %e, "RUSTANGO_SESSION_SECRET unusable — falling back to random");
                     eprintln!(
                         "\x1b[33;1mwarning:\x1b[0m {e}. Using a random key. \
                          Sessions will NOT survive a server restart.",
@@ -137,7 +137,7 @@ impl SessionSecret {
             Ok(bytes) => Self(bytes),
             Err(e) => {
                 tracing::warn!(
-                    path = %disk_path.display(),
+                    target: "rustango::session", path = %disk_path.display(),
                     error = %e,
                     "could not persist session secret to disk — using ephemeral random key",
                 );
@@ -315,7 +315,7 @@ pub fn secure_cookies() -> bool {
 /// The secret is unset, so sessions end on every restart.
 fn warn_secret_unset() {
     tracing::warn!(
-        "RUSTANGO_SESSION_SECRET not set — generating random key (sessions \
+        target: "rustango::session", "RUSTANGO_SESSION_SECRET not set — generating random key (sessions \
          will not survive server restarts; set the env var for production)",
     );
 }
@@ -327,7 +327,7 @@ fn warn_secret_unset() {
 /// look like it worked.
 pub(crate) fn warn_unusable_secret(reason: &str) {
     tracing::warn!(
-        reason,
+        target: "rustango::session", reason,
         "RUSTANGO_SESSION_SECRET is set but unusable — falling back to the persisted key",
     );
     eprintln!(
@@ -347,7 +347,7 @@ pub(crate) fn load_or_create_key_file(
     match std::fs::read(path) {
         Ok(bytes) if bytes.len() >= 32 => {
             restrict_session_secret_perms(path);
-            tracing::info!(path = %path.display(), "loaded persisted {what} from disk");
+            tracing::info!(target: "rustango::session", path = %path.display(), "loaded persisted {what} from disk");
             return Ok(bytes);
         }
         Ok(_) => {}
@@ -363,7 +363,7 @@ pub(crate) fn load_or_create_key_file(
     }
     let on_disk = persist_secret(path, &buf)?;
     tracing::info!(
-        path = %path.display(),
+        target: "rustango::session", path = %path.display(),
         "generated new {what} and persisted to disk (set {var} to override; \
          this message only fires on first boot)",
     );
@@ -450,7 +450,7 @@ fn restrict_session_secret_perms(path: &std::path::Path) {
         let loose = std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0);
         if loose {
             tracing::warn!(
-                path = %path.display(),
+                target: "rustango::session", path = %path.display(),
                 "session secret link points to a file other users can read; not changed. \
                  Restrict it and rotate the key",
             );
@@ -462,7 +462,7 @@ fn restrict_session_secret_perms(path: &std::path::Path) {
         return;
     }
     tracing::warn!(
-        path = %path.display(),
+        target: "rustango::session", path = %path.display(),
         mode = format!("{:o}", perms.mode() & 0o777),
         "session secret file was readable by other users; setting it to 0600. \
          Rotate the key: it may have been read",

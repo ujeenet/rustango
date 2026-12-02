@@ -311,7 +311,7 @@ pub async fn notify<N: Notifiable, T: Notification<N>>(
     }
     // Log
     if let Some(line) = &dispatch.log {
-        tracing::info!(notification = %line, "notifications");
+        tracing::info!(target: "rustango::notifications", notification = %line, "notifications");
         result.log = ChannelOutcome::Delivered;
     }
 

@@ -409,7 +409,7 @@ async fn handle_csp_report(body: axum::body::Bytes) -> axum::http::StatusCode {
             }
             let skipped = violations.count();
             if skipped > 0 {
-                tracing::warn!(skipped, "CSP violation reports not logged");
+                tracing::warn!(target: "rustango::security_headers", skipped, "CSP violation reports not logged");
             }
         }
         // `report-uri`: `{"csp-report": {...}}`.
@@ -437,7 +437,7 @@ fn log_csp_violation(document_uri: &str, violated: &str, blocked: &str) {
     // Query and fragment can carry tokens (`?token=`, `?code=`): log the path only.
     let no_query = |u: &'_ str| u.split(['?', '#']).next().unwrap_or_default().to_owned();
     tracing::warn!(
-        document_uri = ?no_query(document_uri),
+        target: "rustango::security_headers", document_uri = ?no_query(document_uri),
         violated_directive = ?violated,
         blocked_uri = ?no_query(blocked),
         "CSP violation report",

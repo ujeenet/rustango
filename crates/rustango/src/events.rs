@@ -145,7 +145,7 @@ impl EventBus {
                 let run = crate::panic_guard::catch_unwind(async move { (wrapper.f)(event).await });
                 if let Err(panic) = run.await {
                     tracing::error!(
-                        event = std::any::type_name::<E>(),
+                        target: "rustango::events", event = std::any::type_name::<E>(),
                         panic = crate::panic_guard::panic_message(&*panic),
                         "event subscriber panicked"
                     );
