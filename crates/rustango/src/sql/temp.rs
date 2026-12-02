@@ -47,7 +47,9 @@ pub enum TempTableError {
 use std::marker::PhantomData;
 
 use crate::core::Model;
-use crate::sql::{Dialect, ExecError, PoolConn, PooledConn};
+#[cfg(feature = "tenancy")]
+use crate::sql::PooledConn;
+use crate::sql::{Dialect, ExecError, PoolConn};
 
 /// A `#[rustango(temporary)]` model, which only a [`TempConn`] can create.
 /// The derive implements it; do not implement it by hand.
@@ -200,20 +202,42 @@ database_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 
 /// One connection that owns temporary tables for its lifetime.
 ///
-/// ```ignore
-/// #[derive(Model)]
-/// #[rustango(temporary, table = "tmp_import_row")]
-/// struct ImportRow { #[rustango(primary_key)] id: i64, sku: String }
+/// ```no_run
+/// use rustango::query::QuerySet;
+/// use rustango::sql::{FetcherPool as _, Pool, TempConn};
 ///
-/// let mut t = TempConn::open(pool.acquire().await?).await?;
-/// t.create::<ImportRow>().await?;
-/// ImportRow::bulk_insert_on(&rows, &mut t).await?;
-/// let skus = QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?;
-/// let hits = Product::objects()
-///     .where_in_subquery("sku", skus)
-///     .fetch_on(&mut t)
-///     .await?;
-/// let conn = t.finish().await?;
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "product")]
+/// pub struct Product {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_length = 32)]
+///     pub sku: String,
+/// }
+///
+/// #[derive(rustango::Model)]
+/// #[rustango(temporary, table = "tmp_import_row")]
+/// pub struct ImportRow {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+///     #[rustango(max_length = 32)]
+///     pub sku: String,
+/// }
+///
+/// async fn run(pool: &Pool, rows: &[ImportRow]) -> Result<(), rustango::sql::ExecError> {
+///     let mut t = TempConn::open(pool.acquire().await?).await?;
+///     t.create::<ImportRow>().await?;
+///     ImportRow::bulk_insert_on(rows, &mut t).await?;
+///     let skus = QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?;
+///     let hits = Product::objects()
+///         .where_in_subquery("sku", skus)
+///         .fetch_on(&mut t)
+///         .await?;
+///     # let _ = hits;
+///     let _conn = t.finish().await?;
+///     Ok(())
+/// }
+/// # fn main() {}
 /// ```
 ///
 /// Every `_on` query runs on it; a statement naming a temp table anywhere

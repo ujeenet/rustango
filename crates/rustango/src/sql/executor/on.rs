@@ -134,6 +134,7 @@ impl PoolConn {
     }
 
     /// `conn`, checked out of the pool `pool` names.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
         Self {
             conn,
@@ -143,6 +144,7 @@ impl PoolConn {
     }
 
     /// The driver connection and its pool.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
         (self.conn, self.pool)
     }

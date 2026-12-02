@@ -2281,9 +2281,19 @@ impl<T: Model> QuerySet<T> {
     /// Fill `T`'s `fields` from `source` (a `values_list` in the same
     /// order) with one `INSERT … SELECT`: the rows never reach the app.
     ///
-    /// ```ignore
-    /// let src = Product::objects().filter("stock__gt", 0).values_list(&["id", "sku"]).compile()?;
-    /// QuerySet::<ImportRow>::insert_from(&["id", "sku"], src).execute_on(&mut t).await?;
+    /// ```no_run
+    /// # use rustango::query::QuerySet;
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "product")]
+    /// # pub struct Product { #[rustango(primary_key)] pub id: i64, pub stock: i32 }
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "restock")]
+    /// # pub struct Restock { #[rustango(primary_key)] pub id: i64 }
+    /// # async fn run(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+    /// let src = Product::objects().filter("stock", 0).values_list(&["id"]).compile()?;
+    /// let n = QuerySet::<Restock>::insert_from(&["id"], src).execute(pool).await?;
+    /// # let _ = n; Ok(()) }
+    /// # fn main() {}
     /// ```
     #[must_use]
     pub fn insert_from(fields: &[&'static str], source: SelectQuery) -> InsertFrom<T> {
