@@ -948,7 +948,10 @@ mod tests {
         assert!(got.body.contains("Slow down"), "{}", got.body);
         assert!(got.headers.contains_key(header::RETRY_AFTER));
         let api = call(app, get_req("/", "application/json", false)).await;
-        assert!(api.body.starts_with('{'), "API clients keep the JSON");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&api.body).is_ok_and(|v| v.is_object()),
+            "API clients keep the JSON"
+        );
     }
 
     #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]

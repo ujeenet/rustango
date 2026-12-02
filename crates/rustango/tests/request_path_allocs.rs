@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use serde_json::{json, Value};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 
 #[global_allocator]
@@ -59,12 +58,12 @@ fn dictsort_copies_only_the_list() {
     let _serial = serial();
     let mut tera = tera::Tera::default();
     rustango::default_filters::register_filters(&mut tera);
-    let list = Value::Array(
+    let list = serde_json::Value::Array(
         (0..200)
-            .map(|i| json!({ "name": format!("n{:03}", (i * 7919) % 200) }))
+            .map(|i| serde_json::json!({ "name": format!("n{:03}", (i * 7919) % 200) }))
             .collect(),
     );
-    let args = HashMap::from([("key".to_owned(), json!("name"))]);
+    let args = HashMap::from([("key".to_owned(), serde_json::json!("name"))]);
     let (copy, _) = allocs(|| list.clone());
     for name in ["dictsort", "dictsortreversed"] {
         let filter = tera.get_filter(name).unwrap();
@@ -77,8 +76,12 @@ fn dictsort_copies_only_the_list() {
     }
 }
 
+#[cfg(any(feature = "sessions", feature = "jwt", feature = "tenancy"))]
 /// A typed read deserializes in place, no copy of the stored value first.
-fn typed_read_costs_one_decode(get: impl FnOnce() -> Option<Vec<String>>, stored: &Value) {
+fn typed_read_costs_one_decode(
+    get: impl FnOnce() -> Option<Vec<String>>,
+    stored: &serde_json::Value,
+) {
     use serde::Deserialize as _;
     let _serial = serial();
     let (decoding, _) = allocs(|| Vec::<String>::deserialize(stored).unwrap());
@@ -90,8 +93,9 @@ fn typed_read_costs_one_decode(get: impl FnOnce() -> Option<Vec<String>>, stored
     );
 }
 
-fn tags() -> Value {
-    json!(vec!["tag"; 8])
+#[cfg(any(feature = "sessions", feature = "jwt", feature = "tenancy"))]
+fn tags() -> serde_json::Value {
+    serde_json::json!(vec!["tag"; 8])
 }
 
 #[cfg(feature = "sessions")]

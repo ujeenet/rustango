@@ -80,6 +80,7 @@ impl Drop for Scratch {
                 .build()
                 .unwrap();
             rt.block_on(async {
+                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
                 let mut roles = roles;
                 #[cfg(feature = "postgres")]
                 roles.extend(crate::testkit::matrix::tenant_roles_in(&url).await);
