@@ -276,9 +276,13 @@ async fn settings_are_one_statement(pool: &Pool) {
         assert!(refused_by_dialect(&res), "got {res:?}");
         assert_eq!(sent, 0);
     }
-    let twice = three_settings().setting(TxSetting::new("app.a", "4").unwrap());
+    let twice = three_settings().setting(TxSetting::new("app.a", "secret-4").unwrap());
     let shown = format!("{twice:?}");
     assert_eq!(shown.matches("\"app.a\"").count(), 1, "{shown}");
+    assert!(
+        !shown.contains("secret-4"),
+        "a setting's value was shown: {shown}"
+    );
 }
 
 /// The current value of `app.account_id` on `pool` (`None` when unset).

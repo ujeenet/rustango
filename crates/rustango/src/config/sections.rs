@@ -229,6 +229,11 @@ pub struct DatabaseSettings {
     /// then this key once `Cli::with_settings` has loaded it. The prod
     /// tier refuses this key.
     pub url: Option<String>,
+    /// URL of the login that owns the schema, for migrations only: boot
+    /// migrate, `migrate` / `dbmigrate`, `flush` and the tenancy registry.
+    /// Same backend and database as `url`. `DATABASE_MIGRATE_URL` and
+    /// `RUSTANGO__DATABASE__MIGRATE_URL` win; the prod tier refuses this key.
+    pub migrate_url: Option<String>,
     /// Which backend this deploy expects: `"postgres"`, `"mysql"` or
     /// `"sqlite"`. Optional. When unset,
     /// [`DatabaseSettings::resolved_backend`] reads it from the URL
@@ -935,6 +940,7 @@ impl std::fmt::Debug for DatabaseSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseSettings")
             .field("url", &redacted_url(&self.url))
+            .field("migrate_url", &redacted_url(&self.migrate_url))
             .field("backend", &self.backend)
             .field("pool_max_size", &self.pool_max_size)
             .field("pool_min_size", &self.pool_min_size)
@@ -1033,10 +1039,17 @@ mod tests {
     fn settings_debug_redacts_every_secret() {
         let mut s = Settings::default();
         s.database.url = Some("postgres://app:DBSECRET@db/app?password=QSECRET".into());
+        s.database.migrate_url = Some("postgres://owner:OWNERSECRET@db/app".into());
         s.cache.redis_url = Some("redis://:REDISSECRET@cache:6379/0".into());
         s.mail.smtp_password = Some("SMTPSECRET".into());
         let dbg = format!("{s:?} {s:#?}");
-        for secret in ["DBSECRET", "QSECRET", "REDISSECRET", "SMTPSECRET"] {
+        for secret in [
+            "DBSECRET",
+            "QSECRET",
+            "OWNERSECRET",
+            "REDISSECRET",
+            "SMTPSECRET",
+        ] {
             assert!(!dbg.contains(secret), "{secret} in {dbg}");
         }
         assert!(

@@ -320,7 +320,23 @@ pub async fn migrate_registry<DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    migrate_registry_pool(&pools.registry_pool(), dir).await
+    migrate_registry_as(pools, dir, None).await
+}
+
+/// [`migrate_registry`] as the schema owner when `owner` is set.
+pub(crate) async fn migrate_registry_as<DB: Database>(
+    pools: &TenantPools<DB>,
+    dir: &Path,
+    owner: Option<&crate::migrate::owner::OwnerUrl>,
+) -> Result<Vec<Migration>, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let app = pools.registry_pool();
+    crate::migrate::owner::as_owner(&app, owner, |ddl| async move {
+        migrate_registry_pool(&ddl, dir).await
+    })
+    .await
 }
 
 /// Backend-agnostic registry migration runner — counterpart of
@@ -837,6 +853,7 @@ where
             .map(|o| o as &dyn crate::migrate::MigrationObserver),
         crate::migrate::Signals::Fire {
             tenant: Some(&org.slug),
+            app: None,
         },
         |held| {
             let observer = project_progress
@@ -1024,6 +1041,7 @@ async fn run_for_one_tenant(
                     system_progress,
                     crate::migrate::Signals::Fire {
                         tenant: Some(&org.slug),
+                        app: None,
                     },
                     |held| {
                         let observer = project_progress
@@ -1097,6 +1115,7 @@ async fn run_for_one_tenant(
                 system_progress,
                 crate::migrate::Signals::Fire {
                     tenant: Some(&org.slug),
+                    app: None,
                 },
                 |held| {
                     let observer = project_progress

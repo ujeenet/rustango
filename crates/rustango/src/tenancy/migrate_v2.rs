@@ -518,6 +518,20 @@ fn migrate_err(e: run::RunError) -> TenancyError {
     TenancyError::Migrate(e.into())
 }
 
+/// [`run_fleet_as`] on the serving login.
+#[cfg(test)]
+pub(crate) async fn run_fleet<DB: Database>(
+    pools: &TenantPools<DB>,
+    dir: &Path,
+    registry_url: &str,
+    fo: &FleetOptions,
+) -> Result<FleetReport, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    run_fleet_as(pools, dir, registry_url, fo, None).await
+}
+
 /// The registry chain, then every tenant's, under the fleet lock and a
 /// fleet record (8.3). A registry failure is an error; a tenant failure is
 /// recorded in the registry cache (its error class only) and the run goes
@@ -532,8 +546,29 @@ fn migrate_err(e: run::RunError) -> TenancyError {
 /// # Errors
 /// The registry chain, a blocker in any tenant, another unfinished fleet
 /// plan, an unknown canary, a hung lock holder, or reading the orgs.
-pub(crate) async fn run_fleet<DB: Database>(
+///
+/// With `owner` the registry half (its chain, the fleet lock and records)
+/// runs as the schema owner; tenants keep their own logins.
+pub(crate) async fn run_fleet_as<DB: Database>(
     pools: &TenantPools<DB>,
+    dir: &Path,
+    registry_url: &str,
+    fo: &FleetOptions,
+    owner: Option<&crate::migrate::owner::OwnerUrl>,
+) -> Result<FleetReport, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    let app = pools.registry_pool();
+    crate::migrate::owner::as_owner(&app, owner, |registry| async move {
+        run_fleet_on(pools, &registry, dir, registry_url, fo).await
+    })
+    .await
+}
+
+async fn run_fleet_on<DB: Database>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
     dir: &Path,
     registry_url: &str,
     fo: &FleetOptions,
@@ -541,7 +576,6 @@ pub(crate) async fn run_fleet<DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
     let stopped =
         || TenancyError::Validation(format!("{}: {}", run::STOPPED, run::STOPPED_WAITING));

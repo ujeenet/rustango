@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- `DatabaseSettings` has a new field, `migrate_url`, and `EnvError` a new variant, `MigrateUrl` (both `#[non_exhaustive]`). Nothing changes while `DATABASE_MIGRATE_URL` is unset.
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
 
 ---

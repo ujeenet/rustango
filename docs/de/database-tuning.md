@@ -210,3 +210,42 @@ Voreinstellungen weichen von denen des primären Pools ab; insbesondere
 ist das Acquire-Timeout der Tenants großzügiger (30 Sekunden), was einen Blick wert
 ist, wenn Sie viele Tenants gegen Datenbanken betreiben, die unabhängig
 voneinander ausfallen können.
+
+## Ein eigener Login für Migrationen
+
+Der Server kann mit einem Login laufen, der nur Zeilen liest und schreibt,
+während Migrationen als der Login laufen, dem das Schema gehört. Setzen Sie
+die URL des Eigentümers in `DATABASE_MIGRATE_URL` (oder
+`RUSTANGO__DATABASE__MIGRATE_URL`, oder `[database] migrate_url`; die
+Prod-Stufe lehnt sie in einer Datei ab):
+
+```
+DATABASE_URL=postgres://app_rw:pw@pgbouncer:6432/shop
+DATABASE_MIGRATE_URL=postgres://shop_owner:pw@db:5432/shop
+```
+
+- Sie muss dasselbe Backend und dieselbe Datenbank wie `DATABASE_URL`
+  nennen; Host und Port dürfen abweichen, damit Migrationen einen Pooler
+  umgehen können. SQLite hat keine Logins und lehnt sie ab. Die Parameter
+  `options` und `search_path` werden abgelehnt. Eine falsche Paarung stoppt
+  `runserver`, bevor er verbindet; `check --deploy` meldet sie.
+- Sie gilt für Boot-Migrate (beide Engines), `migrate`, `dbmigrate`, `flush`
+  und die Migrationen der Tenancy-Registry (`server::Builder::migrate_url`
+  setzt sie im Code). Schema- und Datenbank-Tenants behalten ihre eigenen
+  Logins. Seeds und `before_serve`-Hooks bekommen den Server-Pool, ebenso die
+  Signal-Handler des Boot-Migrate.
+- Der Eigentümer-Pool wird geschlossen, bevor der Server öffnet; der Server
+  hält keine Eigentümer-Verbindung.
+- Nach einem Lauf als Eigentümer prüft auf PostgreSQL eine Abfrage, ob der
+  Server-Login jede Tabelle und Sequenz nutzen kann, und loggt eine Warnung
+  mit denen, die er nicht nutzen kann, bevor ein Seed läuft. Vergeben Sie die
+  Rechte einmal als Eigentümer:
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app_rw;
+```
+
+Halten Sie `DATABASE_MIGRATE_URL` im Deploy-Job, der migriert, nicht in der
+Server-Umgebung: Dort gesetzt, gibt sie dem Server-Prozess DDL-Rechte.

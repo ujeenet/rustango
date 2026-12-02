@@ -14,6 +14,8 @@ pub(crate) struct DeployAuditEnv {
     pub database_url: Result<String, String>,
     /// `DATABASE_URL` and `DB_*` both set: the resolver's warning.
     pub database_style_conflict: Option<String>,
+    /// `DATABASE_MIGRATE_URL` set and paired (`true`), unset, or why it is refused.
+    pub migrate_url: Result<bool, String>,
     pub apex_domain: ApexDomain,
     pub bind: Option<String>,
     /// An admin was built without session auth (#1627).
@@ -40,6 +42,12 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
         session_secret: std::env::var("RUSTANGO_SESSION_SECRET").ok(),
         database_url: crate::env::database_url_from_env().map_err(|e| e.to_string()),
         database_style_conflict: crate::env::database_style_conflict(),
+        migrate_url: match crate::env::database_url_from_env() {
+            Ok(url) => crate::migrate::owner::OwnerUrl::from_env(&url)
+                .map(|o| o.is_some())
+                .map_err(|e| e.to_string()),
+            Err(_) => Ok(false),
+        },
         #[cfg(feature = "tenancy")]
         apex_domain: if tenancy {
             ApexDomain::Tenancy(crate::tenancy::server::configured_apex_domain())
@@ -202,6 +210,15 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
     }
     if let Some(conflict) = &env.database_style_conflict {
         out.warnings.push(conflict.clone());
+    }
+    match &env.migrate_url {
+        Err(e) => out.errors.push(e.clone()),
+        Ok(true) => out.info.push(
+            "DATABASE_MIGRATE_URL set: migrations run as the schema owner; \
+             keep it out of the serving env"
+                .into(),
+        ),
+        Ok(false) => {}
     }
 
     // A single-database deploy needs no apex.

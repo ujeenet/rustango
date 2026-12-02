@@ -203,6 +203,7 @@ pub use login::{configure_login_field, find_login_user, login_field, login_key};
 pub use login::{email_gaps, EmailGaps};
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
+pub(crate) use migrate::migrate_registry_as;
 pub use migrate::{
     migrate_one_tenant, migrate_registry, migrate_registry_pool, migrate_tenants_db,
     migrate_tenants_db_with_progress, migrate_tenants_dyn, migrate_tenants_dyn_with_progress,

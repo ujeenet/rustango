@@ -210,3 +210,44 @@ le guide `manage`. Leurs valeurs par défaut diffèrent de celles du pool
 principal ; en particulier le délai d'acquisition des tenants est plus
 généreux (30 secondes), ce qui mérite un examen si vous exploitez de nombreux tenants
 sur des bases pouvant devenir injoignables indépendamment.
+
+## Un login séparé pour les migrations
+
+Le serveur peut tourner avec un login qui ne fait que lire et écrire des
+lignes, pendant que les migrations tournent avec le login propriétaire du
+schéma. Mettez l'URL du propriétaire dans `DATABASE_MIGRATE_URL` (ou
+`RUSTANGO__DATABASE__MIGRATE_URL`, ou `[database] migrate_url` ; le niveau
+prod la refuse dans un fichier) :
+
+```
+DATABASE_URL=postgres://app_rw:pw@pgbouncer:6432/shop
+DATABASE_MIGRATE_URL=postgres://shop_owner:pw@db:5432/shop
+```
+
+- Elle doit nommer le même backend et la même base que `DATABASE_URL` ;
+  l'hôte et le port peuvent différer, pour que les migrations contournent un
+  pooler. SQLite n'a pas de logins et la refuse. Les paramètres `options` et
+  `search_path` sont refusés. Une mauvaise paire arrête `runserver` avant
+  toute connexion ; `check --deploy` la signale.
+- Elle sert au migrate du démarrage (les deux moteurs), à `migrate`,
+  `dbmigrate`, `flush` et aux migrations du registre de tenancy
+  (`server::Builder::migrate_url` la fixe dans le code). Les tenants en
+  schéma et en base gardent leurs propres logins. Les seeds et les hooks
+  `before_serve` reçoivent le pool du serveur, comme les handlers des signaux
+  du migrate du démarrage.
+- Le pool du propriétaire est fermé avant que le serveur n'ouvre ; le serveur
+  ne garde aucune connexion du propriétaire.
+- Après un passage en propriétaire sur PostgreSQL, une requête vérifie que le
+  login du serveur peut utiliser chaque table et séquence, et journalise un
+  avertissement nommant celles qu'il ne peut pas utiliser, avant tout seed.
+  Accordez-les une fois, en tant que propriétaire :
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app_rw;
+```
+
+Gardez `DATABASE_MIGRATE_URL` dans le job de déploiement qui migre, pas dans
+l'environnement du serveur : fixée là, elle donne au processus du serveur des
+droits DDL.

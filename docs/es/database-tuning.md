@@ -207,3 +207,42 @@ Sus valores por defecto difieren de los del pool principal; en concreto,
 el timeout de adquisición de los tenants es más generoso (30 segundos), algo que
 conviene revisar si ejecutas muchos tenants contra bases de datos que
 pueden caerse de forma independiente.
+
+## Un login aparte para las migraciones
+
+El servidor puede servir con un login que solo lee y escribe filas, mientras
+las migraciones corren con el login dueño del esquema. Ponga la URL del dueño
+en `DATABASE_MIGRATE_URL` (o `RUSTANGO__DATABASE__MIGRATE_URL`, o
+`[database] migrate_url`; el nivel prod la rechaza en un archivo):
+
+```
+DATABASE_URL=postgres://app_rw:pw@pgbouncer:6432/shop
+DATABASE_MIGRATE_URL=postgres://shop_owner:pw@db:5432/shop
+```
+
+- Debe nombrar el mismo backend y la misma base que `DATABASE_URL`; el host y
+  el puerto pueden cambiar, para que las migraciones eviten un pooler. SQLite
+  no tiene logins y la rechaza. Se rechazan los parámetros `options` y
+  `search_path`. Un par incorrecto detiene `runserver` antes de conectar;
+  `check --deploy` lo informa.
+- Se usa en el migrate del arranque (ambos motores), `migrate`, `dbmigrate`,
+  `flush` y las migraciones del registro de tenancy
+  (`server::Builder::migrate_url` la fija en código). Los tenants de esquema y
+  de base de datos conservan sus logins. Los seeds y los hooks `before_serve`
+  reciben el pool del servidor, igual que los handlers de las señales del
+  migrate del arranque.
+- El pool del dueño se cierra antes de que el servidor abra; el servidor no
+  guarda ninguna conexión del dueño.
+- Tras una ejecución como dueño en PostgreSQL, una consulta comprueba que el
+  login del servidor puede usar cada tabla y secuencia, y registra un aviso
+  con las que no puede, antes de cualquier seed. Concédalas una vez, como
+  dueño:
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app_rw;
+```
+
+Mantenga `DATABASE_MIGRATE_URL` en el job de despliegue que migra, no en el
+entorno del servidor: puesta ahí, da al proceso del servidor derechos de DDL.

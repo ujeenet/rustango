@@ -56,6 +56,14 @@ type NestFn = Box<
     dyn FnOnce(crate::sql::Pool) -> Result<Router, Box<dyn std::error::Error + Send + Sync>> + Send,
 >;
 
+/// Verbs that run as the schema owner when `DATABASE_MIGRATE_URL` is set.
+fn owner_verb(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("migrate" | "dbmigrate" | "flush")
+    )
+}
+
 /// `help`, `--help`, `-h` or no verb at all.
 fn is_help_verb(args: &[String]) -> bool {
     matches!(
@@ -66,15 +74,20 @@ fn is_help_verb(args: &[String]) -> bool {
 
 /// `runserver`'s auto-migrate: the same chains and signals as `manage migrate`.
 /// The only boot route of the single-database `Cli`.
+/// `app` is the serving pool signal handlers get; `pool` may be the owner's.
 async fn auto_migrate(
     pool: &crate::sql::Pool,
+    app: &crate::sql::Pool,
     dir: &std::path::Path,
 ) -> Result<(), crate::migrate::MigrateError> {
     let migrated = crate::migrate::manage::migrate_with_framework(
         pool,
         dir,
         &mut std::io::stderr(),
-        crate::migrate::Signals::Fire { tenant: None },
+        crate::migrate::Signals::Fire {
+            tenant: None,
+            app: Some(app),
+        },
         |held| crate::migrate::migrate_pool_locked(held, pool, dir, None),
     )
     .await;
@@ -82,6 +95,19 @@ async fn auto_migrate(
         Err(e) if crate::migrate::boot_skips_switched_db(&e) => Ok(()),
         other => other,
     }
+}
+
+/// Boot migrate (engine v1) as the schema owner when one is set.
+async fn auto_migrate_as(
+    pool: &crate::sql::Pool,
+    owner: Option<&crate::migrate::owner::OwnerUrl>,
+    dir: &std::path::Path,
+) -> Result<(), crate::migrate::MigrateError> {
+    let (app, dir) = (pool.clone(), dir.to_path_buf());
+    crate::migrate::owner::as_owner(pool, owner, |ddl| async move {
+        auto_migrate(&ddl, &app, &dir).await
+    })
+    .await
 }
 
 /// Boot migrate for an engine v2 project: `stop`, set by a shutdown signal,
@@ -946,6 +972,9 @@ impl Cli {
         if let Some(url) = s.database.url.as_deref() {
             crate::env::set_settings_database_url(url);
         }
+        if let Some(url) = s.database.migrate_url.as_deref() {
+            crate::env::set_settings_migrate_url(url);
+        }
 
         // `[tenancy] apex_domain` was parsed and dropped (#1379).
         // Process-wide like the cookie policy below; env still wins.
@@ -1421,6 +1450,16 @@ impl Cli {
         if args.first().map(String::as_str) == Some("check") {
             self.build_nested(&pool)?;
         }
+        if !no_db_verb && owner_verb(&args) {
+            if let Some(owner) = crate::migrate::owner::OwnerUrl::from_env(&url)? {
+                let dir = self.migrations_dir.clone();
+                crate::migrate::owner::as_owner(&pool, Some(&owner), |ddl| async move {
+                    crate::migrate::manage::run(&ddl, &dir, args).await
+                })
+                .await?;
+                return Ok(());
+            }
+        }
         crate::migrate::manage::run(&pool, &self.migrations_dir, args).await?;
         Ok(())
     }
@@ -1855,12 +1894,15 @@ impl Cli {
         #[cfg(not(feature = "postgres"))]
         {
             let url = crate::env::database_url_or_advice()?;
+            // Checked before any connect: a bad pairing never binds.
+            let owner = crate::migrate::owner::OwnerUrl::from_env(&url)?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool.clone(), pool).await;
+            return self.serve_after_boot(pool.clone(), pool, owner).await;
         }
         #[cfg(feature = "postgres")]
         {
             let url = crate::env::database_url_or_advice()?;
+            let owner = crate::migrate::owner::OwnerUrl::from_env(&url)?;
             // #560 — on a multi-backend build (e.g. `--features
             // postgres,sqlite`) this `cfg(postgres)` arm fires even
             // when `DATABASE_URL` is a `sqlite://` / `mysql://` URL.
@@ -1877,20 +1919,21 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool.clone(), pool).await;
+                return self.serve_after_boot(pool.clone(), pool, owner).await;
             }
             let pool = crate::sql::Pool::connect_postgres(&url).await?;
             let enum_pool = crate::sql::Pool::from(pool.clone());
-            self.serve_after_boot(enum_pool, pool).await
+            self.serve_after_boot(enum_pool, pool, owner).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
-    /// Boot migrate, the hooks, then serve `app_pool`'s app. An engine v2
-    /// project binds first and gates routes until migrated (6.11).
+    /// Boot migrate (as `owner` when set), the hooks, then serve `app_pool`'s
+    /// app. An engine v2 project binds first and gates routes until migrated (6.11).
     async fn serve_after_boot<P>(
         mut self,
         pool: crate::sql::Pool,
         app_pool: P,
+        owner: Option<crate::migrate::owner::OwnerUrl>,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
         P: Clone + Send + Sync + 'static,
@@ -1903,7 +1946,8 @@ impl Cli {
             crate::migrate::ProjectEngine::V2 { .. }
         );
         if !v2 || boot == BootMigrate::Skip {
-            boot.run(auto_migrate(&pool, &self.migrations_dir)).await?;
+            boot.run(auto_migrate_as(&pool, owner.as_ref(), &self.migrations_dir))
+                .await?;
             // The hooks' error is `Send + Sync` (so a hook can hold an error
             // across an `.await` without the future losing `Send`); coerce to
             // this fn's `Box<dyn Error>` at the boundary.
@@ -1927,8 +1971,12 @@ impl Cli {
         let dir = self.migrations_dir.clone();
         let stale_after = self.boot_stale_after();
         let booted = async {
-            boot.run(boot_migrate_v2(&pool, &dir, on_signal.flag(), stale_after))
-                .await?;
+            let (flag, dir) = (on_signal.flag(), dir.clone());
+            let migrate =
+                crate::migrate::owner::as_owner(&pool, owner.as_ref(), |ddl| async move {
+                    boot_migrate_v2(&ddl, &dir, flag, stale_after).await
+                });
+            boot.run(migrate).await?;
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
@@ -2795,6 +2843,208 @@ mod tests {
         assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// Boot migrate as `DATABASE_MIGRATE_URL`'s owner: the tables are the
+    /// owner's, the serving login (no CREATE, no BYPASSRLS) reads and writes
+    /// them, handlers get the serving pool, no owner session is left. Without
+    /// the owner the serving login cannot migrate (42501).
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn boot_migrate_runs_as_the_schema_owner_postgres() {
+        use crate::sql::raw_execute_pool as exec;
+        let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+            return;
+        };
+        let tag = format!("rgo_own_{}", std::process::id());
+        let (db, app_role) = (format!("{tag}_db"), format!("{tag}_app"));
+        let a = crate::sql::Pool::connect(&admin).await.unwrap();
+        let opts: sqlx::postgres::PgConnectOptions = admin.parse().unwrap();
+        let owner_role = opts.get_username().to_owned();
+        let cleanup = |a: crate::sql::Pool, db: String, role: String| async move {
+            let _ = exec(
+                &a,
+                &format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)"),
+                vec![],
+            )
+            .await;
+            let _ = exec(&a, &format!("DROP ROLE IF EXISTS \"{role}\""), vec![]).await;
+        };
+        cleanup(a.clone(), db.clone(), app_role.clone()).await;
+        exec(&a, &format!("CREATE DATABASE \"{db}\""), vec![])
+            .await
+            .unwrap();
+        exec(
+            &a,
+            &format!(
+                "CREATE ROLE \"{app_role}\" LOGIN PASSWORD 'app-pw' NOSUPERUSER NOCREATEDB \
+                 NOCREATEROLE NOBYPASSRLS"
+            ),
+            vec![],
+        )
+        .await
+        .unwrap();
+        let (base, _) = admin.rsplit_once('/').unwrap();
+        let owner_url = format!("{base}/{db}");
+        let app_url = format!(
+            "postgres://{app_role}:app-pw@{}:{}/{db}",
+            opts.get_host(),
+            opts.get_port()
+        );
+        let app = crate::sql::Pool::connect(&app_url).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // The serving login alone cannot create the tables.
+        let refused = auto_migrate_as(&app, None, &dir)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("permission denied"), "{refused}");
+
+        let owner = crate::migrate::owner::OwnerUrl::check(&app_url, &owner_url).unwrap();
+        #[cfg(feature = "signals")]
+        let (seen, post) = {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let s = seen.clone();
+            let db = db.clone();
+            let post = crate::signals::migrate::connect_post_migrate(move |ctx| {
+                if let Some(p) = ctx.pool.as_postgres() {
+                    let o = p.connect_options();
+                    if o.get_database() == Some(db.as_str()) {
+                        s.lock().unwrap().push(o.get_username().to_owned());
+                    }
+                }
+                async {}
+            });
+            (seen, post)
+        };
+        let ran = auto_migrate_as(&app, Some(&owner), &dir).await;
+        #[cfg(feature = "signals")]
+        crate::signals::migrate::disconnect_post_migrate(post);
+        ran.expect("migrated as the owner");
+        #[cfg(feature = "signals")]
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [app_role.clone()],
+            "handlers got the owner pool"
+        );
+
+        let owners: Vec<(String,)> = crate::sql::raw_query_pool(
+            "SELECT DISTINCT tableowner::text FROM pg_tables WHERE schemaname = 'public'",
+            vec![],
+            &app,
+        )
+        .await
+        .unwrap();
+        assert_eq!(owners, [(owner_role.clone(),)]);
+        // No default privileges yet: the check names what the app cannot use.
+        assert!(!crate::migrate::owner::warn_missing_dml(&app)
+            .await
+            .is_empty());
+        let o = crate::sql::Pool::connect(&owner_url).await.unwrap();
+        for g in [
+            format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO \"{app_role}\""),
+            format!("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO \"{app_role}\""),
+        ] {
+            exec(&o, &g, vec![]).await.unwrap();
+        }
+        o.close().await;
+        assert_eq!(
+            crate::migrate::owner::warn_missing_dml(&app).await,
+            Vec::<String>::new()
+        );
+        let ledger: Vec<(i64,)> =
+            crate::sql::raw_query_pool("SELECT COUNT(*) FROM rustango_migrations", vec![], &app)
+                .await
+                .unwrap();
+        assert!(ledger[0].0 >= 0);
+        // A login with no superuser bit sets its own transaction settings.
+        let q = app.clone();
+        crate::sql::atomic(&app, |_tx| {
+            Box::pin(async move {
+                let s = crate::sql::TxSetting::new("app.account_id", "7")?;
+                crate::sql::set_in_atomic(&q, &s).await
+            })
+        })
+        .await
+        .unwrap();
+        let left: Vec<(i64,)> = crate::sql::raw_query_pool(
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = $1 AND usename = $2",
+            vec![db.clone().into(), owner_role.clone().into()],
+            &a,
+        )
+        .await
+        .unwrap();
+        assert_eq!(left[0].0, 0, "an owner session outlived the boot migrate");
+        app.close().await;
+        cleanup(a.clone(), db, app_role).await;
+        a.close().await;
+    }
+
+    /// MySQL: the same with a DML-only serving user.
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn boot_migrate_runs_as_the_schema_owner_mysql() {
+        use crate::sql::raw_execute_pool as exec;
+        let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+            return;
+        };
+        let tag = format!("rgo_own_{}", std::process::id());
+        let (db, app_user) = (format!("{tag}_db"), format!("{tag}_app"));
+        let a = crate::sql::Pool::connect(&admin).await.unwrap();
+        let opts: sqlx::mysql::MySqlConnectOptions = admin.parse().unwrap();
+        let owner_user = opts.get_username().to_owned();
+        let cleanup = |a: crate::sql::Pool, db: String, user: String| async move {
+            let _ = exec(&a, &format!("DROP DATABASE IF EXISTS `{db}`"), vec![]).await;
+            let _ = exec(&a, &format!("DROP USER IF EXISTS '{user}'@'%'"), vec![]).await;
+        };
+        cleanup(a.clone(), db.clone(), app_user.clone()).await;
+        for sql in [
+            format!("CREATE DATABASE `{db}`"),
+            format!("CREATE USER '{app_user}'@'%' IDENTIFIED BY 'app-pw'"),
+            format!("GRANT SELECT, INSERT, UPDATE, DELETE ON `{db}`.* TO '{app_user}'@'%'"),
+        ] {
+            exec(&a, &sql, vec![]).await.unwrap();
+        }
+        let (base, _) = admin.rsplit_once('/').unwrap();
+        let owner_url = format!("{base}/{db}");
+        let app_url = format!(
+            "mysql://{app_user}:app-pw@{}:{}/{db}",
+            opts.get_host(),
+            opts.get_port()
+        );
+        let app = crate::sql::Pool::connect(&app_url).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let refused = auto_migrate_as(&app, None, &dir)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("denied"), "{refused}");
+        let owner = crate::migrate::owner::OwnerUrl::check(&app_url, &owner_url).unwrap();
+        auto_migrate_as(&app, Some(&owner), &dir)
+            .await
+            .expect("migrated as the owner");
+        let ledger: Vec<(i64,)> =
+            crate::sql::raw_query_pool("SELECT COUNT(*) FROM rustango_migrations", vec![], &app)
+                .await
+                .unwrap();
+        assert!(ledger[0].0 >= 0);
+        let left: Vec<(i64,)> = crate::sql::raw_query_pool(
+            "SELECT COUNT(*) FROM information_schema.processlist WHERE db = ? AND user = ?",
+            vec![db.clone().into(), owner_user.into()],
+            &a,
+        )
+        .await
+        .unwrap();
+        assert_eq!(left[0].0, 0, "an owner session outlived the boot migrate");
+        app.close().await;
+        cleanup(a.clone(), db, app_user).await;
+        a.close().await;
+    }
+
     /// `runserver`'s auto-migrate sends `pre_migrate` and `post_migrate`.
     #[cfg(all(feature = "sqlite", feature = "signals"))]
     #[tokio::test]
@@ -2826,7 +3076,7 @@ mod tests {
             }
             async {}
         });
-        let res = auto_migrate(&pool, &dir).await;
+        let res = auto_migrate(&pool, &pool, &dir).await;
         sig::disconnect_pre_migrate(pre);
         sig::disconnect_post_migrate(post);
         res.expect("auto-migrate");
@@ -2842,7 +3092,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
         let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        auto_migrate(&pool, &dir).await.expect("auto-migrate");
+        auto_migrate(&pool, &pool, &dir)
+            .await
+            .expect("auto-migrate");
         let applied: i64 =
             crate::sql::sqlx::query_scalar("SELECT COUNT(*) FROM __rustango_system_migrations__")
                 .fetch_one(pool.as_sqlite().unwrap())
@@ -2871,7 +3123,9 @@ mod tests {
         std::fs::write(dir.join("0001_a.json"), r#"{"engine": 2, "format": 1}"#).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
         let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        let err = auto_migrate(&pool, &dir).await.expect_err("v2 project");
+        let err = auto_migrate(&pool, &pool, &dir)
+            .await
+            .expect_err("v2 project");
         assert!(
             matches!(err, crate::migrate::MigrateError::EngineV2 { .. }),
             "{err}"
@@ -3291,7 +3545,7 @@ mod tests {
         )
         .await
         .unwrap();
-        auto_migrate(&pool, &dir).await.expect("boot serves");
+        auto_migrate(&pool, &pool, &dir).await.expect("boot serves");
         let mut out = Vec::new();
         let err =
             crate::migrate::manage::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)

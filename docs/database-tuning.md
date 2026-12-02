@@ -200,3 +200,40 @@ those are configured separately through `TenantPoolsConfig` — see
 differ from the primary pool's; in particular the tenant acquire timeout
 is more generous (30 seconds), which is worth reviewing if you run many tenants
 against databases that can become unreachable independently.
+
+## A separate login for migrations
+
+The server can serve as a login that only reads and writes rows, while
+migrations run as the login that owns the schema. Set the owner's URL in
+`DATABASE_MIGRATE_URL` (or `RUSTANGO__DATABASE__MIGRATE_URL`, or
+`[database] migrate_url`; the prod tier refuses it in a file):
+
+```
+DATABASE_URL=postgres://app_rw:pw@pgbouncer:6432/shop
+DATABASE_MIGRATE_URL=postgres://shop_owner:pw@db:5432/shop
+```
+
+- It must name the same backend and database as `DATABASE_URL`; the host
+  and port may differ, so migrations can skip a pooler. SQLite has no
+  logins and refuses it. `options` and `search_path` parameters are refused.
+  A bad pairing stops `runserver` before it connects; `check --deploy`
+  reports it.
+- It is used by boot migrate (both engines), `migrate`, `dbmigrate`, `flush`
+  and the tenancy registry's migrations (`server::Builder::migrate_url` sets it
+  in code). Schema and database tenants keep their own logins. Seeds and
+  `before_serve` hooks get the serving pool, and so do boot migrate's signal
+  handlers.
+- The owner pool is closed before the server opens; the server holds no
+  owner connection.
+- After an owner run on PostgreSQL one query checks that the serving login
+  can use every table and sequence, and logs a warning naming those it
+  cannot, before any seed runs. Grant them once, as the owner:
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app_rw;
+```
+
+Keep `DATABASE_MIGRATE_URL` in the deploy job that migrates, not in the
+serving environment: set there, it gives the serving process DDL rights.

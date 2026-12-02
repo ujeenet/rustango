@@ -190,7 +190,9 @@ where
     // SIGTERM or Ctrl-C: each tenant finishes its unit in flight, then it stops (6.11).
     let on_signal = crate::shutdown::StopOnSignal::listen();
     fo.stop = Some(on_signal.flag());
-    let report = fleet::run_fleet(f.pools, dir, f.registry_url, &fo).await?;
+    let owner = crate::migrate::owner::OwnerUrl::from_env(f.registry_url)
+        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let report = fleet::run_fleet_as(f.pools, dir, f.registry_url, &fo, owner.as_ref()).await?;
     drop(on_signal);
     writeln!(
         w,

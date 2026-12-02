@@ -2262,6 +2262,7 @@ fn good_prod_env() -> DeployAuditEnv {
         session_secret: Some("a".repeat(48)),
         database_url: Ok("postgres://app:s3cr3t@db.example.com/app_prod".into()),
         database_style_conflict: None,
+        migrate_url: Ok(false),
         apex_domain: ApexDomain::Tenancy(Some("app.example.com".into())),
         bind: Some("0.0.0.0:8080".into()),
         ungated_admin: false,
@@ -2586,6 +2587,27 @@ fn deploy_audit_refuses_a_settings_file_database_url_on_prod() {
         "{:?}",
         r.errors
     );
+}
+
+/// A migration URL that does not pair is an error; a paired one is noted.
+#[test]
+fn deploy_audit_reports_the_migrate_url() {
+    let bad = DeployAuditEnv {
+        migrate_url: Err("DATABASE_MIGRATE_URL: SQLite has no logins".into()),
+        ..good_prod_env()
+    };
+    assert!(run(&bad)
+        .errors
+        .iter()
+        .any(|e| e.contains("DATABASE_MIGRATE_URL")));
+    let set = DeployAuditEnv {
+        migrate_url: Ok(true),
+        ..good_prod_env()
+    };
+    assert!(run(&set)
+        .info
+        .iter()
+        .any(|i| i.contains("DATABASE_MIGRATE_URL")));
 }
 
 #[test]

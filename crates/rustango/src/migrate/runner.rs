@@ -504,10 +504,14 @@ pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
 
 /// Whether a run fires `pre_migrate` / `post_migrate`. They fire outside
 /// the migrate lock, so a handler may migrate again.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) enum Signals<'a> {
     /// Every `migrate` run's contract; `tenant` names the run's tenant.
-    Fire { tenant: Option<&'a str> },
+    /// `app` is the serving pool handlers get when the run is on the owner login.
+    Fire {
+        tenant: Option<&'a str>,
+        app: Option<&'a crate::sql::Pool>,
+    },
     /// The registry's own run only.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     Skip,
