@@ -429,9 +429,6 @@ Unterschiede zum Admin-Ablauf:
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` und
   `tenancy::member_auth::TenantAccounts(pool)` auf; die übergebene
   `EffectivePolicy` ist die Anmelde-Policy, gehören ihre Regeln also dorthin.
-  Das veraltete `find_or_provision_member` wendet die Regeln eines
-  Tenant-Providers noch an, aber ein App-Schlüssel hat keine: Mit
-  `auto_provision` registriert es jede verifizierte E-Mail.
 - **Ein eigenes Session-Cookie.** Das Member-Cookie
   (`rustango_member_session`) ist von den Tenant- / Admin-Session-Cookies
   **domänengetrennt**: die signierte Nachricht trägt einen Tag pro Domäne und

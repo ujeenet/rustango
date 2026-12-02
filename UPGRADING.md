@@ -155,6 +155,20 @@ untouched.
 
 ## Unreleased
 
+Removed (each was `#[deprecated]`):
+
+- Derived `<child>_set_pool`, `save_pool`, `delete_pool`, `insert_pool`: drop the `_pool` suffix (`save`, `delete`, `insert`, `<child>_set`).
+- `audit::emit_one_pool` / `emit_many_pool`: use `audit::emit_one` / `emit_many`.
+- `ViewSet::router_pool`: use `ViewSet::router`.
+- `MediaManager::new_pool`: use `MediaManager::new`. `pool_dyn`: use `pool()`. `list_collections`: use `list_collections_paged`.
+- `AccessLogLayer::trust_proxy_headers`: use `use_real_ip`.
+- `session::load_session_secret_for_tier`: use `try_load_session_secret_for_tier` and report the error.
+- `tenancy::member_auth::find_or_provision_member` and `MemberSignIn`: call `sso::policy::admit` with `ResolvedProvider::effective_policy()` and `TenantAccounts(pool)`.
+- `tenancy::authenticate_user` (PostgreSQL connection): use `authenticate_user_pool`.
+- `admin::session::is_superuser`: use `object_permissions::is_superuser`. `admin::AdminQuerySetHook`: use `object_permissions::QuerySetScope`. `admin::AdminObjectPermission`: use `object_permissions::ObjectPermission`.
+- `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
+- `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
+
 ---
 
 ## 0.73.0

@@ -250,33 +250,13 @@ pub fn is_prod_tier(tier: &str) -> bool {
 
 /// Load the session secret for a deployment tier.
 ///
-/// * **prod** uses [`SessionSecret::require_from_env`] and panics on
-///   any problem. The server refuses to start rather than sign
-///   cookies with a random per-process key.
+/// * **prod** uses [`SessionSecret::require_from_env`] and returns its
+///   error on any problem, so `main` can report it and exit rather than
+///   sign cookies with a random per-process key.
 /// * **anything else** uses [`SessionSecret::from_env_or_disk`], so
 ///   local sessions survive a restart with no env var.
 ///
 /// `tier` is usually `RUSTANGO_ENV`, read via [`tier_from_env`].
-///
-/// # Panics
-/// On the prod tier when `RUSTANGO_SESSION_SECRET` is missing/invalid.
-#[must_use]
-#[deprecated(
-    since = "0.63.0",
-    note = "use `try_load_session_secret_for_tier` and report the error"
-)]
-pub fn load_session_secret_for_tier(tier: &str, disk_path: &std::path::Path) -> SessionSecret {
-    try_load_session_secret_for_tier(tier, disk_path).unwrap_or_else(|e| {
-        panic!(
-            "refusing to start on the prod tier (RUSTANGO_ENV={tier}): {e}. \
-             Set RUSTANGO_SESSION_SECRET to a stable base64-encoded 32+ byte \
-             key shared across all instances."
-        )
-    })
-}
-
-/// [`load_session_secret_for_tier`] that returns the prod tier's refusal
-/// instead of panicking, so `main` can report it and exit.
 ///
 /// # Errors
 /// On the prod tier when `RUSTANGO_SESSION_SECRET` is missing or invalid.
@@ -875,13 +855,12 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn dev_tier_loads_without_requiring_env() {
         // The dev tier must never require RUSTANGO_SESSION_SECRET — it
         // falls back to a disk-persisted (or ephemeral) >=32-byte key.
         let dir = std::env::temp_dir().join(format!("rustango_sess_test_{}", std::process::id()));
         let path = dir.join("k.key");
-        let s = load_session_secret_for_tier("dev", &path);
+        let s = try_load_session_secret_for_tier("dev", &path).unwrap();
         assert!(s.key().len() >= 32);
         let _ = std::fs::remove_dir_all(&dir);
     }

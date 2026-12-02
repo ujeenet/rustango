@@ -1274,12 +1274,6 @@ impl ViewSet {
         Self::router_with_source(self, prefix, PoolSource::StaticPool(pool.into()))
     }
 
-    /// Old name of [`Self::router`].
-    #[deprecated(since = "0.62.0", note = "use `ViewSet::router`")]
-    pub fn router_pool(self, prefix: &str, pool: crate::sql::Pool) -> Router {
-        self.router(prefix, pool)
-    }
-
     /// Build a router that resolves the database connection per
     /// request via the [`crate::extractors::Tenant`] extractor. Use
     /// it for multi-tenant projects (subdomain, schema or per-tenant

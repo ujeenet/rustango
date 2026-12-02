@@ -154,13 +154,6 @@ impl AccessLogLayer {
         self
     }
 
-    /// Old name of [`Self::use_real_ip`]; it reads no headers (#1785).
-    #[deprecated(since = "0.59.5", note = "renamed to `use_real_ip`")]
-    #[must_use]
-    pub fn trust_proxy_headers(self, on: bool) -> Self {
-        self.use_real_ip(on)
-    }
-
     /// Replace the redaction list with `params`. An empty list turns
     /// redaction off, which will log credentials in plain text; the
     /// framework's own `token`, `signature` and `code` stay redacted.
@@ -555,15 +548,6 @@ mod tests {
         assert!(!l.use_real_ip, "default is off (spoof-safe)");
         let l = AccessLogLayer::new().use_real_ip(true);
         assert!(l.use_real_ip);
-    }
-
-    /// The deprecated name still sets the flag (#1785).
-    #[test]
-    #[allow(deprecated)]
-    fn trust_proxy_headers_is_an_alias_for_use_real_ip() {
-        assert!(AccessLogLayer::new().trust_proxy_headers(true).use_real_ip);
-        let on = AccessLogLayer::new().use_real_ip(true);
-        assert!(!on.trust_proxy_headers(false).use_real_ip);
     }
 
     /// A forged `X-Forwarded-For` / `X-Real-IP` never names the client,

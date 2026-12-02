@@ -423,10 +423,7 @@ Diferencias respecto al flujo del admin:
   `sso::policy::admit` con `AdmitRequest::new(pool, Surface::Member,
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` y
   `tenancy::member_auth::TenantAccounts(pool)`; la `EffectivePolicy` que pasa
-  es la política de inicio de sesión, así que pon ahí sus reglas. El
-  `find_or_provision_member` obsoleto aún aplica las reglas de un proveedor de
-  tenant, pero una clave de app no tiene ninguna: con `auto_provision` registra
-  cualquier correo verificado.
+  es la política de inicio de sesión, así que pon ahí sus reglas.
 - **Su propia cookie de sesión.** La cookie de miembro
   (`rustango_member_session`) está **separada por dominio** de las cookies de
   sesión de tenant / admin: el mensaje firmado lleva una etiqueta por dominio y

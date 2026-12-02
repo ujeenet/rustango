@@ -430,7 +430,7 @@ async fn login_submit(
     // login form.
     #[cfg(feature = "totp")]
     {
-        // Fail closed. `confirmed_secret` cannot tell "no device" from
+        // Fail closed. `device()` cannot tell "no device" from
         // "could not read", and reading the second as the first grants
         // the session on the password alone (#1644).
         let enrolled = match super::totp_store::confirmed_secret_checked(&state.pool, id).await {

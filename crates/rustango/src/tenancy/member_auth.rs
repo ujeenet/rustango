@@ -61,13 +61,11 @@ use crate::sql::sqlx::Database;
 use crate::sql::Pool;
 use crate::sso::link::{Account, AccountLookup, EmailLookup, LinkSource, ProviderKey};
 use crate::sso::policy::{
-    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, Refusal, RefusalContext,
-    SignupMode, Surface,
+    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, RefusalContext, SignupMode,
+    Surface,
 };
 use crate::sso::provider::resolve_by_slug;
-use crate::sso::{
-    build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope, NormalizedUser,
-};
+use crate::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
 use crate::tenancy::User;
 
 // ===================================================================
@@ -872,105 +870,6 @@ const MEMBER_SIGNAL_SOURCE: &str = "member_sso";
 /// The mounted context's session secret, whichever backend it is for.
 fn session_secret(parts: &Parts) -> Option<SessionSecret> {
     crate::tenancy::middleware::session_keys(&parts.extensions).map(|k| k.session.clone())
-}
-
-/// What [`find_or_provision_member`] decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MemberSignIn {
-    /// Signed in (linked, email-linked, or newly provisioned) as this user id.
-    Member(i64),
-    /// An account has this email but may not be linked by it: email linking
-    /// is off, the account is privileged, or the email collides with another.
-    NotLinked,
-    /// No account has this email, and provisioning is off.
-    NoAccount,
-    /// The account is inactive.
-    Inactive,
-    /// The IdP sent no verified email (and there is no link).
-    Unverified,
-    /// Refused for another reason, e.g. no subject.
-    Refused,
-}
-
-/// The member linked to `(provider, profile.provider_user_id)`, or linked by
-/// verified email ([`crate::sso::policy::admit`]); else, with
-/// `auto_provision`, a new linked member.
-///
-/// A tenant provider key runs under that row's sign-in, sign-up and lifecycle
-/// rules, and every key under the tenant's settings. A shared or admin key's
-/// row is not in this database, so it never provisions. Prefer
-/// [`crate::sso::policy::admit`] with
-/// [`crate::sso::ResolvedProvider::effective_policy`].
-///
-/// # Errors
-/// Storage failures.
-#[deprecated(
-    since = "0.61.15",
-    note = "use `sso::policy::admit` with `ResolvedProvider::effective_policy()`"
-)]
-pub async fn find_or_provision_member(
-    pool: &Pool,
-    provider: &ProviderKey,
-    allow_email_link: bool,
-    profile: &NormalizedUser,
-    auto_provision: bool,
-) -> Result<MemberSignIn, String> {
-    let identity = Identity::from_profile(profile.clone());
-    let policy = legacy_policy(pool, provider, allow_email_link, auto_provision).await;
-    match admit_member(pool, provider, &policy, &identity, "").await {
-        Ok(id) => Ok(MemberSignIn::Member(id)),
-        Err(Denied::Refused(r)) => {
-            tracing::warn!(subject = %profile.provider_user_id, "member sso refused: {r}");
-            Ok(MemberSignIn::of(&r))
-        }
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// The policy [`find_or_provision_member`] runs under, so `auto_provision`
-/// cannot skip the provider's rules.
-async fn legacy_policy(
-    pool: &Pool,
-    provider: &ProviderKey,
-    allow_email_link: bool,
-    auto_provision: bool,
-) -> EffectivePolicy {
-    let signup = member_default_signup(auto_provision);
-    let policy = match provider.source() {
-        LinkSource::App => EffectivePolicy::legacy(allow_email_link).default_signup(signup),
-        LinkSource::Tenant => {
-            let (rules, signups, lifecycle) = crate::sso::provider::read_rules::<
-                crate::sso::SsoProvider,
-            >(pool, provider.provider_id())
-            .await;
-            EffectivePolicy::new(rules, allow_email_link)
-                .with_signup(signups)
-                .with_lifecycle(lifecycle)
-                .default_signup(signup)
-        }
-        // Its rules live in another database: link only, never provision.
-        LinkSource::Shared | LinkSource::Admin => EffectivePolicy::legacy(allow_email_link),
-    };
-    match crate::sso::policy::TenantSettings::load(pool).await {
-        Ok(settings) => policy.tenant(&settings),
-        Err(e) => policy.tighten(Err(e)),
-    }
-}
-
-impl MemberSignIn {
-    /// What a refusal looks like to the member flow.
-    fn of(r: &Refusal) -> Self {
-        match r {
-            Refusal::EmailLinkDisabled | Refusal::Privileged | Refusal::EmailCollides => {
-                Self::NotLinked
-            }
-            Refusal::SignupClosed => Self::NoAccount,
-            Refusal::Inactive => Self::Inactive,
-            Refusal::EmailUnverified => Self::Unverified,
-            _ => Self::Refused,
-        }
-    }
 }
 
 /// The member flow's sign-up mode when the provider sets none.

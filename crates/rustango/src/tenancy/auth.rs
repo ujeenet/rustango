@@ -465,48 +465,6 @@ pub(crate) async fn check_operator_password(
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
-/// Look up a tenant user by username and verify the password.
-///
-/// `conn` must be already scoped to the tenant — typically obtained
-/// via [`super::TenantPools::acquire`] (schema mode pre-sets
-/// `search_path`; database mode is naturally scoped to the tenant
-/// DB).
-///
-/// Same return semantics as [`authenticate_operator_pool`]: `Ok(None)`
-/// for unknown user, wrong password, or inactive row; `Ok(Some(_))`
-/// only on a successful match.
-///
-/// v0.38 — kept as the PG-only entry point that runs against a raw
-/// `&mut PgConnection` for schema-mode tenants whose `search_path` is
-/// set on the connection. New code on any backend should reach for
-/// [`authenticate_user_pool`] instead, which takes the unified
-/// [`crate::sql::Pool`] enum and works on PG / SQLite / MySQL.
-/// It matches `username` only, whatever `[auth] login_field` says.
-///
-/// **Warning:** it does not apply the tenant's SSO password rules
-/// (`sso_only`, `password_login`), so a user meant to sign in only
-/// through SSO gets in with a password. Use [`authenticate_user_pool`].
-///
-/// # Errors
-/// A database error.
-#[cfg(feature = "postgres")]
-#[deprecated(
-    since = "0.61.15",
-    note = "bypasses SSO password rules; use authenticate_user_pool"
-)]
-pub async fn authenticate_user(
-    conn: &mut PgConnection,
-    username: &str,
-    password: &str,
-) -> Result<Option<PasswordVerified<User>>, TenancyError> {
-    // Through the ORM, so every column (cut-offs included) decodes or errors.
-    let rows: Vec<User> = User::objects()
-        .where_(User::username.eq(username.to_owned()))
-        .fetch_on(&mut *conn)
-        .await?;
-    check_user_password(None, rows.into_iter().next(), password).await
-}
-
 /// Tri-dialect tenant user login, with the SSO password rules (v0.38). Takes the
 /// unified [`crate::sql::Pool`] enum so the same body runs on PG,
 /// SQLite, and MySQL — the underlying ORM `_pool` helper picks the

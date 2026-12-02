@@ -1489,16 +1489,14 @@ async fn the_settings_row_name_is_exact(pool: &Pool) {
 }
 
 /// The member flow with no mode set follows `auto_provision`, as before.
-#[allow(deprecated)]
 async fn member_auto_provision_is_unchanged(pool: &Pool) {
-    use rustango::tenancy::member_auth::{find_or_provision_member, MemberSignIn};
     let t = tok();
     provider(pool, "mem", false).await;
-    let key = resolve_by_slug(pool, "mem", String::new())
+    let resolved = resolve_by_slug(pool, "mem", String::new())
         .await
         .unwrap()
-        .unwrap()
-        .key(LinkSource::Tenant);
+        .unwrap();
+    let key = resolved.key(LinkSource::Tenant);
     let profile = NormalizedUser {
         provider: "oidc".into(),
         provider_user_id: format!("mem-{t}"),
@@ -1508,18 +1506,32 @@ async fn member_auto_provision_is_unchanged(pool: &Pool) {
         avatar_url: None,
         raw: serde_json::json!({}),
     };
-    assert_eq!(
-        find_or_provision_member(pool, &key, false, &profile, false)
+    let identity = Identity::from_profile(profile);
+    let sign_in = |auto_provision: bool| {
+        let policy = resolved
+            .effective_policy()
+            .default_signup(if auto_provision {
+                SignupMode::Open
+            } else {
+                SignupMode::Closed
+            });
+        let (key, identity) = (&key, &identity);
+        async move {
+            admit(
+                AdmitRequest::new(pool, Surface::Member, key, &policy, identity),
+                &TenantAccounts(pool),
+            )
             .await
-            .unwrap(),
-        MemberSignIn::NoAccount
-    );
-    let MemberSignIn::Member(id) = find_or_provision_member(pool, &key, false, &profile, true)
-        .await
-        .unwrap()
-    else {
-        panic!("auto_provision signs up");
+        }
     };
+    assert!(matches!(
+        sign_in(false).await,
+        Err(Denied::Refused(Refusal::SignupClosed))
+    ));
+    let id = sign_in(true)
+        .await
+        .expect("auto_provision signs up")
+        .user_id;
     let u = user_by_id(pool, id).await;
     assert_eq!(u.username, format!("mem-{t}"));
     assert!(!u.is_superuser);

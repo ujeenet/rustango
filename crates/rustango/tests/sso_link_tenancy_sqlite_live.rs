@@ -21,6 +21,10 @@ use rustango::tenancy::{
 };
 use tower::ServiceExt as _;
 
+#[path = "support/member_sign_in.rs"]
+mod member_sign_in;
+use member_sign_in::{find_or_provision_app_member, MemberSignIn};
+
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The `nonce` of the last begin, which the fake IdP echoes in its id_token
@@ -1553,11 +1557,8 @@ async fn only_a_superuser_writes_links_and_providers() {
 }
 
 #[tokio::test]
-// The legacy helper, kept until it is removed.
-#[allow(deprecated)]
 async fn a_failed_link_insert_leaves_no_member_behind() {
     use rustango::sso::ProviderKey;
-    use rustango::tenancy::member_auth::find_or_provision_member;
     let _g = SUITE.lock().await;
     let env = boot().await;
     // Test-only DDL: make every link insert fail.
@@ -1570,7 +1571,7 @@ async fn a_failed_link_insert_leaves_no_member_behind() {
     .await
     .unwrap();
     let key = ProviderKey::app("https://accounts.google.com").unwrap();
-    let got = find_or_provision_member(
+    let got = find_or_provision_app_member(
         env.pool(),
         &key,
         false,
@@ -2464,11 +2465,8 @@ fn profile(sub: &str, email: &str) -> rustango::oauth2::NormalizedUser {
 }
 
 #[tokio::test]
-// The legacy helper, kept until it is removed.
-#[allow(deprecated)]
 async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
     use rustango::sso::ProviderKey;
-    use rustango::tenancy::member_auth::{find_or_provision_member, MemberSignIn};
     let _g = SUITE.lock().await;
     let env = boot().await;
     let pool = env.pool();
@@ -2479,28 +2477,28 @@ async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
     // Existing accounts: not linked without opt-in, and a superuser never.
     let p = profile("g-ann", "ann@example.com");
     assert_eq!(
-        find_or_provision_member(pool, &key, false, &p, true).await,
+        find_or_provision_app_member(pool, &key, false, &p, true).await,
         Ok(MemberSignIn::NotLinked)
     );
     let p = profile("g-root", "root@example.com");
     assert_eq!(
-        find_or_provision_member(pool, &key, true, &p, true).await,
+        find_or_provision_app_member(pool, &key, true, &p, true).await,
         Ok(MemberSignIn::NotLinked)
     );
     let p = profile("g-ann", "ann@example.com");
     assert_eq!(
-        find_or_provision_member(pool, &key, true, &p, true).await,
+        find_or_provision_app_member(pool, &key, true, &p, true).await,
         Ok(MemberSignIn::Member(ann))
     );
     let p = profile("g-nobody", "nobody@example.com");
     assert_eq!(
-        find_or_provision_member(pool, &key, false, &p, false).await,
+        find_or_provision_app_member(pool, &key, false, &p, false).await,
         Ok(MemberSignIn::NoAccount)
     );
 
     // A new email is provisioned and linked: later its sub alone signs in.
     let p = profile("g-new", "new@example.com");
-    let MemberSignIn::Member(new) = find_or_provision_member(pool, &key, false, &p, true)
+    let MemberSignIn::Member(new) = find_or_provision_app_member(pool, &key, false, &p, true)
         .await
         .unwrap()
     else {
@@ -2508,7 +2506,7 @@ async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
     };
     let p = profile("g-new", "root@example.com");
     assert_eq!(
-        find_or_provision_member(pool, &key, false, &p, false).await,
+        find_or_provision_app_member(pool, &key, false, &p, false).await,
         Ok(MemberSignIn::Member(new))
     );
     assert_ne!(new, root);
@@ -2517,35 +2515,35 @@ async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
     let mut p = profile("g-unverified", "ann@example.com");
     p.email_verified = false;
     assert_eq!(
-        find_or_provision_member(pool, &key, true, &p, true).await,
+        find_or_provision_app_member(pool, &key, true, &p, true).await,
         Ok(MemberSignIn::Unverified)
     );
 }
 
-/// The legacy helper applies a tenant provider's rules: `auto_provision`
+/// A tenant provider's rules apply: `auto_provision`
 /// does not let an email from another domain in.
 #[tokio::test]
-// The legacy helper, kept until it is removed.
-#[allow(deprecated)]
-async fn legacy_member_helper_applies_the_provider_rules() {
+async fn member_sign_in_applies_the_provider_rules() {
     use rustango::sso::LinkSource;
-    use rustango::tenancy::member_auth::{find_or_provision_member, MemberSignIn};
     let _g = SUITE.lock().await;
     let env = boot().await;
     let pool = env.pool();
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let key = rustango::sso::resolve_by_slug(pool, "corp", "https://x/cb".into())
+    let resolved = rustango::sso::resolve_by_slug(pool, "corp", "https://x/cb".into())
         .await
         .unwrap()
-        .expect("corp")
-        .key(LinkSource::Tenant);
+        .expect("corp");
+    let key = resolved.key(LinkSource::Tenant);
+    let policy = resolved
+        .effective_policy()
+        .default_signup(rustango::sso::policy::SignupMode::Open);
     let p = profile("g-out", "out@example.com");
-    let got = find_or_provision_member(pool, &key, false, &p, true).await;
+    let got = member_sign_in::member_sign_in(pool, &key, &policy, &p).await;
     assert!(!matches!(got, Ok(MemberSignIn::Member(_))), "{got:?}");
     let p = profile("g-in", "in@client.org");
-    let got = find_or_provision_member(pool, &key, false, &p, true).await;
+    let got = member_sign_in::member_sign_in(pool, &key, &policy, &p).await;
     assert!(matches!(got, Ok(MemberSignIn::Member(_))), "{got:?}");
 }
 

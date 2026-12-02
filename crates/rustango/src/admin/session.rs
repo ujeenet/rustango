@@ -39,17 +39,6 @@ pub(crate) fn acting_superuser(perms_scoped: bool) -> bool {
     !perms_scoped && current().is_none_or(|s| s.is_superuser)
 }
 
-/// The old name of [`crate::object_permissions::is_superuser`], which also
-/// reads API principals.
-#[deprecated(
-    since = "0.62.0",
-    note = "use `rustango::object_permissions::is_superuser`"
-)]
-#[must_use]
-pub fn is_superuser(parts: &axum::http::request::Parts) -> bool {
-    crate::object_permissions::is_superuser(parts)
-}
-
 /// The request's session: the extension, else the task-local. A
 /// handler that reads only one of them misses the other mount path.
 #[must_use]

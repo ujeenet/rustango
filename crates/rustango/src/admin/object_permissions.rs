@@ -4,13 +4,6 @@
 pub(crate) use crate::object_permissions::has_hook;
 pub use crate::object_permissions::{is_allowed, ObjectPermissionFn};
 
-/// The old name of [`crate::object_permissions::ObjectPermission`].
-#[deprecated(
-    since = "0.62.0",
-    note = "use `rustango::object_permissions::ObjectPermission`"
-)]
-pub type AdminObjectPermission = crate::object_permissions::ObjectPermission;
-
 /// An admin form write a superuser-only field lock applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
