@@ -83,8 +83,7 @@ fn page(body: &str) -> Page {
     }
 }
 
-/// The upsert keeps the stored `created_at`; `self` shows it, or `Unset`
-/// where the database cannot return it (MySQL), never the new clock value.
+/// The upsert keeps the stored `created_at`, and `self` shows it, not the new clock value.
 async fn upsert_reads_back_the_stored_created_at(pool: &Pool) {
     let mut first = page("one");
     first.upsert(pool).await.unwrap();
@@ -98,21 +97,33 @@ async fn upsert_reads_back_the_stored_created_at(pool: &Pool) {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].body, "two");
     assert_eq!(rows[0].created_at.get(), Some(&t0), "the DB kept it");
-    if pool.dialect().supports_returning() {
-        assert_eq!(
-            second.created_at.get(),
-            Some(&t0),
-            "self shows the stored one"
-        );
-        assert_eq!(second.id, rows[0].id);
-        assert_eq!(first.created_at.get(), Some(&t0), "an insert reads it too");
-    } else {
-        assert!(
-            matches!(second.created_at, Auto::Unset),
-            "{:?}",
-            second.created_at
-        );
-    }
+    assert_eq!(
+        second.created_at.get(),
+        Some(&t0),
+        "self shows the stored one"
+    );
+    assert_eq!(second.id, rows[0].id);
+    assert_eq!(first.created_at.get(), Some(&t0), "an insert reads it too");
+}
+
+/// Upserting identical data onto a stored row (MySQL reports one affected
+/// row, as for an insert) still shows the stored stamp, also inside a tx.
+async fn upsert_of_identical_data_keeps_the_stored_created_at(pool: &Pool) {
+    let mut first = page("same");
+    first.upsert(pool).await.unwrap();
+    let t0 = *first.created_at.get().expect("insert reads created_at");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let mut again = page("same");
+    again.upsert(pool).await.unwrap();
+    assert_eq!(again.created_at.get(), Some(&t0));
+
+    let mut in_tx = page("same");
+    let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
+    in_tx.upsert_on(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(in_tx.created_at.get(), Some(&t0));
+    assert_eq!(Page::objects().fetch(pool).await.unwrap().len(), 1);
 }
 
 tri_dialect_test! {
@@ -121,5 +132,6 @@ tri_dialect_test! {
         save_partial_of_an_unsaved_row_is_not_found,
         save_partial_of_a_deleted_row_is_not_found,
         upsert_reads_back_the_stored_created_at,
+        upsert_of_identical_data_keeps_the_stored_created_at,
     ],
 }

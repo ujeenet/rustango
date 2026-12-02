@@ -6929,9 +6929,7 @@ fn inherent_impl_tokens(
                 upsert_returning.push(quote!(#pk_column));
             }
             // A conflict keeps the stored `auto_now_add`, so read it back too.
-            let (stamp_idents, stamp_cols): (Vec<_>, Vec<_>) =
-                fields.stamp_fields.iter().cloned().unzip();
-            upsert_returning.extend(stamp_cols.iter().map(|c| quote!(#c)));
+            upsert_returning.extend(fields.stamp_fields.iter().map(|(_, c)| quote!(#c)));
             let readback_guard = if pk_readback {
                 quote! {
                     #root::sql::__macro_internals::refuse_unreadable_pk(
@@ -6983,18 +6981,12 @@ fn inherent_impl_tokens(
                             .await;
                     }
                     #readback_guard
-                    // MySQL has no RETURNING: the stored stamp is unknown, so `Unset`.
-                    let _stamps_read = _executor.dialect().supports_returning();
                     let _row = #root::sql::__macro_internals::insert_returning_on(
                         _executor, _query,
                     )
                     .await?;
                     #readback_assign
-                    #root::sql::apply_auto_pk(_row, self)?;
-                    if !_stamps_read {
-                        #( self.#stamp_idents = #root::sql::Auto::Unset; )*
-                    }
-                    ::core::result::Result::Ok(())
+                    #root::sql::apply_auto_pk(_row, self)
                 },
             );
             let pool_body = if audited_fields.is_some() {
@@ -7018,8 +7010,9 @@ fn inherent_impl_tokens(
                 /// Insert this row, or update the row it conflicts with: one
                 /// `INSERT … ON CONFLICT` (MySQL: `ON DUPLICATE KEY UPDATE`).
                 /// The target is the first `unique_together`, else the PK.
-                /// Fills the `Auto<T>` fields from the written row; an
-                /// `auto_now_add` one is `Unset` on MySQL, which cannot return it.
+                /// Fills the `Auto<T>` fields from the written row. MySQL has no
+                /// `RETURNING`, so a model with `auto_now_add` columns pays one
+                /// extra `SELECT` by PK, on the same connection, to read them.
                 ///
                 /// # Errors
                 /// As [`Self::insert`].
@@ -8286,6 +8279,15 @@ fn inherent_impl_tokens(
                 }
             })
             .collect();
+        let stamp_assigns_my: Vec<TokenStream2> = fields
+            .stamp_fields
+            .iter()
+            .map(|(ident, column)| {
+                quote! {
+                    self.#ident = #root::sql::try_get_returning_my(_returning_row, #column)?;
+                }
+            })
+            .collect();
         let mysql_body = if let Some((first, value_ty)) = fields.first_db_auto.as_ref() {
             // The MySQL `LAST_INSERT_ID()` is always i64. Route through
             // `MysqlAutoIdSet` so Auto<i32> narrows safely and
@@ -8332,6 +8334,13 @@ fn inherent_impl_tokens(
                     _id: i64,
                 ) -> ::core::result::Result<(), #root::sql::ExecError> {
                     #mysql_body
+                }
+                fn __rustango_assign_from_mysql_row(
+                    &mut self,
+                    _returning_row: &#root::sql::MyReturningRow,
+                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    #( #stamp_assigns_my )*
+                    ::core::result::Result::Ok(())
                 }
                 fn __rustango_assign_from_sqlite_row(
                     &mut self,

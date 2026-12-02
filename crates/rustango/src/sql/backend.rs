@@ -293,6 +293,12 @@ pub trait AssignAutoPkPool {
     /// column (unsupported on MySQL).
     fn __rustango_assign_from_mysql_id(&mut self, id: i64) -> Result<(), ExecError>;
 
+    /// Assign an upsert's `auto_now_add` columns from the row re-read by PK.
+    ///
+    /// # Errors
+    /// `sqlx::Error` from a column decode, wrapped into [`ExecError`].
+    fn __rustango_assign_from_mysql_row(&mut self, row: &MyReturningRow) -> Result<(), ExecError>;
+
     /// Assign every `Auto<T>` PK from a SQLite RETURNING row. Mirror
     /// of [`Self::__rustango_assign_from_pg_row`] — SQLite ≥ 3.35
     /// supports the same RETURNING shape as Postgres, so the macro
@@ -324,6 +330,11 @@ pub fn apply_auto_pk<M: AssignAutoPkPool + ?Sized>(
         super::InsertReturningPool::PgRow(row) => model.__rustango_assign_from_pg_row(&row),
         #[cfg(feature = "mysql")]
         super::InsertReturningPool::MySqlAutoId(id) => model.__rustango_assign_from_mysql_id(id),
+        #[cfg(feature = "mysql")]
+        super::InsertReturningPool::MySqlAutoIdRow(id, row) => {
+            model.__rustango_assign_from_mysql_id(id)?;
+            model.__rustango_assign_from_mysql_row(&row)
+        }
         #[cfg(feature = "sqlite")]
         super::InsertReturningPool::SqliteRow(row) => model.__rustango_assign_from_sqlite_row(&row),
     }
