@@ -178,6 +178,11 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
     .expect("inspectdb_cmd");
     let _ = sqlx::query("DROP TABLE `insp_coltype`").execute(&my).await;
     let out = String::from_utf8(buf).expect("utf8 output");
+    let version: String = sqlx::query_scalar("SELECT VERSION()")
+        .fetch_one(&my)
+        .await
+        .unwrap();
+    let maria = version.contains("MariaDB");
     for want in [
         "pub id: Auto<i64>",
         "pub flag: bool",
@@ -189,7 +194,12 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
         r#"default = "CURRENT_TIMESTAMP""#,
         r#"default = "(uuid())""#,
         // No catalog escapes or `_utf8mb4` introducer, which would not parse.
-        r#"default = "('{\"a\": \"it\\'s\"}')""#,
+        // MariaDB keeps a JSON default as a plain literal, MySQL as an expression.
+        if maria {
+            r#"default = "'{\"a\": \"it\\'s\"}'""#
+        } else {
+            r#"default = "('{\"a\": \"it\\'s\"}')""#
+        },
         r#"#[rustango(column = "OrderDate")]"#,
         "pub orderdate: Option<chrono::NaiveDate>",
     ] {
