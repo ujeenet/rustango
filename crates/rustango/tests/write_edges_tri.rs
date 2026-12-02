@@ -6,6 +6,7 @@
 use chrono::{DateTime, Utc};
 use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
+use uuid::Uuid;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "wed_post", app = "write_edges")]
@@ -35,7 +36,31 @@ pub struct Page {
     pub body: String,
 }
 
+/// A Rust-filled uuid PK beside `auto_now_add`, with update columns.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wed_tag", app = "write_edges")]
+pub struct Tag {
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: Auto<Uuid>,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(max_length = 32)]
+    pub label: String,
+}
+
+/// The same with no update column: the conflict clause is `DoNothing`.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wed_mark", app = "write_edges")]
+pub struct Mark {
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: Auto<Uuid>,
+}
+
 async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<Page>(pool).await;
 }
@@ -126,6 +151,47 @@ async fn upsert_of_identical_data_keeps_the_stored_created_at(pool: &Pool) {
     assert_eq!(Page::objects().fetch(pool).await.unwrap().len(), 1);
 }
 
+/// A uuid PK upserts on insert and on a PK conflict, keeping the stored stamp
+/// (MySQL once read back by `last_insert_id`, 0 for it: `RowNotFound`).
+async fn uuid_pk_upsert_reads_the_stamp_on_insert_and_conflict(pool: &Pool) {
+    let mut a = Tag {
+        id: Auto::Unset,
+        created_at: Auto::Unset,
+        label: "one".into(),
+    };
+    a.upsert(pool).await.unwrap();
+    let t0 = *a.created_at.get().expect("stamp on insert");
+    let stored: Tag = Tag::objects().fetch(pool).await.unwrap().remove(0);
+    assert_eq!(stored.created_at.get(), Some(&t0));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let mut b = Tag {
+        id: a.id,
+        created_at: Auto::Unset,
+        label: "two".into(),
+    };
+    b.upsert(pool).await.unwrap();
+    assert_eq!(b.created_at.get(), Some(&t0), "the stored stamp");
+    let rows: Vec<Tag> = Tag::objects().fetch(pool).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "two");
+}
+
+/// No update column means `DoNothing`: a conflict stays `Ok`, as in 0.71.
+async fn do_nothing_upsert_conflict_is_ok(pool: &Pool) {
+    let mut a = Mark {
+        created_at: Auto::Unset,
+        id: Auto::Unset,
+    };
+    a.upsert(pool).await.unwrap();
+    let mut b = Mark {
+        created_at: Auto::Unset,
+        id: a.id,
+    };
+    b.upsert(pool).await.unwrap();
+    assert_eq!(Mark::objects().fetch(pool).await.unwrap().len(), 1);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -133,5 +199,7 @@ tri_dialect_test! {
         save_partial_of_a_deleted_row_is_not_found,
         upsert_reads_back_the_stored_created_at,
         upsert_of_identical_data_keeps_the_stored_created_at,
+        uuid_pk_upsert_reads_the_stamp_on_insert_and_conflict,
+        do_nothing_upsert_conflict_is_ok,
     ],
 }

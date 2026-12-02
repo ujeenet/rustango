@@ -6929,7 +6929,10 @@ fn inherent_impl_tokens(
                 upsert_returning.push(quote!(#pk_column));
             }
             // A conflict keeps the stored `auto_now_add`, so read it back too.
-            upsert_returning.extend(fields.stamp_fields.iter().map(|(_, c)| quote!(#c)));
+            // Only a DoUpdate conflict returns a row; DoNothing must stay Ok.
+            if !fields.upsert_update_columns.is_empty() {
+                upsert_returning.extend(fields.stamp_fields.iter().map(|(_, c)| quote!(#c)));
+            }
             let readback_guard = if pk_readback {
                 quote! {
                     #root::sql::__macro_internals::refuse_unreadable_pk(
@@ -8549,8 +8552,6 @@ fn column_type_ident(field_ident: &syn::Ident) -> syn::Ident {
     syn::Ident::new(&format!("{name}_col"), field_ident.span())
 }
 
-/// Run `body` (of type `ret`) and put the `auto_now` fields back unless
-/// `keep` holds for `_saved`, so a failed or no-row write keeps the old stamp.
 /// Refuse an `Unset` `Auto` PK as `RowNotFound`: there is no row to update.
 fn require_pk_tokens(root: &TokenStream2, pk_ident: &syn::Ident, pk_is_auto: bool) -> TokenStream2 {
     if !pk_is_auto {
@@ -8565,6 +8566,8 @@ fn require_pk_tokens(root: &TokenStream2, pk_ident: &syn::Ident, pk_is_auto: boo
     }
 }
 
+/// Run `body` (of type `ret`) and put the `auto_now` fields back unless
+/// `keep` holds for `_saved`, so a failed or no-row write keeps the old stamp.
 fn restore_auto_now_unless(
     idents: &[syn::Ident],
     ret: &TokenStream2,
