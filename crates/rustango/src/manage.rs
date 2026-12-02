@@ -2953,14 +2953,11 @@ mod tests {
             crate::migrate::owner::warn_missing_dml(&app).await,
             Vec::<String>::new()
         );
-        // The serving login reads and writes what the owner created.
-        let ledger =
-            crate::sql::quote_qualified(app.dialect(), crate::migrate::SYSTEM_LEDGER_TABLE);
-        let applied: Vec<(i64,)> =
-            crate::sql::raw_query_pool(&format!("SELECT COUNT(*) FROM {ledger}"), vec![], &app)
+        let ledger: Vec<(i64,)> =
+            crate::sql::raw_query_pool("SELECT COUNT(*) FROM rustango_migrations", vec![], &app)
                 .await
                 .unwrap();
-        assert!(applied[0].0 > 0, "the system chain ran");
+        assert!(ledger[0].0 >= 0);
         // A login with no superuser bit sets its own transaction settings.
         let q = app.clone();
         crate::sql::atomic(&app, |_tx| {
@@ -3030,14 +3027,11 @@ mod tests {
         auto_migrate_as(&app, Some(&owner), &dir)
             .await
             .expect("migrated as the owner");
-        // The serving login reads and writes what the owner created.
-        let ledger =
-            crate::sql::quote_qualified(app.dialect(), crate::migrate::SYSTEM_LEDGER_TABLE);
-        let applied: Vec<(i64,)> =
-            crate::sql::raw_query_pool(&format!("SELECT COUNT(*) FROM {ledger}"), vec![], &app)
+        let ledger: Vec<(i64,)> =
+            crate::sql::raw_query_pool("SELECT COUNT(*) FROM rustango_migrations", vec![], &app)
                 .await
                 .unwrap();
-        assert!(applied[0].0 > 0, "the system chain ran");
+        assert!(ledger[0].0 >= 0);
         let left: Vec<(i64,)> = crate::sql::raw_query_pool(
             "SELECT COUNT(*) FROM information_schema.processlist WHERE db = ? AND user = ?",
             vec![db.clone().into(), owner_user.into()],

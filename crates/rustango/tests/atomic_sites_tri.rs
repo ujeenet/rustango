@@ -308,9 +308,6 @@ async fn own_transaction_commits_outside_the_block(pool: &Pool) {
 /// The MySQL counter's own transaction is not refused under a block on
 /// another pool, and commits whatever that block does.
 async fn cache_incr_under_another_pools_block(pool: &Pool) {
-    if one_writer(pool) {
-        return;
-    }
     let cache = DatabaseCache::new(pool.clone(), "asite_cache_incr");
     cache.ensure_table().await.expect("cache table");
     cache.clear().await.expect("clear");
