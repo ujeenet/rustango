@@ -137,15 +137,14 @@ const LOGGING_PAGES: &[&str] = &[
     "docs/fr/logging.md",
 ];
 
-/// Every target the framework names explicitly in a `target:` argument.
-///
-/// Events that pass no `target:` inherit their module path and are
-/// reachable the same way — the page says so, and they are deliberately
-/// out of this set, because there is no list of them to drift against.
-fn explicit_targets(root: &Path) -> BTreeSet<String> {
+/// Every `target: "rustango::…"` in the source: `(all, named)`, where
+/// `named` leaves out targets that only pin their module path (`all`
+/// still holds them, so a documented module-path target is real).
+fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let src = root.join("crates/rustango/src");
-    let mut out = BTreeSet::new();
-    let mut stack = vec![src];
+    let mut all = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    let mut stack = vec![src.clone()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -158,12 +157,27 @@ fn explicit_targets(root: &Path) -> BTreeSet<String> {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
+                let module = module_path_of(&src, &path);
+                let pinned = |t: &str| {
+                    t == module
+                        || t.strip_prefix(&format!("{module}::")).is_some_and(|m| {
+                            text.lines().any(|l| {
+                                l.trim_start()
+                                    .trim_start_matches("pub ")
+                                    .starts_with(&format!("mod {m} {{"))
+                            })
+                        })
+                };
                 for line in text.lines() {
                     let mut rest = line;
                     while let Some(at) = rest.find("target: \"rustango::") {
                         let tail = &rest[at + "target: \"".len()..];
                         if let Some(end) = tail.find('"') {
-                            out.insert(tail[..end].to_owned());
+                            let t = tail[..end].to_owned();
+                            if !pinned(&t) {
+                                named.insert(t.clone());
+                            }
+                            all.insert(t);
                             rest = &tail[end..];
                         } else {
                             break;
@@ -174,11 +188,30 @@ fn explicit_targets(root: &Path) -> BTreeSet<String> {
         }
     }
     assert!(
-        !out.is_empty(),
+        !named.is_empty(),
         "found no `target: \"rustango::…\"` sites — the convention changed, \
          so this guard is no longer reading what it claims to"
     );
-    out
+    (all, named)
+}
+
+/// `src/a/b.rs` and `src/a/b/mod.rs` → `rustango::a::b`.
+fn module_path_of(src: &Path, file: &Path) -> String {
+    let rel = file
+        .strip_prefix(src)
+        .expect("under src")
+        .with_extension("");
+    let mut parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if matches!(parts.last().map(String::as_str), Some("mod" | "lib")) {
+        parts.pop();
+    }
+    std::iter::once("rustango".to_owned())
+        .chain(parts)
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 /// Targets a page's table lists, as `| `rustango::x` | …` rows.
@@ -197,7 +230,7 @@ fn documented_targets(text: &str) -> BTreeSet<String> {
 #[test]
 fn the_documented_tracing_targets_are_the_ones_that_exist() {
     let root = repo_root();
-    let actual = explicit_targets(&root);
+    let (actual, named) = explicit_targets(&root);
 
     for page in LOGGING_PAGES {
         let path = root.join(page);
@@ -207,7 +240,7 @@ fn the_documented_tracing_targets_are_the_ones_that_exist() {
         let text = std::fs::read_to_string(&path).expect("read page");
         let documented = documented_targets(&text);
 
-        let missing: Vec<&String> = actual.difference(&documented).collect();
+        let missing: Vec<&String> = named.difference(&documented).collect();
         let invented: Vec<&String> = documented.difference(&actual).collect();
 
         assert!(

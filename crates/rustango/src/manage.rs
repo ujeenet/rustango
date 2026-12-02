@@ -1540,14 +1540,14 @@ impl Cli {
         let exempt = crate::mcp::post_endpoints(&prefix).map_or_else(
             || {
                 tracing::warn!(
-                    prefix = %prefix,
+                    target: "rustango::manage", prefix = %prefix,
                     "[mcp] prefix is the site root; MCP endpoints keep the CSRF check"
                 );
                 Vec::new()
             },
             |paths| {
                 tracing::warn!(
-                    paths = ?paths,
+                    target: "rustango::manage", paths = ?paths,
                     "CSRF is off for the MCP endpoints; keep cookie-auth routes off these paths"
                 );
                 Vec::from(paths)
@@ -4541,7 +4541,7 @@ mod assemble_app_tests {
             .api(Router::new().route(
                 "/thing",
                 axum::routing::get(|| async {
-                    tracing::info!("handler ran");
+                    tracing::info!(target: "rustango::manage::assemble_app_tests", "handler ran");
                     "ok"
                 }),
             ))
@@ -4991,7 +4991,7 @@ mod observability_without_admin_tests {
         let api = Router::new().route(
             "/x",
             axum::routing::get(|| async {
-                tracing::info!("handler ran");
+                tracing::info!(target: "rustango::manage::observability_without_admin_tests", "handler ran");
                 "ok"
             }),
         );

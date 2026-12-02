@@ -139,12 +139,12 @@ async fn tenant_pool(
         Some(Ok(Some(org))) => org,
         Some(Ok(None)) => return Err(ApiError::not_found("unknown tenant").into_response()),
         Some(Err(e)) => {
-            tracing::error!(error = %e, "require_auth: tenant resolution failed");
+            tracing::error!(target: "rustango::tenancy::middleware", error = %e, "require_auth: tenant resolution failed");
             return Err(ApiError::internal("tenant resolution failed").into_response());
         }
         None => {
             tracing::error!(
-                "require_auth ran without a tenant context in request extensions — \
+                target: "rustango::tenancy::middleware", "require_auth ran without a tenant context in request extensions — \
                  mount the tenancy layer (server::Builder::tenant_pools) ahead of it"
             );
             return Err(ApiError::internal("tenant context missing").into_response());
@@ -155,7 +155,7 @@ async fn tenant_pool(
         Some(Err(TenancyError::PoolBusy)) => Err(TenancyError::pool_busy_response()),
         Some(Err(TenancyError::Maintenance { .. })) => Err(TenancyError::maintenance_response()),
         Some(Err(e)) => {
-            tracing::error!(error = %e, slug = %org.slug, "require_auth: tenant pool failed");
+            tracing::error!(target: "rustango::tenancy::middleware", error = %e, slug = %org.slug, "require_auth: tenant pool failed");
             Err(ApiError::internal("tenant pool unavailable").into_response())
         }
         None => Err(ApiError::internal("tenant context missing").into_response()),
@@ -192,7 +192,7 @@ async fn auth_middleware(
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
     let Some(tenant) = super::TenantSlug::of(&org) else {
-        tracing::error!(slug = %org.slug, "require_auth: resolved org has no id");
+        tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
     // An outer layer already bound another tenant: never mix the two.

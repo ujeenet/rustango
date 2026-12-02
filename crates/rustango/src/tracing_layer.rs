@@ -190,7 +190,7 @@ fn build_request_span(
         .map_or("", |ua| &ua[..ua.len().min(MAX_USER_AGENT_LEN)]);
 
     let span = info_span!(
-        "http.request",
+        target: "rustango::tracing_layer", "http.request",
         "http.request.method" = method,
         "url.path" = path,
         "url.query" = field::Empty,
@@ -505,7 +505,7 @@ mod tests {
             let _e = span.enter();
             // Any event inside the span renders the span's context,
             // which is where the leak showed up.
-            tracing::info!("handled");
+            tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
 
         let out = buf.contents();
@@ -546,7 +546,7 @@ mod tests {
                 .unwrap();
             let span = build_request_span(&req, &crate::access_log::query_names(&[]));
             let _e = span.enter();
-            tracing::info!("handled");
+            tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });
         let out = buf.contents();
         assert!(out.contains("user_agent.original"), "{out}");

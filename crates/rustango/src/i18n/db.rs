@@ -46,6 +46,7 @@ use crate::Model;
 #[derive(Model, Debug, Clone, serde::Serialize)]
 #[rustango(
     table = "rustango_translations",
+    app = "i18n",
     access = "open",
     managed = false,
     scope = "registry"
@@ -181,7 +182,7 @@ pub async fn ensure_table_pool(pool: &Pool) -> Result<(), sqlx::Error> {
     }
     if let Err(e) = case_sensitive_keys(pool).await {
         tracing::warn!(
-            error = %e,
+            target: "rustango::i18n::db", error = %e,
             "rustango_translations keeps case-insensitive keys: moving them needs ALTER"
         );
         // Each pool tries once per process, not on every ensure call.

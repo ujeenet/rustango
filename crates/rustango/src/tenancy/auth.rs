@@ -55,6 +55,7 @@ use super::password;
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_operators",
+    app = "tenancy",
     access = "admin_only",
     display = "username",
     scope = "registry",
@@ -113,6 +114,7 @@ redacted_debug!(Operator { id, username, active, created_at, password_changed_at
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_users",
+    app = "tenancy",
     access = "open",
     display = "username",
     admin(

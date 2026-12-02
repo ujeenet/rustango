@@ -293,7 +293,7 @@ async fn callback_handler(
         // reflect them into the response body; log server-side and return
         // a fixed generic message instead.
         tracing::warn!(
-            provider = %provider_name,
+            target: "rustango::oauth2::router", provider = %provider_name,
             error = %err,
             error_description = params.error_description.as_deref().unwrap_or(""),
             "oauth2 provider returned an error on callback",
@@ -328,7 +328,7 @@ async fn callback_handler(
         Ok(f) => f,
         Err(e) => {
             // The reason helps a forger more than the user (#2087).
-            tracing::warn!(error = %e, provider = %provider_name, "oauth2 callback: bad flow cookie");
+            tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback: bad flow cookie");
             return (StatusCode::BAD_REQUEST, INVALID_FLOW_COOKIE).into_response();
         }
     };
@@ -350,7 +350,7 @@ async fn callback_handler(
         }
         Err(e) => {
             // `e` can carry the IdP body or upstream addresses: log it only (#1847).
-            tracing::warn!(error = %e, provider = %provider_name, "oauth2 callback failed");
+            tracing::warn!(target: "rustango::oauth2::router", error = %e, provider = %provider_name, "oauth2 callback failed");
             report(attempt, false).await;
             return (
                 StatusCode::BAD_GATEWAY,

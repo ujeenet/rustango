@@ -181,10 +181,10 @@ Console changes also go to `rustango::tenancy::operator_console::action`,
 one event per change, so `RUST_LOG=rustango::tenancy::operator_console::action=info`
 shows them alone.
 
-Those are the targets the framework names explicitly. Events that don't name
-one inherit their module path, which gives the same shape —
-`rustango::access_log` and `rustango::tracing_layer` are reachable exactly like
-the rows above.
+Those are the subsystem targets. Every other framework event pins the module
+path it was written in, which gives the same shape — `rustango::access_log` and
+`rustango::tracing_layer` are reachable exactly like the rows above, and keep
+their target when code moves.
 
 > **A target is a string, not a path.** `target: "crate::cache"` compiles
 > happily and then sits in a namespace no filter matches. Forty-eight call

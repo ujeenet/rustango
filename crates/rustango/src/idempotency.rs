@@ -278,7 +278,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         }
         Err(e) => {
             // Fail open like the read and the write: a cache outage must not stop writes.
-            tracing::warn!(error = %e, cache_key, "idempotency: in-flight marker failed");
+            tracing::warn!(target: "rustango::idempotency", error = %e, cache_key, "idempotency: in-flight marker failed");
             None
         }
     };
@@ -298,7 +298,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         Ok(Err(whole)) => {
             // Too large to store: send it all, and a retry runs the handler again.
             tracing::warn!(
-                cache_key,
+                target: "rustango::idempotency", cache_key,
                 "idempotency: response over body_cap, so it is not stored"
             );
             release(in_flight).await;
@@ -320,7 +320,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
     let sets_cookie = parts.headers.contains_key(SET_COOKIE);
     if cacheable && sets_cookie {
         tracing::warn!(
-            cache_key,
+            target: "rustango::idempotency", cache_key,
             "idempotency: response sets a cookie, so it is not stored"
         );
     }
@@ -345,7 +345,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
                 // A failed write is logged and ignored, so the caller still
                 // gets the successful response.
                 if let Err(e) = cache.set(&cache_key, &json, Some(ttl)).await {
-                    tracing::warn!(error = %e, key = %cache_key, "idempotency: cache write failed");
+                    tracing::warn!(target: "rustango::idempotency", error = %e, key = %cache_key, "idempotency: cache write failed");
                 }
                 // Released after the store, so a waiting retry finds the stored answer.
                 release(in_flight).await;
@@ -429,7 +429,7 @@ async fn release(in_flight: Option<InFlight>) {
     }
     if let Some(key) = f.key.as_deref() {
         if let Err(e) = delete_if_owner(&f.cache, key, &f.token).await {
-            tracing::warn!(error = %e, "idempotency: in-flight marker not released");
+            tracing::warn!(target: "rustango::idempotency", error = %e, "idempotency: in-flight marker not released");
         }
     }
     // Cleared only now, so a delete cancelled above is retried by `Drop`.

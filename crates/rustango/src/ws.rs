@@ -282,7 +282,7 @@ where
                     let json = match serde_json::to_string(&event) {
                         Ok(j) => j,
                         Err(e) => {
-                            tracing::warn!(error = %e, "ws: serialize event");
+                            tracing::warn!(target: "rustango::ws", error = %e, "ws: serialize event");
                             continue;
                         }
                     };
@@ -336,7 +336,7 @@ where
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | None => return,
                     Some(Err(e)) => {
-                        tracing::debug!(error = %e, "ws: recv error, closing");
+                        tracing::debug!(target: "rustango::ws", error = %e, "ws: recv error, closing");
                         if is_too_big(&e) {
                             let _ = send(&mut socket, too_big(), send_limit).await;
                         }
@@ -349,7 +349,7 @@ where
             // means a half-open peer.
             Step::Tick => {
                 if awaiting_reply {
-                    tracing::debug!("ws: no pong within keepalive, closing");
+                    tracing::debug!(target: "rustango::ws", "ws: no pong within keepalive, closing");
                     return;
                 }
                 if !send(&mut socket, Message::Ping(Vec::new().into()), send_limit).await {

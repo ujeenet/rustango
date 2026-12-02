@@ -543,6 +543,7 @@ fn audit_cleanup_keep_last_n_sql(dialect: &dyn crate::sql::Dialect) -> String {
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_audit_log",
+    app = "audit",
     access = "open",
     index_together = "entity_table, entity_pk"
 )]

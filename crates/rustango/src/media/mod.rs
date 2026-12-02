@@ -176,6 +176,7 @@ impl MediaStatus {
 // `router::MediaPerms` checks. Not a column, so no migration.
 #[rustango(
     table = "rustango_media",
+    app = "media",
     access = "open",
     index("disk, storage_key"),
     permissions
@@ -500,7 +501,7 @@ impl MediaManager {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
-                    ttl_secs = ttl.as_secs(),
+                    target: "rustango::media", ttl_secs = ttl.as_secs(),
                     max_secs = UPLOAD_URL_MAX_TTL.as_secs(),
                     "upload URL TTL is over the 1 h purge_pending waits out; its pending row \
                      may be purged while the URL still works, leaving an untracked object"
@@ -810,7 +811,7 @@ impl MediaManager {
                     Ok(()) => purged += 1,
                     Err(e) => {
                         tracing::warn!(
-                            disk = %m.disk,
+                            target: "rustango::media", disk = %m.disk,
                             storage_key = %m.storage_key,
                             error = %e,
                             "media purge_orphans: row left in place, will retry next sweep"
@@ -826,7 +827,7 @@ impl MediaManager {
         if let Some(e) = first_err {
             let failed = total - purged as usize;
             tracing::error!(
-                purged,
+                target: "rustango::media", purged,
                 failed,
                 total,
                 "media purge_orphans: finished with failures"
@@ -923,7 +924,7 @@ impl MediaManager {
                     Ok(false) => {}
                     Err(e) => {
                         tracing::warn!(
-                            disk = %m.disk,
+                            target: "rustango::media", disk = %m.disk,
                             storage_key = %m.storage_key,
                             error = %e,
                             "media purge_pending: row left in place, will retry next sweep"

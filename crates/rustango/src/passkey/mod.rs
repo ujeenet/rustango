@@ -64,6 +64,7 @@ use crate::Model;
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_webauthn_credentials",
+    app = "passkey",
     access = "never",
     managed = false
 )]

@@ -2141,7 +2141,7 @@ fn render_changes_split_inner(
                     // application-level check (transaction-scoped
                     // SELECT + UPDATE) on these backends. Issue #32.
                     tracing::warn!(
-                        constraint = %name,
+                        target: "rustango::migrate::diff", constraint = %name,
                         table = %table,
                         dialect = dialect.name(),
                         "skipping AddExclusionConstraint — PG-only, no equivalent on this backend",
@@ -2168,7 +2168,7 @@ fn render_changes_split_inner(
             SchemaChange::DropExclusionConstraint { name, table } => {
                 if dialect.kind() != DialectKind::Postgres {
                     tracing::warn!(
-                        constraint = %name,
+                        target: "rustango::migrate::diff", constraint = %name,
                         table = %table,
                         dialect = dialect.name(),
                         "skipping DropExclusionConstraint — PG-only",

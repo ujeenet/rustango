@@ -577,7 +577,7 @@ fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
 /// The log line names the org, so the operator can find it.
 fn withheld(context: &str, slug: &str, what: &str, e: &dyn std::fmt::Display) -> String {
     withheld_in(
-        &tracing::error_span!("operator_console", org = %slug),
+        &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", org = %slug),
         context,
         what,
         e,
@@ -1374,7 +1374,7 @@ async fn prewarm_pools(
         Ok(r) => r,
         Err(e) => {
             let msg = withheld_in(
-                &tracing::error_span!("operator_console", operator = %op.username),
+                &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", operator = %op.username),
                 "operator_console::prewarm",
                 "Pre-warm failed",
                 &e,
@@ -1865,7 +1865,7 @@ async fn change_password_submit(
         }
         Err(e) => {
             return redir_err(&withheld_in(
-                &tracing::error_span!("operator_console", operator = %op.username),
+                &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", operator = %op.username),
                 "operator_console::change_password",
                 "Could not hash the password",
                 &e,
@@ -2491,7 +2491,7 @@ async fn org_edit_branding(
     for (kind, _, kept) in &updates {
         if let Err(e) = branding::prune_brand_asset(&slug, *kind, kept, &state.brand_storage).await
         {
-            tracing::warn!(slug = %slug, error = %e, "stale brand file not deleted");
+            tracing::warn!(target: "rustango::tenancy::operator_console", slug = %slug, error = %e, "stale brand file not deleted");
         }
     }
     // Branding lives on the `Org` row that resolution caches, so an

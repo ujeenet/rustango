@@ -225,7 +225,7 @@ pub(crate) async fn call_tool_with(
         Ok(Err(e)) if is_protocol_error(e.code) => Err(e.into_jsonrpc()),
         Ok(Err(e)) => Ok(call_tool_error_result(&e.message)),
         Err(_panic) => {
-            tracing::error!(tool = %name, agent_id, "mcp tool handler panicked");
+            tracing::error!(target: "rustango::mcp::tools", tool = %name, agent_id, "mcp tool handler panicked");
             Err(JsonRpcError::new(
                 codes::INTERNAL_ERROR,
                 "tool handler panicked",
@@ -339,7 +339,7 @@ async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
         changes: json!({ "tool": tool, "arguments": audit_arguments(args) }),
     };
     if let Err(e) = crate::audit::emit_security(pool, &entry).await {
-        tracing::warn!(error = %e, tool, "mcp tools/call audit not recorded");
+        tracing::warn!(target: "rustango::mcp::tools", error = %e, tool, "mcp tools/call audit not recorded");
     }
 }
 

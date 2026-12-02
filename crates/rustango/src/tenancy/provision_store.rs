@@ -140,6 +140,7 @@ impl RunKind {
 #[derive(crate::Model, Debug, Clone, Serialize)]
 #[rustango(
     table = "rustango_provisioning_runs",
+    app = "tenancy",
     access = "open",
     scope = "registry",
     display = "slug",
@@ -241,6 +242,7 @@ pub struct ProvisioningRun {
 #[derive(crate::Model, Debug, Clone, Serialize)]
 #[rustango(
     table = "rustango_provisioning_events",
+    app = "tenancy",
     access = "open",
     scope = "registry",
     display = "message",
@@ -426,7 +428,7 @@ impl RunLog {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let reference = format!("{}.{n}", self.run_id);
         let body = tracing::error_span!(
-            "provisioning_run",
+            target: "rustango::tenancy::provision_store", "provisioning_run",
             org = slug,
             run_id = self.run_id,
             reference = %reference

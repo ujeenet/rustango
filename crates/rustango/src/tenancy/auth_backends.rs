@@ -111,7 +111,7 @@ fn request_tenant(parts: &Parts) -> Result<&super::TenantSlug, AuthError> {
         Some(t) => Ok(t),
         None => {
             tracing::error!(
-                "auth backend ran without a TenantSlug; use require_auth / optional_auth"
+                target: "rustango::tenancy::auth_backends", "auth backend ran without a TenantSlug; use require_auth / optional_auth"
             );
             Err(AuthError::InvalidToken)
         }
@@ -357,6 +357,7 @@ impl AuthBackend for ModelBackend {
 #[derive(crate::Model, Clone)]
 #[rustango(
     table = "rustango_api_keys",
+    app = "tenancy",
     access = "admin_only",
     admin(
         list_display = "user_id, key_prefix, label, expires_at, created_at",
@@ -603,7 +604,7 @@ fn api_key_secret() -> Result<&'static crate::session::SessionSecret, super::Ten
         return Ok(s);
     }
     let secret = super::session::tenant_secret_from_env().inspect_err(|e| {
-        tracing::error!(error = %e, "API keys need RUSTANGO_SESSION_SECRET on the prod tier");
+        tracing::error!(target: "rustango::tenancy::auth_backends", error = %e, "API keys need RUSTANGO_SESSION_SECRET on the prod tier");
     })?;
     Ok(API_KEY_SECRET.get_or_init(|| secret))
 }
@@ -667,7 +668,7 @@ async fn upgrade_api_key(pool: &Pool, key: &ApiKey, mac: &str) {
         .execute_pool(pool)
         .await
     {
-        tracing::warn!(error = %e, key_id = id, "could not upgrade an argon2 API key");
+        tracing::warn!(target: "rustango::tenancy::auth_backends", error = %e, key_id = id, "could not upgrade an argon2 API key");
     }
 }
 

@@ -364,7 +364,7 @@ fn agent_sse(
                         // A DB blip must not drop every open stream: retry next tick.
                         Err(e) => {
                             failed += 1;
-                            tracing::warn!(error = %e, failed, "mcp sse liveness re-check failed");
+                            tracing::warn!(target: "rustango::mcp::transport", error = %e, failed, "mcp sse liveness re-check failed");
                             if failed >= MAX_RECHECK_ERRORS {
                                 break;
                             }

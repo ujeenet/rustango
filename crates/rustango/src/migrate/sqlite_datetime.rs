@@ -154,7 +154,7 @@ pub(crate) async fn normalise_sqlite_datetimes_in(
 
     if out.rows > 0 {
         tracing::info!(
-            rows = out.rows,
+            target: "rustango::migrate::sqlite_datetime", rows = out.rows,
             columns = ?out.columns,
             "normalised SQLite datetime columns onto the RFC3339 shape; \
              values written by the old CURRENT_TIMESTAMP default did not compare \

@@ -190,7 +190,7 @@ fn spawn_task_loop(task: Task) -> JoinHandle<()> {
             }));
             if let Err(e) = (&mut job.0).await {
                 if e.is_panic() {
-                    tracing::error!(task = %name, "scheduled job panicked");
+                    tracing::error!(target: "rustango::scheduler", task = %name, "scheduled job panicked");
                 }
             }
             // Normal completion: `job` drops here and aborts an

@@ -210,7 +210,7 @@ impl CacheRateLimitLayer {
                 .map_err(|(retry_after, _)| retry_after),
             Err(e) => {
                 // Fail-open: cache outage shouldn't deny all traffic.
-                tracing::warn!(error = %e, "rate-limit cache incr failed; allowing request");
+                tracing::warn!(target: "rustango::rate_limit_cache", error = %e, "rate-limit cache incr failed; allowing request");
                 Ok((0, 0))
             }
         }
@@ -285,7 +285,9 @@ impl CacheRateLimitLayer {
                 let _ = self.cache.incr(&cache_key, 1, ttl).await;
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!(cache_key, error = %e, "rate-limit cache refund failed"),
+            Err(e) => {
+                tracing::warn!(target: "rustango::rate_limit_cache", cache_key, error = %e, "rate-limit cache refund failed")
+            }
         }
     }
 

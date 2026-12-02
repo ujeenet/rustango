@@ -463,16 +463,18 @@ mod pg {
                     Ok(msg) => {
                         local.send(&msg.k, msg.e);
                     }
-                    Err(e) => tracing::warn!(channel, error = %e, "undecodable event; dropped"),
+                    Err(e) => {
+                        tracing::warn!(target: "rustango::sse::pg", channel, error = %e, "undecodable event; dropped")
+                    }
                 },
                 Ok(None) | Err(_) => {
-                    tracing::warn!(channel, "event bus connection lost; reconnecting");
+                    tracing::warn!(target: "rustango::sse::pg", channel, "event bus connection lost; reconnecting");
                     let mut wait = Duration::from_millis(100);
                     listener = loop {
                         match listen(&pg, &channel).await {
                             Ok(l) => break l,
                             Err(e) => {
-                                tracing::warn!(channel, error = %e, "event bus reconnect failed");
+                                tracing::warn!(target: "rustango::sse::pg", channel, error = %e, "event bus reconnect failed");
                                 tokio::time::sleep(wait).await;
                                 wait = (wait * 2).min(Duration::from_secs(10));
                             }

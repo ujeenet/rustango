@@ -48,7 +48,7 @@ impl Allowlist {
             if let Some(net) = CidrRange::parse(bare) {
                 list.nets.push(net);
             } else if entry.contains(['/', ':', '[', ']', ' ']) {
-                tracing::warn!(entry, "{ALLOW_ENV}: skipping bad entry");
+                tracing::warn!(target: "rustango::outbound", entry, "{ALLOW_ENV}: skipping bad entry");
             } else {
                 list.hosts.push(normalize_host(entry));
             }

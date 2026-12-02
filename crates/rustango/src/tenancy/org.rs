@@ -40,6 +40,7 @@ use crate::Model;
 #[derive(Model, Clone, serde::Serialize)]
 #[rustango(
     table = "rustango_orgs",
+    app = "tenancy",
     access = "open",
     display = "slug",
     scope = "registry",

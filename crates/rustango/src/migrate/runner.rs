@@ -1570,7 +1570,7 @@ async fn reconcile(
         let present = mig.replaces.iter().filter(|n| applied.contains(*n)).count();
         if present == mig.replaces.len() {
             tracing::info!(
-                migration = %mig.name,
+                target: "rustango::migrate::runner", migration = %mig.name,
                 replaces = ?mig.replaces,
                 "reconciling squash — every replaced migration is already applied; \
                  recording it and tombstoning them without running DDL"
@@ -1635,7 +1635,7 @@ async fn reconcile(
                     )));
                 }
                 tracing::info!(
-                    migration = %mig.name,
+                    target: "rustango::migrate::runner", migration = %mig.name,
                     tables = %targets.join(", "),
                     "reconciling squash — its tables already exist (cross-ledger); \
                      running only its changes to other tables"
@@ -1643,7 +1643,7 @@ async fn reconcile(
                 return Ok(ReconcileAction::RunOutside(targets));
             }
             tracing::info!(
-                migration = %mig.name,
+                target: "rustango::migrate::runner", migration = %mig.name,
                 tables = %targets.join(", "),
                 "reconciling squash — its tables already exist (cross-ledger \
                  fake-initial); recording it without running DDL"
@@ -1678,7 +1678,7 @@ async fn reconcile(
             };
             if existing.len() == tables.len() {
                 tracing::warn!(
-                    migration = %mig.name,
+                    target: "rustango::migrate::runner", migration = %mig.name,
                     tables = %tables.join(", "),
                     "fake-initial: tables already exist (pre-migration \
                      `ensure_table` era) — recorded as applied without \
@@ -1695,7 +1695,7 @@ async fn reconcile(
                 // calls had, so upgrading is never worse than before; refusing
                 // here instead would simply break the upgrade.
                 tracing::warn!(
-                    migration = %mig.name,
+                    target: "rustango::migrate::runner", migration = %mig.name,
                     existing = %existing.join(", "),
                     "fake-initial: some framework tables already exist — creating \
                      only the missing ones and leaving the existing untouched"
@@ -5192,7 +5192,7 @@ async fn apply_atomic_pool(
     before: &SchemaSnapshot,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    tracing::info!(migration = %mig.name, "applying (atomic)");
+    tracing::info!(target: "rustango::migrate::runner", migration = %mig.name, "applying (atomic)");
     #[cfg_attr(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
@@ -5247,7 +5247,7 @@ async fn apply_atomic_pool(
             // roll DDL back (#559). `atomic_mysql`'s BEGIN covers only data ops
             // before the first DDL; every op after it runs in autocommit (#1660).
             tracing::warn!(
-                migration = %mig.name,
+                target: "rustango::migrate::runner", migration = %mig.name,
                 "MySQL commits on every DDL statement: the atomic wrapper only covers \
                  data operations before the first DDL. A failure after it leaves the \
                  migration partially applied and needs manual recovery."
@@ -5289,7 +5289,7 @@ async fn apply_nonatomic_pool(
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(&mig.forward)?;
-    tracing::info!(migration = %mig.name, "applying (non-atomic)");
+    tracing::info!(target: "rustango::migrate::runner", migration = %mig.name, "applying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
     let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot).await;
     let mut steps = render_steps(
@@ -5886,7 +5886,7 @@ async fn unapply_atomic_pool(
     snapshot: &SchemaSnapshot,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    tracing::info!(migration = %target.name, "unapplying (atomic)");
+    tracing::info!(target: "rustango::migrate::runner", migration = %target.name, "unapplying (atomic)");
     #[cfg_attr(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
@@ -5936,7 +5936,7 @@ async fn unapply_atomic_pool(
         crate::sql::Pool::Mysql(my) => {
             // As in `apply_atomic_pool`: only ops before the first DDL are in the tx.
             tracing::warn!(
-                migration = %target.name,
+                target: "rustango::migrate::runner", migration = %target.name,
                 "MySQL commits on every DDL statement: the atomic-unapply wrapper only \
                  covers data operations before the first DDL. A failure after it leaves \
                  the schema half-reverted and needs manual recovery."
@@ -6026,7 +6026,7 @@ async fn unapply_nonatomic_pool(
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(inverted)?;
-    tracing::info!(migration = %target.name, "unapplying (non-atomic)");
+    tracing::info!(target: "rustango::migrate::runner", migration = %target.name, "unapplying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
     let empty = EmptyTables::probe(pool, inverted, snapshot).await;
     let mut steps = render_steps(

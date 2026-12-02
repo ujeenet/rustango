@@ -189,7 +189,7 @@ impl Lockout {
             Ok(Some(n)) => n,
             Ok(None) => {
                 tracing::warn!(
-                    account,
+                    target: "rustango::account_lockout", account,
                     "account-lockout window could not be opened; this failed attempt is \
                      NOT counted"
                 );
@@ -197,7 +197,7 @@ impl Lockout {
             }
             Err(e) => {
                 tracing::warn!(
-                    error = %e,
+                    target: "rustango::account_lockout", error = %e,
                     account,
                     "account-lockout counter failed; this failed attempt is NOT counted \
                      and lockout will not engage"
@@ -230,7 +230,7 @@ impl Lockout {
             return Reservation::Locked;
         }
         let uncounted = |e: Option<CacheError>| {
-            tracing::warn!(account, error = ?e, "account-lockout reservation NOT counted");
+            tracing::warn!(target: "rustango::account_lockout", account, error = ?e, "account-lockout reservation NOT counted");
             Reservation::Counted(ReservedSlot { window: None })
         };
         let id = match self.window(account, true).await {
@@ -331,7 +331,7 @@ impl Lockout {
         let failures = match self.cache.incr(&key, 1, Some(self.window_left(&id))).await {
             Ok(n) => n,
             Err(e) => {
-                tracing::warn!(account, error = %e, "account-lockout failure NOT counted");
+                tracing::warn!(target: "rustango::account_lockout", account, error = %e, "account-lockout failure NOT counted");
                 return;
             }
         };

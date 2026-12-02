@@ -18,7 +18,12 @@ use crate::Model;
 /// half done: the secret exists but no code has been verified yet.
 /// Only a confirmed device gates login.
 #[derive(Model, Clone)]
-#[rustango(table = "rustango_admin_totp", access = "never", managed = false)]
+#[rustango(
+    table = "rustango_admin_totp",
+    app = "admin",
+    access = "never",
+    managed = false
+)]
 pub struct AdminTotp {
     /// Admin user id this device belongs to (one per user).
     #[rustango(primary_key)]

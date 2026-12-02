@@ -54,7 +54,7 @@ pub fn register(alias: impl Into<String>, pool: impl Into<Pool>) {
 #[must_use]
 pub fn get(alias: &str) -> Option<Pool> {
     if crate::sql::in_migration_step() {
-        tracing::error!(alias, "a migration data step asked for a pool; refused");
+        tracing::error!(target: "rustango::databases", alias, "a migration data step asked for a pool; refused");
         return None;
     }
     registry()
