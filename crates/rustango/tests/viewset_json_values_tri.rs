@@ -380,10 +380,56 @@ async fn a_json_value_keeps_its_type(pool: &Pool) {
     clear(pool).await;
 }
 
+/// `ModelFormFor::from_json` applies the same type rules as a ViewSet body.
+async fn a_model_form_json_value_keeps_its_type(pool: &Pool) {
+    use rustango::forms::ModelFormFor;
+    for body in [
+        serde_json::json!({"nickname": 5}),
+        serde_json::json!({"nickname": true}),
+        serde_json::json!({"nickname": ["a"]}),
+        serde_json::json!({"nickname": {"a": 1}}),
+        serde_json::json!({"flag": 1}),
+        serde_json::json!({"qty": true}),
+    ] {
+        let mut body = body;
+        if body.get("qty").is_none() {
+            body["qty"] = 0.into();
+        }
+        body["label"] = "x".into();
+        assert!(ModelFormFor::<Item>::from_json(&body).is_err(), "{body}");
+    }
+    // Unchanged: JSON strings a field parses, `""` apart from `null`.
+    for body in [
+        serde_json::json!({"nickname": "5", "flag": "true", "qty": "7", "label": "x"}),
+        serde_json::json!({"nickname": "", "flag": true, "qty": 2, "label": "x"}),
+        serde_json::json!({"nickname": null, "flag": false, "qty": 3, "label": "x"}),
+    ] {
+        let mf = ModelFormFor::<Item>::from_json(&body).expect("valid");
+        rustango::sql::insert_pool(pool, &mf.into_insert_query())
+            .await
+            .expect("insert");
+    }
+    let got: Vec<_> = rows(pool)
+        .await
+        .into_iter()
+        .map(|r| (r.nickname, r.flag, r.qty))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some("5".to_owned()), true, 7),
+            (Some(String::new()), true, 2),
+            (None, false, 3),
+        ]
+    );
+    clear(pool).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         a_json_value_keeps_its_type,
+        a_model_form_json_value_keeps_its_type,
         writes_roll_back_with_the_callers_block,
         a_nul_byte_in_a_body_is_400,
         null_on_a_not_null_field_is_refused,

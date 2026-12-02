@@ -155,7 +155,7 @@ untouched.
 
 ## Unreleased
 
-- ViewSet JSON writes refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (400). Send such values as JSON strings.
+- ViewSet JSON writes and `ModelFormFor::from_json` refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (a ViewSet 400, a `from_json` field error). Send such values as JSON strings.
 
 ---
 
