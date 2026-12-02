@@ -9,13 +9,6 @@ use crate::core::{Filter, ModelSchema, SelectQuery, SqlValue, WhereExpr};
 pub use crate::object_permissions::queryset_scopes_for as for_table;
 pub use crate::object_permissions::QuerySetScopeFn as QuerySetHookFn;
 
-/// The old name of [`crate::object_permissions::QuerySetScope`].
-#[deprecated(
-    since = "0.62.0",
-    note = "use `rustango::object_permissions::QuerySetScope`"
-)]
-pub type AdminQuerySetHook = crate::object_permissions::QuerySetScope;
-
 /// The rows of one table a request may reach: every hook's filters,
 /// ANDed. The list, by-pk reads, actions, autocomplete and facets all
 /// read through one, so a row the list hides is a 404 everywhere.

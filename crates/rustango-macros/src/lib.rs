@@ -1804,8 +1804,7 @@ const NO_REVERSE_ACCESSOR: &str = "+";
 /// Reads the column the FK points at (`on`, else the PK) and runs one
 /// `SELECT … WHERE <fk_column> = $1`: one round trip, no N+1.
 ///
-/// The accessor takes any `SqlExecutor`; `_set_pool` is its deprecated
-/// old name.
+/// The accessor takes any `SqlExecutor`.
 fn reverse_helper_tokens(
     child_ident: &syn::Ident,
     fk_relations: &[FkRelation],
@@ -1862,9 +1861,7 @@ fn reverse_helper_tokens(
     }
     let impls = fk_relations.iter().map(|rel| {
         let pg_suffix = name_of(rel);
-        let pool_suffix = format!("{}_pool", pg_suffix);
         let pg_method_ident = syn::Ident::new(&pg_suffix, child_ident.span());
-        let pool_method_ident = syn::Ident::new(&pool_suffix, child_ident.span());
         let parent_ty = &rel.parent_type;
         let fk_name = ident_name(&rel.field_ident);
         let fk_col = fk_name.as_str();
@@ -1896,21 +1893,6 @@ fn reverse_helper_tokens(
                         .filter_op(#fk_col, #root::core::Op::Eq, _key)
                         .fetch_on(_executor)
                         .await
-                }
-
-                /// Old name of the reverse accessor without `_pool`.
-                ///
-                /// # Errors
-                /// As the accessor.
-                #[deprecated(since = "0.62.0", note = "drop the `_pool` suffix")]
-                pub async fn #pool_method_ident(
-                    &self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<
-                    ::std::vec::Vec<#child_ident>,
-                    #root::sql::ExecError,
-                > {
-                    self.#pg_method_ident(pool).await
                 }
             }
         }
@@ -7199,17 +7181,6 @@ fn inherent_impl_tokens(
                 #write
             }
 
-            /// Old name of [`Self::save`].
-            ///
-            /// # Errors
-            /// As [`Self::save`].
-            #[deprecated(since = "0.62.0", note = "use `save`")]
-            pub async fn save_pool(
-                &mut self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                self.save(pool).await
-            }
 
             #save_if
 
@@ -7502,17 +7473,6 @@ fn inherent_impl_tokens(
                 #root::sql::__macro_internals::delete_on(_executor, &_query).await
             }
 
-            /// Old name of [`Self::delete`].
-            ///
-            /// # Errors
-            /// As [`Self::delete`].
-            #[deprecated(since = "0.62.0", note = "use `delete`")]
-            pub async fn delete_pool(
-                &self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                self.delete(pool).await
-            }
 
 
             #pool_delete_method
@@ -7653,27 +7613,10 @@ fn inherent_impl_tokens(
                 .returning(::std::vec![ #( #returning_cols ),* ])
             }
 
-            /// Old name of [`Self::insert`].
-            ///
-            /// # Errors
-            /// As [`Self::insert`].
-            #[deprecated(since = "0.62.0", note = "use `insert`")]
-            pub async fn insert_pool(
-                &mut self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
-                self.insert(pool).await
-            }
         }
     } else {
         let insert_columns = &fields.insert_columns;
         let insert_values = &fields.insert_values;
-        // The audited `insert` takes `&mut self` for its audit helper.
-        let pool_self = if audited_fields.is_some() {
-            quote!(&mut self)
-        } else {
-            quote!(&self)
-        };
         quote! {
             #plain_insert_plain
             /// [`Self::insert`] on any [`#root::sql::SqlExecutor`]. An audited
@@ -7711,17 +7654,6 @@ fn inherent_impl_tokens(
                 )
             }
 
-            /// Old name of [`Self::insert`].
-            ///
-            /// # Errors
-            /// As [`Self::insert`].
-            #[deprecated(since = "0.62.0", note = "use `insert`")]
-            pub async fn insert_pool(
-                #pool_self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
-                self.insert(pool).await
-            }
         }
     };
 

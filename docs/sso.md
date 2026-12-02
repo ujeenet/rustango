@@ -411,9 +411,7 @@ Differences from the admin flow:
   `sso::policy::admit` with `AdmitRequest::new(pool, Surface::Member,
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` and
   `tenancy::member_auth::TenantAccounts(pool)`; the `EffectivePolicy` it
-  passes is the sign-in policy, so put its rules there. The deprecated
-  `find_or_provision_member` still applies a tenant provider's rules, but an
-  app key has none: with `auto_provision` it signs up any verified email.
+  passes is the sign-in policy, so put its rules there.
 - **Its own session cookie.** The member cookie
   (`rustango_member_session`) is **domain-separated** from the tenant /
   admin session cookies: the signed message carries a per-domain tag and

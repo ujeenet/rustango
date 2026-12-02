@@ -395,13 +395,6 @@ impl MediaManager {
         }
     }
 
-    /// Old name of [`Self::new`].
-    #[deprecated(since = "0.62.0", note = "use `MediaManager::new`")]
-    #[must_use]
-    pub fn new_pool(pool: impl Into<crate::sql::Pool>, registry: StorageRegistry) -> Self {
-        Self::new(pool, registry)
-    }
-
     /// Refuse a [`Self::begin_upload`] that declares more than `bytes`.
     /// Default [`DEFAULT_MAX_UPLOAD_BYTES`].
     #[must_use]
@@ -426,13 +419,6 @@ impl MediaManager {
     /// The pool, on any backend; `.as_postgres()` for the PG one (#2070).
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
-        &self.pool
-    }
-
-    /// Same as [`Self::pool`].
-    #[deprecated(since = "0.60.1", note = "use `pool()`")]
-    #[must_use]
-    pub fn pool_dyn(&self) -> &crate::sql::Pool {
         &self.pool
     }
 
@@ -1122,20 +1108,8 @@ impl MediaManager {
         Ok(rows.into_iter().next())
     }
 
-    /// List every non-deleted collection, roots first, then by
-    /// `(parent_id, name)` so siblings group together — handy for tree-renderers.
-    ///
-    /// Unbounded: one row per collection.
-    #[deprecated(note = "use list_collections_paged")]
-    pub async fn list_collections(&self) -> Result<Vec<MediaCollection>, MediaError> {
-        use crate::sql::FetcherPool as _;
-        live_collections()
-            .fetch(&self.pool)
-            .await
-            .map_err(media_err_from_exec)
-    }
-
-    /// One page of [`Self::list_collections`]; `limit` is clamped to
+    /// List non-deleted collections, roots first, then by
+    /// `(parent_id, name)` so siblings group together. `limit` is clamped to
     /// `1..=MAX_LIST_LIMIT`.
     pub async fn list_collections_paged(
         &self,

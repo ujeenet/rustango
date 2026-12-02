@@ -978,30 +978,6 @@ pub async fn emit_many(
     tx.commit().await.map_err(exec_to_sqlx)
 }
 
-/// Old name of [`emit_one`].
-///
-/// # Errors
-/// As [`emit_one`].
-#[deprecated(since = "0.62.0", note = "use `audit::emit_one`")]
-pub async fn emit_one_pool(
-    pool: &crate::sql::Pool,
-    entry: &PendingEntry,
-) -> Result<(), sqlx::Error> {
-    emit_one(pool, entry).await
-}
-
-/// Old name of [`emit_many`].
-///
-/// # Errors
-/// As [`emit_many`].
-#[deprecated(since = "0.62.0", note = "use `audit::emit_many`")]
-pub async fn emit_many_pool(
-    pool: &crate::sql::Pool,
-    entries: &[PendingEntry],
-) -> Result<(), sqlx::Error> {
-    emit_many(pool, entries).await
-}
-
 /// The audit entries of one row, on every backend.
 ///
 /// The `changes` column

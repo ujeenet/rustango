@@ -29,10 +29,7 @@
 //!
 //! Each CRUD method now ships under a **bare name** (`all`, `add`,
 //! `remove`, `set`, `clear`, `contains`) that takes a `&Pool` and
-//! dispatches per-backend through [`crate::sql::Pool`]. The legacy
-//! `_pool` aliases (`all_pool` etc.) stay as `#[deprecated]`
-//! forwarders so existing call sites still compile — they emit one
-//! warning each and will be removed in a future major version.
+//! dispatches per-backend through [`crate::sql::Pool`].
 //!
 //! The pre-#891 `&PgPool`-typed wrappers (`fn all(&self, &PgPool)`
 //! etc.) have been removed; the v0.34-era source-compat window

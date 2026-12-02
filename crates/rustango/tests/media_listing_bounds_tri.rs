@@ -113,14 +113,13 @@ fn ids(rows: &[Media]) -> Vec<i64> {
         .collect()
 }
 
-/// `list_collections` stays unbounded; the route and `_paged` return a page.
+/// `list_collections_paged` and the route return a bounded page.
 async fn collections_are_paged(pool: &Pool) {
     let mgr = manager(pool);
     seed_collections(pool, "c", 1001, None).await;
 
-    #[allow(deprecated)]
-    let all = mgr.list_collections().await.expect("list");
-    assert_eq!(all.len(), 1001, "list_collections is unbounded in 0.60.x");
+    let first = mgr.list_collections_paged(1000, 0).await.expect("first");
+    assert_eq!(first.len(), 1000, "first page");
     let (page, queries) = QueryCounter::scope(async {
         let page = mgr.list_collections_paged(50, 1000).await.expect("page");
         (page, QueryCounter::current())

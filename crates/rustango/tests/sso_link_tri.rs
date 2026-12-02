@@ -1,8 +1,6 @@
 //! SSO link table, provider reads and exact matching on every backend.
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
-// Covers the legacy member helper until it is removed.
-#![allow(deprecated)]
 
 use rustango::casts::{Cast, EncryptedString};
 use rustango::oauth2::NormalizedUser;
@@ -11,9 +9,12 @@ use rustango::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
 use rustango::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
-use rustango::tenancy::member_auth::{find_or_provision_member, MemberSignIn};
 use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
+
+#[path = "support/member_sign_in.rs"]
+mod member_sign_in;
+use member_sign_in::{find_or_provision_app_member, MemberSignIn};
 
 /// `rustango_sso_providers` as deployed before `allow_email_link` existed.
 #[derive(Model, Debug, Clone)]
@@ -233,13 +234,13 @@ async fn email_match_is_exact(pool: &Pool) {
     // ASCII case is ignored, whatever the stored case.
     let p = profile("g-jose", &format!("jose{n}@example.com"));
     assert_eq!(
-        find_or_provision_member(pool, &key, true, &p, false).await,
+        find_or_provision_app_member(pool, &key, true, &p, false).await,
         Ok(MemberSignIn::Member(jose))
     );
     // An accent is not: never a link to `jose`, never a second account the
     // database would call the same.
     let p = profile("g-accent", &format!("josé{n}@example.com"));
-    let got = find_or_provision_member(pool, &key, true, &p, true).await;
+    let got = find_or_provision_app_member(pool, &key, true, &p, true).await;
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
         assert_eq!(got, Ok(MemberSignIn::NotLinked), "ai_ci collides");
     } else {
@@ -488,7 +489,7 @@ async fn a_link_older_than_its_account(pool: &Pool) {
     create_link(pool, &key, "sub-tenant", uid).await.unwrap();
     age_link(pool, "sub-tenant").await;
     let p3 = profile("sub-tenant", &email);
-    let got = find_or_provision_member(pool, &key, false, &p3, false).await;
+    let got = find_or_provision_app_member(pool, &key, false, &p3, false).await;
     assert!(matches!(got, Ok(MemberSignIn::NotLinked)), "{got:?}");
     assert!(linked_user(pool, &key, "sub-tenant")
         .await

@@ -16,6 +16,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A pool statement outside any block no longer clones the pool to look for one.
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
 
+### Removed
+
+- Every `#[deprecated]` item: the derived `_pool` aliases (`save_pool`, `delete_pool`, `insert_pool`, `<child>_set_pool`), `audit::emit_one_pool` / `emit_many_pool`, `ViewSet::router_pool`, `MediaManager::new_pool` / `pool_dyn` / `list_collections`, `AccessLogLayer::trust_proxy_headers`, `session::load_session_secret_for_tier`, `member_auth::find_or_provision_member` and `MemberSignIn`, `tenancy::authenticate_user`, `admin::session::is_superuser`, `AdminQuerySetHook`, `AdminObjectPermission`, `totp_store::confirmed_secret`, and `provision_store::append_event` / `finish_run`. See UPGRADING for each replacement.
+
 ### Fixed
 
 - Engine v1 migrations add back the FKs a key change drops exactly as the catalog had them, in their own schema: MySQL no longer loses FKs no model declares, pointing at a retyped column or on a changed one, and Postgres moves composite FKs on or to a retyped column too. One the migration drops later stays dropped.

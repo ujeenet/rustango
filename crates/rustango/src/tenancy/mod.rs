@@ -170,9 +170,6 @@ pub use agents::{
     skills_by_codenames_pool, unmap_skill_from_permission_pool, Agent, AgentError, AgentGrant,
     AgentSecret, AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
-#[cfg(feature = "postgres")]
-#[allow(deprecated)]
-pub use auth::authenticate_user;
 pub use auth::{
     authenticate_operator_pool, authenticate_user_pool, validate_tenant_user_schema, Operator,
     PasswordVerified, TenantUserModel, User, REQUIRED_USER_COLUMNS,
