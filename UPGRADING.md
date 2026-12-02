@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `ForeignKey::get` on a model that several FKs target through different `on` columns now returns `ExecError::AmbiguousForeignKeyTarget` (it used the PK). Load such rows with a query on the `on` column. `ExecError` has a new variant.
+
 ---
 
 ## 0.73.0

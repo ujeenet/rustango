@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
+
 ## [0.73.0] — 2026-12-02
 
 ### Added
