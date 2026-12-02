@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- ViewSet JSON writes refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (400). Send such values as JSON strings.
+
 ---
 
 ## 0.73.0
