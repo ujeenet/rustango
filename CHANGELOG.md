@@ -9,6 +9,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `save_if` on SQLite matches a timestamp stored in another text spelling or precision (such as a raw `UPDATE`), to the millisecond; it used to refuse every such row.
 - MySQL: dropping a composite FK no longer drops a declared index that only shares its name; only the index MySQL made for the FK goes.
 - Migrations on MySQL restate an altered column once per field change, not once per attribute, so a retype with a new null or default copies the table once. A NULL fill after a retype still takes a second `MODIFY`, so the fill value lands in the new type.
+- Migrations on MySQL fill NULLs before a `MODIFY` only when the column turns NOT NULL, not on every change to a NOT NULL column with a default (a full-table `UPDATE`).
+- Migrations on MySQL that retype and resize an FK column add its FK back once; the second add failed with error 1826.
 
 ## [0.72.0] — 2026-12-02
 

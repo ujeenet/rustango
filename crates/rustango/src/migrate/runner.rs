@@ -3448,10 +3448,14 @@ fn render_step(
     };
     // MySQL: one MODIFY per column per alter, at the op `restate` picks.
     let restate = at_op.map_or(Restate::Own, |at| restate(ops, at, after, dialect));
-    let (end_snap, restated) = match &restate {
-        Restate::Own => (None, None),
-        Restate::Skip(table, column) => (None, Some((table.as_str(), column.as_str()))),
-        Restate::Emit { table, end } => {
+    let (end_snap, run) = match &restate {
+        Restate::Own => (None, super::diff::RunModify::Own),
+        Restate::Skip(table, column) => (None, super::diff::RunModify::Skip(table, column)),
+        Restate::Emit {
+            table,
+            end,
+            not_null,
+        } => {
             let rest = &ops[*end..];
             let snap = match rest.iter().any(|op| touches_table(op, table)) {
                 true => {
@@ -3461,7 +3465,12 @@ fn render_step(
                 }
                 false => after.clone(),
             };
-            (Some(snap), None)
+            (
+                Some(snap),
+                super::diff::RunModify::Emit {
+                    not_null: *not_null,
+                },
+            )
         }
     };
     let render = |snap: &SchemaSnapshot| {
@@ -3471,7 +3480,7 @@ fn render_step(
             dialect,
             schema,
             empty.holds(change),
-            restated,
+            run,
         )
     };
     let retry = super::ensure::filled_table_retry(dialect, after, changes, render)
@@ -3680,6 +3689,15 @@ fn render_step(
             .map_err(MigrateError::Validation)?;
         batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
     }
+    // A retype then a resize of one FK column: the last one adds it back (error 1826 twice).
+    let readded_by_later = readds_fk(change, dialect)
+        .filter(|_| !renamed && !matches!(change, SC::AlterFkOnDelete { .. }))
+        .filter(|(table, column)| fk_readded_later(table, column, later, dialect));
+    if let Some((table, column)) = readded_by_later {
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+            .map_err(MigrateError::Validation)?;
+        batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
+    }
     // Its other FKs carry the names at this op, which a later table rename keeps.
     if renamed {
         let fks = std::mem::take(&mut batch.deferred_fks);
@@ -3813,8 +3831,12 @@ fn render_steps(
 enum Restate {
     /// Not in a run: the op renders as it always did.
     Own,
-    /// Restates the column as `ops[..end]` leave it.
-    Emit { table: String, end: usize },
+    /// Restates the column as `ops[..end]` leave it; `not_null` when the run turns it NOT NULL.
+    Emit {
+        table: String,
+        end: usize,
+        not_null: bool,
+    },
     /// Another op of the run restates `(table, column)`.
     Skip(String, String),
 }
@@ -3902,9 +3924,19 @@ fn restate(
         })
         .unwrap_or(&writers[0]);
     if *emitter == at {
+        let not_null = run.clone().any(|i| {
+            matches!(
+                &ops[i],
+                Operation::Schema(SC::AlterColumnNullable {
+                    nullable: false,
+                    ..
+                })
+            )
+        });
         Restate::Emit {
             table: table.to_owned(),
             end,
+            not_null,
         }
     } else {
         Restate::Skip(table.to_owned(), column.to_owned())
@@ -6506,7 +6538,7 @@ mod tests {
             (
                 x("i32", false, None, None, None),
                 x("i64", false, Some("5"), None, Some("n")),
-                "UM",
+                "M",
             ),
             (
                 x("i32", true, Some("1"), None, None),
@@ -6566,6 +6598,99 @@ mod tests {
             // The first one already has the new type, so the fill runs in it.
             let ty = if to.ty == "i64" { "BIGINT" } else { "INT" };
             assert!(my[0].starts_with("UPDATE") || my[0].contains(ty), "{my:#?}");
+        }
+    }
+
+    /// A MySQL MODIFY fills NULLs only when the column turns NOT NULL:
+    /// one that already is has none, and the UPDATE would scan the table.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_fills_nulls_only_when_turning_not_null() {
+        use crate::migrate::snapshot::FieldSnapshot;
+        use crate::migrate::SchemaSnapshot;
+        let snap = |f: &FieldSnapshot| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "t", "model": "T",
+                "fields": [{ "name": "id", "column": "id", "ty": "i64", "nullable": false,
+                "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        let x = |ty: &str, nullable: bool, default: Option<&str>| {
+            serde_json::from_value::<FieldSnapshot>(serde_json::json!({ "name": "x",
+                "column": "x", "ty": ty, "nullable": nullable, "primary_key": false,
+                "default": default }))
+            .unwrap()
+        };
+        // (from, to, NULL fills wanted)
+        let cases = [
+            (x("i32", false, None), x("i64", false, Some("5")), 0),
+            (x("i32", false, Some("1")), x("i32", false, Some("2")), 0),
+            (x("i32", true, Some("1")), x("i32", false, Some("2")), 1),
+            (x("i32", true, None), x("i64", false, Some("0")), 1),
+        ];
+        let mut got = Vec::new();
+        for (from, to, _) in &cases {
+            let mut changes = Vec::new();
+            crate::migrate::diff::push_alter_changes("t", from, to, &mut changes);
+            let my =
+                super::render_changes_between(&changes, &snap(from), &snap(to), &crate::sql::MySql)
+                    .unwrap();
+            let batch = crate::migrate::diff::render_changes_split_with_dialect(
+                &changes,
+                &snap(to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            let fills = |v: &[String]| v.iter().filter(|s| s.starts_with("UPDATE")).count();
+            got.push((fills(&my), fills(&batch.immediate)));
+        }
+        let want: Vec<(usize, usize)> = cases.iter().map(|c| (c.2, c.2)).collect();
+        assert_eq!(got, want);
+    }
+
+    /// A retype and a length change of one FK column re-add its FK once.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn retype_and_resize_readd_the_fk_once() {
+        use crate::migrate::snapshot::FieldSnapshot;
+        use crate::migrate::SchemaSnapshot;
+        let p = |ty: &str, max: Option<u32>| {
+            serde_json::from_value::<FieldSnapshot>(serde_json::json!({ "name": "p",
+                "column": "p", "ty": ty, "nullable": false, "primary_key": false,
+                "max_length": max, "fk": { "kind": "fk", "to": "parent", "on": "k" } }))
+            .unwrap()
+        };
+        let snap = |f: &FieldSnapshot| -> SchemaSnapshot {
+            serde_json::from_value(serde_json::json!({ "tables": [{ "name": "child",
+                "model": "Child", "fields": [{ "name": "id", "column": "id", "ty": "i64",
+                "nullable": false, "primary_key": true }, f] }] }))
+            .unwrap()
+        };
+        for (from, to) in [
+            (p("string", Some(20)), p("i64", None)),
+            (p("i64", None), p("string", Some(20))),
+        ] {
+            let mut changes = Vec::new();
+            crate::migrate::diff::push_alter_changes("child", &from, &to, &mut changes);
+            assert_eq!(changes.len(), 2, "{changes:?}");
+            let adds = |v: &[String]| {
+                v.iter()
+                    .filter(|s| s.contains("FOREIGN KEY") && !s.contains("DROP"))
+                    .count()
+            };
+            let my = super::render_changes_between(
+                &changes,
+                &snap(&from),
+                &snap(&to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            let batch = crate::migrate::diff::render_changes_split_with_dialect(
+                &changes,
+                &snap(&to),
+                &crate::sql::MySql,
+            )
+            .unwrap();
+            assert_eq!((adds(&my), adds(&batch.deferred_fks)), (1, 1), "{my:#?}");
         }
     }
 }

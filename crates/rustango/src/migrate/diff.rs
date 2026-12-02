@@ -1080,7 +1080,15 @@ pub fn render_changes_split_with_dialect(
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, None, false, false, None)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        None,
+        false,
+        false,
+        RunModify::Own,
+    )
 }
 
 /// As [`render_changes_split_with_dialect`], but every FK target is
@@ -1092,7 +1100,15 @@ pub(crate) fn render_changes_split_in_schema(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, false, true, None)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        schema,
+        false,
+        true,
+        RunModify::Own,
+    )
 }
 
 /// As [`render_changes_split_in_schema`] for tables with no rows, where a
@@ -1103,28 +1119,38 @@ pub(crate) fn render_changes_split_for_empty(
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, true, true, None)
+    render_changes_split_inner(
+        changes,
+        current,
+        dialect,
+        schema,
+        true,
+        true,
+        RunModify::Own,
+    )
 }
 
-/// The runner's render of one op. `restated` is a column whose MySQL
-/// `MODIFY` another op of the same alter writes, so this one adds none.
+/// An op's share of the one MySQL `MODIFY` its run of same-column alters writes.
+#[derive(Clone, Copy)]
+pub(crate) enum RunModify<'a> {
+    /// Not in a run: the changes rendered say it all.
+    Own,
+    /// Writes it; `not_null` when another op of the run turns the column NOT NULL.
+    Emit { not_null: bool },
+    /// Another op of the run writes it for `(table, column)`.
+    Skip(&'a str, &'a str),
+}
+
+/// The runner's render of one op, with its share of a run's `MODIFY`.
 pub(crate) fn render_changes_split_step(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
     schema: Option<&str>,
     empty_tables: bool,
-    restated: Option<(&str, &str)>,
+    run: RunModify<'_>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(
-        changes,
-        current,
-        dialect,
-        schema,
-        empty_tables,
-        true,
-        restated,
-    )
+    render_changes_split_inner(changes, current, dialect, schema, empty_tables, true, run)
 }
 
 /// Whether a vector/geometry size change is TEXT to TEXT on `dialect`.
@@ -1184,6 +1210,8 @@ fn alter_column_elsewhere(
     schema: Option<&str>,
     unique_names: &UniqueNames,
     restated: &mut Vec<(String, String)>,
+    // A column already NOT NULL holds no NULL to fill.
+    turns_not_null: bool,
     out: &mut RenderedBatch,
 ) -> Result<(), String> {
     let unique = match change {
@@ -1215,8 +1243,11 @@ fn alter_column_elsewhere(
             | SchemaChange::AlterColumnUnique { unique: false, .. }
     );
     if let Some(rel) = f.fk.as_ref().filter(|_| under_fk) {
-        out.deferred_fks
-            .push(field_fk_sql(table, &f.column, rel, dialect, schema)?);
+        // A retype and a resize of one column both get here: added twice is error 1826.
+        let fk = field_fk_sql(table, &f.column, rel, dialect, schema)?;
+        if !out.deferred_fks.contains(&fk) {
+            out.deferred_fks.push(fk);
+        }
     }
     match unique {
         Some(true) => {
@@ -1233,7 +1264,7 @@ fn alter_column_elsewhere(
         None if restated.iter().any(|(t, c)| t == table && *c == f.column) => {}
         None => {
             restated.push((table.to_owned(), f.column.clone()));
-            if !f.nullable && f.default.is_some() {
+            if turns_not_null && !f.nullable && f.default.is_some() {
                 out.immediate
                     .push(fill_nulls_sql(table, f, dialect, schema));
             }
@@ -1446,13 +1477,25 @@ fn render_changes_split_inner(
     empty_tables: bool,
     // The runner drops a UNIQUE by its catalog name; offline, the usual one.
     by_catalog: bool,
-    restated: Option<(&str, &str)>,
+    run: RunModify<'_>,
 ) -> Result<RenderedBatch, String> {
     let mut out = RenderedBatch::default();
-    let mut restated: Vec<(String, String)> = restated
-        .map(|(t, c)| (t.to_owned(), c.to_owned()))
-        .into_iter()
+    let mut restated: Vec<(String, String)> = match run {
+        RunModify::Skip(t, c) => vec![(t.to_owned(), c.to_owned())],
+        _ => Vec::new(),
+    };
+    let not_null: Vec<(&str, &str)> = changes
+        .iter()
+        .filter_map(|c| match c {
+            SchemaChange::AlterColumnNullable {
+                table,
+                column,
+                nullable: false,
+            } => Some((table.as_str(), column.as_str())),
+            _ => None,
+        })
         .collect();
+    let run_not_null = matches!(run, RunModify::Emit { not_null: true });
     let unique_names = UniqueNames::new(current);
     let fk_names = FkNames::new(current, dialect);
     // Once, before the first change that writes a CITEXT column (#2240).
@@ -1669,6 +1712,7 @@ fn render_changes_split_inner(
                     schema,
                     &unique_names,
                     &mut restated,
+                    run_not_null || not_null.contains(&(table.as_str(), column.as_str())),
                     &mut out,
                 )?;
             }
