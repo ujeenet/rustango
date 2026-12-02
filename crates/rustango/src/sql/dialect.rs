@@ -643,6 +643,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// Query for the single-column FKs on or referencing one column, as the
+    /// catalog holds them, binding `(catalog table, column, schema)`: what a
+    /// retype whose types stop comparing drops and adds back. `None` where it
+    /// keeps them by other means.
+    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Query for the composite FKs on or referencing one column, binding
     /// `(table, column, table, column)`: one `(table, name, column, referenced
     /// table, referenced column, ON DELETE, ON UPDATE)` row per key column,

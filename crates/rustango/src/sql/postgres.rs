@@ -372,14 +372,23 @@ impl Dialect for Postgres {
         )
     }
 
-    /// Binds [`Dialect::catalog_table`] of the referenced table and its column.
-    fn referencing_foreign_keys_sql(&self) -> Option<&'static str> {
+    /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
+    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT r.relname::text, c.conname::text FROM pg_constraint c \
-             JOIN pg_class r ON r.oid = c.conrelid \
-             JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = c.confkey[1] \
-             WHERE c.contype = 'f' AND c.confrelid = to_regclass($1) \
-             AND a.attname = $2 AND cardinality(c.confkey) = 1",
+            "SELECT n.nspname::text, r.relname::text, c.conname::text, a.attname::text, \
+             fn.nspname::text, fr.relname::text, fa.attname::text, \
+             c.confdeltype::text, c.confupdtype::text, c.confmatchtype::text, \
+             c.condeferrable, c.condeferred, c.convalidated, \
+             n.nspname = COALESCE($3, current_schema()), fn.nspname = COALESCE($3, current_schema()) \
+             FROM pg_constraint c \
+             JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] \
+             JOIN pg_class fr ON fr.oid = c.confrelid JOIN pg_namespace fn ON fn.oid = fr.relnamespace \
+             JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[1] \
+             WHERE c.contype = 'f' AND cardinality(c.conkey) = 1 \
+             AND ((c.conrelid = to_regclass($1) AND a.attname = $2) \
+             OR (c.confrelid = to_regclass($1) AND fa.attname = $2)) \
+             ORDER BY n.nspname, r.relname, c.conname",
         )
     }
 
