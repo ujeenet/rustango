@@ -287,8 +287,11 @@ where
 }
 
 /// The field a `ForeignKey<T>` key matches: the one `on` column every
-/// registered FK to `T` names, else `T`'s PK. The key alone cannot say.
-/// A heuristic until `ForeignKey` carries its `on` column.
+/// registered FK to `T` names, else `T`'s PK when none names one. The key
+/// alone cannot say, so FKs naming different columns are refused.
+///
+/// # Errors
+/// [`ExecError::AmbiguousForeignKeyTarget`] when the FKs to `T` disagree.
 fn target_field<T: Model>() -> Result<&'static crate::core::FieldSchema, ExecError> {
     use std::collections::HashMap;
     use std::sync::{OnceLock, PoisonError, RwLock};
@@ -309,7 +312,10 @@ fn target_field<T: Model>() -> Result<&'static crate::core::FieldSchema, ExecErr
     let name = match cached {
         Some(name) => name,
         None => {
-            let name = shared_on_field(T::SCHEMA).map_or(pk.name, |f| f.name);
+            let name = match shared_on_field(T::SCHEMA)? {
+                Some(f) => f.name,
+                None => pk.name,
+            };
             cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -320,12 +326,13 @@ fn target_field<T: Model>() -> Result<&'static crate::core::FieldSchema, ExecErr
     Ok(T::SCHEMA.field(name).unwrap_or(pk))
 }
 
-/// The field of the one `on` column every registered FK to `target` names.
+/// The field of the one `on` column every registered FK to `target`
+/// names; `None` when no FK exists. Differing columns are an error.
 fn shared_on_field(
     target: &'static crate::core::ModelSchema,
-) -> Option<&'static crate::core::FieldSchema> {
+) -> Result<Option<&'static crate::core::FieldSchema>, ExecError> {
     use crate::core::Relation;
-    let mut ons = inventory::iter::<crate::core::ModelEntry>
+    let mut cols: Vec<&'static str> = inventory::iter::<crate::core::ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.fields)
         .filter_map(|f| match f.relation {
@@ -333,12 +340,17 @@ fn shared_on_field(
                 Some(on)
             }
             _ => None,
-        });
-    let first = ons.next()?;
-    if ons.all(|on| on == first) {
-        target.field_by_column(first)
-    } else {
-        None
+        })
+        .collect();
+    cols.sort_unstable();
+    cols.dedup();
+    match cols.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(target.field_by_column(one)),
+        _ => Err(ExecError::AmbiguousForeignKeyTarget {
+            table: target.table,
+            columns: cols.join(", "),
+        }),
     }
 }
 
@@ -351,12 +363,14 @@ where
     /// it on the field, e.g. on a tenant connection whose `search_path`
     /// is already set.
     ///
-    /// The key matches the `on` column of the FKs to `T`; if they name
-    /// different columns, it matches `T`'s PK.
+    /// The key matches the `on` column of the FKs to `T`, or `T`'s PK
+    /// when none names one.
     ///
     /// # Errors
     /// [`ExecError::ForeignKeyTargetMissing`] when no target row has the
-    /// PK, [`ExecError::MissingPrimaryKey`], or the fetch's own errors.
+    /// PK, [`ExecError::AmbiguousForeignKeyTarget`] when FKs to `T` name
+    /// different `on` columns, [`ExecError::MissingPrimaryKey`], or the
+    /// fetch's own errors.
     pub async fn get_on<'c, E: crate::sql::SqlExecutor<'c>>(
         &mut self,
         executor: E,

@@ -14,6 +14,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool return `ExecError::InAtomic` instead of opening a second transaction that missed the block's rows (and hung on a one-connection pool).
 - `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
 - A pool statement outside any block no longer clones the pool to look for one.
+- `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
 
 ### Fixed
 
