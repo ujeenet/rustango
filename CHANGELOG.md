@@ -23,6 +23,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Engine v1 migrations add back the FKs a key change drops exactly as the catalog had them, in their own schema: MySQL no longer loses FKs no model declares, pointing at a retyped column or on a changed one, and Postgres moves composite FKs on or to a retyped column too. One the migration drops later stays dropped.
+- Engine v1 migrations: renaming a foreign-key column on MySQL and PostgreSQL keeps the FKs no model declares on it (they were dropped), as the catalog had them.
 - A cached HTTP Basic credential is checked against the tenant's SSO password rules on every hit, so switching a user to SSO-only or turning password login off takes effect at once, not after 30 s.
 
 ## [0.73.0] — 2026-12-02

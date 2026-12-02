@@ -3575,8 +3575,9 @@ fn render_step(
             .and_then(|t| t.field(column))
             .is_some_and(|f| f.fk.is_some())
     };
-    // A rename keeps the FK's old name, so it comes back under the new one,
-    // with the names at the end, once its last rename ran (#2307).
+    // A rename keeps the FK's old name, so its managed FK comes back under the new one,
+    // with the names at the end, once the column's last rename ran. Its other FKs move
+    // with it, as the catalog has them.
     let renamed_fk = match change {
         SC::RenameColumn {
             table, new_column, ..
@@ -3588,7 +3589,7 @@ fn render_step(
                 super::rebuild::columns_at_end(table, std::slice::from_ref(new_column), later);
             super::diff::column_fk_sql(after, &end, &at_end[0], dialect, schema)
                 .map_err(MigrateError::Validation)?
-                .map(|sql| (at_end[0] == *new_column, sql))
+                .filter(|_| at_end[0] == *new_column)
         }
         _ => None,
     };
@@ -3596,9 +3597,6 @@ fn render_step(
         SC::DropColumn { table, column } | SC::AlterFkOnDelete { table, column, .. } => {
             Some(at_column(table, column))
         }
-        SC::RenameColumn {
-            table, old_column, ..
-        } if renamed_fk.is_some() => Some(at_column(table, old_column)),
         _ => readds_fk(change, dialect)
             .filter(|(table, column)| has_fk(table, column))
             .map(|(table, column)| at_column(table, column)),
@@ -3614,6 +3612,22 @@ fn render_step(
         _ => None,
     };
     let move_fks = match change {
+        SC::RenameColumn {
+            table, old_column, ..
+        } if renamed_fk.is_some() && dialect.moved_foreign_keys_sql().is_some() => {
+            at_op.map(|at| {
+                Box::new(MoveFks::new(
+                    table,
+                    old_column,
+                    Singles::Own,
+                    ops,
+                    at,
+                    before,
+                    after,
+                    dialect,
+                ))
+            })
+        }
         SC::AlterColumnType { table, column, .. }
         | SC::AlterColumnMaxLength { table, column, .. } => singles
             .filter(|_| dialect.moved_foreign_keys_sql().is_some())
@@ -3688,7 +3702,7 @@ fn render_step(
             ));
         }
     }
-    if let Some((true, sql)) = renamed_fk {
+    if let Some(sql) = renamed_fk {
         batch.deferred_fks.push(sql);
     }
     // The FK it re-adds, whose column a later rename takes off and re-adds.
@@ -4030,6 +4044,10 @@ impl MoveFks {
             dropped_fks: Vec::new(),
             back: Vec::new(),
         };
+        // A rename moves the FKs it renames the column of, so it is among the names.
+        if is_rename(&ops[at]) {
+            mv.later.push(ops[at].clone());
+        }
         for (k, op) in ops.iter().enumerate().skip(at + 1) {
             match op {
                 Operation::Schema(SC::DropCompositeFk { table, name }) => {
@@ -4043,18 +4061,18 @@ impl MoveFks {
             mv.later.push(op.clone());
         }
         let own = mv.at_end(table, column);
-        let own_fk = after
-            .table(&own.0)
-            .and_then(|t| t.field(&own.1))
-            .and_then(|f| f.fk.as_ref())
-            .map(|r| (own.clone(), (r.to.clone(), r.on.clone())));
+        let own_fk = super::diff::column_fk_target(after, &own.0, &own.1, dialect)
+            .map(|target| (own.clone(), target));
         let refs = referencing_columns(after, &own.0, &own.1)
             .into_iter()
             .map(|col| (col, own.clone()));
         mv.back = own_fk
             .into_iter()
             .chain(refs)
-            .filter(|((t, c), _)| fk_comes_back_elsewhere(t, c, later, None, dialect))
+            // A rename's managed FK is re-added from the snapshot, under the new name.
+            .filter(|((t, c), _)| {
+                is_rename(&ops[at]) || fk_comes_back_elsewhere(t, c, later, None, dialect)
+            })
             .collect();
         mv
     }
