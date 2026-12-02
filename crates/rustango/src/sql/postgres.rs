@@ -359,6 +359,17 @@ impl Dialect for Postgres {
         )
     }
 
+    /// Binds [`Dialect::catalog_table`] of the referenced table and its column.
+    fn referencing_foreign_keys_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT r.relname::text, c.conname::text FROM pg_constraint c \
+             JOIN pg_class r ON r.oid = c.conrelid \
+             JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = c.confkey[1] \
+             WHERE c.contype = 'f' AND c.confrelid = to_regclass($1) \
+             AND a.attname = $2 AND cardinality(c.confkey) = 1",
+        )
+    }
+
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT c.conname::text, a.attname::text, r.relname::text FROM pg_constraint c \

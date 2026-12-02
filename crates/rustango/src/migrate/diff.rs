@@ -1504,7 +1504,10 @@ fn render_changes_split_inner(
         if writes_ci_text(change, current) {
             out.immediate.extend(ci_extension.take().map(str::to_owned));
         }
-        check_key_sizes(change, current, dialect)?;
+        // A skipped op of a run writes no DDL: its in-between column never exists.
+        if !matches!(run, RunModify::Skip(..)) {
+            check_key_sizes(change, current, dialect)?;
+        }
         match change {
             SchemaChange::CreateTable(name) => {
                 let table = current.table(name).ok_or_else(|| {
