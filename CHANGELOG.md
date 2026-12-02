@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.72.0] — 2026-12-02
+
 ### Added
 
 - `save_if(&pool, Post::updated_at, read)` and `save_if_on(executor, column, expected)`: save a row only while a typed column of the model still holds the value it was read with, in one `UPDATE`. `Ok(0)` means another write got there first: nothing is written or audited. A `None` `expected` matches `IS NULL`.
