@@ -284,7 +284,7 @@ const CHECK_TENANT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// read: what `check` compares the tenant-scoped files with. One bad tenant spoils no other.
 pub(super) async fn active_tenant_ledgers<DB: Database>(
     pools: &TenantPools<DB>,
-) -> Result<rustango::migrate::manage::TenantApplied, String>
+) -> Result<rustango::manage::migrate::TenantApplied, String>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -297,7 +297,7 @@ where
         .fetch(&pools.registry_pool())
         .await
         .map_err(|e| e.to_string())?;
-    let mut out: rustango::migrate::manage::TenantApplied = futures_util::stream::iter(orgs)
+    let mut out: rustango::manage::migrate::TenantApplied = futures_util::stream::iter(orgs)
         .map(|org| async move {
             use rustango::migrate::{LEDGER_TABLE, SYSTEM_LEDGER_TABLE};
             let read = org_ledgers(pools, &org, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE]);
@@ -309,7 +309,7 @@ where
                         CHECK_TENANT_TIMEOUT.as_secs()
                     ))
                 });
-            let read = read.map(|[project, system]| rustango::migrate::manage::TenantNames {
+            let read = read.map(|[project, system]| rustango::manage::migrate::TenantNames {
                 project,
                 system,
             });
@@ -339,11 +339,11 @@ where
     let [project, system] = tenant_ledgers(pools, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE])
         .await
         .map_err(TenancyError::Migrate)?;
-    rustango::migrate::manage::showmigrations_with(
+    rustango::manage::migrate::showmigrations_with(
         &pools.registry_pool(),
         dir,
-        &rustango::migrate::manage::SystemView::registry(dir),
-        Some(&rustango::migrate::manage::TenantChains {
+        &rustango::manage::migrate::SystemView::registry(dir),
+        Some(&rustango::manage::migrate::TenantChains {
             project: &project,
             system: &system,
         }),
@@ -533,8 +533,8 @@ where
         // The registry's system chain is registry-scoped; the app folders
         // are previewed as `migrate` applies them.
         let project = tenant_migrate::ScopedProject::of(dir, MigrationScope::Registry).await?;
-        let system = rustango::migrate::manage::SystemView::registry(dir);
-        return rustango::migrate::manage::migrate_dry_run_cmd(
+        let system = rustango::manage::migrate::SystemView::registry(dir);
+        return rustango::manage::migrate::migrate_dry_run_cmd(
             &pools.registry_pool(),
             project.dirs(),
             &system,
@@ -592,7 +592,7 @@ where
     };
     let mut forwarded = vec!["migrate".to_owned()];
     forwarded.extend(args.iter().cloned());
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pools.registry_pool(),
         scoped.path(&source),
         forwarded,

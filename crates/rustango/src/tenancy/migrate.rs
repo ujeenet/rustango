@@ -374,7 +374,7 @@ pub async fn migrate_registry_pool(
 /// What the registry gets after its chains run, whichever way they ran.
 async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), TenancyError> {
     // Tenancy's `migrate` never reaches the single-database path (#2360).
-    crate::migrate::manage::ensure_bootstrap_tables(registry).await?;
+    crate::migrate::ensure::ensure_bootstrap_tables(registry).await?;
     // (#89) Auto-seed the `rustango_content_types` registry-side
     // catalog — the operator console's audit log + permissions UI
     // consult it to resolve `entity_table` strings back to a stable
@@ -853,7 +853,7 @@ where
         },
     )
     .await?;
-    crate::migrate::manage::ensure_tenant_bootstrap_tables(&inner_pool).await?;
+    crate::migrate::ensure::ensure_tenant_bootstrap_tables(&inner_pool).await?;
     // Data seeders (rows, not DDL — kept): the CRUD permission codenames
     // for every registered model (#61) + the content-type catalog (#89).
     if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&inner_pool).await {
@@ -1041,7 +1041,7 @@ async fn run_for_one_tenant(
                 )
                 .await?;
                 // Lands in the tenant schema, not `public` (#2364).
-                crate::migrate::manage::ensure_tenant_bootstrap_tables(&dbpool).await?;
+                crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
                 Ok::<_, TenancyError>(applied)
             }
             .await;
@@ -1113,7 +1113,7 @@ async fn run_for_one_tenant(
                 },
             )
             .await?;
-            crate::migrate::manage::ensure_tenant_bootstrap_tables(&dbpool).await?;
+            crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
             // Data seeders (rows, not DDL — kept): #61 + #89.
             if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");

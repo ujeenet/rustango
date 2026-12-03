@@ -2087,7 +2087,7 @@ async fn check_deploy_names_an_unlinked_admin_provider() {
     let (_app, pool, _idp) = bare_admin().await;
     let check = || async {
         let mut out = Vec::new();
-        let res = rustango::migrate::manage::run_with_writer(
+        let res = rustango::manage::migrate::run_with_writer(
             &pool,
             std::path::Path::new("/nonexistent"),
             vec!["check".to_owned(), "--deploy".to_owned()],
@@ -2479,7 +2479,7 @@ async fn real_admin_migrations_create_the_link_table() {
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
     // The bare admin's `manage migrate`: applies the framework's system chain.
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         &migrations,
         vec!["migrate".to_owned()],
@@ -2887,7 +2887,7 @@ async fn upgrading_adds_the_framework_column_once() {
         let (pool, migrations, verb) = (pool.clone(), migrations.clone(), verb.to_owned());
         async move {
             let mut out = Vec::new();
-            rustango::migrate::manage::run_with_writer(&pool, &migrations, vec![verb], &mut out)
+            rustango::manage::migrate::run_with_writer(&pool, &migrations, vec![verb], &mut out)
                 .await
                 .map_err(|e| format!("{e}\n{}", String::from_utf8_lossy(&out)))
         }

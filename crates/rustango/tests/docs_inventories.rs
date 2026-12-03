@@ -141,6 +141,13 @@ const LOGGING_PAGES: &[&str] = &[
     "docs/fr/logging.md",
 ];
 
+/// Moves below the crate root (`new` -> `old`), which the root alias
+/// table does not list.
+const NESTED_MOVES: &[(&str, &str)] = &[
+    ("manage::migrate", "migrate::manage"),
+    ("manage::cli", "manage"),
+];
+
 /// Every `target: "rustango::…"` in the source: `(all, named)`, where
 /// `named` leaves out targets that only pin their module path (`all`
 /// still holds them, so a documented module-path target is real). A
@@ -164,12 +171,19 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
                     continue;
                 };
                 let module = module_path_of(&src, &path);
-                let old = moves.iter().find_map(|m| {
-                    let new = format!("rustango::{}", m.target());
-                    let rest = module.strip_prefix(&new)?;
-                    (rest.is_empty() || rest.starts_with("::"))
-                        .then(|| format!("rustango::{}{rest}", m.old))
-                });
+                let old = moves
+                    .iter()
+                    .map(|m| (m.target(), m.old.clone()))
+                    .chain(
+                        NESTED_MOVES
+                            .iter()
+                            .map(|(new, old)| ((*new).to_owned(), (*old).to_owned())),
+                    )
+                    .find_map(|(new, old)| {
+                        let rest = module.strip_prefix(&format!("rustango::{new}"))?;
+                        (rest.is_empty() || rest.starts_with("::"))
+                            .then(|| format!("rustango::{old}{rest}"))
+                    });
                 let pinned_to = |t: &str, module: &str| {
                     t == module
                         || t.strip_prefix(&format!("{module}::")).is_some_and(|m| {

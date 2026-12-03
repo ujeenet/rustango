@@ -770,7 +770,7 @@ async fn ensure_round(url: &str, round: u32) {
         ];
         let dir = std::env::temp_dir().join(format!("rustango_1642_{}", std::process::id()));
         let mut out = Vec::new();
-        rustango::migrate::manage::run_with_writer(
+        rustango::manage::migrate::run_with_writer(
             &pool,
             &dir,
             args.iter().map(|s| (*s).to_owned()),

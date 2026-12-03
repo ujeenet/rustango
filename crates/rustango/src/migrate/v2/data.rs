@@ -22,7 +22,7 @@ pub(crate) fn bind_values(binds: &[Bind]) -> Result<Vec<SqlValue>, String> {
         .map(|(i, b)| {
             let ty = crate::migrate::snapshot::field_type_from_name(&b.ty)
                 .ok_or_else(|| format!("bind {i}: unknown type `{}`", b.ty))?;
-            crate::migrate::manage::fixtures::json_to_sql_value_of(&b.value, ty)
+            crate::migrate::fixture_values::json_to_sql_value_of(&b.value, ty)
                 .map_err(|e| format!("bind {i}: {e}"))
         })
         .collect()

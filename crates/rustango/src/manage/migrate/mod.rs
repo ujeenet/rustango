@@ -15,7 +15,7 @@
 //!
 //!     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
 //!     let dir: &std::path::Path = "./migrations".as_ref();
-//!     rustango::manage::run(&pool, dir, std::env::args().skip(1)).await?;
+//!     rustango::manage::migrate::run(&pool, dir, std::env::args().skip(1)).await?;
 //!     Ok(())
 //! }
 //! ```
@@ -44,11 +44,10 @@ use std::path::Path;
 use crate::core::inventory;
 use crate::sql::Pool;
 
-use super::ensure::{bootstrap_tables, BootstrapHolder};
-use super::error::MigrateError;
-use super::file::{self, DataOp, Migration, Operation};
-use super::runner;
-use super::snapshot::SchemaSnapshot;
+use crate::migrate::ensure::{bootstrap_tables, BootstrapHolder};
+use crate::migrate::MigrateError;
+use crate::migrate::file::{self, Migration, Operation};
+use crate::migrate::runner;
 use crate::sql::connect_diagnosis::redact as redact_url;
 
 #[cfg(feature = "cache")]
@@ -76,9 +75,9 @@ pub use deploy_audit::*;
 use email::*;
 pub(crate) use fixtures::*;
 pub(crate) use flush::*;
-pub(in crate::migrate) use generate::*;
+use generate::*;
 use info::*;
-pub use makemigrations::*;
+use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
 #[cfg(feature = "tenancy")]
@@ -86,6 +85,14 @@ pub(crate) use prune::{parse_prune_args, run_prune};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
+
+pub(crate) use crate::migrate::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
+pub(crate) use crate::migrate::fixture_values::*;
+pub(crate) use crate::migrate::handwritten::file_path;
+pub use crate::migrate::handwritten::{
+    append_data_op, make_data_migration, make_data_migration_in_scope, make_empty,
+    make_empty_in_scope,
+};
 
 /// Parse argv (no binary name) and dispatch to the right subcommand.
 /// All output is written to stdout. Use [`run_with_writer`] when you
@@ -257,7 +264,7 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
         // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
-        "inspectdb" => super::inspectdb::inspectdb_cmd(pool, &args[1..], writer).await,
+        "inspectdb" => crate::migrate::inspectdb::inspectdb_cmd(pool, &args[1..], writer).await,
         other => Err(MigrateError::Validation(crate::cli_verbs::unknown_verb(
             other, verbs,
         ))),

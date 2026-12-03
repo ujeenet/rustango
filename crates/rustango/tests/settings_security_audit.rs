@@ -7,7 +7,7 @@
 #![cfg(all(feature = "config"))]
 
 use rustango::config::Settings;
-use rustango::migrate::manage::{settings_audit_check, DeployAuditFindings};
+use rustango::manage::migrate::{settings_audit_check, DeployAuditFindings};
 
 fn audit_prod(tweak: impl FnOnce(&mut Settings)) -> DeployAuditFindings {
     let mut s = Settings::default();

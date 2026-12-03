@@ -599,10 +599,10 @@ where
         let result = body().await;
         if write && result.is_ok() {
             if scopes.contains(&ModelScope::Registry) {
-                crate::migrate::manage::ensure_bootstrap_tables(pool).await?;
+                crate::migrate::ensure::ensure_bootstrap_tables(pool).await?;
             }
             if scopes.contains(&ModelScope::Tenant) {
-                crate::migrate::manage::ensure_tenant_bootstrap_tables(pool).await?;
+                crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool).await?;
             }
         }
         Ok(result)
@@ -1676,7 +1676,7 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
         other => crate::migrate::snapshot::field_type_from_name(other)
             .ok_or_else(|| format!("unknown key type `{other}`"))?,
     };
-    crate::migrate::manage::fixtures::json_to_sql_value_of(&v, ty)
+    crate::migrate::fixture_values::json_to_sql_value_of(&v, ty)
 }
 
 /// `next` is above `prev`: a row in `(prev, next]` puts it there in the key

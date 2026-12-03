@@ -303,7 +303,7 @@ async fn check_deploy_warns_on_a_case_insensitive_database() {
         return;
     };
     let mut out: Vec<u8> = Vec::new();
-    let _ = rustango::migrate::manage::run_with_writer(
+    let _ = rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("/nonexistent"),
         ["check".to_owned(), "--deploy".to_owned()],
@@ -334,7 +334,7 @@ async fn check_deploy_probes_named_time_zones() {
         return;
     };
     let mut out: Vec<u8> = Vec::new();
-    let _ = rustango::migrate::manage::run_with_writer(
+    let _ = rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("/nonexistent"),
         ["check".to_owned(), "--deploy".to_owned()],

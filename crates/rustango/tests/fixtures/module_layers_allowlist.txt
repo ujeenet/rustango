@@ -1,6 +1,5 @@
 # Upward edges between root modules, checked by every_module_respects_layers.
 # One line per edge: `from -> to: reason`. Delete a line when its edge is gone.
-crypto::aead -> auth::signed_cookie: key file loader lives in session
 auth::decorators -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
 auth::decorators -> tenancy: a failed permission read is a TenancyError
 auth::flows -> admin: AdminUser model lives in admin
@@ -14,16 +13,6 @@ http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTe
 http::error_pages -> tenancy: error pages render tenant branding
 i18n -> admin: i18n admin editor uses admin session/CSRF
 auth::login_throttle -> middleware::rate_limit_cache: CacheRateLimitLayer is app-layer middleware
-migrate -> auth::account_lockout: migrate/manage check (CLI, moves to manage::migrate in P7)
-migrate -> admin: migrate/manage admin user verbs (P7)
-migrate -> cache: migrate/manage cache verb (P7)
-migrate -> dbshell: migrate/manage dbshell verb (P7)
-migrate -> email: migrate/manage email verb (P7)
-migrate -> auth::login_throttle: migrate/manage deploy audit (P7)
-migrate -> manage_interactive: migrate/manage prompts (P7)
-migrate -> auth::signed_cookie: migrate/manage deploy audit (P7)
-migrate -> auth::sso: migrate/manage check (P7)
-migrate -> tenancy: migrate/manage deploy audit (P7)
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId
@@ -44,3 +33,4 @@ auth::hmac_auth -> tenancy::extractors: MountedTenantContext lives in the app la
 auth::principal -> mcp: an agent principal reads McpAgent
 auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer
+migrate -> manage::migrate: hidden alias for the old migrate::manage path, removed at 1.0.0

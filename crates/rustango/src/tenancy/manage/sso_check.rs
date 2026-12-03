@@ -6,7 +6,7 @@ use futures_util::StreamExt as _;
 
 use crate::auth::sso::check;
 use crate::core::tenant::Org;
-use crate::migrate::manage::DeployAuditFindings;
+use crate::manage::migrate::DeployAuditFindings;
 use crate::sql::{FetcherPool as _, Pool};
 use crate::tenancy::pools::TenantPools;
 

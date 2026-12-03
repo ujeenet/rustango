@@ -1,31 +1,4 @@
-//! Unified manage runner — collapses `src/main.rs` + `src/bin/manage.rs`
-//! boilerplate into one builder so apps stop hand-writing the
-//! dispatcher.
-//!
-//! ```ignore
-//! mod apps;
-//! mod settings;
-//!
-//! #[rustango::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     rustango::manage::Cli::new()
-//!         .api(apps::api())
-//!         .seed(apps::seed)
-//!         .run().await
-//! }
-//! ```
-//!
-//! `Cli::run()` reads `std::env::args()` and dispatches:
-//!
-//! * (no args) or `runserver` — open the pool from `DATABASE_URL`,
-//!   apply pending migrations, mount the user's API router, serve.
-//! * everything else — forward to [`crate::migrate::manage::run`]
-//!   (or [`crate::tenancy::manage::run`] when [`Cli::tenancy`] is on).
-//!
-//! The dispatcher owns the `cargo run` vs `cargo run -- migrate` split
-//! so users have one binary instead of two.
-//!
-//! [`Cli::tenancy`]: crate::manage::Cli::tenancy
+//! The `Cli` builder and its serve and dispatch paths.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -33,12 +6,8 @@ use std::pin::Pin;
 
 use axum::Router;
 
-pub(crate) mod boot_gate;
-mod command;
-mod serve_args;
-pub use command::{CommandContext, CommandError, CommandFuture};
-#[doc(hidden)]
-pub use command::{CommandEntry, __command_future};
+use super::command::{CommandContext, CommandError};
+use super::{boot_gate, command, serve_args};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
 /// while accepting any `async fn(&Pool) -> Result<…>` closure.
@@ -70,7 +39,7 @@ async fn auto_migrate(
     pool: &crate::sql::Pool,
     dir: &std::path::Path,
 ) -> Result<(), crate::migrate::MigrateError> {
-    let migrated = crate::migrate::manage::migrate_with_framework(
+    let migrated = crate::manage::migrate::migrate_with_framework(
         pool,
         dir,
         &mut std::io::stderr(),
@@ -1319,7 +1288,7 @@ impl Cli {
             );
         }
 
-        let res = crate::migrate::manage::run_pool_free(args, &self.migrations_dir, out)
+        let res = crate::manage::migrate::run_pool_free(args, &self.migrations_dir, out)
             .map(|r| r.map_err(Into::into))?;
         if res.is_ok() && is_help_verb(args) {
             return Some(self.command_set.write_help(out).map_err(Into::into));
@@ -1426,7 +1395,7 @@ impl Cli {
         if args.first().map(String::as_str) == Some("check") {
             self.build_nested(&pool)?;
         }
-        crate::migrate::manage::run(&pool, &self.migrations_dir, args).await?;
+        crate::manage::migrate::run(&pool, &self.migrations_dir, args).await?;
         Ok(())
     }
 
@@ -2855,7 +2824,7 @@ mod tests {
     /// checks there cover boot on every backend.
     #[test]
     fn one_cli_boot_route() {
-        let src = include_str!("manage.rs");
+        let src = include_str!("cli.rs");
         let body = src.split("\n#[cfg(test)]\nmod tests").next().unwrap();
         assert_eq!(body.matches("migrate_with_framework(").count(), 1);
         assert_eq!(body.matches("migrate_pool_locked(").count(), 1);
@@ -2938,7 +2907,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "manage::tests::v2_boot_child",
+                "manage::cli::tests::v2_boot_child",
                 "--nocapture",
             ])
             .env(BOOT_CHILD, &dir)
@@ -3102,7 +3071,7 @@ mod tests {
     impl Replica {
         fn start(dir: &std::path::Path, url: &str, port: u16) -> Self {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "manage::tests::v2_boot_child"])
+                .args(["--ignored", "--exact", "manage::cli::tests::v2_boot_child"])
                 .env(BOOT_CHILD, dir)
                 .env("DATABASE_URL", url)
                 .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
@@ -3294,7 +3263,7 @@ mod tests {
         auto_migrate(&pool, &dir).await.expect("boot serves");
         let mut out = Vec::new();
         let err =
-            crate::migrate::manage::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)
+            crate::manage::migrate::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)
                 .await
                 .expect_err("CLI refuses");
         assert!(

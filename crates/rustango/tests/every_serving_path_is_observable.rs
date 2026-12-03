@@ -52,7 +52,7 @@ use test_mods::without_test_mods;
 
 /// `manage.rs` without its test modules: a server a test builds serves nothing.
 fn manage_src() -> String {
-    without_test_mods(include_str!("../src/manage.rs").to_owned())
+    without_test_mods(include_str!("../src/manage/cli.rs").to_owned())
 }
 
 fn builder_src() -> String {

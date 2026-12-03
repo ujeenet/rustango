@@ -644,7 +644,7 @@ async fn a_failed_dump_keeps_the_old_output(pool: &Pool) {
 async fn manage(pool: &Pool, args: &[&str]) -> Result<String, String> {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         pool,
         dir.path(),
         args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),

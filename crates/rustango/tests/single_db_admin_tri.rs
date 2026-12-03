@@ -129,7 +129,7 @@ async fn login(app: &Router, user: &AdminUser) -> String {
 async fn manage(pool: &Pool, args: &[&str]) -> Result<String, rustango::migrate::MigrateError> {
     let mut out = Vec::new();
     let args = args.iter().map(|s| (*s).to_owned());
-    rustango::migrate::manage::run_with_writer(pool, Path::new("./migrations"), args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut out)
         .await?;
     Ok(String::from_utf8(out).unwrap())
 }

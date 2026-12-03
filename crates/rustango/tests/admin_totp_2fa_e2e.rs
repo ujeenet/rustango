@@ -603,7 +603,7 @@ async fn fresh_install_login_works_without_the_enroll_page() {
         .expect("sqlite");
     let pool: Pool = p.into();
     let dir = tempfile::tempdir().unwrap();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         dir.path(),
         ["migrate".to_owned()],

@@ -240,7 +240,7 @@ async fn single_database_admin(backend: Backend) {
     let dir = tmp.path().join("app/migrations");
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
+    rustango::manage::migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
         .await
         .expect("migrate");
     let router = rustango::admin::Builder::new(pool.clone())
@@ -309,7 +309,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         async move {
             let mut out = Vec::new();
             let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-            rustango::migrate::manage::run_with_writer(&pool, &dir, args, &mut out)
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
                 .await
                 .map(|()| String::from_utf8(out).unwrap())
         }

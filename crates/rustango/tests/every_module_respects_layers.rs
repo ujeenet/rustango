@@ -41,7 +41,7 @@ const GROUPS: &[&str] = &[
 ];
 
 /// Units moved in from inside another module, so they have no root alias.
-const MOVED_CHILDREN: &[&str] = &["core::tenant", "error::body"];
+const MOVED_CHILDREN: &[&str] = &["core::tenant", "error::body", "manage::migrate"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -252,6 +252,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("server", L4),
     ("server::welcome", L4),
     ("manage", L4),
+    ("manage::migrate", L4),
     ("manage_interactive", L4),
     ("dbshell", L4),
     // `RustangoError` has a `From` impl for every framework error.

@@ -17,20 +17,26 @@ mod engine;
 pub(crate) mod ensure;
 mod error;
 pub mod file;
+// Fixture JSON to SQL values; the engine, `loaddata` and `orm::fixtures` share it.
+pub(crate) mod fixture_values;
+// Empty and data-only migration files, written by hand or by the CLI.
+pub(crate) mod handwritten;
 // The CLI's "emit Model derives from a live schema" verb. Works on any
 // backend: `information_schema` on PG and MySQL, PRAGMA plus
 // `sqlite_master` on SQLite.
 pub(crate) mod inspectdb;
 pub mod invert;
 pub mod make;
-// The migrate CLI dispatcher. `manage::run` takes a `&crate::sql::Pool`
-// and routes each verb to its companion in `crate::migrate::runner`.
-pub mod manage;
+/// Moved to [`crate::manage::migrate`] in 0.80.0.
+#[doc(hidden)]
+pub mod manage {
+    pub use crate::manage::migrate::*;
+}
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
 mod rebuild;
-mod runner;
+pub(crate) mod runner;
 pub mod scaffold;
 pub mod snapshot;
 /// Rewriting old `SQLite` datetime columns onto the one text shape that
@@ -81,7 +87,7 @@ pub use make::{
     make_migrations_scoped_with, make_migrations_system, make_migrations_with, DropAndAdd,
 };
 #[cfg(feature = "postgres")]
-pub use manage::{append_data_op, make_data_migration, make_data_migration_in_scope};
+pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
 pub use runner::migrate_dry_run_pool_with_ledger;

@@ -223,7 +223,7 @@ async fn migrate_verb_fires_pre_and_post_migrate() {
     std::fs::create_dir_all(&dir).unwrap();
     let pool = fresh_pool().await;
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
+    rustango::manage::migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
         .await
         .expect("migrate");
     let _ = std::fs::remove_dir_all(&dir);

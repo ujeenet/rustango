@@ -3799,7 +3799,7 @@ async fn empty_migration_renames_reach_the_snapshot(pool: &Pool) {
         .await
         .expect("initial");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![
         Operation::Schema(SchemaChange::RenameColumn {
             table: old_t.into(),
@@ -3865,7 +3865,7 @@ async fn renamed_field_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::migrate::manage::make_empty(chain.dir.path(), "rename_subtitle")
+    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_subtitle")
         .expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
@@ -3936,7 +3936,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::migrate::manage::make_empty(chain.dir.path(), "rename_mad_rt_post")
+    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_mad_rt_post")
         .expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
@@ -4042,7 +4042,7 @@ async fn renamed_table_in_a_tenant_schema() {
         .expect_err("refused in a tenant chain")
         .to_string();
     assert!(err.contains("RenameTable"), "{err}");
-    let mut mig = rustango::migrate::manage::make_empty_in_scope(
+    let mut mig = rustango::manage::migrate::make_empty_in_scope(
         dir.path(),
         "rename",
         MigrationScope::Tenant,
@@ -4551,7 +4551,7 @@ async fn undo_after_an_empty_rename(pool: &Pool) {
         .await
         .expect("initial");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
         old_column: "a".into(),
@@ -4608,7 +4608,7 @@ async fn empty_migration_keeps_its_scope(pool: &Pool) {
     .expect("a file");
     chain.migrate(pool).await.expect("both scopes");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     assert_eq!(mig.scope, MigrationScope::Tenant);
     assert_eq!(mig.prev, Some(first), "the tenant head");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
@@ -4663,7 +4663,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let dir = chain.dir.path().to_owned();
         async move {
-            rustango::migrate::manage::run_with_writer(pool, &dir, args, &mut Vec::new()).await
+            rustango::manage::migrate::run_with_writer(pool, &dir, args, &mut Vec::new()).await
         }
     };
     let sql = format!("UPDATE {t} SET a = a");
@@ -4701,7 +4701,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
 
 async fn manage(pool: &Pool, chain: &Chain, args: &[&str]) -> Result<(), String> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::migrate::manage::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
+    rustango::manage::migrate::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
         .await
         .map_err(|e| e.to_string())
 }
@@ -4858,7 +4858,7 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
     let chain = Chain::new(pool, "th", &[old, new, post, tag]).await;
     seeded_junction(pool, &chain, post, tag, old).await;
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
         new_name: new.into(),

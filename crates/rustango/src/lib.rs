@@ -677,8 +677,8 @@ pub mod server;
 /// `src/main.rs` + `src/bin/manage.rs` boilerplate. The tenancy variant
 /// appears with the `tenancy` feature. The `manage` feature is on by
 /// default and pulls in a small axum + tokio surface, so bare-API projects
-/// can use the dispatcher without `admin`.
-#[cfg(feature = "manage")]
+/// can use the dispatcher without `admin`. [`manage::migrate`], the
+/// migration CLI, is there without the feature.
 pub mod manage;
 
 /// `#[rustango::main]` — the application entrypoint. Wraps
