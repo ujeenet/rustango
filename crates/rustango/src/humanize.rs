@@ -103,7 +103,7 @@ fn intcomma_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Va
 }
 
 fn format_with_commas_i64(n: i64) -> String {
-    crate::numberformat::format_i64(n, 3, ",")
+    crate::text::numberformat::format_i64(n, 3, ",")
 }
 
 fn format_with_commas_u64(n: u64) -> String {
@@ -112,7 +112,7 @@ fn format_with_commas_u64(n: u64) -> String {
 
 /// Put a comma every three digits, counting from the right.
 fn comma_separate_digits(digits: &str) -> String {
-    crate::numberformat::group_digits(digits, 3, ",")
+    crate::text::numberformat::group_digits(digits, 3, ",")
 }
 
 // ------------------------------------------------------------------ format_number / format_currency
@@ -225,7 +225,7 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
 pub fn format_number(value: f64, locale: &str, decimals: Option<usize>) -> String {
     let fmt = locale_number_fmt(locale);
     let s = match decimals {
-        Some(d) => crate::numberformat::round_half_up(value, d),
+        Some(d) => crate::text::numberformat::round_half_up(value, d),
         // `-0.0 == 0.0`, so this prints "0", never "-0".
         None => format!("{}", if value == 0.0 { 0.0 } else { value }),
     };
@@ -392,7 +392,7 @@ pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
     let cur = currency_fmt(currency);
     let fmt = locale_number_fmt(locale);
 
-    let body_str = crate::numberformat::round_half_up(amount, cur.decimals as usize);
+    let body_str = crate::text::numberformat::round_half_up(amount, cur.decimals as usize);
     let negative = body_str.starts_with('-');
     let unsigned = if negative { &body_str[1..] } else { &body_str };
     let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
@@ -719,7 +719,7 @@ fn parse_datetime(value: &Value) -> Option<DateTime<Utc>> {
 /// `"now"` within 30 seconds either way.
 ///
 /// It reports one unit only, the largest that fits. For
-/// "4 days, 6 hours" use [`crate::timesince::timesince`].
+/// "4 days, 6 hours" use [`crate::text::timesince::timesince`].
 ///
 /// ```
 /// use chrono::{Duration, TimeZone, Utc};
@@ -901,7 +901,8 @@ fn duration_from_value(value: &Value) -> Option<chrono::Duration> {
                 return chrono::Duration::try_seconds(secs);
             }
             // `parse_duration` gives a `std::time::Duration`.
-            crate::dateparse::parse_duration(s).and_then(|d| chrono::Duration::from_std(d).ok())
+            crate::text::dateparse::parse_duration(s)
+                .and_then(|d| chrono::Duration::from_std(d).ok())
         }
         _ => None,
     }
@@ -1001,7 +1002,7 @@ fn naturalday_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<
     let other = match parse_datetime(value) {
         Some(d) => local_date(d),
         // A date column serializes as a bare `YYYY-MM-DD`.
-        None => match value.as_str().and_then(crate::dateparse::parse_date) {
+        None => match value.as_str().and_then(crate::text::dateparse::parse_date) {
             Some(d) => d,
             None => return Ok(value.clone()),
         },

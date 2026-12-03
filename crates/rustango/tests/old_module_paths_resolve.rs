@@ -24,3 +24,20 @@ mod testkit {
         should_run(&["fast"])
     }
 }
+
+mod text {
+    use rustango::base36::int_to_base36;
+    use rustango::dates::*;
+
+    fn item() -> String {
+        int_to_base36(35)
+    }
+
+    fn glob() -> &'static str {
+        month_full(1)
+    }
+
+    fn sub_path() -> rustango::csv::CsvWriter {
+        unimplemented!()
+    }
+}

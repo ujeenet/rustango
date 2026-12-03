@@ -5,7 +5,7 @@
 //! and query strings.
 //!
 //! ```ignore
-//! use rustango::dateparse::{parse_date, parse_time, parse_datetime, parse_duration};
+//! use rustango::text::dateparse::{parse_date, parse_time, parse_datetime, parse_duration};
 //!
 //! assert!(parse_date("2026-06-04").is_some());
 //! assert!(parse_time("12:30:00").is_some());
@@ -24,7 +24,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 /// `None`. Surrounding whitespace is not allowed, so trim it first.
 ///
 /// ```ignore
-/// use rustango::dateparse::parse_date;
+/// use rustango::text::dateparse::parse_date;
 /// assert_eq!(
 ///     parse_date("2026-06-04").map(|d| d.to_string()),
 ///     Some("2026-06-04".to_owned())
@@ -41,7 +41,7 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
 /// Fractional seconds are optional. A timezone is not accepted.
 ///
 /// ```ignore
-/// use rustango::dateparse::parse_time;
+/// use rustango::text::dateparse::parse_time;
 /// assert!(parse_time("12:30:00").is_some());
 /// assert!(parse_time("12:30:00.123").is_some());
 /// assert!(parse_time("25:00:00").is_none()); // hour out of range
@@ -61,7 +61,7 @@ pub fn parse_time(s: &str) -> Option<NaiveTime> {
 /// An input with no zone is read as UTC.
 ///
 /// ```ignore
-/// use rustango::dateparse::parse_datetime;
+/// use rustango::text::dateparse::parse_datetime;
 /// assert!(parse_datetime("2026-06-04T12:30:00Z").is_some());
 /// assert!(parse_datetime("2026-06-04T12:30:00+02:00").is_some());
 /// assert!(parse_datetime("2026-06-04 12:30:00").is_some()); // space separator
@@ -100,7 +100,7 @@ pub fn parse_datetime(s: &str) -> Option<DateTime<Utc>> {
 ///
 /// ```ignore
 /// use std::time::Duration;
-/// use rustango::dateparse::duration_string;
+/// use rustango::text::dateparse::duration_string;
 /// assert_eq!(duration_string(Duration::from_secs(9000)), "02:30:00");
 /// assert_eq!(duration_string(Duration::from_secs(86400 + 9000)), "1 day, 02:30:00");
 /// assert_eq!(duration_string(Duration::from_secs(7 * 86400)), "7 days, 00:00:00");
@@ -146,7 +146,7 @@ pub fn duration_string(d: Duration) -> String {
 ///
 /// ```
 /// use std::time::Duration;
-/// use rustango::dateparse::duration_iso_string;
+/// use rustango::text::dateparse::duration_iso_string;
 ///
 /// assert_eq!(duration_iso_string(Duration::ZERO), "P0DT00H00M00S");
 /// assert_eq!(duration_iso_string(Duration::from_secs(9000)), "P0DT02H30M00S");
@@ -190,7 +190,7 @@ pub fn duration_iso_string(d: Duration) -> String {
 /// accepted, because `std::time::Duration` is unsigned.
 ///
 /// ```ignore
-/// use rustango::dateparse::parse_duration;
+/// use rustango::text::dateparse::parse_duration;
 /// use std::time::Duration;
 ///
 /// assert_eq!(parse_duration("02:30:00"), Some(Duration::from_secs(9000)));

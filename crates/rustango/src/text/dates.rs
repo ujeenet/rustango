@@ -6,7 +6,7 @@
 //!
 //! ```
 //! use chrono::Weekday;
-//! use rustango::dates::{month_full, month_abbr, month_ap, weekday_full, weekday_abbr};
+//! use rustango::text::dates::{month_full, month_abbr, month_ap, weekday_full, weekday_abbr};
 //!
 //! assert_eq!(month_full(6), "June");
 //! assert_eq!(month_abbr(6), "jun");

@@ -765,9 +765,6 @@ pub mod scheduler;
 #[cfg(feature = "admin")]
 pub mod api_version;
 
-/// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
-pub mod csv;
-
 /// axum response wrapper for CSV exports — sets Content-Type +
 /// optional Content-Disposition so browsers prompt a "Save as…"
 /// download. See [`csv_response::CsvResponse`].
@@ -800,7 +797,7 @@ pub mod fixtures;
 #[cfg(feature = "totp")]
 pub mod totp;
 
-/// Text utilities — slugify, html_escape, truncate.
+/// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
 
 /// Request ID middleware — assign per-request correlation IDs,
@@ -1158,16 +1155,6 @@ pub mod errors;
 #[cfg(feature = "template_views")]
 pub mod humanize;
 
-/// Number formatter — `numberformat::format(value,
-/// decimal_sep, decimal_pos, grouping, thousand_sep)`. Thousands
-/// grouping, per-locale separators, optional fixed decimal width.
-pub mod numberformat;
-
-/// Elapsed-time wording — [`timesince`](timesince::timesince) /
-/// [`timeuntil`](timesince::timeuntil), with a `depth` control
-/// ("4 days, 6 hours"). The Tera filter wrappers live in [`humanize`].
-pub mod timesince;
-
 /// Everyday template filters — `pluralize`,
 /// `truncatewords`, `linebreaks`, `default_if_none`. See
 /// [`default_filters`].
@@ -1205,40 +1192,6 @@ pub mod urls;
 /// reset tokens and verification codes.
 #[cfg(feature = "_rand")]
 pub mod random;
-
-/// Base36 integer encoding — used in password reset
-/// URLs and other URL-friendly opaque IDs. `int_to_base36(n)` +
-/// `base36_to_int(s)` round-trip.
-pub mod base36;
-
-/// Base62 integer encoding — the `[0-9A-Za-z]` alphabet, for
-/// short URL IDs. Like base36 but case-sensitive, so 6 bits per character.
-pub mod base62;
-
-/// Lorem ipsum generators — placeholder text for demos, test
-/// fixtures and template scaffolds. `lorem::words(n)`,
-/// `lorem::paragraphs(n)`, `lorem::sentence()`.
-#[cfg(feature = "_rand")]
-pub mod lorem;
-
-/// HTTP date parser and formatter — reads RFC 1123, RFC 850
-/// and asctime forms per RFC 7231; writes IMF-fixdate.
-/// `http_date::http_date(secs)` + `parse_http_date(s)`.
-pub mod http_date;
-
-/// ISO 8601 date / time / datetime / duration parsers —
-/// `dateparse::{parse_date, parse_time, parse_datetime, parse_duration}`.
-pub mod dateparse;
-
-/// Date format-character expander — turns a template format
-/// string such as `{{ obj|date:"Y-m-d H:i" }}` into the matching output.
-pub mod dateformat;
-
-/// Month / weekday name lookups —
-/// `month_full(m)`, `month_abbr(m)`, `month_ap(m)`,
-/// `weekday_full(d)`, `weekday_abbr(d)`. English-only by design
-/// (i18n is a separate concern).
-pub mod dates;
 
 /// Value signer — `signing::Signer::sign(value)` and
 /// `signing::TimestampSigner` with a TTL. Use it for signed payloads such

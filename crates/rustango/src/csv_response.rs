@@ -5,7 +5,7 @@
 //! Return it from any handler that produces CSV:
 //!
 //! ```ignore
-//! use rustango::csv::csv_from_json_rows;
+//! use rustango::text::csv::csv_from_json_rows;
 //! use rustango::csv_response::CsvResponse;
 //! use axum::extract::State;
 //!
@@ -20,7 +20,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 
-use crate::csv::CsvWriter;
+use crate::text::csv::CsvWriter;
 
 /// A CSV body plus an optional download filename.
 pub struct CsvResponse {
@@ -46,7 +46,7 @@ impl CsvResponse {
     /// Build from a raw CSV string. Nothing is checked, so you must
     /// do the RFC 4180 quoting yourself, and you must defuse cells
     /// that start with `=`, `+`, `-` or `@`: a spreadsheet runs
-    /// those as formulas. [`crate::csv::neutralize_formula`] does it.
+    /// those as formulas. [`crate::text::csv::neutralize_formula`] does it.
     #[must_use]
     pub fn from_string(body: impl Into<String>) -> Self {
         Self {
@@ -107,7 +107,7 @@ fn escape_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::csv::{csv_from_json_rows, CsvWriter};
+    use crate::text::csv::{csv_from_json_rows, CsvWriter};
     use axum::body::to_bytes;
     use serde_json::json;
 

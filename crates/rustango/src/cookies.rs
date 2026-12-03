@@ -151,7 +151,7 @@ impl Cookie {
     ///
     /// Pass an RFC 1123 date such as
     /// `"Thu, 01 Jan 1970 00:00:00 GMT"`;
-    /// [`crate::http_date::http_date`] formats one for you.
+    /// [`crate::text::http_date::http_date`] formats one for you.
     #[must_use]
     pub fn expires(mut self, http_date_str: impl Into<String>) -> Self {
         self.expires = Some(http_date_str.into());

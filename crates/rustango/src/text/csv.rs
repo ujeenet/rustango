@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::csv::CsvWriter;
+//! use rustango::text::csv::CsvWriter;
 //!
 //! let mut w = CsvWriter::new();
 //! w.headers(&["id", "name", "email"]);
@@ -18,7 +18,7 @@
 //! Inside quotes, `"` is written twice. Anything else goes out as is.
 //!
 //! By default every cell also passes through
-//! [`neutralize_formula`](crate::csv::neutralize_formula), so
+//! [`neutralize_formula`](crate::text::csv::neutralize_formula), so
 //! an export a person opens in a spreadsheet cannot run code.
 
 /// Build a [`CsvWriter`] from JSON rows and a list of column names.
@@ -27,7 +27,7 @@
 /// Handy for turning a list endpoint's JSON into a CSV download.
 ///
 /// ```
-/// use rustango::csv::csv_from_json_rows;
+/// use rustango::text::csv::csv_from_json_rows;
 /// use serde_json::json;
 ///
 /// let rows = vec![

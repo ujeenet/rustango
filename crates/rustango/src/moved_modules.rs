@@ -27,4 +27,16 @@ moved_modules! {
     #[cfg(feature = "config")]
     test_settings => testkit::settings;
     test_db => testkit::db;
+    // text
+    numberformat => text::numberformat;
+    timesince => text::timesince;
+    dateformat => text::dateformat;
+    dateparse => text::dateparse;
+    dates => text::dates;
+    http_date => text::http_date;
+    base36 => text::base36;
+    base62 => text::base62;
+    #[cfg(feature = "_rand")]
+    lorem => text::lorem;
+    csv => text::csv;
 }

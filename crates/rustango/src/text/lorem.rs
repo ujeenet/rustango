@@ -4,7 +4,7 @@
 //! templates with text that looks real.
 //!
 //! ```ignore
-//! use rustango::lorem::{words, paragraphs, sentence, COMMON_PARAGRAPH_TEXT};
+//! use rustango::text::lorem::{words, paragraphs, sentence, COMMON_PARAGRAPH_TEXT};
 //!
 //! // Canonical opener — stable string, 67 words.
 //! assert_eq!(COMMON_PARAGRAPH_TEXT.split_whitespace().count(), 67);
@@ -32,9 +32,9 @@
 //! Output is random, so the same call gives different text each time.
 //! For a fixed fixture, use [`COMMON_PARAGRAPH_TEXT`].
 //!
-//! [`words`]: crate::lorem::words
-//! [`paragraphs`]: crate::lorem::paragraphs
-//! [`COMMON_PARAGRAPH_TEXT`]: crate::lorem::COMMON_PARAGRAPH_TEXT
+//! [`words`]: crate::text::lorem::words
+//! [`paragraphs`]: crate::text::lorem::paragraphs
+//! [`COMMON_PARAGRAPH_TEXT`]: crate::text::lorem::COMMON_PARAGRAPH_TEXT
 
 use rand::seq::SliceRandom;
 
@@ -240,7 +240,7 @@ const WORDS: &[&str] = &[
 /// `count = 0` returns an empty string.
 ///
 /// ```ignore
-/// use rustango::lorem::words;
+/// use rustango::text::lorem::words;
 /// let w = words(5, false);
 /// assert_eq!(w.split_whitespace().count(), 5);
 /// assert!(words(0, false).is_empty());
@@ -352,7 +352,7 @@ pub fn paragraph() -> String {
 /// [`paragraph`].
 ///
 /// ```ignore
-/// use rustango::lorem::paragraphs;
+/// use rustango::text::lorem::paragraphs;
 /// let p = paragraphs(3, true);
 /// assert_eq!(p.split("\n\n").count(), 3);
 /// // First paragraph is the canonical opener.

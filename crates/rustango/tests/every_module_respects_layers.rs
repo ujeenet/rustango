@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 mod module_moves;
 
 /// Root modules whose children are units of their own.
-const GROUPS: &[&str] = &["testkit"];
+const GROUPS: &[&str] = &["testkit", "text"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -49,16 +49,16 @@ use Layer::*;
 const LAYERS: &[(&str, Layer)] = &[
     // text
     ("text", L0),
-    ("numberformat", L0),
-    ("timesince", L0),
-    ("dateformat", L0),
-    ("dateparse", L0),
-    ("dates", L0),
-    ("http_date", L0),
-    ("base36", L0),
-    ("base62", L0),
-    ("lorem", L0),
-    ("csv", L0),
+    ("text::numberformat", L0),
+    ("text::timesince", L0),
+    ("text::dateformat", L0),
+    ("text::dateparse", L0),
+    ("text::dates", L0),
+    ("text::http_date", L0),
+    ("text::base36", L0),
+    ("text::base62", L0),
+    ("text::lorem", L0),
+    ("text::csv", L0),
     // crypto
     ("crypto", L0),
     ("signing", L0),

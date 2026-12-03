@@ -5,7 +5,7 @@
 //! packs about 17% more per character than base36.
 //!
 //! ```ignore
-//! use rustango::base62::{int_to_base62, base62_to_int};
+//! use rustango::text::base62::{int_to_base62, base62_to_int};
 //!
 //! assert_eq!(int_to_base62(0), "0");
 //! assert_eq!(int_to_base62(61), "z");
@@ -22,8 +22,8 @@
 //! assert_eq!(base62_to_int("z").unwrap(), 61);
 //! ```
 //!
-//! [`int_to_base62`]: crate::base62::int_to_base62
-//! [`base62_to_int`]: crate::base62::base62_to_int
+//! [`int_to_base62`]: crate::text::base62::int_to_base62
+//! [`base62_to_int`]: crate::text::base62::base62_to_int
 
 /// Base62 digits, `[0-9A-Za-z]`: `'0'` is 0, `'Z'` is 35, `'a'` is
 /// 36, `'z'` is 61.
@@ -50,7 +50,7 @@ pub enum Base62Error {
 /// the output is case-sensitive.
 ///
 /// ```ignore
-/// use rustango::base62::int_to_base62;
+/// use rustango::text::base62::int_to_base62;
 /// assert_eq!(int_to_base62(0), "0");
 /// assert_eq!(int_to_base62(10), "A");
 /// assert_eq!(int_to_base62(35), "Z");
@@ -232,7 +232,7 @@ mod tests {
         // Small values tie; larger ones favour base62.
         let v: u64 = 1_000_000_000_000;
         let in_62 = int_to_base62(v);
-        let in_36 = crate::base36::int_to_base36(v);
+        let in_36 = crate::text::base36::int_to_base36(v);
         assert!(
             in_62.len() <= in_36.len(),
             "base62 (`{in_62}`) should be at most as long as base36 (`{in_36}`)"

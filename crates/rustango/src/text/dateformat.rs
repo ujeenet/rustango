@@ -41,14 +41,14 @@
 //!
 //! ```ignore
 //! use chrono::{DateTime, Utc, TimeZone};
-//! use rustango::dateformat::format_datetime;
+//! use rustango::text::dateformat::format_datetime;
 //!
 //! let dt: DateTime<Utc> = Utc.with_ymd_and_hms(2026, 6, 4, 13, 5, 9).unwrap();
 //! assert_eq!(format_datetime(&dt, "Y-m-d H:i:s"), "2026-06-04 13:05:09");
 //! assert_eq!(format_datetime(&dt, r"\Y\e\a\r: Y"), "Year: 2026");
 //! ```
 //!
-//! [`format_datetime`]: crate::dateformat::format_datetime
+//! [`format_datetime`]: crate::text::dateformat::format_datetime
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Offset, TimeZone, Timelike};
 
@@ -94,7 +94,7 @@ where
             'j' => out.push_str(&format!("{}", dt.day())),
             'D' => out.push_str(short_weekday(dt.weekday())),
             'l' => out.push_str(full_weekday(dt.weekday())),
-            'N' => out.push_str(crate::dates::month_ap(dt.month())),
+            'N' => out.push_str(crate::text::dates::month_ap(dt.month())),
             'z' => out.push_str(&format!("{}", dt.ordinal())),
             'w' => out.push_str(&format!("{}", dt.weekday().num_days_from_sunday())),
             'H' => out.push_str(&format!("{:02}", dt.hour())),
@@ -142,7 +142,7 @@ where
 ///
 /// ```ignore
 /// use chrono::NaiveDate;
-/// use rustango::dateformat::format_date;
+/// use rustango::text::dateformat::format_date;
 ///
 /// let d = NaiveDate::from_ymd_opt(2026, 6, 4).unwrap();
 /// assert_eq!(format_date(&d, "Y-m-d"), "2026-06-04");
@@ -159,7 +159,7 @@ pub fn format_date(date: &NaiveDate, format_string: &str) -> String {
 ///
 /// ```ignore
 /// use chrono::NaiveTime;
-/// use rustango::dateformat::time_format;
+/// use rustango::text::dateformat::time_format;
 ///
 /// let t = NaiveTime::from_hms_opt(13, 5, 9).unwrap();
 /// assert_eq!(time_format(&t, "H:i:s"), "13:05:09");
@@ -177,8 +177,8 @@ pub fn time_format(time: &NaiveTime, format_string: &str) -> String {
 #[cfg(feature = "template_views")]
 mod tera_filters {
     use super::{format_date, format_datetime, time_format};
-    use crate::dateparse::{parse_date, parse_datetime, parse_time};
     use crate::i18n::timezone::localtime;
+    use crate::text::dateparse::{parse_date, parse_datetime, parse_time};
     use std::collections::HashMap;
     use tera::{to_value, Tera, Value};
 
@@ -195,7 +195,7 @@ mod tera_filters {
     ///
     /// ```
     /// let mut tera = tera::Tera::default();
-    /// rustango::dateformat::register_filters(&mut tera);
+    /// rustango::text::dateformat::register_filters(&mut tera);
     /// tera.add_raw_template(
     ///     "t",
     ///     r#"{{ created_at | dateformat(format="Y-m-d H:i") }} {{ starts | timeformat(format="g:i A") }}"#,

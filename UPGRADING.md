@@ -211,6 +211,16 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::test_factory` | `rustango::testkit::factory` |
 | `rustango::test_settings` | `rustango::testkit::settings` |
 | `rustango::test_db` | `rustango::testkit::db` |
+| `rustango::numberformat` | `rustango::text::numberformat` |
+| `rustango::timesince` | `rustango::text::timesince` |
+| `rustango::dateformat` | `rustango::text::dateformat` |
+| `rustango::dateparse` | `rustango::text::dateparse` |
+| `rustango::dates` | `rustango::text::dates` |
+| `rustango::http_date` | `rustango::text::http_date` |
+| `rustango::base36` | `rustango::text::base36` |
+| `rustango::base62` | `rustango::text::base62` |
+| `rustango::lorem` | `rustango::text::lorem` |
+| `rustango::csv` | `rustango::text::csv` |
 
 ---
 

@@ -191,7 +191,7 @@ impl TimestampSigner {
     /// and replay protection.
     #[must_use]
     pub fn sign_at(&self, value: &str, unix_seconds: u64) -> String {
-        let ts = crate::base62::int_to_base62(unix_seconds);
+        let ts = crate::text::base62::int_to_base62(unix_seconds);
         let payload = format!("{}{}{}", value, self.inner.sep, ts);
         let tag = self.inner.compute_tag(payload.as_bytes());
         format!(
@@ -240,7 +240,7 @@ impl TimestampSigner {
             .ok_or(SignError::Malformed)?;
         let value = &payload[..idx];
         let ts_str = &payload[idx + self.inner.sep.len_utf8()..];
-        let ts = crate::base62::base62_to_int(ts_str).map_err(|_| SignError::BadTimestamp)?;
+        let ts = crate::text::base62::base62_to_int(ts_str).map_err(|_| SignError::BadTimestamp)?;
         if let Some(max) = max_age {
             let age = now_secs.saturating_sub(ts);
             let max_secs = max.as_secs();

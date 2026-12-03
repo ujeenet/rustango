@@ -5,7 +5,7 @@
 //! `[0-9a-z]`, so `100000000` becomes `1njchs`.
 //!
 //! ```ignore
-//! use rustango::base36::{int_to_base36, base36_to_int};
+//! use rustango::text::base36::{int_to_base36, base36_to_int};
 //!
 //! assert_eq!(int_to_base36(0), "0");
 //! assert_eq!(int_to_base36(35), "z");
@@ -25,8 +25,8 @@
 //! Only non-negative integers encode. Decoding accepts lowercase
 //! only, so `1A` and `1a` can never map to the same number.
 //!
-//! [`int_to_base36`]: crate::base36::int_to_base36
-//! [`base36_to_int`]: crate::base36::base36_to_int
+//! [`int_to_base36`]: crate::text::base36::int_to_base36
+//! [`base36_to_int`]: crate::text::base36::base36_to_int
 
 /// Base36 digits, `[0-9a-z]`.
 const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -51,7 +51,7 @@ pub enum Base36Error {
 /// Encode a non-negative integer as a lowercase base36 string.
 ///
 /// ```ignore
-/// use rustango::base36::int_to_base36;
+/// use rustango::text::base36::int_to_base36;
 /// assert_eq!(int_to_base36(0), "0");
 /// assert_eq!(int_to_base36(10), "a");
 /// assert_eq!(int_to_base36(35), "z");

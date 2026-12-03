@@ -1,7 +1,55 @@
-//! Text utilities — slug generation, HTML escaping, truncation.
+//! Text utilities — slug generation, HTML escaping, truncation, plus
+//! number, date and encoding helpers in the submodules.
 //!
 //! Small helpers for the common bits of text-handling boilerplate
 //! every web app needs.
+
+/// Number formatter — `numberformat::format(value,
+/// decimal_sep, decimal_pos, grouping, thousand_sep)`. Thousands
+/// grouping, per-locale separators, optional fixed decimal width.
+pub mod numberformat;
+
+/// Elapsed-time wording — [`timesince`](timesince::timesince) /
+/// [`timeuntil`](timesince::timeuntil), with a `depth` control
+/// ("4 days, 6 hours"). The Tera filter wrappers live in [`humanize`](crate::humanize).
+pub mod timesince;
+
+/// Date format-character expander — turns a template format
+/// string such as `{{ obj|date:"Y-m-d H:i" }}` into the matching output.
+pub mod dateformat;
+
+/// ISO 8601 date / time / datetime / duration parsers —
+/// `dateparse::{parse_date, parse_time, parse_datetime, parse_duration}`.
+pub mod dateparse;
+
+/// Month / weekday name lookups —
+/// `month_full(m)`, `month_abbr(m)`, `month_ap(m)`,
+/// `weekday_full(d)`, `weekday_abbr(d)`. English-only by design
+/// (i18n is a separate concern).
+pub mod dates;
+
+/// HTTP date parser and formatter — reads RFC 1123, RFC 850
+/// and asctime forms per RFC 7231; writes IMF-fixdate.
+/// `http_date::http_date(secs)` + `parse_http_date(s)`.
+pub mod http_date;
+
+/// Base36 integer encoding — used in password reset
+/// URLs and other URL-friendly opaque IDs. `int_to_base36(n)` +
+/// `base36_to_int(s)` round-trip.
+pub mod base36;
+
+/// Base62 integer encoding — the `[0-9A-Za-z]` alphabet, for
+/// short URL IDs. Like base36 but case-sensitive, so 6 bits per character.
+pub mod base62;
+
+/// Lorem ipsum generators — placeholder text for demos, test
+/// fixtures and template scaffolds. `lorem::words(n)`,
+/// `lorem::paragraphs(n)`, `lorem::sentence()`.
+#[cfg(feature = "_rand")]
+pub mod lorem;
+
+/// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
+pub mod csv;
 
 // ------------------------------------------------------------------ slugify
 

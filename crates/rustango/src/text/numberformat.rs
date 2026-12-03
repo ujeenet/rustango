@@ -4,7 +4,7 @@
 //! size and how many decimal places to show.
 //!
 //! ```ignore
-//! use rustango::numberformat::format;
+//! use rustango::text::numberformat::format;
 //!
 //! // en_US default — period decimal, no thousand sep
 //! assert_eq!(format(1234.567, ".", None, 0, ""), "1234.567");
@@ -27,7 +27,7 @@
 //! ## Limits
 //!
 //! Values are `f64`, or `i64` through
-//! [`format_i64`](crate::numberformat::format_i64). If you need
+//! [`format_i64`](crate::text::numberformat::format_i64). If you need
 //! exact decimal maths, format the value yourself first and pass the
 //! parts in.
 
@@ -94,7 +94,7 @@ pub fn format(
 /// round amount and `$5.50` otherwise.
 ///
 /// ```
-/// use rustango::numberformat::floatformat;
+/// use rustango::text::numberformat::floatformat;
 /// assert_eq!(floatformat(34.23234, -1), "34.2");
 /// assert_eq!(floatformat(34.0, -1), "34");
 /// assert_eq!(floatformat(34.23234, 3), "34.232");

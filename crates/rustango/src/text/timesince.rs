@@ -19,7 +19,7 @@
 //!
 //! ```
 //! use chrono::{TimeZone, Utc};
-//! use rustango::timesince::{timesince, timeuntil};
+//! use rustango::text::timesince::{timesince, timeuntil};
 //!
 //! let now = Utc.with_ymd_and_hms(2026, 6, 5, 12, 0, 0).unwrap();
 //! let past = now - chrono::Duration::seconds(4 * 86400 + 6 * 3600);
@@ -29,7 +29,7 @@
 //! assert_eq!(timeuntil(future, Some(now), 2), "2 hours, 30 minutes");
 //! ```
 //!
-//! [`timeuntil`]: crate::timesince::timeuntil
+//! [`timeuntil`]: crate::text::timesince::timeuntil
 
 use chrono::{DateTime, Utc};
 

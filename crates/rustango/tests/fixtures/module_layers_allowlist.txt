@@ -21,7 +21,7 @@ config -> login_field: LoginField setting type lives in auth
 config -> shutdown: DEFAULT_DRAIN_TIMEOUT lives in server::shutdown
 config -> sql: PoolTuning and redact live in sql
 config -> testkit::settings: settings overlay lives in testkit
-dateformat -> i18n: timezone::localtime lives in i18n
+text::dateformat -> i18n: timezone::localtime lives in i18n
 env -> sql: connect_diagnosis::redact lives in sql
 errors -> error: server_error_body/disclose_server_errors live in error
 errors -> extractors: error pages read SessionUser/MountedTenantContext

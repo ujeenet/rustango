@@ -12,7 +12,7 @@
 //! * **ANSI C asctime()**, no zone: `"Sun Nov  6 08:49:37 1994"`
 //!
 //! ```ignore
-//! use rustango::http_date::{http_date, parse_http_date};
+//! use rustango::text::http_date::{http_date, parse_http_date};
 //!
 //! // Format current epoch seconds as IMF-fixdate.
 //! let header = http_date(0);
@@ -50,7 +50,7 @@ pub fn http_date(secs: u64) -> String {
 /// 2000-2068 and `69..=99` is 1969-1999.
 ///
 /// ```ignore
-/// use rustango::http_date::parse_http_date;
+/// use rustango::text::http_date::parse_http_date;
 /// assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784111777));
 /// assert!(parse_http_date("not a date").is_none());
 /// ```

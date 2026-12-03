@@ -296,7 +296,9 @@ fn floatformat(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Val
         .or_else(|| args.values().next())
         .and_then(Value::as_i64)
         .unwrap_or(-1);
-    Ok(to_value(crate::numberformat::floatformat(f, precision))?)
+    Ok(to_value(crate::text::numberformat::floatformat(
+        f, precision,
+    ))?)
 }
 
 // ------------------------------------------------------------------ escapejs
