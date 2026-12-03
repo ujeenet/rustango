@@ -475,9 +475,9 @@ impl Cli {
         self
     }
 
-    /// Mount the user's stateless API router. Pool is injected via
-    /// `axum::Extension<PgPool>` at serve time so handlers can pull
-    /// it without managing state themselves.
+    /// Mount the user's stateless API router. The pool is injected as
+    /// `axum::Extension<rustango::sql::Pool>` on every backend, so handlers
+    /// can pull it without managing state themselves.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;
@@ -1486,25 +1486,6 @@ impl Cli {
         BootMigrate::resolve(self.migrate_on_boot, None, None)
     }
 
-    /// Everything between "the pool is open" and "bind the socket":
-    /// welcome page, health endpoints, static dirs, CSRF, the settings
-    /// layers, and the pool extension.
-    ///
-    /// One function, because `runserver` has **three** serving paths —
-    /// a non-Postgres build, a Postgres build on a `postgres://` URL,
-    /// and a multi-backend build on a non-PG URL (#560) — and each used
-    /// to assemble its own router from the same list of steps.
-    ///
-    /// That duplication *was* #1457. One copy never read
-    /// `health_endpoints`, so `/health` 404'd; the fix corrected two of
-    /// the three, and the third — the one the soak fleet's own
-    /// `--features postgres,mysql,sqlite` image takes on a `sqlite://`
-    /// URL — went on answering 404. Three copies of a list of steps is
-    /// a list of steps that will drift again, so there is one now.
-    ///
-    /// Generic over the pool type because the Postgres path extends a
-    /// `PgPool` (handlers taking `Extension<PgPool>` predate the `Pool`
-    /// enum) while the other two extend `crate::sql::Pool`.
     /// `server.shutdown_timeout_secs`, or the default.
     fn drain_timeout(&self) -> std::time::Duration {
         #[cfg(feature = "config")]
@@ -1566,15 +1547,31 @@ impl Cli {
             .map(|mount| mount.layer(trusted, &exempt, &token_apis))
     }
 
-    fn assemble_app<P>(&mut self, pool: P) -> Result<Router, Box<dyn std::error::Error>>
-    where
-        P: Clone + Send + Sync + 'static,
-        P: Into<crate::sql::Pool>,
-    {
+    /// Everything between "the pool is open" and "bind the socket":
+    /// welcome page, health endpoints, static dirs, CSRF, the settings
+    /// layers, and the pool extension.
+    ///
+    /// One function, because `runserver` has **three** serving paths —
+    /// a non-Postgres build, a Postgres build on a `postgres://` URL,
+    /// and a multi-backend build on a non-PG URL (#560) — and each used
+    /// to assemble its own router from the same list of steps.
+    ///
+    /// That duplication *was* #1457. One copy never read
+    /// `health_endpoints`, so `/health` 404'd; the fix corrected two of
+    /// the three, and the third — the one the soak fleet's own
+    /// `--features postgres,mysql,sqlite` image takes on a `sqlite://`
+    /// URL — went on answering 404. Three copies of a list of steps is
+    /// a list of steps that will drift again, so there is one now.
+    ///
+    /// Every path extends the same `crate::sql::Pool`, so handlers extract
+    /// one type on every backend.
+    fn assemble_app(
+        &mut self,
+        pool: crate::sql::Pool,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
         let mut api = std::mem::take(&mut self.api);
         for (path, build) in std::mem::take(&mut self.nested) {
-            let router =
-                build(pool.clone().into()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
             api = api.nest(&path, router);
         }
         // `_http_layers`, not `admin`: the manage-only `api` template calls
@@ -1856,7 +1853,7 @@ impl Cli {
         {
             let url = crate::env::database_url_or_advice()?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool.clone(), pool).await;
+            return self.serve_after_boot(pool).await;
         }
         #[cfg(feature = "postgres")]
         {
@@ -1877,25 +1874,19 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool.clone(), pool).await;
+                return self.serve_after_boot(pool).await;
             }
-            let pool = crate::sql::Pool::connect_postgres(&url).await?;
-            let enum_pool = crate::sql::Pool::from(pool.clone());
-            self.serve_after_boot(enum_pool, pool).await
+            let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
+            self.serve_after_boot(pool).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
-    /// Boot migrate, the hooks, then serve `app_pool`'s app. An engine v2
+    /// Boot migrate, the hooks, then serve `pool`'s app. An engine v2
     /// project binds first and gates routes until migrated (6.11).
-    async fn serve_after_boot<P>(
+    async fn serve_after_boot(
         mut self,
         pool: crate::sql::Pool,
-        app_pool: P,
-    ) -> Result<(), Box<dyn std::error::Error>>
-    where
-        P: Clone + Send + Sync + 'static,
-        P: Into<crate::sql::Pool>,
-    {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout();
         let boot = self.boot_migrate();
         let v2 = matches!(
@@ -1910,7 +1901,7 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            let app = self.assemble_app(app_pool)?;
+            let app = self.assemble_app(pool.clone())?;
             let listener = crate::shutdown::bind_announced(&self.bind, None).await?;
             crate::shutdown::serve_until_drained(listener, app, drain).await?;
             run_shutdown_hook(self.on_shutdown).await;
@@ -1932,7 +1923,7 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            self.assemble_app(app_pool)
+            self.assemble_app(pool.clone())
         }
         .await;
         drop(on_signal);

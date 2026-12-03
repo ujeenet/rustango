@@ -2,10 +2,7 @@
 //! playwright suite can drive it with `request.get/post`.
 //!
 //! The non-tenancy `runserver` attaches the DB handle as an
-//! `axum::Extension` whose concrete type depends on the active
-//! backend feature: `PgPool` when `postgres` is on, `Pool` otherwise.
-//! [`db_pool`] hides that fork so the handlers work the same against
-//! every backend.
+//! `axum::Extension<rustango::sql::Pool>` on every backend.
 
 use axum::extract::{Extension, Path};
 use axum::http::StatusCode;
@@ -16,26 +13,6 @@ use rustango::core::Op;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use super::models::Post;
-
-/// Backend-attached pool type. The framework's runserver picks one
-/// or the other based on whether `postgres` is in the feature set.
-#[cfg(feature = "postgres")]
-type AttachedPool = sqlx::PgPool;
-#[cfg(not(feature = "postgres"))]
-type AttachedPool = Pool;
-
-/// Convert the attached extension into the tri-dialect [`Pool`] enum
-/// used by every `_pool` family function.
-fn into_pool(p: &AttachedPool) -> Pool {
-    #[cfg(feature = "postgres")]
-    {
-        Pool::from(p.clone())
-    }
-    #[cfg(not(feature = "postgres"))]
-    {
-        p.clone()
-    }
-}
 
 #[must_use]
 pub fn api() -> Router {
@@ -80,9 +57,8 @@ struct PostIn {
 }
 
 async fn list_posts(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
 ) -> Result<Json<Vec<PostOut>>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let posts: Vec<Post> = Post::objects()
         .order_by(&[("id", false)]) // ASC — natural list order
         .fetch(&pool)
@@ -92,10 +68,9 @@ async fn list_posts(
 }
 
 async fn retrieve_post(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Path(id): Path<i64>,
 ) -> Result<Json<PostOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut rows: Vec<Post> = Post::objects()
         .filter_op("id", Op::Eq, id)
         .fetch(&pool)
@@ -109,10 +84,9 @@ async fn retrieve_post(
 }
 
 async fn create_post(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<PostIn>,
 ) -> Result<(StatusCode, Json<PostOut>), (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut p = Post {
         id: Auto::Unset,
         title: input.title,

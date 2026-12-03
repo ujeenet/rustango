@@ -18,6 +18,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
 - JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
 
+- `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend (a Postgres build injected `sqlx::PgPool`).
+- `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name.
+
 ### Removed
 
 - `JtiBlacklist::shared()`, the in-memory handoff singleton: use `JtiBlacklist::with_store`.

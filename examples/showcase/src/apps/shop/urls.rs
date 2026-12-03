@@ -16,22 +16,6 @@ use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use super::models::Product;
 
-#[cfg(feature = "postgres")]
-type AttachedPool = sqlx::PgPool;
-#[cfg(not(feature = "postgres"))]
-type AttachedPool = Pool;
-
-fn into_pool(p: &AttachedPool) -> Pool {
-    #[cfg(feature = "postgres")]
-    {
-        Pool::from(p.clone())
-    }
-    #[cfg(not(feature = "postgres"))]
-    {
-        p.clone()
-    }
-}
-
 #[must_use]
 pub fn api() -> Router {
     Router::new()
@@ -87,10 +71,9 @@ struct ListFilters {
 }
 
 async fn list_products(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Query(filters): Query<ListFilters>,
 ) -> Result<Json<Vec<ProductOut>>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut qs = Product::objects().order_by(&[("id", false)]);
     if let Some(want_active) = filters.active {
         qs = qs.filter_op("active", Op::Eq, want_active);
@@ -103,10 +86,9 @@ async fn list_products(
 }
 
 async fn retrieve_product(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Path(id): Path<i64>,
 ) -> Result<Json<ProductOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut rows: Vec<Product> = Product::objects()
         .filter_op("id", Op::Eq, id)
         .fetch(&pool)
@@ -120,10 +102,9 @@ async fn retrieve_product(
 }
 
 async fn create_product(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<ProductIn>,
 ) -> Result<(StatusCode, Json<ProductOut>), (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut p = Product {
         id: Auto::Unset,
         name: input.name,
