@@ -992,7 +992,8 @@ mod tests {
         .await
         .unwrap();
         let uid = 1;
-        crate::tenancy::permissions::set_user_perm_pool(uid, "app.edit", true, &pool)
+        let user = crate::tenancy::permissions::UserId::new(uid);
+        crate::tenancy::permissions::set_user_perm_pool(user, "app.edit", true, &pool)
             .await
             .unwrap();
         create_skill_pool(&pool, "editor", "Editor", "", "", &["edit".into()])

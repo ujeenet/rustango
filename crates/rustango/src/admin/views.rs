@@ -2050,7 +2050,7 @@ pub(crate) async fn detail_view(
 /// then hides the section.
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
-    let user_id: i64 = pk_raw.parse().ok()?;
+    let user_id = crate::tenancy::permissions::UserId::new(pk_raw.parse().ok()?);
     let roles = crate::tenancy::permissions::user_roles_qs_pool(user_id, &state.pool)
         .await
         .ok()?;

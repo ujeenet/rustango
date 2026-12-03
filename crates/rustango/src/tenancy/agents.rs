@@ -869,7 +869,7 @@ async fn user_entitled_skill_ids(
     if owner.is_superuser {
         return Ok(None);
     }
-    let uid = owner.id.require()?;
+    let uid = owner.user_id()?;
     let perms = super::permissions::permissions_of_active_user(uid, pool).await?;
     if perms.is_empty() {
         return Ok(Some(Vec::new()));

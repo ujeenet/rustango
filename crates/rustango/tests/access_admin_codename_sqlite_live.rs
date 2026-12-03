@@ -19,7 +19,7 @@
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::permissions::{
     auto_create_permissions_pool, has_perm_pool, seed_reserved_codename_pool, set_user_perm_pool,
-    ACCESS_ADMIN_CODENAME,
+    UserId, ACCESS_ADMIN_CODENAME,
 };
 
 async fn fresh_pool() -> Pool {
@@ -38,7 +38,7 @@ async fn fresh_pool() -> Pool {
     pool
 }
 
-async fn make_user(pool: &Pool, name: &str, is_superuser: bool) -> i64 {
+async fn make_user(pool: &Pool, name: &str, is_superuser: bool) -> UserId {
     let Pool::Sqlite(sq) = pool else {
         unreachable!("test uses sqlite only")
     };
@@ -56,7 +56,7 @@ async fn make_user(pool: &Pool, name: &str, is_superuser: bool) -> i64 {
         .fetch_one(sq)
         .await
         .expect("fetch id");
-    id
+    UserId::new(id)
 }
 
 async fn count_rustango_permissions(pool: &Pool, codename: &str) -> i64 {

@@ -1006,9 +1006,9 @@ mod store {
         names: &[String],
     ) -> Result<Vec<String>, ExecError> {
         let found = roles_named_tx(tx, names).await?;
+        let user = crate::tenancy::permissions::UserId::new(user_id);
         for r in &found {
-            let role_id = r.id.require()?;
-            crate::tenancy::permissions::assign_role_tx(tx, user_id, role_id).await?;
+            crate::tenancy::permissions::assign_role_tx(tx, user, r.role_id()?).await?;
         }
         Ok(names
             .iter()
@@ -1057,17 +1057,18 @@ mod store {
                 .map(|ur| ur.role_id)
                 .collect()
         };
+        let user = crate::tenancy::permissions::UserId::new(user_id);
         for r in &roles {
-            let id = r.id.require()?;
-            match (wanted.contains(&r.name), held.contains(&id)) {
+            let id = r.role_id()?;
+            match (wanted.contains(&r.name), held.contains(&id.get())) {
                 (true, false) => {
-                    crate::tenancy::permissions::assign_role_tx(&mut tx, user_id, id)
+                    crate::tenancy::permissions::assign_role_tx(&mut tx, user, id)
                         .await
                         .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
-                    crate::tenancy::permissions::remove_role_tx(&mut tx, user_id, id)
+                    crate::tenancy::permissions::remove_role_tx(&mut tx, user, id)
                         .await
                         .map_err(storage)?;
                     out.removed.push(r.name.clone());

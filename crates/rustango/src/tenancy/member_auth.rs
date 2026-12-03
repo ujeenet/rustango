@@ -924,9 +924,12 @@ async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
     if !matches!(has_role, Ok(false)) {
         return true;
     }
-    crate::tenancy::permissions::user_permissions_pool(user_id, pool)
-        .await
-        .map_or(true, |perms| !perms.is_empty())
+    crate::tenancy::permissions::user_permissions_pool(
+        crate::tenancy::permissions::UserId::new(user_id),
+        pool,
+    )
+    .await
+    .map_or(true, |perms| !perms.is_empty())
 }
 
 /// Whether some active user with an email is not privileged, so email

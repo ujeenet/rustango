@@ -72,9 +72,14 @@ async fn make_user(pool: &Pool, name: &str, superuser: bool) -> i64 {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    set_user_perm_pool(uid, codename, true, pool)
-        .await
-        .expect("grant");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        codename,
+        true,
+        pool,
+    )
+    .await
+    .expect("grant");
 }
 
 async fn seed_media(mgr: &MediaManager) -> i64 {

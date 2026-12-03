@@ -209,7 +209,16 @@ async fn every_codename_is_required() {
     };
     let grant = |codename: &'static str, on: bool| {
         let pool = pool.clone();
-        async move { set_user_perm_pool(7, codename, on, &pool).await.unwrap() }
+        async move {
+            set_user_perm_pool(
+                rustango::tenancy::permissions::UserId::new(7),
+                codename,
+                on,
+                &pool,
+            )
+            .await
+            .unwrap()
+        }
     };
     // Either codename alone is refused; both pass.
     grant("vs_401_app.view_note", true).await;

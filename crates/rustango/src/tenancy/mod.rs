@@ -184,7 +184,7 @@ pub use permissions::{
     auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
     get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
-    user_permissions_pool, user_roles_pool, user_roles_qs_pool,
+    user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
 };
 pub use principal::{OptionalPrincipal, Principal, PrincipalKind, TenantSlug};
 pub use request_tenant::{RequestTenant, TenantPathPrefix};

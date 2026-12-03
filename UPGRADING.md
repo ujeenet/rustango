@@ -162,6 +162,18 @@ untouched.
 - JWT revocations now go to `DbJtiStore` (table `rustango_used_jti`, created by `migrate-registry`) on the registry of the request's tenant context, for `auth_routes::JwtAuth`, `JwtLifecycle` and the MCP routers. A `JwtLifecycle` used outside those routers refuses every token until you call `.with_jti_store(...)`: `Arc::new(DbJtiStore::new(registry))`, or `Arc::new(InMemoryJtiStore::new())` for one process.
 - `JtiBlacklist::shared()` is gone: build `JtiBlacklist::with_store(Arc::new(DbJtiStore::new(registry)))`.
 
+- The permission functions (`has_perm_pool`, `assign_role_pool`, `grant_role_perm_pool`, `set_user_perm_pool`, the `_for_model` and `_tx` forms, …) take `UserId` / `RoleId` instead of `i64`, and the role creators return `RoleId`. There is no `From<i64>`: wrap a raw id with `UserId::new` / `RoleId::new`, or take it from the row with `user.user_id()?` / `role.role_id()?`; `.get()` reads the raw value.
+
+  ```rust
+  // before
+  assign_role_pool(user.id.require()?, role_id, &pool).await?;
+  has_perm_pool(session_uid, "post.change", &pool).await?;
+  // after
+  let role_id: RoleId = create_role_pool("editor", "", &pool).await?;
+  assign_role_pool(user.user_id()?, role_id, &pool).await?;
+  has_perm_pool(UserId::new(session_uid), "post.change", &pool).await?;
+  ```
+
 - The doc-hidden `rustango::__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum` and `__private_runtime` are gone; derives reach the crate through `rustango::__rt` (also hidden, not public API). Code that named them depends on the crate directly instead.
 
 - `rustango::sql::LoadRelatedMy`, `LoadRelatedSqlite` and `MysqlAutoIdSet` are no longer public; derives still implement them. `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*` markers are hidden from the docs and may change: in generic code bound on `QuerySet<T>: FetcherPool<T>` (or the other extension traits) instead.

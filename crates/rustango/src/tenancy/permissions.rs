@@ -78,6 +78,95 @@ pub const ACCESS_ADMIN_CODENAME: &str = "auth.access_admin";
 /// namespace.
 const AUTH_NAMESPACE: &str = "auth";
 
+// ------------------------------------------------------------------ Typed ids
+
+/// A [`User`](super::auth::User) primary key, as the permission API takes it.
+///
+/// Distinct from [`RoleId`] so a swapped `(role, user)` call does not compile.
+/// No `From<i64>`: build one with [`UserId::new`] or [`User::user_id`](super::auth::User::user_id).
+///
+/// ```compile_fail,E0308
+/// use rustango::tenancy::permissions::{assign_role_pool, RoleId, UserId};
+/// async fn swapped(pool: &rustango::sql::Pool) {
+///     let (user, role) = (UserId::new(1), RoleId::new(2));
+///     assign_role_pool(role, user, pool).await.unwrap();
+/// }
+/// ```
+///
+/// ```no_run
+/// use rustango::tenancy::permissions::{assign_role_pool, RoleId, UserId};
+/// async fn in_order(pool: &rustango::sql::Pool) {
+///     let (user, role) = (UserId::new(1), RoleId::new(2));
+///     assign_role_pool(user, role, pool).await.unwrap();
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UserId(i64);
+
+impl UserId {
+    /// Wrap a raw `rustango_users.id`.
+    #[must_use]
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    /// The raw id.
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for UserId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A [`Role`] primary key, as the permission API takes it. See [`UserId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoleId(i64);
+
+impl RoleId {
+    /// Wrap a raw `rustango_roles.id`.
+    #[must_use]
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    /// The raw id.
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for RoleId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Role {
+    /// This role's [`RoleId`]; errors when the row was never saved.
+    ///
+    /// # Errors
+    /// [`UnsavedRow`](crate::sql::UnsavedRow) when `id` is unset.
+    pub fn role_id(&self) -> Result<RoleId, crate::sql::UnsavedRow> {
+        self.id.require().map(RoleId)
+    }
+}
+
+impl super::auth::User {
+    /// This user's [`UserId`]; errors when the row was never saved.
+    ///
+    /// # Errors
+    /// [`UnsavedRow`](crate::sql::UnsavedRow) when `id` is unset.
+    pub fn user_id(&self) -> Result<UserId, crate::sql::UnsavedRow> {
+        self.id.require().map(UserId)
+    }
+}
+
 // ------------------------------------------------------------------ Models
 
 /// A permission codename bound to a logical table.
@@ -314,7 +403,7 @@ pub async fn ensure_tables_pool(pool: &crate::sql::Pool) -> Result<(), sqlx::Err
 /// # Errors
 /// Driver / SQL failures.
 pub async fn has_perm_pool(
-    uid: i64,
+    uid: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
@@ -356,7 +445,9 @@ pub async fn has_perm_pool(
     // Collapse onto per-backend `decode_has_perm_*_row` helpers.
     use crate::core::SqlValue;
     // Through the ORM executor, so it joins an open `atomic` block on `pool`.
-    let (uid_v, cn) = (SqlValue::I64(uid), || SqlValue::String(codename.to_owned()));
+    let (uid_v, cn) = (SqlValue::I64(uid.get()), || {
+        SqlValue::String(codename.to_owned())
+    });
     let binds = vec![
         uid_v.clone(),
         uid_v.clone(),
@@ -416,7 +507,7 @@ pub async fn create_role_pool(
     name: &str,
     description: &str,
     pool: &crate::sql::Pool,
-) -> Result<i64, TenancyError> {
+) -> Result<RoleId, TenancyError> {
     let mut role = Role {
         id: Auto::default(),
         name: name.to_owned(),
@@ -424,7 +515,7 @@ pub async fn create_role_pool(
         data: serde_json::Value::Object(serde_json::Map::new()),
     };
     role.save(pool).await?;
-    Ok(role.id.require()?)
+    Ok(role.role_id()?)
 }
 
 /// Get an existing role by name or create one, on any backend. Returns the id.
@@ -441,7 +532,7 @@ pub async fn get_or_create_role_pool(
     name: &str,
     description: &str,
     pool: &crate::sql::Pool,
-) -> Result<i64, TenancyError> {
+) -> Result<RoleId, TenancyError> {
     if let Some(id) = role_id_by_name(name, pool).await? {
         return Ok(id);
     }
@@ -458,7 +549,10 @@ pub async fn get_or_create_role_pool(
     })
 }
 
-async fn role_id_by_name(name: &str, pool: &crate::sql::Pool) -> Result<Option<i64>, TenancyError> {
+async fn role_id_by_name(
+    name: &str,
+    pool: &crate::sql::Pool,
+) -> Result<Option<RoleId>, TenancyError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     let existing: Vec<Role> = Role::objects()
@@ -469,7 +563,7 @@ async fn role_id_by_name(name: &str, pool: &crate::sql::Pool) -> Result<Option<i
     Ok(existing
         .into_iter()
         .next()
-        .and_then(|r| r.id.get().copied()))
+        .and_then(|r| r.id.get().copied().map(RoleId)))
 }
 
 /// Whether `uid` holds any of `codenames`, on every backend.
@@ -481,7 +575,7 @@ async fn role_id_by_name(name: &str, pool: &crate::sql::Pool) -> Result<Option<i
 /// # Errors
 /// As [`has_perm_pool`].
 pub async fn has_any_perm_pool(
-    uid: i64,
+    uid: UserId,
     codenames: &[&str],
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
@@ -502,7 +596,7 @@ pub async fn has_any_perm_pool(
 /// # Errors
 /// As [`has_perm_pool`].
 pub async fn has_all_perms_pool(
-    uid: i64,
+    uid: UserId,
     codenames: &[&str],
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
@@ -525,13 +619,13 @@ pub async fn has_all_perms_pool(
 /// # Errors
 /// As [`user_roles_qs_pool`].
 pub async fn user_roles_pool(
-    uid: i64,
+    uid: UserId,
     pool: &crate::sql::Pool,
-) -> Result<Vec<(i64, String)>, TenancyError> {
+) -> Result<Vec<(RoleId, String)>, TenancyError> {
     let roles = user_roles_qs_pool(uid, pool).await?;
     Ok(roles
         .into_iter()
-        .map(|r| Ok((r.id.require()?, r.name)))
+        .map(|r| Ok((r.role_id()?, r.name)))
         .collect::<Result<_, crate::sql::UnsavedRow>>()?)
 }
 
@@ -540,14 +634,17 @@ pub async fn user_roles_pool(
 /// # Errors
 /// A database error.
 pub async fn grant_role_perm_pool(
-    role_id: i64,
+    role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     let query = InsertQuery {
         model: RolePermission::SCHEMA,
         columns: vec!["role_id", "codename"],
-        values: vec![SqlValue::from(role_id), SqlValue::from(codename.to_owned())],
+        values: vec![
+            SqlValue::from(role_id.get()),
+            SqlValue::from(codename.to_owned()),
+        ],
         returning: vec![],
         on_conflict: Some(ConflictClause::DoNothing),
         generated: vec![],
@@ -561,7 +658,7 @@ pub async fn grant_role_perm_pool(
 /// # Errors
 /// A database error.
 pub async fn revoke_role_perm_pool(
-    role_id: i64,
+    role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
@@ -573,7 +670,7 @@ pub async fn revoke_role_perm_pool(
                 Filter {
                     column: "role_id",
                     op: Op::Eq,
-                    value: SqlValue::from(role_id),
+                    value: SqlValue::from(role_id.get()),
                 },
                 Filter {
                     column: "codename",
@@ -589,19 +686,19 @@ pub async fn revoke_role_perm_pool(
 
 /// Add a user to a role, on every backend.
 pub async fn assign_role_pool(
-    user_id: i64,
-    role_id: i64,
+    user_id: UserId,
+    role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     crate::sql::insert_pool(pool, &assign_role_query(user_id, role_id)).await?;
     Ok(())
 }
 
-fn assign_role_query(user_id: i64, role_id: i64) -> InsertQuery {
+fn assign_role_query(user_id: UserId, role_id: RoleId) -> InsertQuery {
     InsertQuery {
         model: UserRole::SCHEMA,
         columns: vec!["user_id", "role_id"],
-        values: vec![SqlValue::from(user_id), SqlValue::from(role_id)],
+        values: vec![SqlValue::from(user_id.get()), SqlValue::from(role_id.get())],
         returning: vec![],
         on_conflict: Some(ConflictClause::DoNothing),
         generated: vec![],
@@ -614,8 +711,8 @@ fn assign_role_query(user_id: i64, role_id: i64) -> InsertQuery {
 /// Driver failures.
 pub async fn assign_role_tx(
     tx: &mut crate::sql::PoolTx<'_>,
-    user_id: i64,
-    role_id: i64,
+    user_id: UserId,
+    role_id: RoleId,
 ) -> Result<(), crate::sql::ExecError> {
     crate::sql::insert_tx(tx, &assign_role_query(user_id, role_id)).await
 }
@@ -626,8 +723,8 @@ pub async fn assign_role_tx(
 /// Driver failures.
 pub async fn remove_role_tx(
     tx: &mut crate::sql::PoolTx<'_>,
-    user_id: i64,
-    role_id: i64,
+    user_id: UserId,
+    role_id: RoleId,
 ) -> Result<(), crate::sql::ExecError> {
     crate::sql::delete_tx(tx, &remove_role_query(user_id, role_id))
         .await
@@ -636,27 +733,27 @@ pub async fn remove_role_tx(
 
 /// Remove a user from a role, on every backend.
 pub async fn remove_role_pool(
-    user_id: i64,
-    role_id: i64,
+    user_id: UserId,
+    role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     crate::sql::delete_pool(pool, &remove_role_query(user_id, role_id)).await?;
     Ok(())
 }
 
-fn remove_role_query(user_id: i64, role_id: i64) -> DeleteQuery {
+fn remove_role_query(user_id: UserId, role_id: RoleId) -> DeleteQuery {
     DeleteQuery {
         model: UserRole::SCHEMA,
         where_clause: WhereExpr::and_predicates(vec![
             Filter {
                 column: "user_id",
                 op: Op::Eq,
-                value: SqlValue::from(user_id),
+                value: SqlValue::from(user_id.get()),
             },
             Filter {
                 column: "role_id",
                 op: Op::Eq,
-                value: SqlValue::from(role_id),
+                value: SqlValue::from(role_id.get()),
             },
         ]),
     }
@@ -664,7 +761,7 @@ fn remove_role_query(user_id: i64, role_id: i64) -> DeleteQuery {
 
 /// Grant or deny `codename` to one user, on every backend.
 pub async fn set_user_perm_pool(
-    user_id: i64,
+    user_id: UserId,
     codename: &str,
     granted: bool,
     pool: &crate::sql::Pool,
@@ -673,7 +770,7 @@ pub async fn set_user_perm_pool(
         model: UserPermission::SCHEMA,
         columns: vec!["user_id", "codename", "granted", "data"],
         values: vec![
-            SqlValue::from(user_id),
+            SqlValue::from(user_id.get()),
             SqlValue::from(codename.to_owned()),
             SqlValue::from(granted),
             SqlValue::Json(serde_json::json!({})),
@@ -691,7 +788,7 @@ pub async fn set_user_perm_pool(
 
 /// Drop a user's own grant or denial of `codename`, on every backend.
 pub async fn clear_user_perm_pool(
-    user_id: i64,
+    user_id: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
@@ -703,7 +800,7 @@ pub async fn clear_user_perm_pool(
                 Filter {
                     column: "user_id",
                     op: Op::Eq,
-                    value: SqlValue::from(user_id),
+                    value: SqlValue::from(user_id.get()),
                 },
                 Filter {
                     column: "codename",
@@ -722,12 +819,12 @@ pub async fn clear_user_perm_pool(
 /// # Errors
 /// Driver / SQL failures from the SELECT.
 pub async fn user_roles_qs_pool(
-    user_id: i64,
+    user_id: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<Role>, sqlx::Error> {
     use crate::sql::FetcherPool as _;
     let role_ids = UserRole::objects()
-        .filter("user_id", user_id)
+        .filter("user_id", user_id.get())
         .values_list_flat("role_id")
         .compile()
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
@@ -799,14 +896,14 @@ fn decode_has_perm_sq_row(row: &sqlx::sqlite::SqliteRow) -> (bool, Option<bool>,
 /// # Errors
 /// Driver / SQL failures from the CTE SELECT.
 pub async fn user_permissions_pool(
-    uid: i64,
+    uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<String>, TenancyError> {
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
     // An inactive user holds no grants, as in `has_perm_pool`.
     let active = super::auth::User::objects()
-        .where_(super::auth::User::id.eq(uid))
+        .where_(super::auth::User::id.eq(uid.get()))
         .where_(super::auth::User::active.eq(true))
         .exists(pool)
         .await?;
@@ -819,7 +916,7 @@ pub async fn user_permissions_pool(
 /// [`user_permissions_pool`] for a caller that already read the user
 /// row in this request and saw it active.
 pub(crate) async fn permissions_of_active_user(
-    uid: i64,
+    uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<String>, TenancyError> {
     use crate::core::SqlValue;
@@ -856,7 +953,11 @@ pub(crate) async fn permissions_of_active_user(
     // positional decode of the single-column SELECT.
     let rows = crate::sql::raw_query_pool::<(String,)>(
         &sql,
-        vec![SqlValue::I64(uid), SqlValue::I64(uid), SqlValue::I64(uid)],
+        vec![
+            SqlValue::I64(uid.get()),
+            SqlValue::I64(uid.get()),
+            SqlValue::I64(uid.get()),
+        ],
         pool,
     )
     .await
@@ -1115,12 +1216,37 @@ mod admin_config_tests {
     }
 }
 
+#[cfg(test)]
+mod typed_id_tests {
+    use super::*;
+
+    /// An unsaved row has no id to hand out; a saved one round-trips.
+    #[test]
+    fn row_ids_need_a_saved_row() {
+        let mut role = Role {
+            id: Auto::default(),
+            name: "r".into(),
+            description: String::new(),
+            data: serde_json::json!({}),
+        };
+        assert!(role.role_id().is_err());
+        role.id = Auto::Set(7);
+        assert_eq!(role.role_id().unwrap(), RoleId::new(7));
+        assert_eq!(RoleId::new(7).get(), 7);
+        assert_eq!(UserId::new(3).to_string(), "3");
+    }
+}
+
 #[cfg(all(test, feature = "sqlite"))]
 mod empty_list_tests {
     /// An empty codename list grants nothing, even before any lookup.
     #[tokio::test]
     async fn an_empty_list_grants_nothing() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        assert!(!super::has_all_perms_pool(1, &[], &pool).await.unwrap());
+        assert!(
+            !super::has_all_perms_pool(super::UserId::new(1), &[], &pool)
+                .await
+                .unwrap()
+        );
     }
 }

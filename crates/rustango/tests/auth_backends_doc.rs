@@ -88,9 +88,14 @@ async fn setup() -> (Pool, i64) {
     seed_user(&pool, "alice", "s3cret").await;
     seed_user(&pool, "bob", "bobpw").await;
     let alice_id = user_id(&pool, "alice").await;
-    set_user_perm_pool(alice_id, "post.add", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(alice_id),
+        "post.add",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
     (pool, alice_id)
 }
 

@@ -512,7 +512,7 @@ async fn non_superuser_session_forces_read_only_admin() {
         grant_role_perm_pool(role, "tenauth_widget.view", &pool.clone().into())
             .await
             .unwrap();
-        assign_role_pool(*bob.id.get().unwrap(), role, &pool.clone().into())
+        assign_role_pool(bob.user_id().unwrap(), role, &pool.clone().into())
             .await
             .unwrap();
     }

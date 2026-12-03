@@ -668,7 +668,13 @@ impl MediaAuthorizer for MediaPerms {
             return MediaDecision::Forbidden;
         }
         for cn in codenames {
-            match crate::tenancy::permissions::has_perm_pool(auth.id, cn, &self.pool).await {
+            match crate::tenancy::permissions::has_perm_pool(
+                crate::tenancy::permissions::UserId::new(auth.id),
+                cn,
+                &self.pool,
+            )
+            .await
+            {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {

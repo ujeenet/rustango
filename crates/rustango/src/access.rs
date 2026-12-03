@@ -243,7 +243,13 @@ pub(crate) async fn check_codenames(
         }
         // All of them: a second codename narrows, never widens.
         for cn in codenames {
-            match crate::tenancy::permissions::has_perm_pool(caller.id, cn, pool).await {
+            match crate::tenancy::permissions::has_perm_pool(
+                crate::tenancy::permissions::UserId::new(caller.id),
+                cn,
+                pool,
+            )
+            .await
+            {
                 Ok(true) => {}
                 Ok(false) => return Outcome::Forbidden,
                 // A failed read is an outage, not a missing permission.
