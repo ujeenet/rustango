@@ -850,9 +850,9 @@ fn fixtures_cover_every_model_attribute_key() {
         idents(fx.input, &mut all);
     }
     // `manager` is a removed key that only errors.
-    let missing: Vec<&str> = crate::model::CONTAINER_ATTR_KEYS
+    let missing: Vec<&str> = crate::model::attrs::container::CONTAINER_ATTR_KEYS
         .iter()
-        .chain(crate::model::FIELD_ATTR_KEYS)
+        .chain(crate::model::attrs::field::FIELD_ATTR_KEYS)
         .copied()
         .filter(|k| *k != "manager")
         .filter(|k| !all.contains(*k))

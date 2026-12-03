@@ -1,6 +1,6 @@
 //! `#[derive(ViewSet)]`.
 
-use crate::model::{parse_ordering_list, split_field_list};
+use crate::model::attrs::ordering::{parse_ordering_list, split_field_list};
 use crate::rustango_root;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
