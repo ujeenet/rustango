@@ -11,10 +11,10 @@ use sqlx::Database;
 use crate::core::Column as _;
 use crate::sql::FetcherPool;
 
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{flag_error, next_value, reject_leading_flag};
 use crate::tenancy::manage_interactive;
-use crate::tenancy::org::{BackendKind, Org, StorageMode};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 

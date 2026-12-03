@@ -57,9 +57,9 @@ struct BeginParams {
 }
 
 use super::member_auth;
-use super::org::Org;
 use super::routes::RouteConfig;
 use super::tenant_console::{self, SessionSecret, TenantSessionPayload};
+use crate::core::tenant::Org;
 
 /// A registry-wide SSO provider offered to **every** tenant — the shared
 /// counterpart of the per-tenant [`crate::admin::sso_provider::SsoProvider`].

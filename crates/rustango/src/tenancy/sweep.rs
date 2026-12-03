@@ -52,8 +52,8 @@ use crate::core::Column as _;
 use crate::sql::sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::Org;
 use super::pools::TenantPools;
+use crate::core::tenant::Org;
 
 /// What happened for one tenant.
 #[derive(Debug)]
@@ -138,7 +138,7 @@ where
 
 async fn active_tenants_reporting<DB>(
     pools: &TenantPools<DB>,
-) -> Result<(Vec<Org>, Vec<super::org::BadOrgRow>), TenancyError>
+) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError>
 where
     DB: Database,
     crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,

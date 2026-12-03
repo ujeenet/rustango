@@ -187,7 +187,7 @@ impl Kept {
     fn of(req: &Request<Body>, asker: Asker) -> Self {
         #[cfg(feature = "tenancy")]
         let tenant = {
-            use crate::tenancy::request_tenant::DispatchedOrg;
+            use crate::core::tenant::DispatchedOrg;
             let mut tenant = axum::http::Extensions::new();
             if asker == Asker::Browser {
                 crate::tenancy::extractors::MountedTenantContext::copy_all(
@@ -204,10 +204,8 @@ impl Kept {
             tenant
         };
         #[cfg(feature = "tenancy")]
-        let resolves = asker == Asker::Browser
-            && tenant
-                .get::<crate::tenancy::request_tenant::DispatchedOrg>()
-                .is_none();
+        let resolves =
+            asker == Asker::Browser && tenant.get::<crate::core::tenant::DispatchedOrg>().is_none();
         #[cfg(not(feature = "tenancy"))]
         let resolves = {
             let _ = asker;
@@ -564,9 +562,9 @@ mod tests {
         assert_eq!(cookies(&browser), (2, 2));
         #[cfg(all(feature = "tenancy", feature = "sqlite"))]
         {
+            use crate::core::tenant::DispatchedOrg;
             use crate::sql::sqlx;
             use crate::tenancy::extractors::DatabaseTenantContext;
-            use crate::tenancy::request_tenant::DispatchedOrg;
             use crate::tenancy::{
                 session::SessionSecret, BackendKind, ChainResolver, DatabasePools,
             };

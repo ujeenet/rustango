@@ -336,6 +336,9 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::shutdown` | `rustango::server::shutdown` |
 | `rustango::welcome` | `rustango::server::welcome` |
 | `rustango::extractors` | `rustango::tenancy::extractors` |
+| `rustango::tenancy::{Org, OrgGeneration, StorageMode, BackendKind, org_generation}` | `rustango::core::tenant::…` |
+| `rustango::tenancy::{TenantSlug, RequestTenant, TenantPathPrefix}` | `rustango::core::tenant::…` |
+| `rustango::tenancy::request_tenant` | `rustango::core::tenant` |
 
 ---
 

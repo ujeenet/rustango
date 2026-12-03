@@ -83,7 +83,7 @@ impl FeatureFlags {
     /// tenants. The global state and the percentage stay platform-wide.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn for_tenant(self, tenant: &crate::tenancy::TenantSlug) -> Self {
+    pub fn for_tenant(self, tenant: &crate::core::tenant::TenantSlug) -> Self {
         self.in_space(KeySpace::Tenant(tenant.clone()))
     }
 
@@ -280,7 +280,7 @@ mod tests {
         assert!(root.exists("flag:beta:user:5").await.unwrap());
         #[cfg(feature = "tenancy")]
         {
-            use crate::tenancy::TenantSlug;
+            use crate::core::tenant::TenantSlug;
             root.clear().await.unwrap();
             let acme = FeatureFlags::new(root.clone()).for_tenant(&TenantSlug::new(1, "acme"));
             let heir = FeatureFlags::new(root.clone()).for_tenant(&TenantSlug::new(2, "acme"));

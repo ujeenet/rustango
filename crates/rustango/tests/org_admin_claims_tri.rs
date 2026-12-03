@@ -89,7 +89,7 @@ async fn org(pool: &Pool, slug: &str) -> i64 {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
     });
     org.save(pool).await.expect("insert org");

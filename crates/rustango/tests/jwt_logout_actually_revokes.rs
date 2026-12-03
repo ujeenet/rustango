@@ -27,10 +27,10 @@ use std::sync::Arc;
 
 use axum::http::Request;
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::core::tenant::TenantSlug;
 use rustango::sql::Pool;
 use rustango::tenancy::auth_backends::{AuthBackend, JwtBackend};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::TenantSlug;
 
 fn secret() -> Vec<u8> {
     vec![7u8; 32]

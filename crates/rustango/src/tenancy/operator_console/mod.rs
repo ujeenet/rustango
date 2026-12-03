@@ -2658,7 +2658,7 @@ async fn org_impersonate(
     // Mint the short-lived URL handoff token. Includes a random
     // single-use `jti` and the slug, both checked at redemption.
     use super::impersonation_handoff as handoff;
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
         return redirect_with_error(&slug, "the tenant row has no id");
     };
     let mut payload = handoff::HandoffPayload::new(

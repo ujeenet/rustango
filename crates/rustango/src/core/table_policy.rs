@@ -78,7 +78,7 @@ mod credential_tests {
     fn user_hash_and_org_url_are_credentials_and_refused() {
         use crate::core::Model as _;
         let user = crate::tenancy::User::SCHEMA;
-        let org = crate::tenancy::Org::SCHEMA;
+        let org = crate::core::tenant::Org::SCHEMA;
         assert!(user.field("password_hash").unwrap().is_credential());
         assert!(org.field("database_url").unwrap().is_credential());
         assert!(

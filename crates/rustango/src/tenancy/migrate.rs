@@ -56,8 +56,8 @@ use crate::sql::sqlx::PgPool;
 use sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
+use crate::core::tenant::{Org, StorageMode};
 
 /// Outcome of [`migrate_tenants`].
 #[derive(Debug, Default)]
@@ -69,7 +69,7 @@ pub struct TenantMigrationReport {
 
 impl TenantMigrationReport {
     /// A report that starts with one failed outcome per row the sweep could not read.
-    fn unreadable(rows: Vec<super::org::BadOrgRow>) -> Self {
+    fn unreadable(rows: Vec<crate::core::tenant::BadOrgRow>) -> Self {
         let tenants = rows
             .into_iter()
             .map(|row| TenantMigrationOutcome {

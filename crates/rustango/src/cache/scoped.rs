@@ -300,7 +300,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_reused_slug_does_not_see_the_purged_tenants_keys() {
-        use crate::tenancy::TenantSlug;
+        use crate::core::tenant::TenantSlug;
         let shared = mem();
         let app = |id| KeySpace::Tenant(TenantSlug::new(id, "acme"));
         let old = ScopedCache::in_space(shared.clone(), app(1), Area::App);

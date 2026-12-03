@@ -123,3 +123,9 @@ impl TenancyError {
         }
     }
 }
+
+impl From<crate::core::tenant::BadOrgRow> for TenancyError {
+    fn from(row: crate::core::tenant::BadOrgRow) -> Self {
+        Self::Validation(row.to_string())
+    }
+}

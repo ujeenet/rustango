@@ -515,8 +515,8 @@ mod one_context_tests {
     fn org(slug: &str) -> Org {
         crate::testkit::org_with(|o| {
             o.slug = slug.into();
-            o.storage_mode = crate::tenancy::StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.storage_mode = crate::core::tenant::StorageMode::Database;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some("sqlite::memory:".into());
         })
     }
@@ -557,9 +557,7 @@ mod one_context_tests {
         p.extensions.insert(sqlite_ctx("from-the-path").await);
         let dispatched = Arc::new(org("dispatched"));
         p.extensions
-            .insert(crate::tenancy::request_tenant::DispatchedOrg(
-                dispatched.clone(),
-            ));
+            .insert(crate::core::tenant::DispatchedOrg(dispatched.clone()));
         assert_eq!(auth_slug(&p).await, "dispatched");
         // Layers share the dispatched org, they do not copy it.
         let shared = crate::tenancy::middleware::request_org(&p, &p.extensions)

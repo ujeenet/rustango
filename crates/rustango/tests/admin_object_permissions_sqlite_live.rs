@@ -568,8 +568,8 @@ pub struct OpShared {
 
 /// Visible only when the request is marked as no tenant's.
 fn only_global(parts: &axum::http::request::Parts, _row: Option<&Value>) -> bool {
-    rustango::tenancy::RequestTenant::get(&parts.extensions)
-        == Some(&rustango::tenancy::RequestTenant::Global)
+    rustango::core::tenant::RequestTenant::get(&parts.extensions)
+        == Some(&rustango::core::tenant::RequestTenant::Global)
 }
 rustango::register_object_permission!("op_shared", "view", only_global);
 
@@ -596,8 +596,8 @@ async fn the_fixed_pool_admin_is_no_tenants() {
     let app = build_app(pool).layer(axum::middleware::from_fn(
         |mut req: Request<Body>, next: axum::middleware::Next| async move {
             req.extensions_mut()
-                .insert(rustango::tenancy::RequestTenant::Tenant(
-                    rustango::tenancy::TenantSlug::new(1, "acme"),
+                .insert(rustango::core::tenant::RequestTenant::Tenant(
+                    rustango::core::tenant::TenantSlug::new(1, "acme"),
                 ));
             next.run(req).await
         },

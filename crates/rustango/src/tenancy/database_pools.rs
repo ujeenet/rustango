@@ -38,9 +38,9 @@ use sqlx::Database;
 use tokio::sync::RwLock;
 
 use super::error::TenancyError;
-use super::org::{BackendKind, Org, StorageMode};
 use super::pools::TenantPoolsConfig;
 use super::secrets::{ChainSecretsResolver, SecretsResolver};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// One tenant's pool (database-mode only, parameterized by backend
 /// type). Holds an `Arc<Pool<DB>>` so callers can clone cheaply for
@@ -441,7 +441,7 @@ mod tests {
             let org = |slug: &str| {
                 crate::testkit::org_with(|o| {
                     o.slug = slug.into();
-                    o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+                    o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
                     o.database_url = Some("sqlite::memory:".into());
                 })
             };

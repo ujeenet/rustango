@@ -1389,7 +1389,7 @@ mod tuning_tests {
             .expect("build a tenant pool");
             assert_eq!(p.options().get_test_before_acquire(), want, "tenant pool");
             let pools = crate::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                crate::tenancy::BackendKind::Sqlite,
+                crate::core::tenant::BackendKind::Sqlite,
             );
             let p = pools
                 .build_pool("sqlite::memory:")

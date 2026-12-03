@@ -345,7 +345,7 @@ keinen `TenantSlug`, und die Anmeldung lehnt sie ab.
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` nur für eine Org, die nicht aus der Registry gelesen wurde.

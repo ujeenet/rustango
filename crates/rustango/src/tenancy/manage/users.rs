@@ -196,8 +196,8 @@ where
 
     // Look up the tenant.
     let registry = pools.registry_pool();
-    let orgs: Vec<crate::tenancy::Org> = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::slug.eq(slug.clone()))
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&registry)
         .await?;
     orgs.into_iter().next().ok_or_else(|| {
@@ -690,19 +690,19 @@ pub(super) async fn scoped_tenant<DB: Database>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<(rustango::sql::Pool, crate::tenancy::Org), TenancyError>
+) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let orgs: Vec<crate::tenancy::Org> = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::slug.eq(slug.to_owned()))
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(&pools.registry_pool())
         .await?;
     let org = orgs
         .into_iter()
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
-    use crate::tenancy::org::StorageMode;
+    use crate::core::tenant::StorageMode;
     let mode = org.storage_mode;
     match mode {
         StorageMode::Schema => {

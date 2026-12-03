@@ -118,16 +118,16 @@ pub enum LoginScope {
     /// A tenant's admin login form and JWT login (one user table). Keyed by
     /// the org id too, so a tenant reusing a purged slug starts clean.
     #[cfg(feature = "tenancy")]
-    Tenant(crate::tenancy::TenantSlug),
+    Tenant(crate::core::tenant::TenantSlug),
     /// HTTP Basic against a tenant. Only failures keep their token.
     #[cfg(feature = "tenancy")]
-    TenantBasic(crate::tenancy::TenantSlug),
+    TenantBasic(crate::core::tenant::TenantSlug),
     /// API keys against a tenant. Only failures keep their token; no account lock.
     #[cfg(feature = "tenancy")]
-    TenantApiKey(crate::tenancy::TenantSlug),
+    TenantApiKey(crate::core::tenant::TenantSlug),
     /// MCP agent secrets against a tenant, as for API keys.
     #[cfg(feature = "tenancy")]
-    TenantAgent(crate::tenancy::TenantSlug),
+    TenantAgent(crate::core::tenant::TenantSlug),
     /// SSO callbacks: `admin`, `tenant/<slug>` (console and member flow
     /// share it) or `app/<tenant>` (OAuth2 router). Its own per-IP bucket, so refused SSO sign-ins never slow a password login.
     /// No account lock.
@@ -143,7 +143,7 @@ impl LoginScope {
     /// a tenant reusing a purged slug starts clean and the purge can clear it.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn sso_tenant(kind: &str, tenant: &crate::tenancy::TenantSlug) -> Self {
+    pub(crate) fn sso_tenant(kind: &str, tenant: &crate::core::tenant::TenantSlug) -> Self {
         Self::Sso(format!("{kind}/{}", tenant.namespace()))
     }
 
@@ -569,7 +569,7 @@ impl LoginThrottle {
     #[cfg(feature = "tenancy")]
     async fn forget_tenant(
         &self,
-        tenant: &crate::tenancy::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
     ) -> Result<(), crate::cache::CacheError> {
         let lockout = self.0.lockout();
         // Prefixes grouped by cache: one `delete_prefixes` (one Redis scan) each.
@@ -1263,7 +1263,7 @@ impl Held {
 /// The first cache `delete_prefix` error.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn forget_tenant(
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) -> Result<(), crate::cache::CacheError> {
     shared().forget_tenant(tenant).await
 }
@@ -1559,8 +1559,8 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    fn ts(s: &str) -> crate::tenancy::TenantSlug {
-        crate::tenancy::TenantSlug::new(1, s)
+    fn ts(s: &str) -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, s)
     }
 
     #[cfg(feature = "tenancy")]
@@ -1578,7 +1578,7 @@ mod tests {
         );
         assert_ne!(
             LoginScope::sso_tenant("app", &ts("acme")),
-            LoginScope::sso_tenant("app", &crate::tenancy::TenantSlug::new(2, "acme"))
+            LoginScope::sso_tenant("app", &crate::core::tenant::TenantSlug::new(2, "acme"))
         );
     }
 
@@ -1610,7 +1610,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn tenant_scopes_bind_to_the_org_id() {
-        use crate::tenancy::TenantSlug;
+        use crate::core::tenant::TenantSlug;
         assert_eq!(tenant("acme").key(), "tenant:#org:1:acme");
         assert_ne!(
             tenant("acme").key(),
@@ -2610,7 +2610,7 @@ mod tests {
         )));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let acme = tenant("forget");
-        let heir = LoginScope::Tenant(crate::tenancy::TenantSlug::new(2, "forget"));
+        let heir = LoginScope::Tenant(crate::core::tenant::TenantSlug::new(2, "forget"));
         let home = ip("10.8.0.1");
         for s in [&acme, &heir] {
             t.begin(s, &home, "alice").await.unwrap().succeeded().await;

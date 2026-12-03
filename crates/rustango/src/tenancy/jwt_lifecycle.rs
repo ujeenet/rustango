@@ -119,7 +119,7 @@ pub const CLAIM_ORG_ID: &str = "org_id";
 /// Write the `tenant` and `org_id` claims that bind a user token to `tenant`.
 pub(crate) fn write_tenant_claims(
     claims: &mut serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) {
     claims.insert(CLAIM_TENANT.to_owned(), tenant.slug.clone().into());
     claims.insert(CLAIM_ORG_ID.to_owned(), tenant.org_id.into());
@@ -131,7 +131,7 @@ pub(crate) fn write_tenant_claims(
 #[non_exhaustive]
 pub enum UserTokenScope<'a> {
     /// A resolved tenant: the `tenant` and `org_id` claims must equal its own.
-    Tenant(&'a crate::tenancy::TenantSlug),
+    Tenant(&'a crate::core::tenant::TenantSlug),
     /// No tenant resolved: only a token with no `tenant` claim.
     Unscoped,
 }
@@ -158,7 +158,7 @@ impl UserTokenScope<'_> {
 /// `tenant`: the one tenant-binding check for user and agent tokens alike.
 pub(crate) fn check_tenant_claims(
     claims: &serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) -> Result<(), &'static str> {
     match claims.get(CLAIM_TENANT).map(serde_json::Value::as_str) {
         Some(Some(slug)) if slug == tenant.slug => {

@@ -756,7 +756,7 @@ mod tests {
     #[tokio::test]
     async fn tenant_cache_clear_keeps_tenant_locks() {
         use crate::cache::{Cache as _, ScopedCache};
-        let tenant = crate::tenancy::TenantSlug::new(1, "acme");
+        let tenant = crate::core::tenant::TenantSlug::new(1, "acme");
         let cache: BoxedCache = StdArc::new(InMemoryCache::new());
         let acme = tenant_lock(&cache, 1, "acme");
         let ttl = Duration::from_secs(30);
@@ -772,7 +772,7 @@ mod tests {
 
     #[cfg(feature = "tenancy")]
     fn tenant_lock(cache: &BoxedCache, id: i64, slug: &str) -> DistributedLock {
-        let t = crate::tenancy::TenantSlug::new(id, slug);
+        let t = crate::core::tenant::TenantSlug::new(id, slug);
         DistributedLock::in_space(cache.clone(), KeySpace::Tenant(t))
     }
 

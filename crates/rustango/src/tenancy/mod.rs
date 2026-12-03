@@ -101,7 +101,6 @@ pub mod operator_console;
 #[cfg(feature = "totp")]
 pub mod operator_totp;
 pub mod operators;
-mod org;
 pub mod org_edit;
 pub mod org_host;
 pub mod password;
@@ -130,7 +129,11 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
-pub mod request_tenant;
+/// Moved to [`crate::core::tenant`] in 0.80.0.
+#[doc(hidden)]
+pub mod request_tenant {
+    pub use crate::core::tenant::{RequestTenant, TenantPathPrefix};
+}
 mod resolver;
 mod resolver_cache;
 #[cfg(feature = "mcp")]
@@ -186,8 +189,8 @@ pub use permissions::{
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
     user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
 };
-pub use principal::{OptionalPrincipal, Principal, PrincipalKind, TenantSlug};
-pub use request_tenant::{RequestTenant, TenantPathPrefix};
+pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
+pub use principal::{OptionalPrincipal, Principal, PrincipalKind};
 
 pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
@@ -213,8 +216,8 @@ pub use operator_totp::OperatorTotp;
 /// Fingerprint of `rustango_orgs`, used by the base-host cache to notice
 /// writes made by another process. Public so a deployment can poll it
 /// itself (e.g. to drive a custom cache) and so tests can assert on it.
-pub use org::generation as org_generation;
-pub use org::{BackendKind, Org, OrgGeneration, StorageMode};
+pub use crate::core::tenant::org_generation;
+pub use crate::core::tenant::{BackendKind, Org, OrgGeneration, StorageMode};
 pub use org_host::{
     add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
     TenantHost,

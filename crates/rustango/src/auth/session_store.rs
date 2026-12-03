@@ -223,7 +223,7 @@ impl SessionStore {
     /// Unscoped, a session id saved under one tenant loads under every other.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn for_tenant(self, tenant: &crate::tenancy::TenantSlug) -> Self {
+    pub fn for_tenant(self, tenant: &crate::core::tenant::TenantSlug) -> Self {
         self.in_space(crate::cache::keyspace::KeySpace::Tenant(tenant.clone()))
     }
 
@@ -819,7 +819,7 @@ mod tests {
         assert!(root.exists(&format!("session:{id}")).await.unwrap());
         #[cfg(feature = "tenancy")]
         {
-            use crate::tenancy::TenantSlug;
+            use crate::core::tenant::TenantSlug;
             let acme = SessionStore::new(root.clone()).for_tenant(&TenantSlug::new(1, "acme"));
             let heir = SessionStore::new(root.clone()).for_tenant(&TenantSlug::new(2, "acme"));
             let id = acme.save(&Session::new()).await.unwrap();

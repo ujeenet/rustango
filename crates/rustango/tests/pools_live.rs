@@ -44,7 +44,7 @@ async fn seed_org(
         o.slug = slug.into();
         o.display_name = slug.to_uppercase();
         o.storage_mode = mode;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = database_url.map(str::to_owned);
         o.schema_name = schema_name.map(str::to_owned);
         o.host_pattern = Some(format!("{slug}.app.test"));
@@ -839,7 +839,7 @@ fn schema_org(schema: &str) -> Org {
     rustango::testkit::org_with(|o| {
         o.slug = schema.into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some(schema.to_owned());
     })
 }
@@ -966,7 +966,7 @@ async fn database_mode_tenants_using_pool_do_not_starve_it() {
     let org = rustango::testkit::org_with(|o| {
         o.slug = "dbm_tp_many".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url);
     });
     let barrier = Arc::new(tokio::sync::Barrier::new(n));

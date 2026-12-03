@@ -25,13 +25,13 @@ use sqlx::Database;
 use super::db_identity::DbIdentity;
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
-use super::org::{BackendKind, Org, StorageMode};
 use super::org_host::OrgHost;
 use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
 use super::server_admin::ServerAdmin;
 use super::server_tenant::ServerTenant;
 use super::SchemaName;
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::DialectKind;
 use crate::sql::{FetcherPool as _, UpdaterPool as _};
@@ -1360,7 +1360,7 @@ mod forget_tests {
     /// and its locks; the tenant reusing the slug keeps its own.
     #[tokio::test]
     async fn forget_in_deletes_the_tenants_keys_and_locks_only() {
-        use crate::tenancy::TenantSlug;
+        use crate::core::tenant::TenantSlug;
         let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         for t in [&old, &heir] {

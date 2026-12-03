@@ -178,7 +178,7 @@ fn throttle_scope(
     extensions: &axum::http::Extensions,
 ) -> crate::auth::login_throttle::LoginScope {
     #[cfg(feature = "tenancy")]
-    if let Some(t) = crate::tenancy::RequestTenant::get(extensions).and_then(|t| t.tenant()) {
+    if let Some(t) = crate::core::tenant::RequestTenant::get(extensions).and_then(|t| t.tenant()) {
         return crate::auth::login_throttle::LoginScope::sso_tenant("app", t);
     }
     let _ = extensions;
@@ -407,7 +407,7 @@ mod tests {
     #[cfg(all(feature = "admin", feature = "tenancy"))]
     #[test]
     fn the_sso_bucket_binds_to_the_routed_org() {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         let mut ext = axum::http::Extensions::new();
         assert_eq!(
             super::throttle_scope("acme", &ext),

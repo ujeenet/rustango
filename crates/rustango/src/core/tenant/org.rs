@@ -330,12 +330,6 @@ impl std::fmt::Display for BadOrgRow {
     }
 }
 
-impl From<BadOrgRow> for super::TenancyError {
-    fn from(row: BadOrgRow) -> Self {
-        Self::Validation(row.to_string())
-    }
-}
-
 /// [`Org::check_stored_values`]: rows to fix, and rows still on an alias.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -453,14 +447,14 @@ pub(crate) fn effective_schema<'a>(schema_name: Option<&'a str>, slug: &'a str) 
 ///
 /// ```
 /// use rustango::core::TextEnum as _;
-/// use rustango::tenancy::StorageMode;
+/// use rustango::core::tenant::StorageMode;
 /// assert_eq!(StorageMode::Schema.as_str(), "schema");
 /// assert_eq!(StorageMode::Database.as_str(), "database");
 /// assert_eq!(StorageMode::from_db("schema").unwrap(), StorageMode::Schema);
 /// assert!(StorageMode::from_db("Schema").is_err());
 ///
 /// use rustango::core::Column as _;
-/// use rustango::tenancy::Org;
+/// use rustango::core::tenant::Org;
 /// let _ = Org::storage_mode.eq(StorageMode::Schema);
 /// assert!(Org::new("acme").storage_mode == StorageMode::Database);
 /// ```
@@ -469,11 +463,11 @@ pub(crate) fn effective_schema<'a>(schema_name: Option<&'a str>, slug: &'a str) 
 ///
 /// ```compile_fail
 /// use rustango::core::Column as _;
-/// let _ = rustango::tenancy::Org::storage_mode.eq("schema");
+/// let _ = rustango::core::tenant::Org::storage_mode.eq("schema");
 /// ```
 ///
 /// ```compile_fail
-/// let _ = rustango::tenancy::Org::new("acme").storage_mode == "schema";
+/// let _ = rustango::core::tenant::Org::new("acme").storage_mode == "schema";
 /// ```
 #[derive(crate::TextEnum, Debug, Clone, Copy, PartialEq, Eq)]
 #[text_enum(rename_all = "snake_case")]
@@ -500,7 +494,7 @@ pub enum StorageMode {
 ///
 /// ```
 /// use rustango::core::TextEnum as _;
-/// use rustango::tenancy::{BackendKind, StorageMode};
+/// use rustango::core::tenant::{BackendKind, StorageMode};
 /// assert_eq!(BackendKind::Postgres.as_str(), "postgres");
 /// assert_eq!("pg".parse::<BackendKind>().unwrap(), BackendKind::Postgres);
 /// assert!(BackendKind::Postgres.validate_storage_mode(StorageMode::Schema).is_ok());

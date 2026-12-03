@@ -1288,8 +1288,8 @@ async fn unroutable_audit(
 ) {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let orgs: Vec<crate::tenancy::Org> = match crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::active.eq(true))
+    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::active.eq(true))
         .fetch(registry)
         .await
     {
@@ -1331,8 +1331,8 @@ async fn role_schema_audit(
     if let crate::sql::Pool::Postgres(pg) = registry {
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
-        let orgs: Vec<crate::tenancy::Org> = match crate::tenancy::Org::objects()
-            .where_(crate::tenancy::Org::storage_mode.eq(crate::tenancy::StorageMode::Schema))
+        let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+            .where_(crate::core::tenant::Org::storage_mode.eq(crate::core::tenant::StorageMode::Schema))
             .fetch(registry)
             .await
         {

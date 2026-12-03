@@ -56,7 +56,7 @@ pub struct ActionCtx<'a> {
     pks: &'a [SqlValue],
     actor: &'a Actor,
     #[cfg(feature = "tenancy")]
-    org: Option<&'a crate::tenancy::Org>,
+    org: Option<&'a crate::core::tenant::Org>,
     parts: &'a Parts,
 }
 
@@ -65,7 +65,7 @@ impl<'a> ActionCtx<'a> {
         tx: &'a mut PoolTx<'static>,
         pks: &'a [SqlValue],
         actor: &'a Actor,
-        #[cfg(feature = "tenancy")] org: Option<&'a crate::tenancy::Org>,
+        #[cfg(feature = "tenancy")] org: Option<&'a crate::core::tenant::Org>,
         parts: &'a Parts,
     ) -> Self {
         Self {
@@ -100,7 +100,7 @@ impl<'a> ActionCtx<'a> {
     /// The tenant, under the tenant admin; `None` in a bare admin.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn org(&self) -> Option<&'a crate::tenancy::Org> {
+    pub fn org(&self) -> Option<&'a crate::core::tenant::Org> {
         self.org
     }
 

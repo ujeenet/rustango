@@ -1634,20 +1634,16 @@ pub(crate) async fn resolve(
         }
     };
     // Layers further in read this answer instead of resolving again.
-    crate::tenancy::request_tenant::store_dispatched(
-        &mut parts.extensions,
-        found,
-        prefix.as_deref(),
-    );
+    crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
 }
 
-/// `req` with its [`crate::tenancy::TenantPathPrefix`] cut from the path:
+/// `req` with its [`crate::core::tenant::TenantPathPrefix`] cut from the path:
 /// `/acme/about?x` → `/about?x`, `/acme` → `/`.
 fn strip_tenant_prefix(
     mut req: axum::http::Request<axum::body::Body>,
 ) -> axum::http::Request<axum::body::Body> {
-    let Some(prefix) = crate::tenancy::TenantPathPrefix::get(req.extensions()) else {
+    let Some(prefix) = crate::core::tenant::TenantPathPrefix::get(req.extensions()) else {
         return req;
     };
     let uri = req.uri();
@@ -1670,8 +1666,8 @@ fn strip_tenant_prefix(
 async fn warn_if_prefix_tenants_share_the_console(registry: &crate::sql::Pool) {
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
-    let prefixed = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::path_prefix.is_not_null())
+    let prefixed = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::path_prefix.is_not_null())
         .exists(registry)
         .await;
     if prefixed.unwrap_or(false) {
@@ -1687,7 +1683,7 @@ async fn warn_if_prefix_tenants_share_the_console(registry: &crate::sql::Pool) {
 /// Mark a request the console or the unresolved router serves: no tenant.
 fn global(mut req: axum::http::Request<axum::body::Body>) -> axum::http::Request<axum::body::Body> {
     req.extensions_mut()
-        .insert(crate::tenancy::RequestTenant::Global);
+        .insert(crate::core::tenant::RequestTenant::Global);
     req
 }
 
@@ -1866,7 +1862,7 @@ pub(crate) mod resolver_tests {
         let mut org = crate::testkit::org_with(|o| {
             o.slug = "acme".into();
             o.display_name = "acme".into();
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         });
         org.insert(&pool).await.expect("insert org");
         (tmp, sq, url)
@@ -1907,7 +1903,7 @@ pub(crate) mod resolver_tests {
             .expect("orgs");
         if with_org {
             let mut org = crate::testkit::org_with(|o| {
-                o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+                o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
                 o.host_pattern = Some("acme.localhost".into());
             });
             org.insert(&pool).await.expect("insert org");
@@ -2351,7 +2347,7 @@ mod strip_prefix_tests {
     fn stripped(uri: &str, prefix: Option<&str>) -> String {
         let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let org = crate::testkit::org_with(|o| o.slug = "acme".into());
-        crate::tenancy::request_tenant::store_dispatched::<()>(
+        crate::core::tenant::store_dispatched::<()>(
             req.extensions_mut(),
             Ok(Some(std::sync::Arc::new(org))),
             prefix,
@@ -2466,9 +2462,9 @@ mod prefix_tests {
         .await
         .expect("migrate-registry");
         let tenant_url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
-        let mut org = crate::tenancy::Org::new("pfx-acme");
+        let mut org = crate::core::tenant::Org::new("pfx-acme");
         org.display_name = "Acme".into();
-        org.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        org.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         org.database_url = Some(tenant_url);
         org.path_prefix = Some("/acme".into());
         org.logo_path = logo_path;

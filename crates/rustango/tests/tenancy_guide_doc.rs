@@ -82,5 +82,8 @@ fn model_scopes_are_as_the_page_says() {
     use rustango::core::{Model as _, ModelScope};
     assert_eq!(BillingPlan::SCHEMA.scope, ModelScope::Registry);
     assert_eq!(Invoice::SCHEMA.scope, ModelScope::Tenant);
-    assert_eq!(rustango::tenancy::Org::SCHEMA.scope, ModelScope::Registry);
+    assert_eq!(
+        rustango::core::tenant::Org::SCHEMA.scope,
+        ModelScope::Registry
+    );
 }

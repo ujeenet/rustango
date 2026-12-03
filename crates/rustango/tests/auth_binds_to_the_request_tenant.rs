@@ -50,8 +50,8 @@ impl OrgResolver for HostResolver {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -240,8 +240,8 @@ impl OrgResolver for PortSlugResolver {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = "alpha".to_owned();
             o.display_name = "alpha".to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -289,7 +289,7 @@ async fn a_port_resolved_tenant_authenticates() {
 #[tokio::test]
 async fn another_bound_tenant_is_refused() {
     let (app, template) = build_app("bound");
-    let app = app.layer(axum::Extension(rustango::tenancy::TenantSlug::new(
+    let app = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
         1, "beta",
     )));
     let _alpha = tenant_db(
@@ -375,7 +375,7 @@ async fn auth_layer_refusals_are_json() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "unauthorized");
 
-    let bound = app.layer(axum::Extension(rustango::tenancy::TenantSlug::new(
+    let bound = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
         1, "beta",
     )));
     let (status, body) = call_full(&bound, "alpha.localhost", Some("ann:s3cret")).await;
@@ -454,7 +454,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
         *ann[0].id.get().expect("saved"),
-        &rustango::tenancy::TenantSlug::new(1, "alpha"),
+        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann[0].password_hash),
     );
@@ -498,7 +498,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
 #[tokio::test]
 async fn optional_auth_leaves_no_backend_scope_behind() {
     async fn scope(parts: axum::http::request::Parts) -> String {
-        let tenant = parts.extensions.get::<rustango::tenancy::TenantSlug>();
+        let tenant = parts.extensions.get::<rustango::core::tenant::TenantSlug>();
         let ip = parts
             .extensions
             .get::<rustango::auth::login_throttle::ClientIp>();

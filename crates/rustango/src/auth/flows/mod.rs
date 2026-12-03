@@ -159,10 +159,10 @@ impl LinkScope {
 /// taken again does not accept the old tenant's links. An org with no id
 /// gets a scope that verifies no link.
 #[cfg(feature = "tenancy")]
-impl From<&crate::tenancy::Org> for LinkScope {
-    fn from(org: &crate::tenancy::Org) -> Self {
+impl From<&crate::core::tenant::Org> for LinkScope {
+    fn from(org: &crate::core::tenant::Org) -> Self {
         Self(
-            crate::tenancy::TenantSlug::of(org)
+            crate::core::tenant::TenantSlug::of(org)
                 .map(|t| format!("{}:{}", crate::cache::TENANT_PREFIX, t.namespace())),
         )
     }
@@ -248,7 +248,7 @@ impl<'a> LinkTarget<'a> {
 #[cfg(all(feature = "passwords", feature = "tenancy", feature = "admin"))]
 impl<'a> LinkTarget<'a> {
     /// `org`'s user pool and scope, for a caller holding the org itself.
-    pub(crate) fn tenant(pool: &'a crate::sql::Pool, org: &crate::tenancy::Org) -> Self {
+    pub(crate) fn tenant(pool: &'a crate::sql::Pool, org: &crate::core::tenant::Org) -> Self {
         Self {
             pool,
             scope: LinkScope::from(org),
@@ -1088,7 +1088,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    fn org(slug: &str, id: i64) -> crate::tenancy::Org {
+    fn org(slug: &str, id: i64) -> crate::core::tenant::Org {
         crate::testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(id);
             o.slug = slug.into();

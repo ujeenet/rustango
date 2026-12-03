@@ -200,17 +200,17 @@ where
     Ok(())
 }
 
-/// `slug`'s tenant pool and its [`crate::tenancy::TenantSlug`], for notifications.
+/// `slug`'s tenant pool and its [`crate::core::tenant::TenantSlug`], for notifications.
 async fn scoped_with_binding<DB: Database>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<(Pool, crate::tenancy::TenantSlug), TenancyError>
+) -> Result<(Pool, crate::core::tenant::TenantSlug), TenancyError>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let (pool, org) = super::users::scoped_tenant(pools, registry_url, slug).await?;
-    let tenant = crate::tenancy::TenantSlug::of(&org)
+    let tenant = crate::core::tenant::TenantSlug::of(&org)
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` has no id")))?;
     Ok((pool, tenant))
 }

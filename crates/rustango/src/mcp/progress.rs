@@ -150,7 +150,7 @@ pub(crate) struct CancelGuard {
 impl CancelGuard {
     /// Register a new token for this tenant, agent and request.
     pub(crate) fn register(
-        tenant: &crate::tenancy::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
         agent_id: i64,
         request_id: &str,
     ) -> Self {
@@ -183,7 +183,7 @@ impl Drop for CancelGuard {
 /// Cancel a call in flight, from a `notifications/cancelled`. An
 /// agent can only cancel **its own** calls. Does nothing when no
 /// matching call is still running.
-pub fn cancel(tenant: &crate::tenancy::TenantSlug, agent_id: i64, request_id: &str) {
+pub fn cancel(tenant: &crate::core::tenant::TenantSlug, agent_id: i64, request_id: &str) {
     let key = (tenant.namespace(), agent_id, request_id.to_owned());
     if let Some(token) = registry_lock().get(&key) {
         token.trip();
@@ -228,8 +228,8 @@ mod tests {
         panic!("did not observe the progress notification");
     }
 
-    fn acme() -> crate::tenancy::TenantSlug {
-        crate::tenancy::TenantSlug::new(1, "acme")
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     #[test]
@@ -241,9 +241,17 @@ mod tests {
         // The same request id under another agent or tenant must not
         // trip this token.
         cancel(&acme(), 2, "req-42");
-        cancel(&crate::tenancy::TenantSlug::new(9, "evil"), 1, "req-42");
+        cancel(
+            &crate::core::tenant::TenantSlug::new(9, "evil"),
+            1,
+            "req-42",
+        );
         // A tenant that reuses the slug after a purge has another org id.
-        cancel(&crate::tenancy::TenantSlug::new(2, "acme"), 1, "req-42");
+        cancel(
+            &crate::core::tenant::TenantSlug::new(2, "acme"),
+            1,
+            "req-42",
+        );
         assert!(!token.is_cancelled());
 
         // A full key match does cancel it.

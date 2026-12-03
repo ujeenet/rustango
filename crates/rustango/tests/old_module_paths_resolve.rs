@@ -179,3 +179,20 @@ mod folds {
         t
     }
 }
+
+#[cfg(feature = "tenancy")]
+mod tenant {
+    use rustango::tenancy::request_tenant::*;
+
+    fn item(t: rustango::tenancy::TenantSlug) -> rustango::core::tenant::TenantSlug {
+        t
+    }
+
+    fn glob(t: RequestTenant) -> rustango::core::tenant::RequestTenant {
+        t
+    }
+
+    fn sub_path(o: rustango::tenancy::Org) -> rustango::core::tenant::Org {
+        o
+    }
+}

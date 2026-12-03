@@ -82,7 +82,7 @@ async fn grant_resolves_tools_revoke_removes_them() {
     // Grant → skill codename + its tools resolve.
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
         "reader",
     )
@@ -96,7 +96,7 @@ async fn grant_resolves_tools_revoke_removes_them() {
     // Granting again is idempotent (UNIQUE(agent_id, skill_id)).
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
         "reader",
     )
@@ -108,7 +108,7 @@ async fn grant_resolves_tools_revoke_removes_them() {
     // Revoke → back to empty.
     revoke_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
         "reader",
     )
@@ -140,7 +140,7 @@ async fn grant_fires_scoped_list_changed() {
     let bot_id = agent_id(&pool, "bot").await;
     let other_id = bot_id + 1; // a different agent in the same tenant
 
-    let tenant = rustango::tenancy::TenantSlug::new(1, SLUG);
+    let tenant = rustango::core::tenant::TenantSlug::new(1, SLUG);
     let mut rx = bus().subscribe();
     rustango::tenancy::grant_skill_pool(&pool, &tenant, "bot", "reader")
         .await

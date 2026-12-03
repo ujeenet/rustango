@@ -58,8 +58,8 @@ fn fake_sqlite_org() -> Org {
         o.id = rustango::sql::Auto::Set(1);
         o.slug = "acme".into();
         o.display_name = "Acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
     })
 }
@@ -187,7 +187,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
 
     let login = TenantSessionPayload::new(
         uid,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
     );
@@ -207,7 +207,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
 
     let relogin = TenantSessionPayload::new(
         uid,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
     );
@@ -363,7 +363,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
     let set_cookie = mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     );
     let cookie = set_cookie.split(';').next().unwrap().to_owned();
@@ -371,7 +371,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
 
     let iat = decode(
         &secret,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         cookie.split_once('=').unwrap().1,
     )
     .unwrap()
@@ -388,7 +388,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
     let relogin = mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     );
     assert_eq!(
@@ -440,14 +440,14 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
     );
     let tenant_session = TenantSessionPayload::new(
         uid,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
     );
     let member = mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     );
     let cookies = format!(
@@ -473,7 +473,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
     let relogin = mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     );
     assert_eq!(

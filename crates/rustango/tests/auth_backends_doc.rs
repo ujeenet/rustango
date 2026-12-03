@@ -157,13 +157,13 @@ impl rustango::tenancy::OrgResolver for SoleTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(rustango::testkit::org_with(|o| {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = "sole".into();
             o.display_name = "sole".into();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(SOLE_TENANT_URL.to_owned());
         })))
     }
@@ -181,7 +181,7 @@ fn app() -> Router {
     let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext {
         pools: Arc::new(
             rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                rustango::tenancy::BackendKind::Sqlite,
+                rustango::core::tenant::BackendKind::Sqlite,
             )
             .with_url_template(SOLE_TENANT_URL),
         ),

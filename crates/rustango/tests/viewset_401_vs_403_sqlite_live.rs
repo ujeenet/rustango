@@ -257,7 +257,7 @@ async fn tenant_superuser_is_refused_on_a_fixed_pool() {
             is_superuser: true,
         });
     req.extensions_mut()
-        .insert(rustango::tenancy::TenantSlug::new(1, "acme"));
+        .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
@@ -279,8 +279,8 @@ async fn a_tenant_routed_request_is_refused_on_a_fixed_pool() {
             is_superuser: true,
         });
     req.extensions_mut()
-        .insert(rustango::tenancy::RequestTenant::Tenant(
-            rustango::tenancy::TenantSlug::new(1, "acme"),
+        .insert(rustango::core::tenant::RequestTenant::Tenant(
+            rustango::core::tenant::TenantSlug::new(1, "acme"),
         ));
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);

@@ -254,7 +254,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
         o.slug = unique("acme");
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(acme_schema.clone());
         o.host_pattern = None;
@@ -268,7 +268,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
         o.slug = unique("globex");
         o.display_name = "GLOBEX".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(globex_schema.clone());
         o.host_pattern = None;
@@ -406,7 +406,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
         o.slug = unique("active");
         o.display_name = "Active".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(active_schema.clone());
         o.host_pattern = None;
@@ -420,7 +420,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
         o.slug = unique("inactive");
         o.display_name = "Inactive".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(inactive_schema.clone());
         o.host_pattern = None;
@@ -487,7 +487,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.database_url = None;
             o.schema_name = Some(format!("sch_{slug}"));
             o.host_pattern = None;
@@ -552,7 +552,7 @@ async fn schema_mode_tenants_share_citext() {
             o.slug = unique("ci");
             o.display_name = "CI".into();
             o.storage_mode = StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.database_url = None;
             o.schema_name = Some(schema.clone());
             o.host_pattern = None;

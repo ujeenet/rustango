@@ -19,10 +19,10 @@ use sqlx::Database;
 use super::db_server::{self, DbServer, DbServerError, TenantDatabase};
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
 use super::provision_store::{self as store, RunKind, RunText};
 use super::server_admin::ServerAdmin;
+use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::{DatabaseName, Login, LoginName, LoginPassword, UpdaterPool as _};
 

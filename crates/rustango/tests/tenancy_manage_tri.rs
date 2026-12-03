@@ -124,7 +124,7 @@ impl Env {
         match self.backend() {
             BackendKind::Postgres => {
                 let mut o = base;
-                o.storage_mode = rustango::tenancy::StorageMode::Schema;
+                o.storage_mode = rustango::core::tenant::StorageMode::Schema;
                 o.schema_name = Some(format!("mt_{tag}"));
                 o
             }
@@ -132,13 +132,13 @@ impl Env {
             BackendKind::MySql => {
                 let url = scratch(&mut self.guards, "MYSQL_TEST_URL").await;
                 let mut o = base;
-                o.backend_kind = rustango::tenancy::BackendKind::MySql;
+                o.backend_kind = rustango::core::tenant::BackendKind::MySql;
                 o.database_url = Some(url);
                 o
             }
             _ => {
                 let mut o = base;
-                o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+                o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
                 o.database_url = Some(format!(
                     "sqlite://{}?mode=rwc",
                     self.tmp.path().join(format!("{tag}.db")).display()
@@ -564,7 +564,7 @@ async fn forget_pending_refuses_an_unreadable_tenant(pool: &Pool) {
     let mut org = rustango::testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", missing.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -720,7 +720,7 @@ async fn check_deploy_names_a_role_named_schema(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "rolehome".into();
         o.display_name = "rolehome".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some(role[0].0.clone());
     });
     org.save(&env.registry).await.expect("insert org");
@@ -1477,7 +1477,7 @@ async fn reseal_leaves_a_schema_mode_url_alone(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "schemaurl".into();
         o.display_name = "schemaurl".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some("mt_schemaurl".into());
         o.backend_kind = env.backend();
         o.database_url = Some(url.into());
@@ -1519,7 +1519,7 @@ async fn reseal_creates_no_missing_tenant_file(pool: &Pool) {
     let mut org = rustango::testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", path.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -2250,7 +2250,7 @@ async fn ignored_tenancy_flags_are_refused(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "schemy".into();
         o.display_name = "schemy".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some("mt_schemy".into());
         o.backend_kind = env.backend();
     });

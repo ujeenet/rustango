@@ -165,7 +165,7 @@ async fn oauth_token_in(
             "missing client credentials (HTTP Basic or client_id/client_secret)",
         );
     };
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return oauth_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",

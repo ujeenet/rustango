@@ -162,8 +162,8 @@ async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
     let before = chrono::Utc::now() - chrono::Duration::minutes(5);
     let (status, html) = send(pool, Method::POST, "/rustango_orgs", body).await;
     assert!(status.is_redirection(), "{status}: {html}");
-    let org = rustango::tenancy::Org::objects()
-        .where_(rustango::tenancy::Org::slug.eq(slug.to_owned()))
+    let org = rustango::core::tenant::Org::objects()
+        .where_(rustango::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(pool)
         .await
         .unwrap()

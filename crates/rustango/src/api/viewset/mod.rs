@@ -1489,7 +1489,7 @@ enum Scope {
     /// A static pool: no tenant.
     Static,
     #[cfg(feature = "tenancy")]
-    Tenant(std::sync::Arc<crate::tenancy::Org>),
+    Tenant(std::sync::Arc<crate::core::tenant::Org>),
     /// No tenant matched: throttled by client, then a `404`.
     #[cfg(feature = "tenancy")]
     Unknown,
@@ -2445,7 +2445,7 @@ async fn enter(
     // `require_auth` refuses it; the marker binds the hooks to this tenant.
     #[cfg(feature = "tenancy")]
     {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         let marker = match &scope {
             Scope::Tenant(org) => {
                 use crate::auth::access::Binding;

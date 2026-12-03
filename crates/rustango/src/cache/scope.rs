@@ -12,7 +12,7 @@
 
 use super::keyspace::{Area, KeySpace};
 use super::{BoxedCache, CacheError, ScopedCache};
-use crate::tenancy::{RequestTenant, TenantSlug};
+use crate::core::tenant::{RequestTenant, TenantSlug};
 
 /// A root cache and the request's tenant. Cheap to clone.
 #[derive(Clone)]

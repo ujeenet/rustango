@@ -74,7 +74,7 @@ pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
 /// `"Rustango Admin"`. Same chain for `brand_tagline` → `admin_subtitle`.
 /// Logos / theme mode / per-tenant CSS overrides come straight off
 /// the config — they're set per-request by the tenancy admin from
-/// the resolved [`crate::tenancy::Org`].
+/// the resolved [`crate::core::tenant::Org`].
 pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> serde_json::Value {
     // #253 slice B — pick up the request-scoped AdminSession via
     // the task-local installed by `require_session`. Falling back

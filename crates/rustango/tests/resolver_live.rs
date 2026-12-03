@@ -47,7 +47,7 @@ async fn seed_orgs(pool: &sqlx::PgPool) {
         o.slug = "acme".into();
         o.display_name = "ACME".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("acme".into());
         o.host_pattern = Some("acme.app.test".into());
@@ -62,7 +62,7 @@ async fn seed_orgs(pool: &sqlx::PgPool) {
         o.slug = "globex".into();
         o.display_name = "Globex".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some("env://TENANT_GLOBEX_DB_URL".into());
         o.schema_name = None;
         o.host_pattern = None;
@@ -77,7 +77,7 @@ async fn seed_orgs(pool: &sqlx::PgPool) {
         o.slug = "initech".into();
         o.display_name = "Initech".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("initech".into());
         o.host_pattern = None;
@@ -92,7 +92,7 @@ async fn seed_orgs(pool: &sqlx::PgPool) {
         o.slug = "frozen".into();
         o.display_name = "Frozen".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("frozen".into());
         o.host_pattern = Some("frozen.app.test".into());

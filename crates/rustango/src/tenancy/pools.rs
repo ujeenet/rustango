@@ -45,8 +45,8 @@ use tokio::sync::RwLock;
 use tracing::Instrument as _;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::secrets::{ChainSecretsResolver, SecretsResolver, TenantSecrets};
+use crate::core::tenant::{Org, StorageMode};
 
 /// Configuration for [`TenantPools`].
 #[derive(Debug, Clone)]
@@ -1291,7 +1291,7 @@ pub trait TenantPoolInvalidator: Send + Sync {
     /// without it ever reaching a browser.
     fn resolved_database_url<'a>(
         &'a self,
-        org: &'a super::org::Org,
+        org: &'a crate::core::tenant::Org,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<String, super::error::TenancyError>>
@@ -1387,7 +1387,7 @@ where
 
     fn resolved_database_url<'a>(
         &'a self,
-        org: &'a super::org::Org,
+        org: &'a crate::core::tenant::Org,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<String, super::error::TenancyError>>
@@ -3104,8 +3104,8 @@ mod tests {
     fn cold_sqlite_org() -> Org {
         crate::testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::tenancy::StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.storage_mode = crate::core::tenant::StorageMode::Database;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some("sqlite::memory:".into());
         })
     }
@@ -3339,7 +3339,7 @@ mod tests {
     fn cold_schema_org() -> Org {
         crate::testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::tenancy::StorageMode::Schema;
+            o.storage_mode = crate::core::tenant::StorageMode::Schema;
             o.schema_name = Some("cold".into());
         })
     }
@@ -3434,7 +3434,7 @@ mod tests {
         );
         let org = crate::testkit::org_with(|o| {
             o.slug = "leaky".into();
-            o.storage_mode = crate::tenancy::StorageMode::Database;
+            o.storage_mode = crate::core::tenant::StorageMode::Database;
             o.database_url = Some("ref".into());
         });
         let (res, ()) = tokio::join!(pools.pool_for_database_mode(&org), async {

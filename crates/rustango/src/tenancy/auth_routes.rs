@@ -45,11 +45,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::core::tenant::TenantSlug;
 use crate::sql::sqlx::Database;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
-use crate::tenancy::TenantSlug;
 
 // ---------------------------------------------------------------- Config
 
@@ -1234,7 +1234,7 @@ mod tests {
     use super::*;
 
     /// `testkit::org()` with an id, as a registry row has.
-    fn org() -> crate::tenancy::Org {
+    fn org() -> crate::core::tenant::Org {
         crate::testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(1);
         })

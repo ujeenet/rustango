@@ -210,7 +210,7 @@ mod gated {
     pub(super) fn of_acme(req: Request<Body>, id: i64, is_superuser: bool) -> Request<Body> {
         let mut req = signed_in(req, id, is_superuser);
         req.extensions_mut()
-            .insert(rustango::tenancy::TenantSlug::new(1, "acme"));
+            .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
         req
     }
 
@@ -258,8 +258,8 @@ mod gated {
             .router("/posts", tera(), p.clone());
         let mut req = signed_in(delete_post(), 5, true);
         req.extensions_mut()
-            .insert(rustango::tenancy::RequestTenant::Tenant(
-                rustango::tenancy::TenantSlug::new(1, "acme"),
+            .insert(rustango::core::tenant::RequestTenant::Tenant(
+                rustango::core::tenant::TenantSlug::new(1, "acme"),
             ));
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
@@ -488,8 +488,8 @@ mod tenant {
         let org = rustango::testkit::org_with(|o| {
             o.id = Auto::Set(1);
             o.slug = "acme".into();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(url);
         });
         let ctx = context(org).await;
@@ -516,7 +516,7 @@ mod tenant {
         let mut foreign = signed_in(delete_post(), 5, false);
         foreign
             .extensions_mut()
-            .insert(rustango::tenancy::TenantSlug::new(2, "globex"));
+            .insert(rustango::core::tenant::TenantSlug::new(2, "globex"));
         let res = app.clone().oneshot(foreign).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "foreign tenant");
         let res = app

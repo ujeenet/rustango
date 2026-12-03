@@ -24,11 +24,11 @@ use std::io::Write;
 
 use sqlx::Database;
 
+use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::Org;
 
 use super::args::next_value;
 

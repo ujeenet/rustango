@@ -346,7 +346,7 @@ registry) n'a pas de `TenantSlug`, et l'authentification la refuse.
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` seulement pour une Org qui n'a pas été lue depuis le registry.

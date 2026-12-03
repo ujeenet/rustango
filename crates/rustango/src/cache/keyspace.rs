@@ -45,7 +45,7 @@ impl Area {
 pub(crate) enum KeySpace {
     Global,
     #[cfg(feature = "tenancy")]
-    Tenant(crate::tenancy::TenantSlug),
+    Tenant(crate::core::tenant::TenantSlug),
 }
 
 /// Put in front of a global key that would start with `tenant:` (or with this).
@@ -87,7 +87,7 @@ impl KeySpace {
     pub(crate) async fn of_request(_parts: &mut axum::http::request::Parts) -> Result<Self, ()> {
         #[cfg(feature = "tenancy")]
         {
-            use crate::tenancy::RequestTenant;
+            use crate::core::tenant::RequestTenant;
             match RequestTenant::resolve(_parts).await {
                 RequestTenant::Tenant(t) => Ok(Self::Tenant(t)),
                 RequestTenant::Unknown => Err(()),
@@ -109,7 +109,7 @@ impl KeySpace {
     }
 
     #[cfg(feature = "tenancy")]
-    pub(crate) fn tenant(&self) -> Option<&crate::tenancy::TenantSlug> {
+    pub(crate) fn tenant(&self) -> Option<&crate::core::tenant::TenantSlug> {
         match self {
             Self::Global => None,
             Self::Tenant(t) => Some(t),
@@ -184,7 +184,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn tenant_keys_have_one_layout() {
-        let acme = KeySpace::Tenant(crate::tenancy::TenantSlug::new(1, "acme"));
+        let acme = KeySpace::Tenant(crate::core::tenant::TenantSlug::new(1, "acme"));
         let got: Vec<String> = AREAS.iter().map(|a| acme.key(*a, "x:1")).collect();
         assert_eq!(
             got,

@@ -19,12 +19,12 @@ use tera::Context;
 
 use super::flash::{redirect, Flash};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
+use crate::core::tenant::BackendKind;
 use crate::sql::{DialectKind, LoginPassword};
 use crate::tenancy::auth;
 use crate::tenancy::db_server::{
     self, DbServer, DbServerError, DbServerSpec, PasswordChange, TlsMode,
 };
-use crate::tenancy::BackendKind;
 
 const TABLE: &str = "rustango_db_servers";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);

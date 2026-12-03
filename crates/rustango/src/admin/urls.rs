@@ -197,7 +197,7 @@ pub(crate) struct Config {
     pub(crate) tenant: Option<String>,
     /// The tenant, for custom actions; `None` outside a tenant.
     #[cfg(feature = "tenancy")]
-    pub(crate) org: Option<crate::tenancy::Org>,
+    pub(crate) org: Option<crate::core::tenant::Org>,
     /// URL prefix the admin Router is mounted under, passed to every
     /// template as `{{ admin_prefix }}` so links and form actions
     /// resolve. Default `/__admin`; set another with
@@ -568,7 +568,7 @@ impl Builder {
     /// The tenant this admin serves, named in its signals and handed to actions.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn tenant(mut self, org: &crate::tenancy::Org) -> Self {
+    pub(crate) fn tenant(mut self, org: &crate::core::tenant::Org) -> Self {
         self.config.tenant = Some(org.slug.clone());
         self.config.org = Some(org.clone());
         self
@@ -947,7 +947,7 @@ async fn mark_global(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     req.extensions_mut()
-        .insert(crate::tenancy::RequestTenant::Global);
+        .insert(crate::core::tenant::RequestTenant::Global);
     next.run(req).await
 }
 

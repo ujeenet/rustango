@@ -40,6 +40,9 @@ const GROUPS: &[&str] = &[
     "auth",
 ];
 
+/// Units moved in from inside another module, so they have no root alias.
+const MOVED_CHILDREN: &[&str] = &["core::tenant"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
     /// Leaf utilities: text, crypto, config.
@@ -120,6 +123,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("query::list_params", L1),
     // snapshots audit/signals task-locals for spawned work; not a leaf
     ("core::task_context", L1),
+    // tenant context types the cache, sessions and auth key on
+    ("core::tenant", L1),
     // services
     ("cache", L2),
     ("cache::fragment", L2),
@@ -722,6 +727,9 @@ fn tree(src: &Path) -> Tree {
         for m in decls(&text).0 {
             tree.children.insert(format!("{g}::{m}"));
         }
+    }
+    for c in MOVED_CHILDREN {
+        tree.children.insert((*c).to_owned());
     }
     if src.join("moved_modules.rs").exists() {
         for m in module_moves::moves(src) {

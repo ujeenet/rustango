@@ -123,10 +123,7 @@ impl<'a> MountedTenantContext<'a> {
     /// against this context's registry.
     pub(crate) async fn resolve(self, parts: &Parts) -> Result<Option<Arc<Org>>, TenancyError> {
         // Under a stripped prefix the path no longer names the tenant.
-        if let Some(d) = parts
-            .extensions
-            .get::<crate::tenancy::request_tenant::DispatchedOrg>()
-        {
+        if let Some(d) = parts.extensions.get::<crate::core::tenant::DispatchedOrg>() {
             return Ok(Some(Arc::clone(&d.0)));
         }
         each!(self, |c|
@@ -152,7 +149,7 @@ impl<'a> MountedTenantContext<'a> {
     /// `org`'s data pool from this context: the request's stored pool when
     /// `org` is the dispatched org, so every lookup in a request agrees.
     pub(crate) async fn pool_for(self, ext: &Extensions, org: &Org) -> Result<Pool, TenancyError> {
-        crate::tenancy::request_tenant::RequestPool::get_or_lookup(ext, org, self.lookup(org)).await
+        crate::core::tenant::RequestPool::get_or_lookup(ext, org, self.lookup(org)).await
     }
 
     async fn lookup(self, org: &Org) -> Result<Pool, TenancyError> {

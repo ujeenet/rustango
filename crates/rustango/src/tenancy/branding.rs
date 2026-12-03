@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::storage::{BoxedStorage, LocalStorage, StorageError};
 
-use super::org::Org;
+use crate::core::tenant::Org;
 
 /// Env var for the brand storage root. Default: `./var/brand`.
 pub const BRAND_STORAGE_ROOT_ENV: &str = "RUSTANGO_BRAND_STORAGE_DIR";

@@ -15,11 +15,11 @@ use tera::Context;
 
 use super::flash::{redirect, Flash};
 use super::{auth, emit_registry_audit, inject_op_brand, render, server_error, ConsoleState};
+use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::server::{tenant_link, LinkApex};
 use crate::tenancy::sso::{callback_path, SharedSsoProvider};
-use crate::tenancy::Org;
 
 /// Stands in for the slug in a callback URL template; the form script swaps it.
 const SLUG_MARK: &str = "<slug>";

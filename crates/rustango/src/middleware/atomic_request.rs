@@ -287,9 +287,9 @@ enum Choice {
 /// unknown is refused, never served from the registry pool.
 #[cfg(feature = "tenancy")]
 async fn tenant_pool(req: Request<Body>) -> Choice {
+    use crate::core::tenant::RequestTenant;
+    use crate::core::tenant::{store_org, DispatchedOrg, RequestPool};
     use crate::tenancy::extractors::MountedTenantContext;
-    use crate::tenancy::request_tenant::{store_org, DispatchedOrg, RequestPool};
-    use crate::tenancy::RequestTenant;
 
     let refuse = |what: &str| {
         tracing::error!(target: "rustango::atomic_request", "{what}; refused the write");

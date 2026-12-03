@@ -38,10 +38,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
 use super::{inject_op_brand, withheld, withheld_in, ConsoleState};
+use crate::core::tenant::{BackendKind, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
-use crate::tenancy::org::{BackendKind, StorageMode};
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
 use crate::tenancy::provision_store::{self as store, RunState};
@@ -134,7 +134,7 @@ async fn render_form(
     );
     super::insert_field_text(
         &mut ctx,
-        <crate::tenancy::Org as crate::core::Model>::SCHEMA,
+        <crate::core::tenant::Org as crate::core::Model>::SCHEMA,
     );
     super::insert_field_text_as(
         &mut ctx,

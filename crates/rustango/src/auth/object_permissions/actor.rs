@@ -45,7 +45,7 @@ pub enum Actor {
 }
 
 #[cfg(feature = "tenancy")]
-type Routed = crate::tenancy::TenantSlug;
+type Routed = crate::core::tenant::TenantSlug;
 
 /// Stands in for the routed tenant when there is no tenancy: never present.
 #[cfg(not(feature = "tenancy"))]
@@ -71,13 +71,16 @@ fn bound_to(parts: &Parts, slug: Option<&str>, routed: Option<&Routed>) -> bool 
 
 /// The tenant, with its org id, an auth layer bound the credential to.
 #[cfg(feature = "tenancy")]
-pub(crate) fn credential_tenant(parts: &Parts) -> Option<crate::tenancy::TenantSlug> {
-    if let Some(t) = parts.extensions.get::<crate::tenancy::TenantSlug>() {
+pub(crate) fn credential_tenant(parts: &Parts) -> Option<crate::core::tenant::TenantSlug> {
+    if let Some(t) = parts.extensions.get::<crate::core::tenant::TenantSlug>() {
         return Some(t.clone());
     }
     #[cfg(feature = "mcp")]
     if let Some(a) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
-        return Some(crate::tenancy::TenantSlug::new(a.org_id, a.tenant.clone()));
+        return Some(crate::core::tenant::TenantSlug::new(
+            a.org_id,
+            a.tenant.clone(),
+        ));
     }
     None
 }
@@ -91,8 +94,8 @@ impl Actor {
     pub fn of(parts: &Parts) -> Self {
         // The tenant the request was routed to: a credential pinned to another counts for nothing.
         #[cfg(feature = "tenancy")]
-        let routed = crate::tenancy::RequestTenant::get(&parts.extensions)
-            .and_then(crate::tenancy::RequestTenant::tenant);
+        let routed = crate::core::tenant::RequestTenant::get(&parts.extensions)
+            .and_then(crate::core::tenant::RequestTenant::tenant);
         #[cfg(not(feature = "tenancy"))]
         let routed: Option<&Routed> = None;
         // The admin router marks its requests: only its session counts there.
@@ -220,8 +223,8 @@ mod tests {
 
     /// The marker the dispatcher, the tenant admin and ViewSets set.
     #[cfg(feature = "tenancy")]
-    fn routed_to(slug: &str) -> crate::tenancy::RequestTenant {
-        crate::tenancy::RequestTenant::Tenant(crate::tenancy::TenantSlug::new(1, slug))
+    fn routed_to(slug: &str) -> crate::core::tenant::RequestTenant {
+        crate::core::tenant::RequestTenant::Tenant(crate::core::tenant::TenantSlug::new(1, slug))
     }
 
     #[test]
@@ -329,7 +332,7 @@ mod tests {
                 is_superuser: true,
             });
             e.insert(TenantSlug::new(1, "acme"));
-            e.insert(crate::tenancy::RequestTenant::Tenant(TenantSlug::new(
+            e.insert(crate::core::tenant::RequestTenant::Tenant(TenantSlug::new(
                 2, "acme",
             )));
         });
@@ -374,8 +377,8 @@ mod tests {
         // A token of org 1 is nobody under org 2 that reused the slug.
         let mut heir = agent(Some(7));
         heir.extensions
-            .insert(crate::tenancy::RequestTenant::Tenant(
-                crate::tenancy::TenantSlug::new(2, "acme"),
+            .insert(crate::core::tenant::RequestTenant::Tenant(
+                crate::core::tenant::TenantSlug::new(2, "acme"),
             ));
         assert_eq!(Actor::of(&heir), Actor::Anonymous);
         for owner in [Some(7), None] {

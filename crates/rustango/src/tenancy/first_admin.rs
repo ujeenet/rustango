@@ -14,9 +14,9 @@ use crate::sql::FetcherPool as _;
 
 use super::auth::{NewUser, User};
 use super::error::TenancyError;
-use super::org::Org;
 use super::pools::TenantPools;
 use super::session::SessionSecret;
+use crate::core::tenant::Org;
 
 /// `rustango_users.username` is at most this long.
 const USERNAME_MAX: usize = 64;

@@ -44,7 +44,8 @@ impl RequestTenant {
         if let Some(t) = parts.extensions.get::<TenantSlug>() {
             return Self::Tenant(t.clone());
         }
-        let Some(found) = super::middleware::request_org(parts, &parts.extensions).await else {
+        let Some(found) = crate::tenancy::middleware::request_org(parts, &parts.extensions).await
+        else {
             // Not stored: a context mounted further in must still resolve.
             return Self::Global;
         };
@@ -129,11 +130,11 @@ pub(crate) struct RequestPool {
 
 impl RequestPool {
     /// `org`'s pool: the stored one when `org` is the dispatched org, else `lookup`'s.
-    pub(crate) async fn get_or_lookup(
+    pub(crate) async fn get_or_lookup<E>(
         ext: &Extensions,
         org: &super::Org,
-        lookup: impl std::future::Future<Output = Result<crate::sql::Pool, super::TenancyError>>,
-    ) -> Result<crate::sql::Pool, super::TenancyError> {
+        lookup: impl std::future::Future<Output = Result<crate::sql::Pool, E>>,
+    ) -> Result<crate::sql::Pool, E> {
         match ext.get::<Self>() {
             Some(s) if TenantSlug::of(org).as_ref() == Some(&s.tenant) => {
                 s.pool.get_or_try_init(|| lookup).await.cloned()

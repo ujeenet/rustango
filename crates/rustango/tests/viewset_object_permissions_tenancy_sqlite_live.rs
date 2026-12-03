@@ -53,8 +53,8 @@ fn org(slug: &str) -> Org {
         o.id = Auto::Set(org_id(slug));
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = None;
     })
 }
@@ -277,10 +277,9 @@ fn dispatched(router: Router, slug: &'static str) -> Router {
     router.layer(axum::middleware::from_fn(
         move |mut req: Request<Body>, next: axum::middleware::Next| async move {
             req.extensions_mut()
-                .insert(rustango::tenancy::RequestTenant::Tenant(TenantSlug::new(
-                    org_id(slug),
-                    slug,
-                )));
+                .insert(rustango::core::tenant::RequestTenant::Tenant(
+                    TenantSlug::new(org_id(slug), slug),
+                ));
             next.run(req).await
         },
     ))

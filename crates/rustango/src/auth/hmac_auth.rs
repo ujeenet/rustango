@@ -89,7 +89,8 @@ pub type KeyResolver = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Maps a `key_id` to the tenant (slug and org id) it is bound to; `None` = any tenant.
 #[cfg(feature = "tenancy")]
-pub type KeyTenantResolver = Arc<dyn Fn(&str) -> Option<crate::tenancy::TenantSlug> + Send + Sync>;
+pub type KeyTenantResolver =
+    Arc<dyn Fn(&str) -> Option<crate::core::tenant::TenantSlug> + Send + Sync>;
 
 /// Pseudo-header name of the signed port; no real header can take it.
 const PORT_LINE: &str = ":port";
@@ -486,7 +487,7 @@ fn request_host(req: &Request<Body>) -> Result<SignedHost, &'static str> {
 #[cfg(feature = "tenancy")]
 async fn bound_tenant_matches(
     parts: &axum::http::request::Parts,
-    bound: &crate::tenancy::TenantSlug,
+    bound: &crate::core::tenant::TenantSlug,
 ) -> Result<(), Response<Body>> {
     let refuse = || ApiError::forbidden("key is bound to another tenant").into_response();
     let Some(mounted) = crate::tenancy::extractors::MountedTenantContext::of(&parts.extensions)
@@ -495,7 +496,7 @@ async fn bound_tenant_matches(
     };
     match mounted.resolve(parts).await {
         Ok(Some(org))
-            if crate::tenancy::TenantSlug::of(&org)
+            if crate::core::tenant::TenantSlug::of(&org)
                 .is_some_and(|t| bound.binds(&t.slug, t.org_id)) =>
         {
             Ok(())
@@ -1008,7 +1009,7 @@ mod tests {
             &self,
             parts: &axum::http::request::Parts,
             _: &crate::sql::Pool,
-        ) -> Result<Option<crate::tenancy::Org>, crate::tenancy::TenancyError> {
+        ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
             let host = parts.headers.get("host").and_then(|h| h.to_str().ok());
             Ok(host.and_then(|h| h.split_once('.')).map(|(label, _)| {
                 // `acme2.` is the tenant that reused acme's slug after a purge.
@@ -1045,7 +1046,7 @@ mod tests {
         });
         let keys: KeyResolver = Arc::new(|k| matches!(k, "k1" | "k2").then(|| b"secret".to_vec()));
         let tenant_of: KeyTenantResolver =
-            Arc::new(|k| (k == "k1").then(|| crate::tenancy::TenantSlug::new(1, "acme")));
+            Arc::new(|k| (k == "k1").then(|| crate::core::tenant::TenantSlug::new(1, "acme")));
         let date = now();
         let send = |key: &'static str, host: &'static str, mounted: bool| {
             let (ctx, keys, tenant_of, date) =

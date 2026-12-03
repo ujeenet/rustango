@@ -1280,9 +1280,9 @@ pub(crate) fn throttle_scope(tenant: Option<&str>) -> crate::auth::login_throttl
 /// The SSO throttle scope of `org`, bound to its id; the slug only for an org with none.
 #[cfg(all(feature = "tenancy", any(feature = "admin-sso", feature = "sso")))]
 pub(crate) fn org_throttle_scope(
-    org: &crate::tenancy::Org,
+    org: &crate::core::tenant::Org,
 ) -> crate::auth::login_throttle::LoginScope {
-    match crate::tenancy::TenantSlug::of(org) {
+    match crate::core::tenant::TenantSlug::of(org) {
         Some(t) => crate::auth::login_throttle::LoginScope::sso_tenant("tenant", &t),
         None => throttle_scope(Some(&org.slug)),
     }

@@ -24,6 +24,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 
 use super::middleware::AuthenticatedUser;
+use crate::core::tenant::TenantSlug;
 
 /// How the request proved who it is. Kept because the answer sometimes
 /// matters: an agent token acts *for* a user but is not that user sitting at a
@@ -129,45 +130,6 @@ impl Principal {
     #[must_use]
     pub fn may_access(&self, owner_id: i64, superuser_sees_all: bool) -> bool {
         self.user_id == owner_id || (superuser_sees_all && self.is_superuser)
-    }
-}
-
-/// The resolved tenant: its slug and registry id. The id tells a purged
-/// tenant from a new one that reuses its slug, so tokens and keys bind to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TenantSlug {
-    pub slug: String,
-    /// `rustango_orgs.id`.
-    pub org_id: i64,
-}
-
-impl TenantSlug {
-    #[must_use]
-    pub fn new(org_id: i64, slug: impl Into<String>) -> Self {
-        Self {
-            slug: slug.into(),
-            org_id,
-        }
-    }
-
-    /// `None` for an org with no id (not read from the registry): it cannot be bound.
-    #[must_use]
-    pub fn of(org: &super::Org) -> Option<Self> {
-        org.id.get().map(|&id| Self::new(id, org.slug.clone()))
-    }
-
-    /// Whether a credential minted for `slug` / `org_id` belongs to this tenant.
-    #[must_use]
-    pub(crate) fn binds(&self, slug: &str, org_id: i64) -> bool {
-        self.slug == slug && self.org_id == org_id
-    }
-
-    /// `#org:<id>:<slug>`: the tenant part of cache keys. Both halves, so a
-    /// hand-built id shared by two slugs still keeps them apart.
-    #[must_use]
-    pub fn namespace(&self) -> String {
-        format!("#org:{}:{}", self.org_id, self.slug)
     }
 }
 
