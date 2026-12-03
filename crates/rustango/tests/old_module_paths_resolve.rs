@@ -138,8 +138,10 @@ mod orm {
 }
 
 mod auth {
+    #[cfg(feature = "passwords")]
     use rustango::password_hashers::*;
 
+    #[cfg(feature = "passwords")]
     fn glob(h: Argon2idHasher) -> Argon2idHasher {
         h
     }

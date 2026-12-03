@@ -1,4 +1,4 @@
-#![cfg(feature = "postgres")]
+#![cfg(all(feature = "postgres", feature = "manage"))]
 //! `Cli::api()` handlers extract `Extension<rustango::sql::Pool>` on a
 //! Postgres build, through a real `runserver`. Reads `DATABASE_URL`; skips if unset.
 
