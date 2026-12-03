@@ -707,8 +707,8 @@ where
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match super::permissions::user_permissions_pool(
-                        super::permissions::UserId::new(user_id),
+                    match crate::auth::permissions::user_permissions_pool(
+                        crate::auth::permissions::UserId::new(user_id),
                         &pool,
                     )
                     .await
@@ -2116,7 +2116,11 @@ pub(super) async fn rule_landing(
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match super::permissions::user_roles_pool(super::permissions::UserId::new(uid), pool).await
+        match crate::auth::permissions::user_roles_pool(
+            crate::auth::permissions::UserId::new(uid),
+            pool,
+        )
+        .await
         {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {

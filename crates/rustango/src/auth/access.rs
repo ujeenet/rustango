@@ -124,10 +124,7 @@ impl Caller {
     /// The user an auth layer (`require_auth`, a Bearer or custom backend) proved.
     fn authenticated(parts: &Parts) -> Option<Self> {
         #[cfg(feature = "tenancy")]
-        if let Some(u) = parts
-            .extensions
-            .get::<crate::tenancy::middleware::AuthenticatedUser>()
-        {
+        if let Some(u) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
             return Some(Self {
                 id: u.id,
                 is_superuser: u.is_superuser,
@@ -149,7 +146,7 @@ impl Caller {
         let caller = Self::authenticated(parts);
         #[cfg(feature = "tenancy")]
         {
-            let principal = crate::tenancy::Principal::from_parts(parts);
+            let principal = crate::auth::Principal::from_parts(parts);
             let tenant_bound = principal.as_ref().is_some_and(|p| p.tenant.is_some())
                 || crate::auth::object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
@@ -242,8 +239,8 @@ pub(crate) async fn check_codenames(
         }
         // All of them: a second codename narrows, never widens.
         for cn in codenames {
-            match crate::tenancy::permissions::has_perm_pool(
-                crate::tenancy::permissions::UserId::new(caller.id),
+            match crate::auth::permissions::has_perm_pool(
+                crate::auth::permissions::UserId::new(caller.id),
                 cn,
                 pool,
             )
@@ -343,7 +340,7 @@ impl Binding {
         // The org id too: a credential of a purged tenant is not the heir's.
         let other_org = crate::auth::object_permissions::credential_tenant(parts)
             .is_some_and(|c| Some(c) != routed);
-        match crate::tenancy::Principal::from_parts(parts).map(|p| p.tenant) {
+        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant) {
             Some(Some(t)) if t != org.slug || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,

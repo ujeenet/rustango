@@ -141,9 +141,10 @@ const LAYERS: &[(&str, Layer)] = &[
     ("storage", L2),
     ("storage::uploads", L2),
     ("file_name", L2),
-    ("media", L2),
     ("i18n", L2),
     // forms, api::
+    // media ships an axum router with auth checks
+    ("media", L3),
     ("forms", L3),
     ("api::serializer", L3),
     ("api::openapi", L3),
@@ -167,6 +168,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::decorators", L3),
     ("auth::flows", L3),
     ("auth::permissions", L3),
+    ("auth::principal", L3),
+    ("auth::user", L3),
     ("auth::object_permissions", L3),
     ("auth::account_lockout", L3),
     ("auth::login_field", L3),

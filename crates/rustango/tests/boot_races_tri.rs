@@ -205,7 +205,7 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
 }
 
 async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
-    use rustango::tenancy::permissions::{get_or_create_role_pool, Role};
+    use rustango::auth::permissions::{get_or_create_role_pool, Role};
     let (pool, _guard) = private(backend).await;
     rustango::testkit::create_tables(&pool, &[Role::SCHEMA])
         .await
@@ -234,7 +234,7 @@ async fn pg_get_or_create_role_survives_concurrent_callers(backend: &Pool) {
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(_) = backend {
         let (pool, _guard) = private(backend).await;
-        rustango::testkit::create_tables(&pool, &[rustango::tenancy::permissions::Role::SCHEMA])
+        rustango::testkit::create_tables(&pool, &[rustango::auth::permissions::Role::SCHEMA])
             .await
             .expect("roles table");
         let Pool::Postgres(pg) = &pool else {
@@ -243,7 +243,7 @@ async fn pg_get_or_create_role_survives_concurrent_callers(backend: &Pool) {
         let ids = race("get_or_create_role_pool", &pool, &[], |_, round| {
             let pg = pg.clone();
             async move {
-                rustango::tenancy::permissions::get_or_create_role_pool(
+                rustango::auth::permissions::get_or_create_role_pool(
                     &format!("pg{round}"),
                     "",
                     &pg.clone().into(),

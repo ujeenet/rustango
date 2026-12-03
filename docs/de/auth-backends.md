@@ -190,7 +190,7 @@ Handler lesen den authentifizierten Benutzer mit dem `CurrentUser`-Extraktor. Er
 ist unfehlbar — `Some(user)`, wenn ein Backend einen aufgelöst hat, sonst `None`:
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

@@ -16,12 +16,12 @@
 
 use std::sync::Arc;
 
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::mcp::{
     call_tool, issue_agent_token, list_tools, verify_agent_token, McpContext, McpError,
 };
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{
     agent_token_still_valid_pool, authenticate_agent_pool, create_skill_pool, create_user_key_pool,
     delete_user_keys_pool, list_user_keys_pool, map_skill_to_permission_pool,
@@ -133,7 +133,7 @@ async fn permission_grants_flow_into_a_user_key() {
 
     // Owner holds the coaching permission (direct grant).
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
         &pool,
@@ -451,7 +451,7 @@ async fn user_key_can_be_scoped_to_a_skillset() {
         .await
         .expect("map billing");
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
         &pool,
@@ -459,7 +459,7 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     .await
     .expect("perm coach");
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "mcp.billing",
         true,
         &pool,
@@ -526,7 +526,7 @@ async fn scoped_key_without_grants_gets_nothing() {
             .await
             .expect("map");
         set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(uid),
+            rustango::auth::permissions::UserId::new(uid),
             perm,
             true,
             &pool,
@@ -582,7 +582,7 @@ async fn a_pinned_user_key_never_widens() {
         .await
         .expect("map");
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
         &pool,
@@ -665,7 +665,7 @@ async fn a_user_key_request_reads_each_row_once() {
     let pool = world().await;
     let uid = make_user(&pool, "uksq_carol").await;
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "uksq.count",
         true,
         &pool,

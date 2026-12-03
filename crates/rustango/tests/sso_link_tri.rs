@@ -7,9 +7,9 @@ use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
 use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
+use rustango::auth::User;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
-use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
 
 #[path = "support/member_sign_in.rs"]

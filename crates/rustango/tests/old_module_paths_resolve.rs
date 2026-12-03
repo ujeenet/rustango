@@ -196,3 +196,23 @@ mod tenant {
         o
     }
 }
+
+#[cfg(feature = "tenancy")]
+mod tenancy_auth {
+    use rustango::tenancy::permissions::*;
+
+    fn glob(r: RoleId) -> rustango::auth::permissions::RoleId {
+        r
+    }
+
+    fn item(u: rustango::tenancy::User) -> rustango::auth::User {
+        u
+    }
+
+    fn sub_path(
+        p: rustango::tenancy::principal::Principal,
+        u: rustango::tenancy::middleware::AuthenticatedUser,
+    ) -> (rustango::auth::Principal, rustango::auth::AuthenticatedUser) {
+        (p, u)
+    }
+}

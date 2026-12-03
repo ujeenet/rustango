@@ -605,10 +605,7 @@ impl MediaAuthorizer for MediaPerms {
         parts: &axum::http::request::Parts,
         action: MediaAction,
     ) -> MediaDecision {
-        let Some(auth) = parts
-            .extensions
-            .get::<crate::tenancy::middleware::AuthenticatedUser>()
-        else {
+        let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() else {
             // No principal at all — 401, so a token client refreshes
             // instead of treating the refusal as final. It also names
             // the mistake of mounting outside `require_auth`.
@@ -668,8 +665,8 @@ impl MediaAuthorizer for MediaPerms {
             return MediaDecision::Forbidden;
         }
         for cn in codenames {
-            match crate::tenancy::permissions::has_perm_pool(
-                crate::tenancy::permissions::UserId::new(auth.id),
+            match crate::auth::permissions::has_perm_pool(
+                crate::auth::permissions::UserId::new(auth.id),
                 cn,
                 &self.pool,
             )
@@ -1324,7 +1321,7 @@ impl IntoResponse for MediaError {
 fn upload_owner(requested: Option<i64>, extensions: &axum::http::Extensions) -> Option<i64> {
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
-        if let Some(auth) = extensions.get::<crate::tenancy::middleware::AuthenticatedUser>() {
+        if let Some(auth) = extensions.get::<crate::auth::AuthenticatedUser>() {
             if !auth.is_superuser {
                 return Some(auth.id);
             }

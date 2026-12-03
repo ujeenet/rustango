@@ -134,9 +134,9 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
 /// deferred `pool_conn()` both reach the tenant's database (#1802).
 #[tokio::test]
 async fn tenant_extractor_reads_the_database_tenant_context() {
+    use rustango::auth::User;
     use rustango::sql::CounterPool as _;
     use rustango::tenancy::extractors::Tenant;
-    use rustango::tenancy::User;
 
     let _g = SUITE.lock().await;
     let env = boot().await;
@@ -351,9 +351,9 @@ async fn member_sso_router_serves_a_non_default_backend() {
     use axum::routing::{get, post};
     use axum::Json;
     use rustango::auth::sso::SsoProvider;
+    use rustango::auth::User;
     use rustango::sql::{Auto, FetcherPool as _};
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
-    use rustango::tenancy::User;
 
     let _g = SUITE.lock().await;
     // A fake OIDC IdP on loopback, which outbound calls allow only when listed.

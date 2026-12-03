@@ -12,8 +12,8 @@ use std::time::Duration;
 use rustango::auth::flows::{
     confirm_password_reset_pool, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
+use rustango::auth::User;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::User;
 use rustango::tri_dialect_test;
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";

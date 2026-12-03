@@ -537,9 +537,9 @@ async fn revoke_passkey_removes_the_users_credentials() {
     let tenant: rustango::sql::Pool = sqlx::SqlitePool::connect(&url).await.unwrap().into();
     passkey::ensure_table(&tenant).await.unwrap();
     let user = |name: &'static str| {
+        use rustango::auth::User;
         use rustango::core::Column as _;
         use rustango::sql::FetcherPool as _;
-        use rustango::tenancy::User;
         let tenant = tenant.clone();
         async move {
             let rows = User::objects()

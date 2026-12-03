@@ -12,7 +12,7 @@
 //! nothing, and reads only what a verifying middleware already proved.
 //!
 //! ```no_run
-//! use rustango::tenancy::Principal;
+//! use rustango::auth::Principal;
 //!
 //! async fn handler(principal: Principal) -> String {
 //!     format!("hello, user {}", principal.user_id)
@@ -23,7 +23,6 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 
-use super::middleware::AuthenticatedUser;
 use crate::core::tenant::TenantSlug;
 
 /// How the request proved who it is. Kept because the answer sometimes
@@ -232,5 +231,43 @@ mod tests {
         let admin = Principal::user(1, true, None);
         assert!(!admin.may_access(8, false), "opt-in, not automatic");
         assert!(admin.may_access(8, true));
+    }
+}
+
+// ------------------------------------------------------------------ AuthenticatedUser
+
+/// The resolved identity injected into request extensions by
+/// [`RouterAuthExt::require_auth`](crate::tenancy::middleware::RouterAuthExt::require_auth). Consume via the [`CurrentUser`]
+/// extractor.
+#[derive(Debug, Clone)]
+pub struct AuthenticatedUser {
+    pub id: i64,
+    pub username: String,
+    pub is_superuser: bool,
+}
+
+// ------------------------------------------------------------------ CurrentUser extractor
+
+/// Axum extractor that reads the [`AuthenticatedUser`] injected by
+/// [`RouterAuthExt::require_auth`](crate::tenancy::middleware::RouterAuthExt::require_auth). Returns `None` for anonymous requests
+/// (when the middleware is not in the stack).
+///
+/// ```ignore
+/// async fn handler(CurrentUser(user): CurrentUser) -> impl IntoResponse {
+///     match user {
+///         Some(u) => format!("hello {}", u.username).into_response(),
+///         None    => StatusCode::UNAUTHORIZED.into_response(),
+///     }
+/// }
+/// ```
+pub struct CurrentUser(pub Option<AuthenticatedUser>);
+
+impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(CurrentUser(
+            parts.extensions.get::<AuthenticatedUser>().cloned(),
+        ))
     }
 }

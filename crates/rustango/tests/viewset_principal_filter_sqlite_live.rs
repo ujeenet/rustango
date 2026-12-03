@@ -33,7 +33,7 @@ pub struct Note {
     pub body: String,
 }
 
-use rustango::tenancy::Principal;
+use rustango::auth::Principal;
 
 /// Stands in for an authenticated principal, injected as an extension the way
 /// an auth middleware would.

@@ -97,7 +97,7 @@ async fn authenticated_but_unauthorised_gets_403() {
         .unwrap();
     // Present a principal the way the auth middleware does.
     req.extensions_mut()
-        .insert(rustango::tenancy::middleware::AuthenticatedUser {
+        .insert(rustango::auth::AuthenticatedUser {
             id: 42,
             username: "member".to_owned(),
             is_superuser: false,
@@ -122,7 +122,7 @@ async fn superuser_is_allowed() {
         .body(Body::empty())
         .unwrap();
     req.extensions_mut()
-        .insert(rustango::tenancy::middleware::AuthenticatedUser {
+        .insert(rustango::auth::AuthenticatedUser {
             id: 1,
             username: "root".to_owned(),
             is_superuser: true,
@@ -155,14 +155,14 @@ async fn ungated_viewset_still_serves_anonymous() {
 /// Every codename in an action's list is required, not any one (#2522).
 #[tokio::test]
 async fn every_codename_is_required() {
+    use rustango::auth::permissions::set_user_perm_pool;
     use rustango::core::{InsertQuery, SqlValue};
-    use rustango::tenancy::permissions::set_user_perm_pool;
     let pool = pool().await;
     rustango::testkit::migrate_framework(&pool)
         .await
         .expect("framework tables");
     let user = InsertQuery::new(
-        rustango::tenancy::User::SCHEMA,
+        rustango::auth::User::SCHEMA,
         vec![
             "id",
             "username",
@@ -200,7 +200,7 @@ async fn every_codename_is_required() {
             .body(Body::empty())
             .unwrap();
         req.extensions_mut()
-            .insert(rustango::tenancy::middleware::AuthenticatedUser {
+            .insert(rustango::auth::AuthenticatedUser {
                 id: 7,
                 username: "member".to_owned(),
                 is_superuser: false,
@@ -211,7 +211,7 @@ async fn every_codename_is_required() {
         let pool = pool.clone();
         async move {
             set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(7),
+                rustango::auth::permissions::UserId::new(7),
                 codename,
                 on,
                 &pool,
@@ -251,7 +251,7 @@ async fn tenant_superuser_is_refused_on_a_fixed_pool() {
         .body(Body::empty())
         .unwrap();
     req.extensions_mut()
-        .insert(rustango::tenancy::middleware::AuthenticatedUser {
+        .insert(rustango::auth::AuthenticatedUser {
             id: 1,
             username: "root".to_owned(),
             is_superuser: true,
@@ -273,7 +273,7 @@ async fn a_tenant_routed_request_is_refused_on_a_fixed_pool() {
         .body(Body::empty())
         .unwrap();
     req.extensions_mut()
-        .insert(rustango::tenancy::middleware::AuthenticatedUser {
+        .insert(rustango::auth::AuthenticatedUser {
             id: 1,
             username: "root".to_owned(),
             is_superuser: true,

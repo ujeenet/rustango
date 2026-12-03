@@ -942,7 +942,7 @@ use std::collections::HashMap;
 
 use axum::http::request::Parts;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
-use rustango::tenancy::Principal;
+use rustango::auth::Principal;
 use rustango::api::viewset::{match_nothing, ViewSetFilter};
 
 struct OwnerFilter;

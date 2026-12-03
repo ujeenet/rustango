@@ -177,7 +177,7 @@ async fn seed_permissions_continues_past_a_failing_tenant() {
     rustango::testkit::migrate_framework(&scoped).await.unwrap();
 
     let perms = || async {
-        rustango::tenancy::permissions::Permission::objects()
+        rustango::auth::permissions::Permission::objects()
             .count(&scoped)
             .await
             .unwrap_or(0)

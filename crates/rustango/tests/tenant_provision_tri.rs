@@ -856,8 +856,8 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
     }
     let url = assert_provisioned(&env, &a).await;
     let tenant = Pool::connect(&url).await.expect("tenant");
-    let users: Vec<rustango::tenancy::User> = rustango::tenancy::User::objects()
-        .where_(rustango::tenancy::User::username.eq("ann".to_owned()))
+    let users: Vec<rustango::auth::User> = rustango::auth::User::objects()
+        .where_(rustango::auth::User::username.eq("ann".to_owned()))
         .fetch(&tenant)
         .await
         .unwrap();

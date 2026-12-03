@@ -5,11 +5,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::auth::User;
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user_pool;
-use rustango::tenancy::User;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 

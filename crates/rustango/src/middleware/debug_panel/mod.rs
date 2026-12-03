@@ -539,7 +539,7 @@ mod tests {
     #[tokio::test]
     async fn the_panel_checks_its_access() {
         use crate::auth::access::RouteAccess;
-        use crate::tenancy::middleware::AuthenticatedUser;
+        use crate::auth::AuthenticatedUser;
         use tower::ServiceExt as _;
         let status = |access: RouteAccess, user: Option<bool>| async move {
             let mut app = debug_router(access).layer(axum::Extension(DebugPanelState::new()));

@@ -27,7 +27,7 @@ const STRONG: &str = "brand-new-strong-password-7!";
 /// away from the one the middleware reads.
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     let sq = match &pool {

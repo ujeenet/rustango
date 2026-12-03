@@ -1,4 +1,29 @@
-//! Role-based permission engine for rustango tenants.
+//! Permissions: the role engine and helpers reached by model type.
+//!
+//! The typed helpers take `T: Model`, so you do not write the codename
+//! string by hand:
+//!
+//! ```ignore
+//! // By string, still supported:
+//! rustango::auth::permissions::has_perm_pool(uid, "post.change", &pool).await?;
+//!
+//! // By model type:
+//! rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool).await?;
+//! ```
+//!
+//! Codenames stay `{table}.{action}`; the typed helpers just build that
+//! string from `T::SCHEMA.table`.
+//!
+//! ## Security
+//!
+//! Two things defeat a check here. An active user with `is_superuser`
+//! passes every one, whatever their roles say. And renaming a model's
+//! table changes its codename, so old permission rows stop matching
+//! and silently grant nothing; re-run `auto_create_permissions` and
+//! migrate the rows after a rename.
+//!
+//! A check returning `false` only means "no permission". It does not
+//! hide the object, so still filter your queries by tenant and owner.
 //!
 //! All five tables are proper [`Model`] types — you can use the full
 //! queryset ORM, the auto-admin, and `make_migrations` sees them as
@@ -52,7 +77,8 @@ use crate::sql::sqlx;
 use crate::sql::Auto;
 use crate::Model;
 
-use super::error::TenancyError;
+use crate::auth::user::User;
+use crate::tenancy::TenancyError;
 
 // ------------------------------------------------------------------ Reserved codenames (issue #311)
 
@@ -80,13 +106,13 @@ const AUTH_NAMESPACE: &str = "auth";
 
 // ------------------------------------------------------------------ Typed ids
 
-/// A [`User`](super::auth::User) primary key, as the permission API takes it.
+/// A [`User`](User) primary key, as the permission API takes it.
 ///
 /// Distinct from [`RoleId`] so a swapped `(role, user)` call does not compile.
-/// No `From<i64>`: build one with [`UserId::new`] or [`User::user_id`](super::auth::User::user_id).
+/// No `From<i64>`: build one with [`UserId::new`] or [`User::user_id`](User::user_id).
 ///
 /// ```compile_fail,E0308
-/// use rustango::tenancy::permissions::{assign_role_pool, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role_pool, RoleId, UserId};
 /// async fn swapped(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
 ///     assign_role_pool(role, user, pool).await.unwrap();
@@ -94,7 +120,7 @@ const AUTH_NAMESPACE: &str = "auth";
 /// ```
 ///
 /// ```no_run
-/// use rustango::tenancy::permissions::{assign_role_pool, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role_pool, RoleId, UserId};
 /// async fn in_order(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
 ///     assign_role_pool(user, role, pool).await.unwrap();
@@ -157,7 +183,7 @@ impl Role {
     }
 }
 
-impl super::auth::User {
+impl User {
     /// This user's [`UserId`]; errors when the row was never saved.
     ///
     /// # Errors
@@ -902,9 +928,9 @@ pub async fn user_permissions_pool(
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
     // An inactive user holds no grants, as in `has_perm_pool`.
-    let active = super::auth::User::objects()
-        .where_(super::auth::User::id.eq(uid.get()))
-        .where_(super::auth::User::active.eq(true))
+    let active = User::objects()
+        .where_(User::id.eq(uid.get()))
+        .where_(User::active.eq(true))
         .exists(pool)
         .await?;
     if !active {
@@ -1251,5 +1277,112 @@ mod empty_list_tests {
                 .await
                 .unwrap()
         );
+    }
+}
+
+// ----- typed entry points -----
+
+/// The four CRUD codenames for `T`: `add`, `change`, `delete`, `view`,
+/// each prefixed with `T::SCHEMA.table`. Typed form of
+/// [`model_codenames`].
+#[must_use]
+pub fn model_codenames_for<T: crate::core::Model>() -> [String; 4] {
+    model_codenames(T::SCHEMA.table)
+}
+
+/// One codename for `T`: `<table>.<action>`. `action` is usually
+/// `add`, `change`, `delete` or `view`, but any string works.
+#[must_use]
+pub fn codename_for<T: crate::core::Model>(action: &str) -> String {
+    format!("{}.{action}", T::SCHEMA.table)
+}
+
+/// Whether `uid` may do `action` on `T`, on Postgres, SQLite and MySQL.
+///
+/// # Errors
+/// As [`has_perm_pool`].
+pub async fn has_perm_for_model_pool<T: crate::core::Model>(
+    uid: UserId,
+    action: &str,
+    pool: &crate::sql::Pool,
+) -> Result<bool, TenancyError> {
+    has_perm_pool(uid, &codename_for::<T>(action), pool).await
+}
+
+/// Grant a role `action` on `T`, on any backend.
+///
+/// # Errors
+/// As [`grant_role_perm_pool`].
+pub async fn grant_role_perm_for_model_pool<T: crate::core::Model>(
+    role_id: RoleId,
+    action: &str,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    grant_role_perm_pool(role_id, &codename_for::<T>(action), pool).await
+}
+
+/// Revoke a role's `action` on `T`, on any backend.
+///
+/// # Errors
+/// As [`revoke_role_perm_pool`].
+pub async fn revoke_role_perm_for_model_pool<T: crate::core::Model>(
+    role_id: RoleId,
+    action: &str,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    revoke_role_perm_pool(role_id, &codename_for::<T>(action), pool).await
+}
+
+/// Set a user's own grant or denial of `action` on `T`, on any backend.
+///
+/// # Errors
+/// As [`set_user_perm_pool`].
+pub async fn set_user_perm_for_model_pool<T: crate::core::Model>(
+    uid: UserId,
+    action: &str,
+    granted: bool,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    set_user_perm_pool(uid, &codename_for::<T>(action), granted, pool).await
+}
+
+/// Clear a user's own grant or denial of `action` on `T`, on any backend.
+///
+/// # Errors
+/// As [`clear_user_perm_pool`].
+pub async fn clear_user_perm_for_model_pool<T: crate::core::Model>(
+    uid: UserId,
+    action: &str,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    clear_user_perm_pool(uid, &codename_for::<T>(action), pool).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(crate::Model)]
+    #[rustango(table = "perm_t_blog_post")]
+    #[allow(dead_code)]
+    pub struct Post {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        #[rustango(max_length = 200)]
+        pub title: String,
+    }
+
+    #[test]
+    fn model_codenames_for_resolves_through_schema() {
+        let codenames = model_codenames_for::<Post>();
+        assert_eq!(codenames[0], "perm_t_blog_post.add");
+        assert_eq!(codenames[1], "perm_t_blog_post.change");
+        assert_eq!(codenames[2], "perm_t_blog_post.delete");
+        assert_eq!(codenames[3], "perm_t_blog_post.view");
+    }
+
+    #[test]
+    fn codename_for_builds_table_dot_action() {
+        assert_eq!(codename_for::<Post>("publish"), "perm_t_blog_post.publish");
     }
 }

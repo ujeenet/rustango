@@ -227,7 +227,7 @@ async fn boot_with(permissions: bool) -> Env {
             .await
             .unwrap();
         if permissions {
-            rustango::tenancy::permissions::ensure_tables_pool(&pool)
+            rustango::auth::permissions::ensure_tables_pool(&pool)
                 .await
                 .unwrap();
         }
@@ -822,8 +822,8 @@ async fn opt_in_never_links_a_superuser_or_staff() {
     let env = boot().await;
     env.user("root", "root@example.com", true).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::tenancy::permissions::set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(staff),
+    rustango::auth::permissions::set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
         env.pool(),
@@ -1335,8 +1335,8 @@ async fn check_deploy_names_an_email_linking_provider_with_only_privileged_users
     // No email, so nothing to link by.
     env.user("noemail", "", false).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::tenancy::permissions::set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(staff),
+    rustango::auth::permissions::set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
         env.pool(),
@@ -1491,8 +1491,8 @@ async fn only_a_superuser_writes_links_and_providers() {
     ] {
         for action in ["add", "change", "delete", "view"] {
             let codename = format!("{table}.{action}");
-            rustango::tenancy::permissions::set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(staff),
+            rustango::auth::permissions::set_user_perm_pool(
+                rustango::auth::permissions::UserId::new(staff),
                 &codename,
                 true,
                 env.pool(),
@@ -1855,7 +1855,7 @@ async fn tenant_console_signs_up_an_invitee_only() {
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
-    let viewer = rustango::tenancy::permissions::get_or_create_role_pool("Viewer", "", env.pool())
+    let viewer = rustango::auth::permissions::get_or_create_role_pool("Viewer", "", env.pool())
         .await
         .unwrap();
     let callback = |sub: &'static str, email: &'static str| {
@@ -1897,8 +1897,8 @@ async fn tenant_console_signs_up_an_invitee_only() {
         .remove(0);
     assert!(!ann.is_superuser);
     assert_eq!(
-        rustango::tenancy::permissions::user_roles_pool(
-            rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::user_roles_pool(
+            rustango::auth::permissions::UserId::new(uid),
             env.pool()
         )
         .await
@@ -4221,7 +4221,7 @@ impl Env {
 
     /// `name` in tenant 0, linked to `sub-{name}` at `corp`, optionally in role `ops`.
     async fn linked_user(&self, name: &str, ops: bool) -> i64 {
-        use rustango::tenancy::permissions::{assign_role_pool, get_or_create_role_pool};
+        use rustango::auth::permissions::{assign_role_pool, get_or_create_role_pool};
         let uid = self.password_user(name, false).await;
         let key = rustango::auth::sso::resolve_by_slug(self.pool(), "corp", String::new())
             .await
@@ -4236,7 +4236,7 @@ impl Env {
                 .await
                 .unwrap();
             assign_role_pool(
-                rustango::tenancy::permissions::UserId::new(uid),
+                rustango::auth::permissions::UserId::new(uid),
                 role,
                 self.pool(),
             )

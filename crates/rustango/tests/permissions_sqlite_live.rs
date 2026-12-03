@@ -12,13 +12,13 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::sql::{sqlx, Auto, Pool};
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, clear_user_perm_pool, create_role_pool, get_or_create_role_pool,
     grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool, has_perm_pool, remove_role_pool,
     revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool,
     user_roles_qs_pool, UserId,
 };
+use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -400,7 +400,7 @@ async fn auto_create_permissions_pool_seeds_codenames_on_sqlite() {
     // for every `(table, action)` pair from every `#[derive(Model)]`
     // that opts into permissions. Idempotent — re-running is a no-op.
     let pool = sqlite_pool().await;
-    rustango::tenancy::permissions::auto_create_permissions_pool(&pool)
+    rustango::auth::permissions::auto_create_permissions_pool(&pool)
         .await
         .expect("auto_create_permissions_pool");
     // Spot-check: the four CRUD codenames for the local Post model
@@ -423,7 +423,7 @@ async fn auto_create_permissions_pool_seeds_codenames_on_sqlite() {
         .fetch_one(sq)
         .await
         .expect("count before");
-    rustango::tenancy::permissions::auto_create_permissions_pool(&pool)
+    rustango::auth::permissions::auto_create_permissions_pool(&pool)
         .await
         .expect("idempotent second call");
     let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rustango_permissions")

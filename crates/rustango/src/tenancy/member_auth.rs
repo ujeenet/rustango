@@ -63,10 +63,10 @@ use crate::auth::sso::policy::{
 };
 use crate::auth::sso::provider::resolve_by_slug;
 use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
+use crate::auth::User;
 use crate::sql::sqlx::Database;
 use crate::sql::Pool;
 use crate::tenancy::extractors::{Tenant, TenantScope};
-use crate::tenancy::User;
 
 // ===================================================================
 // A. Member session codec — SECURITY-CRITICAL, domain-separated.
@@ -923,15 +923,15 @@ impl TenantAccounts<'_> {
 /// permission; a read error counts as yes.
 async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
     use crate::sql::ExistsPool as _;
-    let has_role = crate::tenancy::permissions::UserRole::objects()
+    let has_role = crate::auth::permissions::UserRole::objects()
         .filter("user_id", user_id)
         .exists(pool)
         .await;
     if !matches!(has_role, Ok(false)) {
         return true;
     }
-    crate::tenancy::permissions::user_permissions_pool(
-        crate::tenancy::permissions::UserId::new(user_id),
+    crate::auth::permissions::user_permissions_pool(
+        crate::auth::permissions::UserId::new(user_id),
         pool,
     )
     .await

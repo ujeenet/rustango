@@ -104,7 +104,11 @@ pub mod operators;
 pub mod org_edit;
 pub mod org_host;
 pub mod password;
-pub mod permissions;
+/// Moved to [`crate::auth::permissions`] in 0.80.0.
+#[doc(hidden)]
+pub mod permissions {
+    pub use crate::auth::permissions::*;
+}
 mod pools;
 #[cfg(feature = "postgres")]
 pub(crate) mod schema_role;
@@ -113,9 +117,11 @@ pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
 pub mod preflight;
-/// Who a request is acting as, whatever authenticated it (session cookie,
-/// Bearer access token, MCP agent token).
-pub mod principal;
+/// Moved to [`crate::auth::principal`] in 0.80.0.
+#[doc(hidden)]
+pub mod principal {
+    pub use crate::auth::principal::*;
+}
 /// Standing up a tenant — the steps the `create-tenant` verb runs,
 /// callable from anything that is not a terminal.
 pub mod provision;
@@ -183,14 +189,14 @@ pub use auth_backends::{
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use middleware::{AuthenticatedUser, CurrentUser, RouterAuthExt};
-pub use permissions::{
+pub use crate::auth::permissions::{
     auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
     get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
     user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
 };
 pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
-pub use principal::{OptionalPrincipal, Principal, PrincipalKind};
+pub use crate::auth::principal::{OptionalPrincipal, Principal, PrincipalKind};
 
 pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{

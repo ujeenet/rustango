@@ -66,7 +66,7 @@ async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 
 /// The tenant `require_auth` resolved, as seen by `Principal`.
 async fn tenant_of(parts: axum::http::request::Parts) -> String {
-    rustango::tenancy::Principal::from_parts(&parts)
+    rustango::auth::Principal::from_parts(&parts)
         .and_then(|p| p.tenant)
         .unwrap_or_default()
 }
@@ -102,7 +102,7 @@ fn b64(input: &str) -> String {
 /// in-memory database alive for the duration of the test.
 async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool {
     let pool = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("users table");
     if let Some((username, password)) = user {
@@ -412,8 +412,8 @@ async fn a_viewset_permission_read_error_is_a_503() {
     });
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     use rustango::core::Model as _;
-    let app = rustango::api::viewset::ViewSet::for_model(rustango::tenancy::User::SCHEMA, &["id"])
-        .permissions_for_model::<rustango::tenancy::User>()
+    let app = rustango::api::viewset::ViewSet::for_model(rustango::auth::User::SCHEMA, &["id"])
+        .permissions_for_model::<rustango::auth::User>()
         .tenant_router("/users")
         .require_auth(backends)
         .layer(axum::Extension(ctx));
@@ -443,9 +443,9 @@ async fn a_decorator_permission_read_error_is_a_503() {
         encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
     };
     let (_, template, alpha) = alpha_without_perm_tables("decperm").await;
-    let ann: Vec<rustango::tenancy::User> = {
+    let ann: Vec<rustango::auth::User> = {
         use rustango::sql::FetcherPool as _;
-        rustango::tenancy::User::objects()
+        rustango::auth::User::objects()
             .filter("username", "ann")
             .fetch(&alpha)
             .await

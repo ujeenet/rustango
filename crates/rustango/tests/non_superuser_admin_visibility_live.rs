@@ -19,13 +19,13 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::sqlx;
-use rustango::sql::Pool;
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, auto_create_permissions_pool, get_or_create_role_pool, grant_role_perm_pool,
     user_permissions_pool,
 };
-use rustango::tenancy::User;
+use rustango::auth::User;
+use rustango::sql::sqlx;
+use rustango::sql::Pool;
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -118,7 +118,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
     }
     // #2061: the reserved codenames too, as `auto_create_permissions_pool` seeds.
     for codename in [
-        rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME,
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
         rustango::orm::audit::VIEW_CODENAME,
     ] {
         let n: i64 =
@@ -180,7 +180,7 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
         .await
         .unwrap();
     assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(user_id),
+        rustango::auth::permissions::UserId::new(user_id),
         role_id,
         &pool.clone().into(),
     )
@@ -188,7 +188,7 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     .unwrap();
 
     let perms = user_permissions_pool(
-        rustango::tenancy::permissions::UserId::new(user_id),
+        rustango::auth::permissions::UserId::new(user_id),
         &pool.clone().into(),
     )
     .await

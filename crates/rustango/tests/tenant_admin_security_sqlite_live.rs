@@ -7,14 +7,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
 };
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::permissions::{
-    auto_create_permissions_pool, set_user_perm_pool, Permission,
-};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -243,7 +241,7 @@ impl Env {
         let uid = user.id.get().copied().unwrap();
         for p in perms {
             set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(uid),
+                rustango::auth::permissions::UserId::new(uid),
                 p,
                 true,
                 &self.tenant,

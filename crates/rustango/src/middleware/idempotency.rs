@@ -568,7 +568,7 @@ fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> St
 /// Hash the resolved caller; `false` when the request has none.
 #[cfg(feature = "tenancy")]
 fn principal_fields(h: &mut KeyHasher, parts: &Parts) -> bool {
-    use crate::tenancy::{Principal, PrincipalKind};
+    use crate::auth::{Principal, PrincipalKind};
     let Some(p) = Principal::from_parts(parts) else {
         h.field(b"anonymous");
         return false;
@@ -1100,7 +1100,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn same_key_from_two_principals_does_not_replay() {
-        use crate::tenancy::Principal;
+        use crate::auth::Principal;
         let counter = StdArc::new(AtomicUsize::new(0));
         // Stands in for an auth layer mounted outside the idempotency layer.
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(
@@ -1647,7 +1647,7 @@ mod tests {
     /// standing in for an auth layer mounted outside the idempotency layer.
     #[cfg(feature = "tenancy")]
     fn with_test_identity(app: Router) -> Router {
-        use crate::tenancy::{Principal, TenantSlug};
+        use crate::{auth::Principal, core::tenant::TenantSlug};
         app.layer(axum::middleware::from_fn(
             |mut req: Request<Body>, next: Next| async move {
                 let h = req.headers();

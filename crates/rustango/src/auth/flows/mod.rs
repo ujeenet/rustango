@@ -594,7 +594,7 @@ async fn sso_allows_password(
     #[cfg(all(feature = "sso", feature = "tenancy"))]
     {
         use crate::sql::FetcherPool as _;
-        let found = crate::tenancy::User::objects()
+        let found = crate::auth::User::objects()
             .filter("id", user_id)
             .fetch(pool)
             .await
@@ -621,7 +621,7 @@ async fn sso_allows_password_into(
     user_table: &str,
 ) -> Result<(), AuthFlowError> {
     #[cfg(all(feature = "sso", feature = "tenancy"))]
-    if user_table == <crate::tenancy::User as crate::core::Model>::SCHEMA.table {
+    if user_table == <crate::auth::User as crate::core::Model>::SCHEMA.table {
         return sso_allows_password(pool, registry, user_id).await;
     }
     #[cfg(all(feature = "sso", feature = "admin"))]
@@ -985,7 +985,7 @@ mod tests {
     #[test]
     fn reset_users_schema_matches_the_user_model() {
         use crate::core::Model as _;
-        let user = crate::tenancy::User::SCHEMA;
+        let user = crate::auth::User::SCHEMA;
         assert_eq!(RESET_USERS.table, user.table);
         for f in RESET_USERS.fields {
             let u = user.field_by_column(f.column).expect(f.column);
@@ -1164,10 +1164,10 @@ mod tests {
         use crate::sql::sqlx;
         let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pool = crate::sql::Pool::from(sq.clone());
-        crate::testkit::create_tables_for::<crate::tenancy::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
-        let mut u = crate::tenancy::User {
+        let mut u = crate::auth::User {
             username: "ada".into(),
             password_hash: "OLD".into(),
             ..crate::testkit::user()
@@ -1203,10 +1203,10 @@ mod tests {
         use crate::sql::sqlx;
         let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         let pool = crate::sql::Pool::from(sq.clone());
-        crate::testkit::create_tables_for::<crate::tenancy::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
-        let mut u = crate::tenancy::User {
+        let mut u = crate::auth::User {
             username: "ada".into(),
             password_hash: "OLD".into(),
             ..crate::testkit::user()

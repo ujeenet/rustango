@@ -496,7 +496,7 @@ where
 /// Returns a `Validation` error naming the unknown user.
 async fn resolve_user_id(pool: &Pool, username: &str) -> Result<i64, TenancyError> {
     use crate::sql::FetcherPool as _;
-    let user = crate::tenancy::User::objects()
+    let user = crate::auth::User::objects()
         .filter("username", username.to_owned())
         .limit(1)
         .fetch(pool)

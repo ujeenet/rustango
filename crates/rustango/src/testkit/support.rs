@@ -335,14 +335,14 @@ pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::t
     org
 }
 
-/// A fully-populated tenant [`User`](crate::tenancy::User) with valid
+/// A fully-populated tenant [`User`](crate::auth::User) with valid
 /// defaults, for struct-update construction. `password_hash` is empty —
-/// set it (or use [`crate::tenancy::User`]'s own helpers) when the test
+/// set it (or use [`crate::auth::User`]'s own helpers) when the test
 /// authenticates.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn user() -> crate::tenancy::User {
-    crate::tenancy::User {
+pub fn user() -> crate::auth::User {
+    crate::auth::User {
         id: crate::sql::Auto::Unset,
         username: "alice".into(),
         password_hash: String::new(),
@@ -596,7 +596,7 @@ mod tests {
         create_tables_for::<crate::core::tenant::Org>(&pool)
             .await
             .expect("orgs");
-        create_tables_for::<crate::tenancy::User>(&pool)
+        create_tables_for::<crate::auth::User>(&pool)
             .await
             .expect("users");
         create_tables_for::<crate::admin::AdminUser>(&pool)
@@ -614,7 +614,7 @@ mod tests {
             ..admin_user()
         };
         admin.insert(&pool).await.expect("insert admin");
-        let mut user = crate::tenancy::User {
+        let mut user = crate::auth::User {
             username: "alice".into(),
             ..user()
         };

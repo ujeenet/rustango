@@ -219,10 +219,8 @@ where
     let mut auto_promoted = false;
     if !is_superuser {
         // `?`, not a default: a failed read is not "no users" (#1910).
-        let existing: Vec<crate::tenancy::User> = crate::tenancy::User::objects()
-            .limit(1)
-            .fetch(&scoped)
-            .await?;
+        let existing: Vec<crate::auth::User> =
+            crate::auth::User::objects().limit(1).fetch(&scoped).await?;
         if existing.is_empty() {
             is_superuser = true;
             auto_promoted = true;
@@ -323,7 +321,7 @@ where
     // `--on --off` was last-wins; refused now, like every on/off verb.
     let on = parsed.on_off()?.unwrap_or(true);
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::tenancy::User;
+    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -372,7 +370,7 @@ where
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
-    use crate::tenancy::User;
+    use crate::auth::User;
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -440,7 +438,7 @@ where
     let (plain, generated) = new_password("reset-password", &parsed, "New password: ")?;
     let hash = crate::tenancy::password::hash_async(&plain).await?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::tenancy::User;
+    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -562,8 +560,8 @@ where
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
     // v0.38 — read the existing user row via the tri-dialect ORM.
     use crate::sql::FetcherPool as _;
-    let users: Vec<crate::tenancy::User> = crate::tenancy::User::objects()
-        .where_(crate::tenancy::User::username.eq(username.clone()))
+    let users: Vec<crate::auth::User> = crate::auth::User::objects()
+        .where_(crate::auth::User::username.eq(username.clone()))
         .fetch(&pool)
         .await?;
     let Some(user) = users.into_iter().next() else {
@@ -579,7 +577,7 @@ where
     let hash = crate::tenancy::password::hash_async(&new_plain).await?;
     if !crate::auth::passwords::store_password_change(
         &pool,
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
         &user.id,
         &user.password_hash,
         &hash,

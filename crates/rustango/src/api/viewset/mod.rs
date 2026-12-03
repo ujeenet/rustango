@@ -569,7 +569,7 @@ impl WritePin {
 /// table. This is the second line of defence, not the first — pair it
 /// with an auth layer that rejects those requests.
 ///
-/// [`Principal`]: crate::tenancy::Principal
+/// [`Principal`]: crate::auth::Principal
 #[cfg(feature = "tenancy")]
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedBy {
@@ -620,7 +620,7 @@ impl ViewSetFilter for OwnedBy {
         _params: &HashMap<String, String>,
         schema: &'static ModelSchema,
     ) -> Vec<WhereExpr> {
-        let Some(principal) = crate::tenancy::Principal::from_parts(parts) else {
+        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
             return vec![match_nothing(schema)];
         };
         if self.superuser_sees_all && principal.is_superuser {
@@ -649,7 +649,7 @@ impl ViewSetFilter for OwnedBy {
         _schema: &'static ModelSchema,
     ) -> Vec<WritePin> {
         // Same decision as `filter_with`: no principal means no write.
-        let Some(principal) = crate::tenancy::Principal::from_parts(parts) else {
+        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
             return vec![WritePin::Deny];
         };
         if self.superuser_sees_all && principal.is_superuser {
@@ -2076,7 +2076,7 @@ fn superuser_only_fields(
     #[cfg(feature = "tenancy")]
     if parts
         .extensions
-        .get::<crate::tenancy::middleware::AuthenticatedUser>()
+        .get::<crate::auth::AuthenticatedUser>()
         .is_some_and(|u| u.is_superuser)
     {
         return Vec::new();
@@ -5760,7 +5760,7 @@ mod tenant_router_tests {
         use crate::core::Model as _;
         // Use the framework's own User schema as a stand-in —
         // it's always available and has a PK.
-        let _r = ViewSet::for_model(crate::tenancy::auth::User::SCHEMA, &["id", "username"])
+        let _r = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"])
             .read_only()
             .tenant_router("/api/users");
     }
@@ -5772,7 +5772,7 @@ mod tenant_router_tests {
     #[test]
     fn tenant_router_carries_over_full_builder_chain() {
         use crate::core::Model as _;
-        let _r = ViewSet::for_model(crate::tenancy::auth::User::SCHEMA, &["id", "username"])
+        let _r = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"])
             .allow_anonymous()
             .filter_fields(&["username"])
             .search_fields(&["username"])
@@ -5789,7 +5789,7 @@ mod tenant_router_tests {
         // We can't compare PoolSource directly (no PartialEq), but we
         // can assert the discriminant via matches!.
         let static_state =
-            ViewSet::for_model(crate::tenancy::auth::User::SCHEMA, &["id", "username"]);
+            ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"]);
         // Static can't be tested without a real PgPool; just confirm
         // the tenant variant exists and matches what we expect.
         let vs = static_state.read_only();
@@ -5807,7 +5807,7 @@ mod created_pk_tests {
 
     #[test]
     fn a_submitted_string_pk_is_not_replaced_by_last_insert_id() {
-        let schema = crate::tenancy::auth::User::SCHEMA;
+        let schema = crate::auth::User::SCHEMA;
         let pk = schema
             .fields
             .iter()
@@ -6262,7 +6262,7 @@ mod credential_owner_tests {
         let (mut p, ()) = axum::http::Request::new(()).into_parts();
         if let Some(s) = superuser {
             p.extensions
-                .insert(crate::tenancy::middleware::AuthenticatedUser {
+                .insert(crate::auth::AuthenticatedUser {
                     id: 7,
                     username: "u".into(),
                     is_superuser: s,
@@ -6343,7 +6343,7 @@ mod bulk_create_source_tests {
 mod credential_field_tests {
     use super::ViewSet;
     use crate::core::Model as _;
-    use crate::tenancy::User;
+    use crate::auth::User;
 
     async fn mount(vs: ViewSet) -> String {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();

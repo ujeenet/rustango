@@ -1031,7 +1031,7 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
             .expect_err("fell through to public");
         assert!(err.to_string().contains("mt_a"), "{args:?}: {err}");
     }
-    let public: Vec<rustango::tenancy::auth::User> = rustango::tenancy::auth::User::objects()
+    let public: Vec<rustango::auth::User> = rustango::auth::User::objects()
         .fetch(&env.registry)
         .await
         .unwrap();

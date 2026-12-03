@@ -132,10 +132,10 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
 
     let url = "sqlite:file:session_user_1338?mode=memory&cache=shared";
     let tenant = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&tenant)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::tenancy::User {
+    let mut user = rustango::auth::User {
         password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
         ..rustango::testkit::user()
     };
@@ -335,10 +335,10 @@ async fn current_member_ends_on_a_same_second_password_change() {
 
     let url = "sqlite:file:current_member_1338?mode=memory&cache=shared";
     let tenant = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&tenant)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::tenancy::User {
+    let mut user = rustango::auth::User {
         password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
         ..rustango::testkit::user()
     };
@@ -415,7 +415,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
 
     let url = "sqlite:file:member_logout_1855?mode=memory&cache=shared";
     let tenant = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&tenant)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
     let mut user = rustango::testkit::user();
@@ -464,7 +464,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         "cookies from before logout must be refused"
     );
 
-    let user = rustango::tenancy::User::objects()
+    let user = rustango::auth::User::objects()
         .filter("id", uid)
         .fetch(&tenant)
         .await

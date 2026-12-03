@@ -24,7 +24,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend (a Postgres build injected `sqlx::PgPool`).
 - `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name.
-- Root modules moved into groups (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`; `errors` is now `http::error_pages`, `http_methods` `http::methods`, `http_query` `http::query_string`), and small ones folded into `core`, `query`, `cache`, `email`, `jobs`, `storage`, `server` and `tenancy`; tenant context types (`Org`, `TenantSlug`, `RequestTenant`) moved from `tenancy` to `core::tenant`. The old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
+- Root modules moved into groups (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`; `errors` is now `http::error_pages`, `http_methods` `http::methods`, `http_query` `http::query_string`), and small ones folded into `core`, `query`, `cache`, `email`, `jobs`, `storage`, `server` and `tenancy`; tenant context types (`Org`, `TenantSlug`, `RequestTenant`) moved from `tenancy` to `core::tenant`. `User`, `Principal`, `AuthenticatedUser`, `CurrentUser` and the permissions engine moved from `tenancy` to `auth` (`tenancy::permissions` is now `auth::permissions`). The old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
 
 ### Removed
 

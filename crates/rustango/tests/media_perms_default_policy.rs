@@ -24,12 +24,12 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::AuthenticatedUser;
 use rustango::media::router::{media_router_with, MediaPerms};
 use rustango::media::{MediaManager, SaveOpts};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
-use rustango::tenancy::middleware::AuthenticatedUser;
-use rustango::tenancy::permissions::set_user_perm_pool;
 use tower::ServiceExt as _;
 
 /// A manager and the pool `MediaPerms` reads grants from — the same
@@ -73,7 +73,7 @@ async fn make_user(pool: &Pool, name: &str, superuser: bool) -> i64 {
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         codename,
         true,
         pool,

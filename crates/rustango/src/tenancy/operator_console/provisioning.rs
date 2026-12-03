@@ -144,7 +144,7 @@ async fn render_form(
     super::insert_field_text_as(
         &mut ctx,
         "user",
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
     );
     render(state, "op_orgs_new.html", &ctx)
 }
@@ -976,7 +976,7 @@ async fn render_run(
     super::insert_field_text_as(
         &mut ctx,
         "user",
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
     );
     render(state, "op_provision_run.html", &ctx)
 }

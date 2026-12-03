@@ -7,7 +7,7 @@ use axum::http::request::Parts;
 ///
 /// Built only from extensions a verifying middleware set: the admin's
 /// session gate, `require_auth`, the MCP agent gate or an app's own
-/// [`Principal`](crate::tenancy::Principal). Cookies are never decoded here.
+/// [`Principal`](crate::auth::Principal). Cookies are never decoded here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Actor {
@@ -135,9 +135,9 @@ impl Actor {
     /// An API request: the principal, else an admin session gate's session.
     fn api(parts: &Parts) -> Self {
         #[cfg(feature = "tenancy")]
-        if let Some(p) = crate::tenancy::Principal::from_parts(parts) {
+        if let Some(p) = crate::auth::Principal::from_parts(parts) {
             return match (p.kind, p.agent_id) {
-                (crate::tenancy::PrincipalKind::Agent, Some(agent_id)) => Self::Agent {
+                (crate::auth::PrincipalKind::Agent, Some(agent_id)) => Self::Agent {
                     owner: Some(p.user_id),
                     agent_id,
                     tenant: p.tenant.unwrap_or_default(),
@@ -301,7 +301,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn an_api_user_is_bound_to_its_tenant() {
-        use crate::tenancy::{middleware::AuthenticatedUser, TenantSlug};
+        use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
         let user = |slug: &str, routed: &str| {
             with(|e| {
                 e.insert(AuthenticatedUser {
@@ -343,7 +343,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn a_tenant_credential_off_a_tenant_route_is_anonymous() {
-        use crate::tenancy::{middleware::AuthenticatedUser, TenantSlug};
+        use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
         let p = with(|e| {
             e.insert(AuthenticatedUser {
                 id: 7,

@@ -2055,11 +2055,11 @@ pub(crate) async fn detail_view(
 /// then hides the section.
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
-    let user_id = crate::tenancy::permissions::UserId::new(pk_raw.parse().ok()?);
-    let roles = crate::tenancy::permissions::user_roles_qs_pool(user_id, &state.pool)
+    let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
+    let roles = crate::auth::permissions::user_roles_qs_pool(user_id, &state.pool)
         .await
         .ok()?;
-    let perms = crate::tenancy::permissions::user_permissions_pool(user_id, &state.pool)
+    let perms = crate::auth::permissions::user_permissions_pool(user_id, &state.pool)
         .await
         .ok()?;
     let roles_ctx = roles
@@ -2453,7 +2453,7 @@ fn deactivates_self(
     let user_tables = [
         super::user::AdminUser::SCHEMA.table,
         #[cfg(feature = "tenancy")]
-        crate::tenancy::auth::User::SCHEMA.table,
+        crate::auth::User::SCHEMA.table,
     ];
     let (Some(session), Some(row)) = (super::session::from_extensions(&parts.extensions), before)
     else {

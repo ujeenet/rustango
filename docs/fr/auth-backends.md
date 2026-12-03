@@ -188,7 +188,7 @@ Les handlers lisent l'utilisateur authentifié avec l'extracteur `CurrentUser`.
 Il est infaillible — `Some(user)` lorsqu'un backend en a résolu un, `None` sinon :
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

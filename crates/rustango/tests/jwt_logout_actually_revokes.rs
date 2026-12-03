@@ -46,7 +46,7 @@ fn in_memory() -> JwtLifecycle {
 /// User 42 in an in-memory SQLite, from `User::SCHEMA` so the DDL can't drift.
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users");
     // Irrefutable in a sqlite-only build, refutable once another backend

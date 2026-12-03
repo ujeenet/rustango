@@ -31,7 +31,7 @@ async fn create_users_in_schema(pool: &sqlx::PgPool, schema: &str) {
     rustango::testkit::create_tables_in_schema(
         &rustango::sql::Pool::Postgres(pool.clone()),
         schema,
-        &[<rustango::tenancy::User as rustango::core::Model>::SCHEMA],
+        &[<rustango::auth::User as rustango::core::Model>::SCHEMA],
     )
     .await
     .expect("create rustango_users in schema");
@@ -252,7 +252,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 60, 0).unwrap();
     {
         use rustango::sql::UpdaterPool as _;
-        rustango::tenancy::User::objects()
+        rustango::auth::User::objects()
             .filter("username", user.clone())
             .update()
             .set("sessions_revoked_at", at)

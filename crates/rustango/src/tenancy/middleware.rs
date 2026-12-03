@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{FromRequestParts, State};
+use axum::extract::State;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
@@ -40,21 +40,13 @@ use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
 use crate::tenancy::extractors::MountedTenantContext;
 
+pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
+
 use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
-use super::permissions;
 use super::{Org, TenancyError};
+use crate::auth::permissions;
 
 // ------------------------------------------------------------------ AuthenticatedUser
-
-/// The resolved identity injected into request extensions by
-/// [`RouterAuthExt::require_auth`]. Consume via the [`CurrentUser`]
-/// extractor.
-#[derive(Debug, Clone)]
-pub struct AuthenticatedUser {
-    pub id: i64,
-    pub username: String,
-    pub is_superuser: bool,
-}
 
 impl From<AuthUser> for AuthenticatedUser {
     fn from(u: AuthUser) -> Self {
@@ -63,32 +55,6 @@ impl From<AuthUser> for AuthenticatedUser {
             username: u.username,
             is_superuser: u.is_superuser,
         }
-    }
-}
-
-// ------------------------------------------------------------------ CurrentUser extractor
-
-/// Axum extractor that reads the [`AuthenticatedUser`] injected by
-/// [`RouterAuthExt::require_auth`]. Returns `None` for anonymous requests
-/// (when the middleware is not in the stack).
-///
-/// ```ignore
-/// async fn handler(CurrentUser(user): CurrentUser) -> impl IntoResponse {
-///     match user {
-///         Some(u) => format!("hello {}", u.username).into_response(),
-///         None    => StatusCode::UNAUTHORIZED.into_response(),
-///     }
-/// }
-/// ```
-pub struct CurrentUser(pub Option<AuthenticatedUser>);
-
-impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(CurrentUser(
-            parts.extensions.get::<AuthenticatedUser>().cloned(),
-        ))
     }
 }
 

@@ -14,9 +14,9 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::mcp::verify_raw_agent_credential;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{
     create_skill_pool, create_user_key_pool, map_skill_to_permission_pool, revoke_user_key_pool,
     rotate_agent_secret_pool,
@@ -76,7 +76,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     skill_world(&pool).await;
     let uid = make_user(&pool, "alice").await;
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
         &pool,
@@ -106,7 +106,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     // RBAC change reflects on the very next request (grants are never
     // cached), including through the argon2-skip cache-hit path.
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         false,
         &pool,
@@ -131,7 +131,7 @@ async fn revoked_key_is_refused_immediately() {
     skill_world(&pool).await;
     let uid = make_user(&pool, "bob").await;
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
         &pool,
@@ -185,7 +185,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     skill_world(&pool).await;
     let uid = make_user(&pool, "carol").await;
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
         &pool,
@@ -347,7 +347,7 @@ async fn credential_does_not_cross_tenants() {
 
     let uid = make_user(&acme, "alice").await;
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
         &acme,

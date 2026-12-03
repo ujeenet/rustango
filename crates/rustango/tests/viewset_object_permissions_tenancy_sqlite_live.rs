@@ -10,13 +10,13 @@ use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
+use rustango::auth::User;
 use rustango::core::Model as _;
 use rustango::sql::FetcherPool as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::DatabaseTenantContext;
-use rustango::tenancy::middleware::AuthenticatedUser;
-use rustango::tenancy::User;
 use rustango::tenancy::{
     session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     RouterAuthExt, TenancyError, TenantSlug,
@@ -130,20 +130,20 @@ fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Route
 /// A tenant database with one note and one superuser `ann`.
 async fn tenant(url: &str) -> rustango::sql::Pool {
     let pool = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("users");
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes");
-    let mut ann = rustango::tenancy::User {
+    let mut ann = rustango::auth::User {
         username: "ann".into(),
         password_hash: rustango::tenancy::password::hash("s3cret").expect("hash"),
         is_superuser: true,
         ..rustango::testkit::user()
     };
     ann.insert(&pool).await.expect("ann");
-    let mut bob = rustango::tenancy::User {
+    let mut bob = rustango::auth::User {
         username: "bob".into(),
         ..rustango::testkit::user()
     };

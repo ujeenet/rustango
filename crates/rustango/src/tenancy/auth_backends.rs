@@ -1493,11 +1493,11 @@ mod tests {
     }
 
     /// A user row in a fresh shared in-memory `SQLite`.
-    async fn jwt_user(name: &str) -> (Pool, crate::tenancy::auth::User) {
+    async fn jwt_user(name: &str) -> (Pool, crate::auth::User) {
         let pool = Pool::connect(&format!("sqlite:file:{name}?mode=memory&cache=shared"))
             .await
             .unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         let mut user = crate::testkit::user();

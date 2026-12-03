@@ -2826,7 +2826,7 @@ mod field_text_tests {
         super::insert_field_text_as(
             &mut ctx,
             "user",
-            <crate::tenancy::User as crate::core::Model>::SCHEMA,
+            <crate::auth::User as crate::core::Model>::SCHEMA,
         );
         let line = r#"{{ user_label.email | default(value="Email") }}"#;
         let out = tera::Tera::one_off(line, &ctx, false).expect("renders");

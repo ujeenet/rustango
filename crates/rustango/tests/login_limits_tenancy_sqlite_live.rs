@@ -1464,7 +1464,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::tenancy::permissions::ensure_tables_pool(&env.tenant)
+    rustango::auth::permissions::ensure_tables_pool(&env.tenant)
         .await
         .unwrap();
     let boss = unique("boss");

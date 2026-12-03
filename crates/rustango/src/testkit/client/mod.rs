@@ -169,7 +169,7 @@ impl TestClient {
         &self,
         secret: &crate::tenancy::session::SessionSecret,
         tenant: &crate::core::tenant::TenantSlug,
-        user: &crate::tenancy::User,
+        user: &crate::auth::User,
         ttl_secs: i64,
     ) -> &Self {
         use crate::tenancy::tenant_console;
@@ -1774,8 +1774,8 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    fn user_with_id(id: i64) -> crate::tenancy::User {
-        crate::tenancy::User {
+    fn user_with_id(id: i64) -> crate::auth::User {
+        crate::auth::User {
             id: crate::sql::Auto::Set(id),
             ..crate::testkit::user()
         }

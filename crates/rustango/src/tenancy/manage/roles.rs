@@ -9,9 +9,10 @@ use std::io::Write;
 
 use sqlx::Database;
 
+use crate::auth::{permissions, User};
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
-use crate::tenancy::{auth_backends, permissions, Org, User};
+use crate::tenancy::{auth_backends, Org};
 
 use super::super::error::TenancyError;
 use super::super::pools::TenantPools;
@@ -78,7 +79,7 @@ where
     // tiny per-tenant role count (usually < 10) the perf delta is
     // unnoticeable, and the code stays tri-dialect without per-
     // dialect SQL.
-    use crate::tenancy::permissions::{Role, RolePermission};
+    use crate::auth::permissions::{Role, RolePermission};
     let roles: Vec<Role> = Role::objects().fetch(&pool).await?;
     if roles.is_empty() {
         writeln!(w, "(no roles on tenant `{slug}`)")?;
@@ -449,7 +450,7 @@ async fn role_id_by_name(
     name: &str,
     pool: &crate::sql::Pool,
 ) -> Result<permissions::RoleId, TenancyError> {
-    use crate::tenancy::permissions::Role;
+    use crate::auth::permissions::Role;
     let rows = Role::objects()
         .where_(Role::name.eq(name.to_owned()))
         .fetch(pool)

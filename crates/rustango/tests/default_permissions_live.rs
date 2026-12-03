@@ -7,8 +7,8 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::auth::permissions::auto_create_permissions_pool;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::permissions::auto_create_permissions_pool;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

@@ -11,14 +11,14 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::core::Column as _;
-use rustango::sql::sqlx;
-use rustango::sql::Pool;
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, get_or_create_role_pool, grant_role_perm_pool, set_user_perm_pool,
     RolePermission, UserId, UserPermission, UserRole,
 };
-use rustango::tenancy::User;
+use rustango::auth::User;
+use rustango::core::Column as _;
+use rustango::sql::sqlx;
+use rustango::sql::Pool;
 
 use tokio::sync::Mutex;
 

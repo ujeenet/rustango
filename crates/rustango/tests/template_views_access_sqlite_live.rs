@@ -174,11 +174,11 @@ async fn list_view_refuses_a_page_past_the_offset_cap() {
 #[cfg(feature = "tenancy")]
 mod gated {
     use super::*;
-    use rustango::tenancy::middleware::AuthenticatedUser;
+    use rustango::auth::AuthenticatedUser;
 
     async fn framework_pool() -> Pool {
         let p = pool().await;
-        rustango::testkit::create_tables_for::<rustango::tenancy::User>(&p)
+        rustango::testkit::create_tables_for::<rustango::auth::User>(&p)
             .await
             .unwrap();
         rustango::testkit::migrate_framework(&p).await.unwrap();
@@ -217,8 +217,8 @@ mod gated {
     async fn grant(p: &Pool, actions: &[&str]) {
         for a in actions {
             let cn = format!("tv_access_post.{a}");
-            rustango::tenancy::permissions::set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(5),
+            rustango::auth::permissions::set_user_perm_pool(
+                rustango::auth::permissions::UserId::new(5),
                 &cn,
                 true,
                 p,
@@ -325,8 +325,8 @@ mod gated {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(rows(&p).await, 1, "no denied request may delete");
 
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,
             &p,
@@ -361,8 +361,8 @@ mod gated {
     #[tokio::test]
     async fn bulk_actions_need_the_write_codenames() {
         let p = framework_pool().await;
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.view",
             true,
             &p,
@@ -474,7 +474,7 @@ mod tenant {
             sqlx::query(sql).execute(&sq).await.unwrap();
         }
         let pool = Pool::Sqlite(sq.clone());
-        rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+        rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
             .await
             .unwrap();
         rustango::testkit::migrate_framework(&pool).await.unwrap();
@@ -503,8 +503,8 @@ mod tenant {
     #[tokio::test]
     async fn the_tenant_gate_binds_the_credential_to_the_tenant() {
         let (app, pool) = app().await;
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,
             &pool,

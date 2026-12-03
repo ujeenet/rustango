@@ -1712,14 +1712,14 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
         .unwrap();
     let tenant = pools.scoped_pool_dyn(&org).await.unwrap();
     let ddl = pools.ddl_pool(&org).await.unwrap();
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&ddl)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&ddl)
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<SsoProvider>(&ddl)
         .await
         .unwrap();
     rustango::auth::sso::link::ensure_table(&ddl).await.unwrap();
-    let mut user = rustango::tenancy::User {
+    let mut user = rustango::auth::User {
         username: "ann".into(),
         email: Some("ann@example.com".into()),
         ..rustango::testkit::user()
