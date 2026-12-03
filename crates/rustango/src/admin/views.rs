@@ -1186,10 +1186,10 @@ async fn compute_facets(
     Ok(out)
 }
 
-use crate::object_permissions::ViewHookRows;
+use crate::auth::object_permissions::ViewHookRows;
 
 /// The table's "view" hook over every row matching `filters` and `search`,
-/// as one PK filter; see [`crate::object_permissions::view_hook_rows`].
+/// as one PK filter; see [`crate::auth::object_permissions::view_hook_rows`].
 async fn view_hook_rows(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -1197,7 +1197,7 @@ async fn view_hook_rows(
     filters: &[Filter],
     search: Option<&SearchClause>,
 ) -> Result<ViewHookRows, AdminError> {
-    let hooks = (parts, crate::object_permissions::Hooks::All);
+    let hooks = (parts, crate::auth::object_permissions::Hooks::All);
     let query = (WhereExpr::and_predicates(filters.to_vec()), search.cloned());
     // The PK list shares the bind budget with the filters' own lists.
     let budget = crate::list_params::in_values_budget(state.pool.dialect().max_bind_params());
@@ -1209,7 +1209,10 @@ async fn view_hook_rows(
         })
         .sum();
     let limits = (state.view_hook_scan_cap(), budget.saturating_sub(used));
-    Ok(crate::object_permissions::view_hook_rows(&state.pool, hooks, model, query, limits).await?)
+    Ok(
+        crate::auth::object_permissions::view_hook_rows(&state.pool, hooks, model, query, limits)
+            .await?,
+    )
 }
 
 /// One facet value: the stored key, its URL form, the FK display name and the count.
@@ -2199,9 +2202,12 @@ pub(crate) async fn create_submit(
         return Ok(refused(e.as_str().to_owned()).await);
     }
     #[cfg(feature = "sso")]
-    if let Some(msg) =
-        crate::sso::link::admin_source_refusal(model.table, state.config.database, &collected, None)
-    {
+    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
+        model.table,
+        state.config.database,
+        &collected,
+        None,
+    ) {
         return Ok(refused(msg).await);
     }
     let write = LinkedWrite {
@@ -2727,7 +2733,7 @@ pub(crate) async fn update_submit(
         return Ok(refused(e.as_str().to_owned()).await);
     }
     #[cfg(feature = "sso")]
-    if let Some(msg) = crate::sso::link::admin_source_refusal(
+    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
         model.table,
         state.config.database,
         &collected,
@@ -2828,7 +2834,7 @@ pub(crate) async fn update_submit(
             Err(e) => return Ok(refused(write_error(model, &e)).await),
         };
         // `change` judged again on the row locked here: the read above may be stale.
-        if crate::object_permissions::Hooks::All.judges(model.table, Some("change")) {
+        if crate::auth::object_permissions::Hooks::All.judges(model.table, Some("change")) {
             let pks = std::slice::from_ref(&pk_value);
             let scope = RowScope::of(model, &parts);
             let at = (model, pk_field);
@@ -3019,7 +3025,7 @@ pub(super) async fn admits_written(
         .cloned()
         .map(WhereExpr::Predicate)
         .collect();
-    crate::object_permissions::Hooks::All
+    crate::auth::object_permissions::Hooks::All
         .admits_written(tx, parts, (model, pk_field, pk), &scope, written.hook())
         .await
 }
@@ -3223,7 +3229,7 @@ async fn refuse_cascade(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &DeleteQuery,
 ) -> Result<(), AdminError> {
-    use crate::object_permissions::{cascade, Hooks};
+    use crate::auth::object_permissions::{cascade, Hooks};
     let denied = cascade_denied(state, query.model);
     let rows = query.where_clause.clone();
     match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
@@ -3240,8 +3246,11 @@ async fn refuse_cascade(
 pub(super) fn cascade_denied(
     state: &AppState,
     model: &crate::core::ModelSchema,
-) -> Vec<(&'static str, crate::object_permissions::cascade::Cascaded)> {
-    crate::object_permissions::cascade::cascade_tables(model)
+) -> Vec<(
+    &'static str,
+    crate::auth::object_permissions::cascade::Cascaded,
+)> {
+    crate::auth::object_permissions::cascade::cascade_tables(model)
         .into_iter()
         .filter(|(t, how)| !state.allows(t, how.perm()))
         .collect()
@@ -3252,11 +3261,11 @@ pub(super) fn cascade_denied(
 async fn user_links(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-) -> Result<Option<crate::sso::link::UserLinks>, AdminError> {
+) -> Result<Option<crate::auth::sso::link::UserLinks>, AdminError> {
     if model.soft_delete_column.is_some() {
         return Ok(None);
     }
-    Ok(crate::sso::link::UserLinks::of(&state.pool, model.table).await?)
+    Ok(crate::auth::sso::link::UserLinks::of(&state.pool, model.table).await?)
 }
 
 /// A failed hard delete: a 409 naming who still points at the row when
@@ -3451,7 +3460,12 @@ pub(crate) async fn action_submit(
     // refused row refuses the whole action.
     let (perm, named) = row_perms(&write, &action);
     let judged = read.into_iter().map(|row| {
-        let v = crate::object_permissions::Hooks::All.judge(model.table, &parts, &row, Some(perm));
+        let v = crate::auth::object_permissions::Hooks::All.judge(
+            model.table,
+            &parts,
+            &row,
+            Some(perm),
+        );
         (row, v)
     });
     let mut before_rows = admitted_rows(&parts, model, judged, (perm, named))?;
@@ -3536,7 +3550,7 @@ pub(crate) async fn action_submit(
             unreachable!("only a custom action has no built-in write")
         };
         // The principal the hooks saw, and only the rows they passed.
-        let actor = crate::object_permissions::Actor::of(&parts);
+        let actor = crate::auth::object_permissions::Actor::of(&parts);
         let ctx = super::ActionCtx::new(
             &mut tx,
             &pk_values,
@@ -3635,7 +3649,7 @@ async fn lock_judged(
     let mut admitted = Vec::with_capacity(pks.len());
     for chunk in pks.chunks(BULK_WRITE_CHUNK) {
         let q = scope.by_pk_in(model, pk_field.column, chunk.to_vec());
-        let judged = crate::object_permissions::Hooks::All
+        let judged = crate::auth::object_permissions::Hooks::All
             .judge_locked_rows(tx, parts, q, Some(perm))
             .await?;
         admitted.extend(admitted_rows(parts, model, judged, (perm, named))?);
@@ -3648,10 +3662,10 @@ async fn lock_judged(
 pub(super) fn admitted_rows(
     parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
-    judged: impl IntoIterator<Item = (serde_json::Value, crate::object_permissions::Verdict)>,
+    judged: impl IntoIterator<Item = (serde_json::Value, crate::auth::object_permissions::Verdict)>,
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<serde_json::Value>, AdminError> {
-    crate::object_permissions::Hooks::All
+    crate::auth::object_permissions::Hooks::All
         .admit_rows(model.table, parts, judged, named)
         .map_err(|_| AdminError::Forbidden {
             table: model.table.to_owned(),

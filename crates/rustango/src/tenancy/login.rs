@@ -2,7 +2,7 @@
 //! lock key for the sign-in form, HTTP Basic and `/auth/login`.
 
 use super::auth::User;
-use crate::login_field::LoginField;
+use crate::auth::login_field::LoginField;
 
 static FIELD: crate::boot_slot::BootSlot<LoginField> = crate::boot_slot::BootSlot::new();
 
@@ -54,7 +54,7 @@ pub async fn find_login_user(
                 .where_(User::email.iexact(wanted))
                 .fetch(pool)
                 .await?;
-            match crate::sso::link::EmailLookup::pick(&rows, wanted, |u| u.email.as_deref()) {
+            match crate::auth::sso::link::EmailLookup::pick(&rows, wanted, |u| u.email.as_deref()) {
                 Ok(user) => Ok(user.cloned()),
                 Err(()) => {
                     tracing::warn!(

@@ -2143,7 +2143,7 @@ impl TenantPools<sqlx::Postgres> {
     /// Use `secret` for tenant role passwords instead of reading
     /// `RUSTANGO_TENANT_ROLE_SECRET`, as from a secret manager.
     #[must_use]
-    pub fn tenant_role_secret(self, secret: crate::session::SessionSecret) -> Self {
+    pub fn tenant_role_secret(self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         self.tenant_role_secrets(secret, None)
     }
 
@@ -2152,8 +2152,8 @@ impl TenantPools<sqlx::Postgres> {
     #[must_use]
     pub fn tenant_role_secrets(
         self,
-        current: crate::session::SessionSecret,
-        previous: Option<crate::session::SessionSecret>,
+        current: crate::auth::signed_cookie::SessionSecret,
+        previous: Option<crate::auth::signed_cookie::SessionSecret>,
     ) -> Self {
         let cell = std::sync::OnceLock::new();
         let _ = cell.set(Ok(super::schema_role::RoleSecrets { current, previous }));

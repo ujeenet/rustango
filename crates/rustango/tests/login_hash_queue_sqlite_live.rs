@@ -13,7 +13,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::{sqlx, Pool};
 use tower::ServiceExt as _;
 
@@ -46,7 +46,7 @@ async fn login(app: &axum::Router, ip: &str, user: &str) -> (StatusCode, bool, V
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
-    assert!(rustango::passwords::configure_hash_wait(
+    assert!(rustango::auth::passwords::configure_hash_wait(
         Duration::from_millis(50)
     ));
     let p = sqlx::sqlite::SqlitePoolOptions::new()
@@ -103,7 +103,7 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
             let run = Arc::clone(&run);
             tokio::spawn(async move {
                 while run.load(Ordering::Relaxed) {
-                    let _ = rustango::passwords::hash_async("hog").await;
+                    let _ = rustango::auth::passwords::hash_async("hog").await;
                 }
             })
         })

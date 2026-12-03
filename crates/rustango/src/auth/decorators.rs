@@ -8,7 +8,7 @@
 //! ## Wiring
 //!
 //! ```ignore
-//! use rustango::auth_decorators::login_required;
+//! use rustango::auth::decorators::login_required;
 //!
 //! let app = Router::new()
 //!     .route("/", get(home))                         // public
@@ -55,9 +55,9 @@
 //! write their own gate and reuse [`redirect_to_login`] and
 //! [`safe_next`].
 //!
-//! [`redirect_to_login`]: crate::auth_decorators::redirect_to_login
-//! [`safe_next`]: crate::auth_decorators::safe_next
-//! [`extract_next`]: crate::auth_decorators::extract_next
+//! [`redirect_to_login`]: crate::auth::decorators::redirect_to_login
+//! [`safe_next`]: crate::auth::decorators::safe_next
+//! [`extract_next`]: crate::auth::decorators::extract_next
 
 use std::collections::HashMap;
 #[cfg(feature = "tenancy")]
@@ -130,7 +130,7 @@ pub fn login_required(
 /// `?next=`, like [`login_required`].
 ///
 /// ```ignore
-/// use rustango::auth_decorators::user_passes_test;
+/// use rustango::auth::decorators::user_passes_test;
 ///
 /// // Superuser-only sub-router:
 /// let admin_only = Router::new()
@@ -205,7 +205,7 @@ where
 /// first" apart from "signed in, but not allowed".
 ///
 /// ```ignore
-/// use rustango::auth_decorators::user_passes_test_or_403;
+/// use rustango::auth::decorators::user_passes_test_or_403;
 ///
 /// let api = Router::new()
 ///     .route("/api/admin/stats", get(stats))
@@ -286,7 +286,7 @@ pub fn login_required_or_401() -> impl tower::Layer<
 /// superuser is locked out.
 ///
 /// ```ignore
-/// use rustango::auth_decorators::superuser_required;
+/// use rustango::auth::decorators::superuser_required;
 ///
 /// let admin_routes = Router::new()
 ///     .route("/admin/dashboard", get(dashboard))
@@ -381,7 +381,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// [`crate::tenancy::permissions::has_perm_pool`].
 ///
 /// ```ignore
-/// use rustango::auth_decorators::permission_required;
+/// use rustango::auth::decorators::permission_required;
 /// use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
 ///
 /// // Gate the framework admin behind the reserved codename. Existing
@@ -431,7 +431,7 @@ pub fn permission_required(
 /// superuser bypass.
 ///
 /// ```ignore
-/// use rustango::auth_decorators::permission_required_or_403;
+/// use rustango::auth::decorators::permission_required_or_403;
 ///
 /// let api = Router::new()
 ///     .route("/api/admin/stats", get(stats))
@@ -658,7 +658,7 @@ pub fn extract_next_named(query: &HashMap<String, String>, field: &str) -> Optio
 /// - Control characters, empty and whitespace-only values
 ///
 /// ```rust
-/// use rustango::auth_decorators::safe_next;
+/// use rustango::auth::decorators::safe_next;
 /// assert_eq!(safe_next("/profile"), Some("/profile".to_owned()));
 /// assert_eq!(safe_next("http://evil.example/x"), None);
 /// assert_eq!(safe_next("//evil.example/x"), None);

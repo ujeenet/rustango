@@ -430,7 +430,7 @@ pub async fn service_token(headers: HeaderMap) -> ProbeResult {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
-    match rustango::jwt::decode(token, secret.as_bytes()) {
+    match rustango::auth::jwt::decode(token, secret.as_bytes()) {
         Ok(c) => Ok(Json(json!({ "sub": c.subject() }))),
         Err(e) => Err((StatusCode::UNAUTHORIZED, e.to_string())),
     }

@@ -22,7 +22,7 @@
 //!
 //! ## User verification and PRF
 //!
-//! [`RegistrationOptions`](crate::passkey::RegistrationOptions) and [`AuthenticationOptions`](crate::passkey::AuthenticationOptions) ask for
+//! [`RegistrationOptions`](crate::auth::passkey::RegistrationOptions) and [`AuthenticationOptions`](crate::auth::passkey::AuthenticationOptions) ask for
 //! `userVerification: "required"` and the PRF extension; check the flag on
 //! the outcome with `require(UserVerification::Required)`. The browser
 //! gets base64url fields; decode them before calling the API:
@@ -38,7 +38,7 @@
 //! const key = cred.getClientExtensionResults().prf?.results?.first; // stays in the browser
 //! ```
 //!
-//! [`ensure_table`]: crate::passkey::ensure_table
+//! [`ensure_table`]: crate::auth::passkey::ensure_table
 
 pub mod ceremony;
 pub mod error;
@@ -219,7 +219,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
     if crate::sql::delete_pool(pool, &query).await? == 0 {
         return Ok(false);
     }
-    crate::session::revoke_sessions::<U>(pool, user_id, None, 0).await?;
+    crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
     Ok(true)
 }
 
@@ -234,7 +234,7 @@ pub async fn revoke_all<U: crate::core::Model + Send>(
     user_id: i64,
 ) -> Result<u64, crate::sql::ExecError> {
     let n = WebauthnCredential::delete_where("user_id", user_id, pool).await?;
-    crate::session::revoke_sessions::<U>(pool, user_id, None, 0).await?;
+    crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
     Ok(n)
 }
 

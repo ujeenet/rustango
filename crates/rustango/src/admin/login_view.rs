@@ -5,8 +5,8 @@
 //! except `/login` needs a valid session cookie. A missing or expired
 //! cookie redirects to `/login` under `state.config.admin_prefix`.
 //!
-//! Signing uses `crate::session` and password checks use
-//! `crate::passwords::verify`: the same primitives tenancy uses. Only
+//! Signing uses `crate::auth::signed_cookie` and password checks use
+//! `crate::auth::passwords::verify`: the same primitives tenancy uses. Only
 //! the user model and the cookie shape differ.
 
 use std::sync::Arc;
@@ -82,7 +82,7 @@ async fn login_form(
 ) -> Response {
     let query: std::collections::HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
-    let next = crate::auth_decorators::extract_next(&query);
+    let next = crate::auth::decorators::extract_next(&query);
     login_page(&state, &extensions, &headers, None, false, next.as_deref()).await
 }
 
@@ -103,7 +103,7 @@ async fn login_response(
 /// A `next` this admin's sign-in may land on, as on the tenant admin.
 pub(super) fn admin_next(state: &AppState, next: Option<&str>) -> Option<String> {
     let p = &state.config.admin_prefix;
-    crate::auth_decorators::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
+    crate::auth::decorators::login_next(next, &format!("{p}/login"), &format!("{p}/logout"))
 }
 
 /// Where a sign-in lands: a safe `next`, else the admin prefix.
@@ -122,9 +122,9 @@ pub(super) fn admin_landing(state: &AppState, next: Option<&str>) -> String {
 #[cfg(feature = "sso")]
 pub(super) async fn admin_rule_landing(
     state: &AppState,
-    identity: Option<&crate::sso::policy::Identity>,
+    identity: Option<&crate::auth::sso::policy::Identity>,
 ) -> Option<String> {
-    use crate::sso::policy::landing::{LandingRules, Signer};
+    use crate::auth::sso::policy::landing::{LandingRules, Signer};
     let rules = LandingRules::load(&state.pool, state.config.tenant.as_deref()).await;
     let who = Signer {
         roles: &[],
@@ -252,13 +252,13 @@ struct LoginInput {
 
 async fn login_submit(
     State(state): State<AppState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     uri: axum::http::Uri,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginInput>,
 ) -> Response {
-    use crate::login_throttle::{LoginRefused, LoginScope};
+    use crate::auth::login_throttle::{LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
@@ -293,7 +293,7 @@ async fn login_submit(
 
     // Rate limits and the account lock, before the lookup, so the
     // answer is the same whether or not the username exists.
-    let mut attempt = match crate::login_throttle::shared()
+    let mut attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Admin, &ip, &form.username)
         .await
     {
@@ -327,7 +327,7 @@ async fn login_submit(
     let Some(row) = row else {
         // Spend a verify's worth of work on the unknown-user path, so
         // timing does not reveal whether the username exists.
-        if crate::passwords::verify_dummy_async(&form.password)
+        if crate::auth::passwords::verify_dummy_async(&form.password)
             .await
             .is_err()
         {
@@ -371,15 +371,18 @@ async fn login_submit(
 
     // Verify before the active check, so active and inactive accounts
     // take the same time.
-    let password_ok = match crate::passwords::verify_async(&form.password, stored_hash).await {
+    let password_ok = match crate::auth::passwords::verify_async(&form.password, stored_hash).await
+    {
         Ok(ok) => ok,
-        Err(crate::passwords::PasswordError::Busy) => return LoginRefused::Busy.into_response(),
+        Err(crate::auth::passwords::PasswordError::Busy) => {
+            return LoginRefused::Busy.into_response()
+        }
         Err(_) => false,
     };
     // Only after a right password, so the refusal reads as a wrong one.
     #[cfg(feature = "sso")]
     let password_ok = password_ok
-        && crate::sso::lifecycle::admin_password_allowed(&state.pool, id, is_superuser).await;
+        && crate::auth::sso::lifecycle::admin_password_allowed(&state.pool, id, is_superuser).await;
 
     if !is_active {
         attempt.failed().await;
@@ -501,7 +504,7 @@ async fn login_submit(
 
     // A successful login clears the failure counter and any lock.
     attempt.succeeded().await;
-    let stored_hash = &crate::passwords::upgrade_stored_hash(
+    let stored_hash = &crate::auth::passwords::upgrade_stored_hash(
         &state.pool,
         AdminUser::SCHEMA,
         id,
@@ -512,7 +515,7 @@ async fn login_submit(
 
     // Bind the cookie to a fingerprint of the current password hash, so
     // a password change or reset invalidates it.
-    let auth_hash = crate::session::PasswordFingerprint::of(&secret, stored_hash);
+    let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(&secret, stored_hash);
     let cookie_value = session::encode(
         &secret,
         AdminSession::new(id, form.username.clone(), is_superuser),
@@ -568,7 +571,7 @@ struct ChangePasswordInput {
 
 async fn change_password_submit(
     State(state): State<AppState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ChangePasswordInput>,
 ) -> Response {
@@ -594,7 +597,9 @@ async fn change_password_submit(
         ))
         .into_response();
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&form.new_password) {
+    if let Err(e) =
+        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
+    {
         return Html(render_change_password_form(&state, None, Some(&e.message))).into_response();
     }
 
@@ -618,17 +623,17 @@ async fn change_password_submit(
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     let verify = async {
-        match crate::passwords::verify_async(&form.current_password, stored_hash).await {
+        match crate::auth::passwords::verify_async(&form.current_password, stored_hash).await {
             Ok(ok) => Ok(ok),
-            Err(crate::passwords::PasswordError::Busy) => {
-                Err(crate::login_throttle::LoginRefused::Busy)
+            Err(crate::auth::passwords::PasswordError::Busy) => {
+                Err(crate::auth::login_throttle::LoginRefused::Busy)
             }
             Err(_) => Ok(false),
         }
     };
-    let ok = match crate::login_throttle::shared()
+    let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
-            &crate::login_throttle::LoginScope::Admin,
+            &crate::auth::login_throttle::LoginScope::Admin,
             &ip,
             username,
             verify,
@@ -647,10 +652,10 @@ async fn change_password_submit(
         .into_response();
     }
 
-    let new_hash = match crate::passwords::hash_async(&form.new_password).await {
+    let new_hash = match crate::auth::passwords::hash_async(&form.new_password).await {
         Ok(h) => h,
-        Err(crate::passwords::PasswordError::Busy) => {
-            return crate::login_throttle::LoginRefused::Busy.into_response()
+        Err(crate::auth::passwords::PasswordError::Busy) => {
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
         }
         Err(_) => {
             return Html(render_change_password_form(
@@ -664,7 +669,7 @@ async fn change_password_submit(
 
     // Only over the hash just verified: a reset or another change that
     // landed during the verify is not overwritten.
-    let q = crate::passwords::rehash_update(
+    let q = crate::auth::passwords::rehash_update(
         AdminUser::SCHEMA,
         session.user_id,
         stored_hash,
@@ -710,7 +715,7 @@ async fn change_password_submit(
         Some((secret, session::decode_full(secret, val)?.1.exp))
     });
     if let Some((secret, exp)) = minted {
-        let auth_hash = crate::session::PasswordFingerprint::of(secret, &new_hash);
+        let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(secret, &new_hash);
         let cookie_value = session::encode_until(
             secret,
             AdminSession::new(
@@ -750,7 +755,7 @@ fn render_change_password_form(
         "action": format!("{admin_prefix}/account/password"),
         "success": success,
         "error": error,
-        "password_min_length": crate::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        "password_min_length": crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
     });
     super::templates::render_with_chrome(
         "change_password.html",
@@ -800,9 +805,13 @@ fn render_totp_enroll(
 
 /// Build an `otpauth://` URI for the session user against `secret`.
 #[cfg(feature = "totp")]
-fn enroll_otpauth(state: &AppState, account: &str, secret: &crate::totp::TotpSecret) -> String {
+fn enroll_otpauth(
+    state: &AppState,
+    account: &str,
+    secret: &crate::auth::totp::TotpSecret,
+) -> String {
     let issuer = state.config.title.as_deref().unwrap_or("Rustango Admin");
-    crate::totp::otpauth_url(issuer, account, secret)
+    crate::auth::totp::otpauth_url(issuer, account, secret)
 }
 
 #[cfg(feature = "totp")]
@@ -825,7 +834,7 @@ async fn totp_enroll_form(State(state): State<AppState>) -> Response {
     let secret = match pending {
         Some(s) => s,
         None => {
-            let s = crate::totp::TotpSecret::generate();
+            let s = crate::auth::totp::TotpSecret::generate();
             if super::totp_store::start_enrollment(&state.pool, session.user_id, &s)
                 .await
                 .is_err()
@@ -853,8 +862,12 @@ async fn totp_enroll_form(State(state): State<AppState>) -> Response {
 
 /// Report an account page's code check: it never clears password failures.
 #[cfg(feature = "totp")]
-async fn settle_code(attempt: crate::login_throttle::LoginAttempt, ok: Option<bool>, code: &str) {
-    use crate::login_throttle::CodeStep;
+async fn settle_code(
+    attempt: crate::auth::login_throttle::LoginAttempt,
+    ok: Option<bool>,
+    code: &str,
+) {
+    use crate::auth::login_throttle::CodeStep;
     attempt.settle_code(ok, code, CodeStep::Account).await;
 }
 
@@ -863,11 +876,11 @@ async fn settle_code(attempt: crate::login_throttle::LoginAttempt, ok: Option<bo
 async fn totp_reenroll(
     state: &AppState,
     session: &super::session::AdminSession,
-    attempt: crate::login_throttle::LoginAttempt,
+    attempt: crate::auth::login_throttle::LoginAttempt,
     code: &str,
 ) -> Response {
     use super::totp_store::Reenroll;
-    let s = crate::totp::TotpSecret::generate();
+    let s = crate::auth::totp::TotpSecret::generate();
     let started =
         super::totp_store::start_reenrollment(&state.pool, session.user_id, code, &s).await;
     let ok = match &started {
@@ -899,7 +912,7 @@ async fn totp_reenroll(
 #[cfg(feature = "totp")]
 async fn totp_enroll_submit(
     State(state): State<AppState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
     let Some(session) = super::session::current() else {
@@ -908,9 +921,9 @@ async fn totp_enroll_submit(
     let _ = super::totp_store::ensure_table(&state.pool).await;
 
     // Every code here goes through the login gate, so none can be brute-forced.
-    let attempt = match crate::login_throttle::shared()
+    let attempt = match crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Admin,
+            &crate::auth::login_throttle::LoginScope::Admin,
             &ip,
             &session.username,
         )
@@ -1025,16 +1038,16 @@ async fn totp_audit_as(
 #[cfg(feature = "totp")]
 async fn totp_disable_submit(
     State(state): State<AppState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
     use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
     let Some(session) = super::session::current() else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
-    let attempt = match crate::login_throttle::shared()
+    let attempt = match crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Admin,
+            &crate::auth::login_throttle::LoginScope::Admin,
             &ip,
             &session.username,
         )
@@ -1121,7 +1134,7 @@ async fn logout_submit(
             GateCheck::Live {
                 sessions_revoked_at,
                 ..
-            } => crate::session::revoke_sessions::<AdminUser>(
+            } => crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
                 &state.pool,
                 sess.user_id,
                 sessions_revoked_at,
@@ -1249,7 +1262,7 @@ impl SessionGate {
         );
         let next = (request.method() == axum::http::Method::GET)
             .then(|| {
-                crate::auth_decorators::login_next(
+                crate::auth::decorators::login_next(
                     Some(&wanted),
                     &self.login_path,
                     &self.logout_path,
@@ -1331,7 +1344,7 @@ enum GateCheck {
 fn sessions_revoked_at(
     row: &serde_json::Value,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, ()> {
-    match row.get(crate::session::SESSIONS_REVOKED_AT) {
+    match row.get(crate::auth::signed_cookie::SESSIONS_REVOKED_AT) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(v) => v
             .as_str()
@@ -1361,7 +1374,7 @@ async fn live_check(
             let Ok(revoked_at) = sessions_revoked_at(&row) else {
                 return GateCheck::Reject;
             };
-            if !crate::session::session_survives(
+            if !crate::auth::signed_cookie::session_survives(
                 secret,
                 &cookie.auth_hash,
                 cookie.iat,
@@ -1409,7 +1422,9 @@ mod tests {
                 .expect("connect_lazy never fails"),
         );
         let mut config = super::super::urls::Config::default();
-        config.session_secret = Some(crate::session::SessionSecret::from_bytes(vec![7u8; 32]));
+        config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ));
         AppState {
             pool,
             config: Arc::new(config),
@@ -1503,7 +1518,9 @@ mod outer_csrf_tests {
             .await
             .unwrap();
         let mut config = super::super::urls::Config::default();
-        config.session_secret = Some(crate::session::SessionSecret::from_bytes(vec![7u8; 32]));
+        config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ));
         let state = AppState {
             pool,
             config: Arc::new(config),

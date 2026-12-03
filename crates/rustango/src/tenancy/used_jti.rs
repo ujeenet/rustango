@@ -1,10 +1,10 @@
 //! A [`JtiStore`] in the registry database, so a spent handoff token or an
 //! ended impersonation stays spent across restarts and replicas.
 //!
-//! [`JtiStore`]: crate::jti_store::JtiStore
+//! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
+use crate::auth::jti_store::{JtiFuture, JtiStore};
 use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
-use crate::jti_store::{JtiFuture, JtiStore};
 use crate::sql::{ExistsPool as _, Pool};
 
 /// One spent id; the row can go once `exp` has passed.

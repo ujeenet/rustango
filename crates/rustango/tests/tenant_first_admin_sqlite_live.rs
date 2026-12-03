@@ -706,7 +706,7 @@ async fn a_set_password_link_holds_up_over_http() {
     // The tenant password form hints the policy's exact length.
     let min = format!(
         r#"minlength="{}""#,
-        rustango::password_validators::BUILTIN_FORM_MIN_LENGTH
+        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     );
     let inputs: Vec<&str> = html
         .split("<input")

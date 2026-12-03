@@ -301,9 +301,11 @@ async fn the_deactivate_helper_ends_sessions(pool: &Pool) {
     let env = bare(pool).await;
     let cookie = env.login().await;
     let pk = env.admin.id.get().copied().unwrap();
-    assert!(rustango::session::deactivate::<AdminUser>(pool, pk)
-        .await
-        .unwrap());
+    assert!(
+        rustango::auth::signed_cookie::deactivate::<AdminUser>(pool, pk)
+            .await
+            .unwrap()
+    );
     let mut row = env.row().await;
     assert!(!row.active);
     assert!(
@@ -316,9 +318,11 @@ async fn the_deactivate_helper_ends_sessions(pool: &Pool) {
         env.status(&cookie).await.is_redirection(),
         "a cookie from before the deactivation came back"
     );
-    assert!(!rustango::session::deactivate::<AdminUser>(pool, i64::MAX)
-        .await
-        .unwrap());
+    assert!(
+        !rustango::auth::signed_cookie::deactivate::<AdminUser>(pool, i64::MAX)
+            .await
+            .unwrap()
+    );
 }
 
 /// A signed but stale cookie logs this browser out and revokes nothing.

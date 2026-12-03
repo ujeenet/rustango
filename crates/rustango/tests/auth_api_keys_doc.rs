@@ -5,7 +5,7 @@
 
 #![cfg(feature = "api_keys")]
 
-use rustango::api_keys::{generate_key, hash_secret, split_token, verify_key};
+use rustango::auth::api_keys::{generate_key, hash_secret, split_token, verify_key};
 
 #[test]
 fn generate_split_verify_roundtrip() {

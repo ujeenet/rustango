@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use super::domain::{EmailAddr, PolicyError};
 use super::jwks::{self, IdTokenError};
 use super::Refusal;
-use crate::oauth2::{IssuerRule, NormalizedUser, OAuth2Flow, OAuth2Provider, TokenResponse};
+use crate::auth::oauth2::{IssuerRule, NormalizedUser, OAuth2Flow, OAuth2Provider, TokenResponse};
 
 /// Claims trusted only from a verified id_token.
 const ID_TOKEN_ONLY: &[&str] = &[

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::cache::{BoxedCache, InMemoryCache};
-use rustango::sessions::{Session, SessionStore};
+use rustango::auth::session_store::{Session, SessionStore};
 
 fn store() -> SessionStore {
     let cache: BoxedCache = Arc::new(InMemoryCache::new());

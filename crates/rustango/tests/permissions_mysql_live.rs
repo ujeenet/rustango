@@ -280,13 +280,13 @@ async fn typed_facade_for_model_pool_routes_through_codename_on_mysql() {
     };
     let uid = make_user(&pool, "henry_typed").await;
     let role_id = create_role_pool("typed", "", &pool).await.expect("role");
-    let codename = rustango::permissions::codename_for::<Post>("change");
+    let codename = rustango::auth::permissions::codename_for::<Post>("change");
     assert_eq!(codename, "perm_mysql_blog_post.change");
     grant_role_perm_pool(role_id, &codename, &pool)
         .await
         .expect("grant");
     assign_role_pool(uid, role_id, &pool).await.expect("assign");
-    let ok = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool)
+    let ok = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool)
         .await
         .expect("has_perm_for_model_pool");
     assert!(ok);

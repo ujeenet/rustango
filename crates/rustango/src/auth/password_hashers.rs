@@ -8,7 +8,7 @@
 //! asking anyone to reset a password.
 //!
 //! ```ignore
-//! use rustango::password_hashers::{
+//! use rustango::auth::password_hashers::{
 //!     PasswordHasherChain, Argon2idHasher, VerifyOutcome,
 //! };
 //!
@@ -36,8 +36,8 @@
 //! Verification uses the first hasher that claims the hash, so order
 //! only matters for `hash()`, which always takes the first entry.
 //!
-//! [`PasswordHasher`]: crate::password_hashers::PasswordHasher
-//! [`PasswordHasher::identify`]: crate::password_hashers::PasswordHasher::identify
+//! [`PasswordHasher`]: crate::auth::password_hashers::PasswordHasher
+//! [`PasswordHasher::identify`]: crate::auth::password_hashers::PasswordHasher::identify
 
 use std::fmt;
 
@@ -222,7 +222,7 @@ impl PasswordHasherChain {
         password: &str,
     ) -> Result<String, HasherError> {
         let (chain, password) = (std::sync::Arc::clone(self), password.to_owned());
-        crate::passwords::off_runtime(move || chain.hash(&password))
+        crate::auth::passwords::off_runtime(move || chain.hash(&password))
             .await
             .map_err(|_| HasherError::Busy)?
     }
@@ -238,7 +238,7 @@ impl PasswordHasherChain {
     ) -> Result<VerifyOutcome, HasherError> {
         let chain = std::sync::Arc::clone(self);
         let (password, stored) = (password.to_owned(), stored.to_owned());
-        crate::passwords::off_runtime(move || chain.verify(&password, &stored))
+        crate::auth::passwords::off_runtime(move || chain.verify(&password, &stored))
             .await
             .map_err(|_| HasherError::Busy)?
     }
@@ -246,8 +246,8 @@ impl PasswordHasherChain {
 
 // ------------------------------------------------------------------ Argon2idHasher
 
-/// Argon2id hasher over [`crate::passwords::hash`] /
-/// [`crate::passwords::verify`]. Put it first in the chain. From async
+/// Argon2id hasher over [`crate::auth::passwords::hash`] /
+/// [`crate::auth::passwords::verify`]. Put it first in the chain. From async
 /// code use [`PasswordHasherChain::verify_async`].
 #[cfg(feature = "passwords")]
 pub struct Argon2idHasher;
@@ -259,17 +259,17 @@ impl PasswordHasher for Argon2idHasher {
         "argon2id"
     }
     fn hash(&self, password: &str) -> Result<String, HasherError> {
-        crate::passwords::hash(password).map_err(|e| HasherError::Hash(e.to_string()))
+        crate::auth::passwords::hash(password).map_err(|e| HasherError::Hash(e.to_string()))
     }
     fn verify(&self, password: &str, stored: &str) -> Result<bool, HasherError> {
-        crate::passwords::verify(password, stored)
+        crate::auth::passwords::verify(password, stored)
             .map_err(|e| HasherError::Malformed(e.to_string()))
     }
     fn identify(&self, stored: &str) -> bool {
         stored.starts_with("$argon2id$")
     }
     fn needs_rehash(&self, stored: &str) -> bool {
-        crate::passwords::needs_rehash(stored)
+        crate::auth::passwords::needs_rehash(stored)
     }
 }
 
@@ -489,7 +489,7 @@ mod tests {
         let chain = PasswordHasherChain::new().with(Box::new(Argon2idHasher));
         let outcome = chain.verify("hunter2", &weak).unwrap();
         let new_hash = outcome.rehash().expect("weaker cost is rehashed");
-        assert!(!crate::passwords::needs_rehash(new_hash));
+        assert!(!crate::auth::passwords::needs_rehash(new_hash));
         let again = chain.verify("hunter2", new_hash).unwrap();
         assert_eq!(again, VerifyOutcome::Match { needs_rehash: None });
     }
@@ -497,7 +497,7 @@ mod tests {
     #[cfg(feature = "passwords")]
     #[tokio::test(flavor = "current_thread")]
     async fn async_chain_does_not_block_the_runtime() {
-        use crate::passwords::ticks_while;
+        use crate::auth::passwords::ticks_while;
         let chain = std::sync::Arc::new(PasswordHasherChain::new().with(Box::new(Argon2idHasher)));
         let (h, n) = ticks_while(chain.hash_async("hunter2")).await;
         assert!(n >= 2, "hash_async stalled the runtime ({n} ticks)");

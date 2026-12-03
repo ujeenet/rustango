@@ -7,7 +7,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::passwords::{hash, verify, strength_score, StrengthIssue};
+//! use rustango::auth::passwords::{hash, verify, strength_score, StrengthIssue};
 //!
 //! // Signup:
 //! let issues = strength_score(&new_password);
@@ -24,8 +24,8 @@
 //! }
 //! ```
 //!
-//! From async code call [`hash_async`](crate::passwords::hash_async) / [`verify_async`](crate::passwords::verify_async) /
-//! [`verify_dummy_async`](crate::passwords::verify_dummy_async); the sync calls block a runtime worker.
+//! From async code call [`hash_async`](crate::auth::passwords::hash_async) / [`verify_async`](crate::auth::passwords::verify_async) /
+//! [`verify_dummy_async`](crate::auth::passwords::verify_dummy_async); the sync calls block a runtime worker.
 
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
@@ -526,7 +526,7 @@ pub enum StrengthIssue {
 pub fn strength_score(password: &str) -> Vec<StrengthIssue> {
     let mut issues = Vec::new();
 
-    if password.chars().count() < crate::password_validators::BUILTIN_FORM_MIN_LENGTH {
+    if password.chars().count() < crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH {
         issues.push(StrengthIssue::TooShort);
     }
 

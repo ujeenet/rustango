@@ -2,13 +2,13 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
-use rustango::oauth2::NormalizedUser;
-use rustango::orm::casts::{Cast, EncryptedString};
-use rustango::sql::{Auto, Pool};
-use rustango::sso::link::{
+use rustango::auth::oauth2::NormalizedUser;
+use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
-use rustango::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
+use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
+use rustango::orm::casts::{Cast, EncryptedString};
+use rustango::sql::{Auto, Pool};
 use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
 
@@ -50,7 +50,7 @@ async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-link-tri-key");
     drop_table(pool, "rustango_sso_links").await;
     rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
-    rustango::sso::link::ensure_table(pool)
+    rustango::auth::sso::link::ensure_table(pool)
         .await
         .expect("links table");
     // `rustango_users` and the permission tables are shared with other
@@ -306,7 +306,7 @@ async fn a_hand_made_link_gets_its_key(pool: &Pool) {
     let stored = SsoLink::objects().fetch(pool).await.unwrap();
     assert_eq!(
         stored[0].key_sha256,
-        rustango::sso::link::key_sha256(key.issuer(), "sub-hand")
+        rustango::auth::sso::link::key_sha256(key.issuer(), "sub-hand")
     );
 }
 
@@ -414,13 +414,13 @@ fn policy_lock() -> &'static tokio::sync::Mutex<()> {
 /// (an imported `created_at` looks the same).
 async fn a_link_older_than_its_account(pool: &Pool) {
     use chrono::{TimeDelta, Utc};
-    use rustango::sso::link::{set_stale_links, StaleLinks};
+    use rustango::auth::sso::link::{set_stale_links, StaleLinks};
     let _g = policy_lock().lock().await;
     let key = app_key();
     let p = profile("sub-old", "new@example.com");
     let reused = Account::new(42, false, true).with_created_at(Utc::now());
     assert_eq!(
-        rustango::sso::link::stale_links(),
+        rustango::auth::sso::link::stale_links(),
         StaleLinks::Drop,
         "the default"
     );
@@ -722,7 +722,7 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             provider_id: team.id.get().copied().unwrap(),
             issuer: issuer.into(),
             subject: "sub-1".into(),
-            key_sha256: rustango::sso::link::key_sha256(issuer, "sub-1"),
+            key_sha256: rustango::auth::sso::link::key_sha256(issuer, "sub-1"),
             user_id: 1,
             created_at: Auto::default(),
             provisioned: false,

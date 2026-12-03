@@ -190,7 +190,7 @@ En cas d'épuisement : `429 Too Many Requests` avec l'en-tête `Retry-After`. Ch
 
 ### Limites de connexion intégrées
 
-Chaque connexion par mot de passe intégrée (admin, console opérateur, admin de tenant, JWT `/auth/login`) passe par `rustango::login_throttle` avant la recherche de l'utilisateur. Il vérifie, dans l'ordre, un verrou par nom d'utilisateur (5 échecs, 15 min) qui compte les noms inconnus comme les vrais, une limite par IP (20 connexions échouées/min ; en IPv6, par /64) et une limite globale par point de connexion (600 connexions échouées/min chacun pour l'admin, la console opérateur et chaque tenant). Une connexion réussie ne compte pas dans les limites. Un nom d'utilisateur qui s'est connecté depuis une IP au cours des 30 derniers jours passe outre une limite globale épuisée depuis cette IP, pour qu'une attaque depuis de nombreuses IP ne puisse pas verrouiller tous les utilisateurs. Depuis cette IP, il compte aussi sur son propre verrou par nom d'utilisateur, de sorte que les mauvais mots de passe d'un autre client ne le verrouillent pas ; sa limite par IP s'applique toujours. Une fois la ligne utilisateur trouvée, le verrou suit aussi le nom d'utilisateur stocké, de sorte que les graphies que la base considère égales (MySQL fait correspondre `alicé` à `alice`) partagent un même verrou. HTTP Basic et les clés d'API ont leur propre portée et ne comptent que les échecs. Une connexion refusée reçoit `429` avec `Retry-After`, et la même réponse que le compte existe ou non.
+Chaque connexion par mot de passe intégrée (admin, console opérateur, admin de tenant, JWT `/auth/login`) passe par `rustango::auth::login_throttle` avant la recherche de l'utilisateur. Il vérifie, dans l'ordre, un verrou par nom d'utilisateur (5 échecs, 15 min) qui compte les noms inconnus comme les vrais, une limite par IP (20 connexions échouées/min ; en IPv6, par /64) et une limite globale par point de connexion (600 connexions échouées/min chacun pour l'admin, la console opérateur et chaque tenant). Une connexion réussie ne compte pas dans les limites. Un nom d'utilisateur qui s'est connecté depuis une IP au cours des 30 derniers jours passe outre une limite globale épuisée depuis cette IP, pour qu'une attaque depuis de nombreuses IP ne puisse pas verrouiller tous les utilisateurs. Depuis cette IP, il compte aussi sur son propre verrou par nom d'utilisateur, de sorte que les mauvais mots de passe d'un autre client ne le verrouillent pas ; sa limite par IP s'applique toujours. Une fois la ligne utilisateur trouvée, le verrou suit aussi le nom d'utilisateur stocké, de sorte que les graphies que la base considère égales (MySQL fait correspondre `alicé` à `alice`) partagent un même verrou. HTTP Basic et les clés d'API ont leur propre portée et ne comptent que les échecs. Une connexion refusée reçoit `429` avec `Retry-After`, et la même réponse que le compte existe ou non.
 
 Derrière un reverse proxy, montez `RealIpLayer` avec vos proxys comme ci-dessus ; une application `Cli` appelle plutôt `Cli::with_trusted_proxies(["127.0.0.1/32"])?`. Sans cela, chaque client a l'adresse du proxy et partage un seul compartiment par IP ; un avertissement est journalisé une fois quand des en-têtes de transfert arrivent.
 
@@ -423,7 +423,7 @@ impl AuthBackend for OAuthBackend {
 Ne stockez jamais les mots de passe en clair. Hachez-les à l'inscription avec `hash`, et à la connexion comparez la tentative avec `verify`. Utilisez `strength_score` pour rejeter les mots de passe faibles avant même de les hacher.
 
 ```rust
-use rustango::passwords::{hash, verify, strength_score, StrengthIssue};
+use rustango::auth::passwords::{hash, verify, strength_score, StrengthIssue};
 
 // Signup
 let issues = strength_score(&new_password);
@@ -524,7 +524,7 @@ La liste noire en mémoire par défaut (`InMemoryJtiStore`) nettoie d'elle-même
 Les clés d'API permettent aux scripts et aux services de s'authentifier sans nom d'utilisateur, mot de passe ni session — pratique pour l'accès machine à machine. Vous générez une clé, la montrez à l'utilisateur une seule fois, et ne stockez que son préfixe et son hachage.
 
 ```rust
-use rustango::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
 
 // Issuance
 let (full_token, prefix, hash) = generate_key_async().await?;
@@ -549,7 +549,7 @@ Ces clés fonctionnent directement avec le `ApiKeyBackend` de la multi-tenancy �
 Le TOTP est le code à 6 chiffres d'une application d'authentification — un second facteur en plus du mot de passe. Vous générez un secret par utilisateur, le montrez sous forme de QR code pour l'enrôlement, puis vérifiez le code qu'il saisit à chaque connexion. Il suit la norme RFC 6238.
 
 ```rust
-use rustango::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
@@ -859,7 +859,7 @@ Quelques flux de bout en bout ont encore besoin d'être assemblés à partir des
 Déjà fournis (n'allez pas chercher un contournement) :
 
 - **Connexion sociale OAuth2 / OIDC** — `oauth2::providers` fournit les helpers Google, GitHub, Microsoft, GitLab et Discord (plus `OAuth2Provider::from_discovery` pour tout fournisseur OIDC), et `oauth2::router::oauth2_router` monte les routes de login + callback ; votre hook `OnAuthSuccess` retrouve l'utilisateur via `AuthSuccess::identity_key()` et définit le cookie de session.
-- **Verrouillage par compte** — `rustango::account_lockout::Lockout` (adossé au cache ; `is_locked` / `record_failure` / `clear`, `max_attempts` + `lockout_duration` configurables).
+- **Verrouillage par compte** — `rustango::auth::account_lockout::Lockout` (adossé au cache ; `is_locked` / `record_failure` / `clear`, `max_attempts` + `lockout_duration` configurables).
 - **Endpoint de rapport CSP** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Limitation de débit distribuée** — `rate_limit_cache::CacheRateLimitLayer` (voir [Limiter le débit des requêtes](#limiter-le-débit-des-requêtes)).
 

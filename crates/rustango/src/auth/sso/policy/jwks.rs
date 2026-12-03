@@ -13,8 +13,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde_json::{Map, Value};
 
+use crate::auth::oauth2::{IssuerRule, OAuth2Provider};
 use crate::http::outbound::TargetPolicy;
-use crate::oauth2::{IssuerRule, OAuth2Provider};
 
 /// Clock skew allowed on `exp` and `nbf`.
 const LEEWAY_SECS: i64 = 60;

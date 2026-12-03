@@ -13,7 +13,7 @@ tower layer.
 > **New to a term here?** *HMAC*, *shared secret*, *replay*, *constant-time compare* —
 > see the [glossary](glossary.md).
 
-> **Source:** `rustango::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
+> **Source:** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
 > `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — behind the `hmac-auth` feature (on by default; replay
 > protection additionally needs `cache`, and `bind_tenants` / `KeyTenantResolver`
 > need `tenancy`).
@@ -88,7 +88,7 @@ front of the routes you want to protect:
 
 ```rust
 use std::sync::Arc;
-use rustango::hmac_auth::{HmacAuthLayer, KeyResolver};
+use rustango::auth::hmac_auth::{HmacAuthLayer, KeyResolver};
 use tower::Layer;
 
 // Resolve key ids to secrets — back this with your DB / secret store.
@@ -128,7 +128,7 @@ with an unknown key and it's a `401`:
 attach (`sign_request` is the variant that takes an explicit RFC 3339 date):
 
 ```rust
-use rustango::hmac_auth::sign_now;
+use rustango::auth::hmac_auth::sign_now;
 
 let body = br#"{"amount": 100}"#;
 let (x_date, authorization) =

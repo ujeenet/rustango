@@ -186,4 +186,51 @@ moved_modules! {
     databases => orm::databases;
     #[cfg(feature = "signals")]
     signals => orm::signals;
+    // auth
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    access => auth::access;
+    #[cfg(feature = "passwords")]
+    passwords => auth::passwords;
+    password_hashers => auth::password_hashers;
+    password_validators => auth::password_validators;
+    #[cfg(feature = "jwt")]
+    jwt => auth::jwt;
+    jti_store => auth::jti_store;
+    #[cfg(feature = "totp")]
+    totp => auth::totp;
+    #[cfg(feature = "passkey")]
+    passkey => auth::passkey;
+    #[cfg(feature = "hmac-auth")]
+    hmac_auth => auth::hmac_auth;
+    #[cfg(feature = "api_keys")]
+    api_keys => auth::api_keys;
+    #[cfg(feature = "_axum")]
+    bearer => auth::bearer;
+    #[cfg(feature = "_axum")]
+    auth_decorators => auth::decorators;
+    #[cfg(feature = "auth_flows")]
+    auth_flows => auth::flows;
+    #[cfg(feature = "tenancy")]
+    permissions => auth::permissions;
+    #[cfg(feature = "admin")]
+    object_permissions => auth::object_permissions;
+    #[cfg(feature = "cache")]
+    account_lockout => auth::account_lockout;
+    #[cfg(any(feature = "config", feature = "tenancy"))]
+    login_field => auth::login_field;
+    #[cfg(feature = "admin")]
+    login_throttle => auth::login_throttle;
+    #[cfg(feature = "oauth2")]
+    oauth2 => auth::oauth2;
+    #[cfg(any(
+        feature = "admin",
+        feature = "tenancy",
+        feature = "csrf",
+        feature = "sse"
+    ))]
+    session => auth::signed_cookie;
+    #[cfg(feature = "sessions")]
+    sessions => auth::session_store;
+    #[cfg(feature = "sso")]
+    sso => auth::sso;
 }

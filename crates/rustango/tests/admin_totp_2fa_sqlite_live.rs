@@ -13,8 +13,8 @@
 //! lifecycle end-to-end against a real engine.
 
 use rustango::admin::totp_store;
+use rustango::auth::totp::{self, TotpSecret};
 use rustango::sql::{sqlx, Pool};
-use rustango::totp::{self, TotpSecret};
 
 async fn pool() -> Pool {
     // Pin to one connection: a `sqlite::memory:` DB is per-connection, so

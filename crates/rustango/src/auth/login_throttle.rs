@@ -1,6 +1,6 @@
 //! One gate in front of every built-in password login.
 //!
-//! [`LoginThrottle::begin`](crate::login_throttle::LoginThrottle::begin) runs before the user lookup and reserves, in
+//! [`LoginThrottle::begin`](crate::auth::login_throttle::LoginThrottle::begin) runs before the user lookup and reserves, in
 //! order, an account-lock attempt, a per-IP token and a token from the
 //! scope's global limit. Reserving before the password check means a
 //! parallel burst cannot all pass a peek (#2378). A request refused by
@@ -10,25 +10,25 @@
 //!
 //! - **Account lock**: keyed by the normalized *submitted* username, so
 //!   an unknown name is limited exactly like a real one. Once the row is
-//!   found, [`LoginAttempt::resolve`](crate::login_throttle::LoginAttempt::resolve) adds the stored username, so every
+//!   found, [`LoginAttempt::resolve`](crate::auth::login_throttle::LoginAttempt::resolve) adds the stored username, so every
 //!   spelling the database matches to one account shares one lock.
-//! - **Per IP** (IPv6 by /64) and **per scope** ([`LoginScope`](crate::login_throttle::LoginScope)): only
+//! - **Per IP** (IPv6 by /64) and **per scope** ([`LoginScope`](crate::auth::login_throttle::LoginScope)): only
 //!   failed attempts use them up; a successful login gives its token back,
 //!   so credentials sent on every request (HTTP Basic, API keys) only hold
 //!   a token while they are checked. Only failures lock an account.
 //! - **Known clients**: a username that signed in from an IP within
-//!   [`KNOWN_CLIENT_TTL`](crate::login_throttle::KNOWN_CLIENT_TTL) skips a spent global limit from that IP, so a
+//!   [`KNOWN_CLIENT_TTL`](crate::auth::login_throttle::KNOWN_CLIENT_TTL) skips a spent global limit from that IP, so a
 //!   spray from many IPs cannot lock every user out. From that IP it counts
 //!   on its own account lock, so a guesser elsewhere cannot lock it out;
 //!   its per-IP limit still applies.
 //!
 //! Shared across scopes: the per-IP buckets (agent secrets have their
 //! own), the account-lock store and the password-hashing queue
-//! ([`crate::passwords`]).
+//! ([`crate::auth::passwords`]).
 //!
 //! State: the per-IP and global buckets are in-process unless built
-//! with [`LoginThrottle::with_cache`](crate::login_throttle::LoginThrottle::with_cache); the account lock uses
-//! [`crate::account_lockout::shared`]. Back both with a shared cache at
+//! with [`LoginThrottle::with_cache`](crate::auth::login_throttle::LoginThrottle::with_cache); the account lock uses
+//! [`crate::auth::account_lockout::shared`]. Back both with a shared cache at
 //! boot when you run more than one replica.
 //!
 //! Behind a reverse proxy, mount [`crate::middleware::real_ip::RealIpLayer`] with
@@ -45,7 +45,7 @@ use axum::response::Response;
 
 use tokio::sync::Notify;
 
-use crate::account_lockout::{Reservation, ReservedSlot};
+use crate::auth::account_lockout::{Reservation, ReservedSlot};
 use crate::cache::BoxedCache;
 use crate::middleware::rate_limit::RateLimitLayer;
 use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
@@ -263,7 +263,7 @@ struct Buckets {
     in_flight: InFlight,
     /// A test's own lockout in place of the shared one.
     #[cfg(test)]
-    lockout: Option<&'static crate::account_lockout::Lockout>,
+    lockout: Option<&'static crate::auth::account_lockout::Lockout>,
 }
 
 /// How often a waiting attempt re-checks a limit held elsewhere.
@@ -335,12 +335,12 @@ enum Blocked {
 }
 
 impl Buckets {
-    fn lockout(&self) -> &'static crate::account_lockout::Lockout {
+    fn lockout(&self) -> &'static crate::auth::account_lockout::Lockout {
         #[cfg(test)]
         if let Some(l) = self.lockout {
             return l;
         }
-        crate::account_lockout::shared()
+        crate::auth::account_lockout::shared()
     }
 
     /// Wait for an attempt in flight at the full gate to settle; refuse
@@ -641,14 +641,14 @@ impl LoginThrottle {
     /// # Errors
     /// [`LoginRefused::Throttled`] when the account is locked or a limit
     /// is spent by failures; [`LoginRefused::Busy`] when in-flight
-    /// attempts do not settle within [`crate::passwords::hash_wait`].
+    /// attempts do not settle within [`crate::auth::passwords::hash_wait`].
     pub async fn begin(
         &self,
         scope: &LoginScope,
         ip: &ClientIp,
         username: &str,
     ) -> Result<LoginAttempt, LoginRefused> {
-        let deadline = tokio::time::Instant::now() + crate::passwords::hash_wait();
+        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
         self.begin_until(scope, ip, username, deadline).await
     }
 
@@ -786,7 +786,7 @@ impl LoginThrottle {
         ip: &ClientIp,
         username: &str,
     ) -> Result<PerRequestAttempt, LoginRefused> {
-        let deadline = tokio::time::Instant::now() + crate::passwords::hash_wait();
+        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
         let held = match self.take_quiet(scope, ip, username).await {
             Some(slot) => PerRequestHeld::Quiet(slot),
             // Not quiet, or not counted: the login path counts, waits or refuses.
@@ -954,7 +954,7 @@ impl LoginAttempt {
             return Ok(());
         }
         // Waits only on attempts past `resolve`, which never wait again.
-        let deadline = tokio::time::Instant::now() + crate::passwords::hash_wait();
+        let deadline = tokio::time::Instant::now() + crate::auth::passwords::hash_wait();
         loop {
             match held.reserve_lock(key.clone()).await {
                 Ok(()) => return Ok(()),
@@ -1194,7 +1194,7 @@ impl Held {
     /// Count the attempt against the account before the password check.
     async fn reserve_lock(&mut self, key: String) -> Result<(), Blocked> {
         let lockout = self.buckets.lockout();
-        crate::account_lockout::warn_once_on_weak_store(lockout);
+        crate::auth::account_lockout::warn_once_on_weak_store(lockout);
         match lockout.reserve(&key).await {
             Reservation::Counted(slot) => {
                 self.gates.enter(key.clone());
@@ -1488,7 +1488,7 @@ mod tests {
         {
             let user = format!("code-victim-{n}");
             let from = ip(&format!("10.63.{n}.1"));
-            for _ in 1..crate::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            for _ in 1..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
                 t.begin(&s, &from, &user).await.unwrap().failed().await;
             }
             let a = t.begin(&s, &from, &user).await.unwrap();
@@ -1511,7 +1511,7 @@ mod tests {
         });
         let s = LoginScope::App("t-code-clear".into());
         let from = ip("10.65.0.1");
-        let max = crate::account_lockout::DEFAULT_MAX_ATTEMPTS;
+        let max = crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS;
         for _ in 1..max {
             let a = t.begin(&s, &from, "codes").await.unwrap();
             a.settle_code(Some(false), "000000", CodeStep::Account)
@@ -1544,7 +1544,7 @@ mod tests {
         let sso = LoginScope::Sso("t-app-lock".into());
         assert_ne!(app.key(), sso.key());
         for (n, (scope, locks)) in [(app, true), (sso, false)].into_iter().enumerate() {
-            for i in 0..crate::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            for i in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
                 t.begin(&scope, &ip(&format!("10.61.{n}.{i}")), "app-victim")
                     .await
                     .expect("refused before the lock")
@@ -2020,7 +2020,7 @@ mod tests {
         let n = burst(&t, &s, at, "victim", 50, |_| true).await;
         assert_eq!(
             n,
-            crate::account_lockout::DEFAULT_MAX_ATTEMPTS as usize,
+            crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS as usize,
             "the lock check must reserve, not peek"
         );
         let r = t.begin(&s, &ip("10.9.11.1"), "victim").await;
@@ -2358,7 +2358,7 @@ mod tests {
         let a = r[0].begin(&s, &client, "bob").await.unwrap();
         a.succeeded().await;
         let compared = per_request_burst(&r, &s, &client, "bob", 30).await;
-        let max = crate::account_lockout::shared().attempt_limit() as usize;
+        let max = crate::auth::account_lockout::shared().attempt_limit() as usize;
         assert!(compared <= max, "{compared} guesses were compared");
     }
 
@@ -2394,7 +2394,9 @@ mod tests {
         // A known client's misses count on its own lock.
         let key = known_lock_key(&account_key(&s.key(), "carol"), "10.9.70.3");
         assert_eq!(
-            crate::account_lockout::shared().attempt_count(&key).await,
+            crate::auth::account_lockout::shared()
+                .attempt_count(&key)
+                .await,
             1
         );
     }
@@ -2416,7 +2418,9 @@ mod tests {
         }
         let key = account_key(&s.key(), "erin");
         assert_eq!(
-            crate::account_lockout::shared().attempt_count(&key).await,
+            crate::auth::account_lockout::shared()
+                .attempt_count(&key)
+                .await,
             1
         );
     }
@@ -2493,7 +2497,7 @@ mod tests {
             Duration::from_millis(100),
         ));
         let lockout: &'static _ = Box::leak(Box::new(
-            crate::account_lockout::Lockout::new(slow).max_attempts(1),
+            crate::auth::account_lockout::Lockout::new(slow).max_attempts(1),
         ));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let s = tenant("t-cancel-failed");
@@ -2601,7 +2605,7 @@ mod tests {
             ..LoginLimits::default()
         };
         let mut t = LoginThrottle::with_cache(limits, cache.clone());
-        let lockout: &'static _ = Box::leak(Box::new(crate::account_lockout::Lockout::new(
+        let lockout: &'static _ = Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(
             cache.clone(),
         )));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
@@ -2713,7 +2717,8 @@ mod tests {
         let counted = Arc::new(PrefixDeletes::default());
         let cache: BoxedCache = counted.clone();
         let mut t = LoginThrottle::with_cache(LoginLimits::default(), cache.clone());
-        let lockout: &'static _ = Box::leak(Box::new(crate::account_lockout::Lockout::new(cache)));
+        let lockout: &'static _ =
+            Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(cache)));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let (acme, home) = (LoginScope::TenantBasic(ts("once")), ip("10.8.2.1"));
         t.begin(&acme, &home, "bob").await.unwrap().failed().await;
@@ -2732,7 +2737,8 @@ mod tests {
         let known: BoxedCache = Arc::new(CountingCalls::default());
         let mut t = LoginThrottle::with_cache(LoginLimits::default(), known);
         let locks: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
-        let lockout: &'static _ = Box::leak(Box::new(crate::account_lockout::Lockout::new(locks)));
+        let lockout: &'static _ =
+            Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(locks)));
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
         let basic = LoginScope::TenantBasic(ts("partial"));
         t.begin(&basic, &ip("10.8.1.1"), "bob")
@@ -2748,7 +2754,7 @@ mod tests {
 
     /// `t` counting account locks in `cache` instead of the shared lockout.
     fn with_lockout(mut t: LoginThrottle, cache: Arc<CountingCalls>) -> LoginThrottle {
-        let lockout = crate::account_lockout::Lockout::new(cache);
+        let lockout = crate::auth::account_lockout::Lockout::new(cache);
         Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(Box::leak(Box::new(lockout)));
         t
     }
@@ -2809,12 +2815,12 @@ mod tests {
         let (s, client) = (LoginScope::TenantBasic(ts("t-one-wait")), ip("10.9.70.4"));
         let a = t.begin(&s, &client, "dan").await.unwrap();
         a.succeeded().await;
-        let max = crate::account_lockout::shared().attempt_limit() as usize;
+        let max = crate::auth::account_lockout::shared().attempt_limit() as usize;
         let mut held = Vec::new();
         for _ in 0..max {
             held.push(t.begin_per_request(&s, &client, "dan").await.unwrap());
         }
-        let wait = crate::passwords::hash_wait();
+        let wait = crate::auth::passwords::hash_wait();
         let started = tokio::time::Instant::now();
         let late = {
             let (t, s, client) = (Arc::clone(&t), s.clone(), client.clone());

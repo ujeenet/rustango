@@ -10,8 +10,8 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use rustango::auth::sso::{LinkSource, SsoProvider};
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
-use rustango::sso::{LinkSource, SsoProvider};
 use rustango::tenancy::tenant_console::{
     decode, encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -220,8 +220,10 @@ async fn boot_with(permissions: bool) -> Env {
         rustango::testkit::create_tables_for::<SsoProvider>(&pool)
             .await
             .unwrap();
-        rustango::sso::link::ensure_table(&pool).await.unwrap();
-        rustango::testkit::create_tables_for::<rustango::sso::policy::SsoInvite>(&pool)
+        rustango::auth::sso::link::ensure_table(&pool)
+            .await
+            .unwrap();
+        rustango::testkit::create_tables_for::<rustango::auth::sso::policy::SsoInvite>(&pool)
             .await
             .unwrap();
         if permissions {
@@ -743,7 +745,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (c, s, issuer) = (calls.clone(), seen.clone(), env.idp.issuer.clone());
-    rustango::sso::set_client_config(move |t| {
+    rustango::auth::sso::set_client_config(move |t| {
         if t.issuer_url != Some(issuer.as_str()) {
             return None;
         }
@@ -752,7 +754,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
         Some(Arc::new(move |b: reqwest::ClientBuilder| {
             c.fetch_add(1, Ordering::SeqCst);
             b
-        }) as rustango::oauth2::ClientConfig)
+        }) as rustango::auth::oauth2::ClientConfig)
     });
 
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
@@ -1172,13 +1174,18 @@ async fn check_deploy_names_providers_that_refuse_every_user() {
     assert!(!out.contains("`globex`"), "globex has no users: {out}");
 
     // Linked once, the provider signs that user in: no warning.
-    let corp = rustango::sso::resolve_by_slug(env.pool(), "corp", String::new())
+    let corp = rustango::auth::sso::resolve_by_slug(env.pool(), "corp", String::new())
         .await
         .unwrap()
         .unwrap();
-    rustango::sso::link::create_link(env.pool(), &corp.key(LinkSource::Tenant), "sub-ann", ann)
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        env.pool(),
+        &corp.key(LinkSource::Tenant),
+        "sub-ann",
+        ann,
+    )
+    .await
+    .unwrap();
     env.set_shared_email_link(true).await;
     let out = env.check_deploy().await;
     assert!(!out.contains("refuses every"), "{out}");
@@ -1473,7 +1480,7 @@ async fn only_a_superuser_writes_links_and_providers() {
     let root = env.user("root", "root@example.com", true).await;
     let ann = env.user("ann", "ann@example.com", false).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::testkit::create_tables_for::<rustango::sso::policy::SsoLandingRule>(env.pool())
+    rustango::testkit::create_tables_for::<rustango::auth::sso::policy::SsoLandingRule>(env.pool())
         .await
         .unwrap();
     for table in [
@@ -1496,7 +1503,7 @@ async fn only_a_superuser_writes_links_and_providers() {
     }
     env.tenant_provider("corp", true).await;
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
-    let link_id = rustango::sso::SsoLink::objects()
+    let link_id = rustango::auth::sso::SsoLink::objects()
         .fetch(env.pool())
         .await
         .unwrap()[0]
@@ -1563,7 +1570,7 @@ async fn only_a_superuser_writes_links_and_providers() {
         .admin_post(root, "/__admin/rustango_sso_links", &new_link)
         .await;
     assert_ne!(resp, StatusCode::FORBIDDEN);
-    assert!(rustango::sso::SsoLink::objects()
+    assert!(rustango::auth::sso::SsoLink::objects()
         .fetch(env.pool())
         .await
         .unwrap()
@@ -1573,7 +1580,7 @@ async fn only_a_superuser_writes_links_and_providers() {
 
 #[tokio::test]
 async fn a_failed_link_insert_leaves_no_member_behind() {
-    use rustango::sso::ProviderKey;
+    use rustango::auth::sso::ProviderKey;
     let _g = SUITE.lock().await;
     let env = boot().await;
     // Test-only DDL: make every link insert fail.
@@ -1649,13 +1656,15 @@ async fn real_tenant_migrations_create_the_link_table() {
     .await;
     let tenant = Pool::connect(&url).await.unwrap();
     // No `ensure_table`: the migrations made it, with its unique key.
-    let key = rustango::sso::ProviderKey::app("https://idp.example").unwrap();
-    rustango::sso::link::create_link(&tenant, &key, "sub", 1)
+    let key = rustango::auth::sso::ProviderKey::app("https://idp.example").unwrap();
+    rustango::auth::sso::link::create_link(&tenant, &key, "sub", 1)
         .await
         .unwrap();
-    assert!(rustango::sso::link::create_link(&tenant, &key, "sub", 2)
-        .await
-        .is_err());
+    assert!(
+        rustango::auth::sso::link::create_link(&tenant, &key, "sub", 2)
+            .await
+            .is_err()
+    );
 }
 
 // ---- bare admin ---------------------------------------------------------
@@ -1703,7 +1712,7 @@ async fn idp_tenant_pinning_trusts_only_a_verified_id_token() {
 /// the login page shows a fixed message and the tenant's escaped note only.
 #[tokio::test]
 async fn tenant_domain_rule_refuses_a_linked_user() {
-    use rustango::sso::policy::SsoTenantPolicy;
+    use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
     rustango::orm::audit::ensure_table_pool(env.pool())
@@ -1839,7 +1848,7 @@ async fn tenant_refusals_look_like_no_account() {
 /// invited role; refused sign-ups look like an unknown account.
 #[tokio::test]
 async fn tenant_console_signs_up_an_invitee_only() {
-    use rustango::sso::policy::SsoInvite;
+    use rustango::auth::sso::policy::SsoInvite;
     let _g = SUITE.lock().await;
     let env = boot().await;
     rustango::orm::audit::ensure_table_pool(env.pool())
@@ -1963,14 +1972,19 @@ async fn bare_admin_domain_rule_refuses_a_linked_admin() {
         .await
         .unwrap()
         .remove(0);
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     idp.assert("sub-root", "root@example.com");
     assert!(signed_in(
         &handshake(&app, "admin.test", "/login", "corp").await
@@ -1995,7 +2009,9 @@ async fn bare_admin() -> (Router, Pool, Idp) {
     rustango::testkit::create_tables_for::<SsoProvider>(&pool)
         .await
         .unwrap();
-    rustango::sso::link::ensure_table(&pool).await.unwrap();
+    rustango::auth::sso::link::ensure_table(&pool)
+        .await
+        .unwrap();
     // The sign-in reads the TOTP device table when `totp` is on (#2249).
     #[cfg(feature = "totp")]
     rustango::admin::totp_store::ensure_table(&pool)
@@ -2010,7 +2026,9 @@ async fn bare_admin() -> (Router, Pool, Idp) {
     root.email = Some("root@example.com".into());
     root.insert(&pool).await.unwrap();
     let app = rustango::admin::Builder::new(pool.clone())
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build();
     (app, pool, idp)
 }
@@ -2038,15 +2056,20 @@ async fn bare_admin_never_links_by_email_and_signs_in_by_link() {
         .await
         .unwrap()
         .remove(0);
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
     assert_eq!(key.issuer(), format!("oidc|{}", idp.issuer));
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     let resp = handshake(&app, "admin.test", "/login", "corp").await;
     assert!(signed_in(&resp), "{}", location(&resp));
 
@@ -2081,12 +2104,12 @@ async fn check_deploy_names_an_unlinked_admin_provider() {
         out.contains("[warning] [sso] admin provider `corp` has no SsoLink rows"),
         "{out}"
     );
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", 1)
+    rustango::auth::sso::link::create_link(&pool, &key, "sub-root", 1)
         .await
         .unwrap();
     assert!(!check().await.contains("[sso]"));
@@ -2105,14 +2128,19 @@ async fn a_bare_admin_sso_login_lands_after_the_logout_cutoff() {
         .await
         .unwrap()
         .remove(0);
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     let cut = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 60, 0).unwrap();
     root.sessions_revoked_at = Some(cut);
     root.save(&pool).await.unwrap();
@@ -2156,12 +2184,12 @@ async fn bare_admin_linked() -> (Router, Pool, Idp, i64) {
         .get()
         .copied()
         .unwrap();
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", uid)
+    rustango::auth::sso::link::create_link(&pool, &key, "sub-root", uid)
         .await
         .unwrap();
     idp.assert("sub-root", "root@example.com");
@@ -2307,7 +2335,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     use rustango::admin::totp_store;
     let _g = SUITE.lock().await;
     let (app, pool, _idp, uid) = bare_admin_linked().await;
-    let device = rustango::totp::TotpSecret::generate();
+    let device = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, uid, &device)
         .await
         .unwrap();
@@ -2319,7 +2347,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
         html.contains(r#"name="next" value="&#x2F;cms-admin""#),
         "{html}"
     );
-    let code = rustango::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, 30, 6);
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));
     assert_eq!(location(&done), "/cms-admin");
@@ -2332,7 +2360,7 @@ async fn a_bare_admin_sso_next_survives_the_totp_step() {
     use rustango::admin::totp_store;
     let _g = SUITE.lock().await;
     let (app, pool, _idp, uid) = bare_admin_linked().await;
-    let device = rustango::totp::TotpSecret::generate();
+    let device = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, uid, &device)
         .await
         .unwrap();
@@ -2359,7 +2387,7 @@ async fn a_bare_admin_sso_next_survives_the_totp_step() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, 30, 6)
             )))
             .unwrap(),
     )
@@ -2382,15 +2410,15 @@ async fn a_bare_admin_sso_login_owes_the_totp_code() {
         .unwrap()
         .remove(0);
     let uid = root.id.get().copied().unwrap();
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
         .key(LinkSource::Admin);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", uid)
+    rustango::auth::sso::link::create_link(&pool, &key, "sub-root", uid)
         .await
         .unwrap();
-    let device = rustango::totp::TotpSecret::generate();
+    let device = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, uid, &device)
         .await
         .unwrap();
@@ -2430,7 +2458,7 @@ async fn a_bare_admin_sso_login_owes_the_totp_code() {
         !signed_in(&submit(String::new(), "rustango_admin_sso_totp=forged.x".into()).await),
         "forged pending cookie"
     );
-    let code = rustango::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, 30, 6);
     let done = submit(code, pending).await;
     assert!(signed_in(&done), "right code signs in");
     // The provider's lifetime survives the code step.
@@ -2459,19 +2487,21 @@ async fn real_admin_migrations_create_the_link_table() {
     )
     .await
     .unwrap();
-    let key = rustango::sso::ProviderKey::app("https://idp.example").unwrap();
-    rustango::sso::link::create_link(&pool, &key, "sub", 1)
+    let key = rustango::auth::sso::ProviderKey::app("https://idp.example").unwrap();
+    rustango::auth::sso::link::create_link(&pool, &key, "sub", 1)
         .await
         .unwrap();
-    assert!(rustango::sso::link::create_link(&pool, &key, "sub", 2)
-        .await
-        .is_err());
+    assert!(
+        rustango::auth::sso::link::create_link(&pool, &key, "sub", 2)
+            .await
+            .is_err()
+    );
 }
 
 // ---- member flow --------------------------------------------------------
 
-fn profile(sub: &str, email: &str) -> rustango::oauth2::NormalizedUser {
-    rustango::oauth2::NormalizedUser {
+fn profile(sub: &str, email: &str) -> rustango::auth::oauth2::NormalizedUser {
+    rustango::auth::oauth2::NormalizedUser {
         provider: "google".into(),
         provider_user_id: sub.into(),
         email: Some(email.into()),
@@ -2484,7 +2514,7 @@ fn profile(sub: &str, email: &str) -> rustango::oauth2::NormalizedUser {
 
 #[tokio::test]
 async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
-    use rustango::sso::ProviderKey;
+    use rustango::auth::sso::ProviderKey;
     let _g = SUITE.lock().await;
     let env = boot().await;
     let pool = env.pool();
@@ -2542,21 +2572,21 @@ async fn member_flow_provisions_with_a_link_and_tells_not_linked_apart() {
 /// does not let an email from another domain in.
 #[tokio::test]
 async fn member_sign_in_applies_the_provider_rules() {
-    use rustango::sso::LinkSource;
+    use rustango::auth::sso::LinkSource;
     let _g = SUITE.lock().await;
     let env = boot().await;
     let pool = env.pool();
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let resolved = rustango::sso::resolve_by_slug(pool, "corp", "https://x/cb".into())
+    let resolved = rustango::auth::sso::resolve_by_slug(pool, "corp", "https://x/cb".into())
         .await
         .unwrap()
         .expect("corp");
     let key = resolved.key(LinkSource::Tenant);
     let policy = resolved
         .effective_policy()
-        .default_signup(rustango::sso::policy::SignupMode::Open);
+        .default_signup(rustango::auth::sso::policy::SignupMode::Open);
     let p = profile("g-out", "out@example.com");
     let got = member_sign_in::member_sign_in(pool, &key, &policy, &p).await;
     assert!(!matches!(got, Ok(MemberSignIn::Member(_))), "{got:?}");
@@ -2748,7 +2778,7 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         take(),
         ["failed:admin_sso:InvalidCredentials:root@example.com:-"]
     );
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
@@ -2759,9 +2789,14 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         .await
         .unwrap()
         .remove(0);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     handshake(&app, "admin.test", "/login", "corp").await;
     assert_eq!(take(), ["in:admin_sso:root:-"]);
 
@@ -2937,7 +2972,7 @@ async fn upgrading_adds_the_framework_column_once() {
     let mut p = p;
     p.insert(&pool).await.unwrap();
     assert!(
-        rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+        rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
             .await
             .unwrap()
             .unwrap()
@@ -2947,7 +2982,7 @@ async fn upgrading_adds_the_framework_column_once() {
 
 #[tokio::test]
 async fn admin_written_links_get_the_key_and_stay_unique() {
-    use rustango::sso::SsoLink;
+    use rustango::auth::sso::SsoLink;
     let _g = SUITE.lock().await;
     let env = boot().await;
     let root = env.user("root", "root@example.com", true).await;
@@ -2969,7 +3004,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
     assert_eq!(rows.len(), 1, "the second row for one identity is refused");
     assert_eq!(
         rows[0].key_sha256,
-        rustango::sso::link::key_sha256(&issuer, "sub-a")
+        rustango::auth::sso::link::key_sha256(&issuer, "sub-a")
     );
     assert_eq!(env.sso("corp", "sub-a", "x@example.com").await, Ok(ann));
 
@@ -2984,7 +3019,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
     let rows = links().await;
     assert_eq!(
         rows[0].key_sha256,
-        rustango::sso::link::key_sha256(&issuer, "sub-b")
+        rustango::auth::sso::link::key_sha256(&issuer, "sub-b")
     );
     assert_eq!(env.sso("corp", "sub-b", "x@example.com").await, Ok(ann));
     assert!(env.sso("corp", "sub-a", "x@example.com").await.is_err());
@@ -3102,7 +3137,7 @@ async fn member_sso_failures_have_an_error_status_and_no_store() {
 
 /// A tenant settings row in tenant 0.
 async fn tenant_settings(env: &Env, password_login: &str, default_provider: Option<&str>) {
-    use rustango::sso::policy::SsoTenantPolicy;
+    use rustango::auth::sso::policy::SsoTenantPolicy;
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(env.pool())
         .await
         .unwrap();
@@ -3255,7 +3290,7 @@ async fn sso_refusals_are_throttled_apart_from_passwords() {
     env.tenant_provider("corp", false).await;
     env.idp.assert("sub-eve", "eve@example.com");
     let ip = "10.250.7.9";
-    let limit = rustango::login_throttle::shared().limits().ip_limit;
+    let limit = rustango::auth::login_throttle::shared().limits().ip_limit;
     for _ in 0..limit {
         let r = handshake_from(
             &env.admin,
@@ -3377,7 +3412,7 @@ async fn the_bare_admin_session_ttl_is_the_shortest() {
     let _g = SUITE.lock().await;
     let (app, pool, idp) = bare_admin().await;
     set_number(&pool, "corp", "session_ttl_secs", 120).await;
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
@@ -3388,9 +3423,14 @@ async fn the_bare_admin_session_ttl_is_the_shortest() {
         .await
         .unwrap()
         .remove(0);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     idp.assert("sub-root", "root@example.com");
     let resp = handshake(&app, "admin.test", "/login", "corp").await;
     assert!(signed_in(&resp), "{}", location(&resp));
@@ -3519,7 +3559,7 @@ async fn bare_admin_password_login_honours_sso_only() {
     let (app, pool, _idp) = bare_admin().await;
     let mut ed = AdminUser::new_with_password("ed", "pw-123456789", false).unwrap();
     ed.insert(&pool).await.unwrap();
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
@@ -3531,7 +3571,7 @@ async fn bare_admin_password_login_honours_sso_only() {
         .unwrap()
         .remove(0);
     for (sub, u) in [("sub-ed", &ed), ("sub-root", &root)] {
-        rustango::sso::link::create_link(&pool, &key, sub, u.id.get().copied().unwrap())
+        rustango::auth::sso::link::create_link(&pool, &key, sub, u.id.get().copied().unwrap())
             .await
             .unwrap();
     }
@@ -3679,7 +3719,7 @@ async fn tenant_console_sso_works_on_its_host_and_under_its_prefix() {
             "{host}"
         );
     }
-    let links = rustango::sso::SsoLink::objects()
+    let links = rustango::auth::sso::SsoLink::objects()
         .filter("subject", "sub-ann")
         .fetch(env.pool())
         .await
@@ -3937,7 +3977,7 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
     assert!(!member_session(&again), "member replay signed in");
 
     let (admin, pool, idp) = bare_admin().await;
-    let key = rustango::sso::resolve_by_slug(&pool, "corp", String::new())
+    let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
         .unwrap()
         .unwrap()
@@ -3948,9 +3988,14 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
         .await
         .unwrap()
         .remove(0);
-    rustango::sso::link::create_link(&pool, &key, "sub-root", root.id.get().copied().unwrap())
-        .await
-        .unwrap();
+    rustango::auth::sso::link::create_link(
+        &pool,
+        &key,
+        "sub-root",
+        root.id.get().copied().unwrap(),
+    )
+    .await
+    .unwrap();
     idp.assert("sub-root", "root@example.com");
     let (first, again) = replayed(&admin, "admin.test", "/login", "corp").await;
     assert!(signed_in(&first), "bare admin: {}", location(&first));
@@ -3990,7 +4035,10 @@ async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
     let _g = SUITE.lock().await;
     // Secure cookies come from the prod tier when nothing set them at boot.
     let _prod = EnvVar::set("RUSTANGO_ENV", "prod");
-    assert!(rustango::session::secure_cookies(), "secure cookies are on");
+    assert!(
+        rustango::auth::signed_cookie::secure_cookies(),
+        "secure cookies are on"
+    );
     let env = boot().await;
     let ann = env.user("ann", "ann@example.com", false).await;
     env.tenant_provider("corp", true).await;
@@ -4083,7 +4131,7 @@ async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
 /// row tightens it there and nowhere else.
 #[tokio::test]
 async fn a_shared_override_row_tightens_the_tenant_console() {
-    use rustango::sso::policy::SsoSharedOverride;
+    use rustango::auth::sso::policy::SsoSharedOverride;
     let _g = SUITE.lock().await;
     let env = boot().await;
     rustango::orm::audit::ensure_table_pool(env.pool())
@@ -4144,7 +4192,7 @@ async fn landing_rule(
     value: Option<&str>,
     url: &str,
 ) {
-    use rustango::sso::policy::SsoLandingRule;
+    use rustango::auth::sso::policy::SsoLandingRule;
     rustango::testkit::create_tables_for::<SsoLandingRule>(pool)
         .await
         .unwrap();
@@ -4175,12 +4223,12 @@ impl Env {
     async fn linked_user(&self, name: &str, ops: bool) -> i64 {
         use rustango::tenancy::permissions::{assign_role_pool, get_or_create_role_pool};
         let uid = self.password_user(name, false).await;
-        let key = rustango::sso::resolve_by_slug(self.pool(), "corp", String::new())
+        let key = rustango::auth::sso::resolve_by_slug(self.pool(), "corp", String::new())
             .await
             .unwrap()
             .unwrap()
             .key(LinkSource::Tenant);
-        rustango::sso::link::create_link(self.pool(), &key, &format!("sub-{name}"), uid)
+        rustango::auth::sso::link::create_link(self.pool(), &key, &format!("sub-{name}"), uid)
             .await
             .unwrap();
         if ops {
@@ -4371,7 +4419,7 @@ async fn landing_rules_lead_the_bare_admin_through_totp() {
     let done = bare_password_login(&app, "&next=%2Fcms-admin").await;
     assert_eq!(location(&done), "/cms-admin");
 
-    let device = rustango::totp::TotpSecret::generate();
+    let device = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, uid, &device)
         .await
         .unwrap();
@@ -4391,7 +4439,7 @@ async fn landing_rules_lead_the_bare_admin_through_totp() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, 30, 6)
             )))
             .unwrap(),
     )

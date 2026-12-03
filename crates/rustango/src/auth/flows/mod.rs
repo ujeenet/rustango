@@ -14,7 +14,7 @@
 //! 3. User submits form → validate + write new hashed password to DB.
 //!
 //! ```ignore
-//! use rustango::auth_flows::{AuthFlowError, LinkScope, PasswordReset};
+//! use rustango::auth::flows::{AuthFlowError, LinkScope, PasswordReset};
 //! use std::time::Duration;
 //!
 //! let secret: &[u8] = b"32-byte-app-secret-...";
@@ -48,9 +48,9 @@
 //! Same pattern with [`EmailVerification`] — issue the URL after signup,
 //! verify on the callback, mark the user's `email_verified_at` column.
 //!
-//! [`EmailVerification`]: crate::auth_flows::EmailVerification
-//! [`PasswordReset::issue`]: crate::auth_flows::PasswordReset::issue
-//! [`PasswordReset::verify`]: crate::auth_flows::PasswordReset::verify
+//! [`EmailVerification`]: crate::auth::flows::EmailVerification
+//! [`PasswordReset::issue`]: crate::auth::flows::PasswordReset::issue
+//! [`PasswordReset::verify`]: crate::auth::flows::PasswordReset::verify
 
 use std::time::Duration;
 
@@ -114,7 +114,7 @@ impl LinkScope {
     ///
     /// ```no_run
     /// # fn f(pool: &rustango::sql::Pool) {
-    /// use rustango::auth_flows::{LinkScope, SingleDb};
+    /// use rustango::auth::flows::{LinkScope, SingleDb};
     /// let scope = LinkScope::audience(SingleDb::new(pool), "app");
     /// # }
     /// ```
@@ -123,7 +123,7 @@ impl LinkScope {
     /// verify an unbound link:
     ///
     /// ```compile_fail,E0061
-    /// let scope = rustango::auth_flows::LinkScope::audience("app");
+    /// let scope = rustango::auth::flows::LinkScope::audience("app");
     /// ```
     #[must_use]
     pub fn audience(_db: SingleDb<'_>, audience: &str) -> Self {
@@ -215,7 +215,7 @@ impl<'a> LinkTarget<'a> {
     ///
     /// ```no_run
     /// # fn f(pool: &rustango::sql::Pool) {
-    /// use rustango::auth_flows::{LinkTarget, SingleDb};
+    /// use rustango::auth::flows::{LinkTarget, SingleDb};
     /// let target = LinkTarget::audience(SingleDb::new(pool), "app");
     /// # }
     /// ```
@@ -224,7 +224,7 @@ impl<'a> LinkTarget<'a> {
     ///
     /// ```compile_fail,E0308
     /// # fn f(pool: &rustango::sql::Pool) {
-    /// let target = rustango::auth_flows::LinkTarget::audience(pool, "app");
+    /// let target = rustango::auth::flows::LinkTarget::audience(pool, "app");
     /// # }
     /// ```
     #[must_use]
@@ -402,7 +402,7 @@ impl PasswordReset {
 /// - `pk_column` = `"id"`
 /// - `password_column` = `"password_hash"`
 ///
-/// The new password must pass [`crate::passwords::strength_score`] —
+/// The new password must pass [`crate::auth::passwords::strength_score`] —
 /// the same policy `docs/auth-passwords.md` documents, so a password
 /// refused at registration can no longer be set by resetting (#1399).
 ///
@@ -600,7 +600,7 @@ async fn sso_allows_password(
             .await
             .map_err(|e| AuthFlowError::Database(e.to_string()))?;
         if let Some(user) = found.first() {
-            if !crate::sso::lifecycle::password_login_allowed(pool, registry, user).await {
+            if !crate::auth::sso::lifecycle::password_login_allowed(pool, registry, user).await {
                 return Err(AuthFlowError::PasswordLoginDisabled);
             }
         }
@@ -633,8 +633,12 @@ async fn sso_allows_password_into(
             .await
             .map_err(|e| AuthFlowError::Database(e.to_string()))?;
         if let Some(user) = found.first() {
-            if !crate::sso::lifecycle::admin_password_allowed(pool, user_id, user.is_superuser)
-                .await
+            if !crate::auth::sso::lifecycle::admin_password_allowed(
+                pool,
+                user_id,
+                user.is_superuser,
+            )
+            .await
             {
                 return Err(AuthFlowError::PasswordLoginDisabled);
             }
@@ -646,7 +650,7 @@ async fn sso_allows_password_into(
 /// The framework's one password policy, shared with the CLI and the forms.
 #[cfg(feature = "passwords")]
 fn check_password_strength(new_password: &str) -> Result<(), AuthFlowError> {
-    crate::password_validators::check_builtin_form_password(new_password)
+    crate::auth::password_validators::check_builtin_form_password(new_password)
         .map_err(|e| AuthFlowError::WeakPassword(e.message))
 }
 
@@ -688,7 +692,7 @@ async fn write_password_hash(
     password_column: &str,
     rotation: Option<Rotation>,
 ) -> Result<i64, AuthFlowError> {
-    let hash = crate::passwords::hash_async(new_password)
+    let hash = crate::auth::passwords::hash_async(new_password)
         .await
         .map_err(|e| AuthFlowError::Database(e.to_string()))?;
     if let Some(rotation) = rotation {

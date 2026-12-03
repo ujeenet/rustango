@@ -198,7 +198,7 @@ async fn admin_created_user_can_log_in(pool: &Pool) {
 /// A login over a hash weaker than today's cost stores a fresh one, but
 /// only once it completes: a password alone writes nothing (#2093).
 async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
-    use rustango::passwords::needs_rehash;
+    use rustango::auth::passwords::needs_rehash;
     // argon2id m=8,t=1,p=1 of "pw-weak-hash".
     const WEAK: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$Tk2Yd9kayx5c9Zj6ox/S6WGhYHdSHI6LCO1srlux3Ns";
     let name = unique("weak");
@@ -514,8 +514,8 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
         logs_in(pool, &name, "pw-2521-owner").await,
         "active {}, password ok {}, SSO lets a password in {}",
         user.active,
-        rustango::passwords::verify("pw-2521-owner", &user.password_hash).unwrap_or(false),
-        rustango::sso::lifecycle::password_login_allowed(pool, None, &user).await
+        rustango::auth::passwords::verify("pw-2521-owner", &user.password_hash).unwrap_or(false),
+        rustango::auth::sso::lifecycle::password_login_allowed(pool, None, &user).await
     );
 
     let pk = user.id.get().copied().unwrap();
@@ -793,7 +793,7 @@ async fn console_and_admin_race_keeps_one_active(pool: &Pool) {
 
 /// A link row pointing `user_id` at `source`'s user table; its subject.
 async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
-    use rustango::sso::SsoLink;
+    use rustango::auth::sso::SsoLink;
     let subject = unique("sub");
     SsoLink {
         id: rustango::sql::Auto::default(),
@@ -801,7 +801,7 @@ async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
         provider_id: 1,
         issuer: "oidc".into(),
         subject: subject.clone(),
-        key_sha256: rustango::sso::link::key_sha256("oidc", &subject),
+        key_sha256: rustango::auth::sso::link::key_sha256("oidc", &subject),
         user_id,
         created_at: rustango::sql::Auto::default(),
         provisioned: false,
@@ -817,7 +817,7 @@ async fn seed_link(pool: &Pool, source: &str, user_id: i64) -> String {
 /// shared test database may hold another suite's links to a reused user id,
 /// or its tenant settings: drop both, so only this suite's writes decide.
 async fn forget_stray_sso_rules(pool: &Pool, user_id: i64) {
-    rustango::sso::SsoLink::objects()
+    rustango::auth::sso::SsoLink::objects()
         .filter("user_id", user_id)
         .delete_on(pool)
         .await
@@ -829,7 +829,7 @@ async fn forget_stray_sso_rules(pool: &Pool, user_id: i64) {
 async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
     let mut out = Vec::new();
     for subject in subjects {
-        let rows = rustango::sso::SsoLink::objects()
+        let rows = rustango::auth::sso::SsoLink::objects()
             .filter("subject", (*subject).to_owned())
             .fetch(pool)
             .await
@@ -919,7 +919,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
     }
     // An edit cannot turn a tenant link into an admin one either.
     let subject = seed_link(pool, "tenant", 1).await;
-    let id = rustango::sso::SsoLink::objects()
+    let id = rustango::auth::sso::SsoLink::objects()
         .filter("subject", subject.clone())
         .fetch(pool)
         .await
@@ -956,7 +956,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
         [Some("tenant".to_owned())]
     );
     let user_of = |subject: String| async move {
-        rustango::sso::SsoLink::objects()
+        rustango::auth::sso::SsoLink::objects()
             .filter("subject", subject)
             .fetch(pool)
             .await
@@ -995,7 +995,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
 
     // A stored `admin` link in a tenant database: the refusal says the stored value is wrong.
     let subject = seed_link(pool, "admin", 1).await;
-    let id = rustango::sso::SsoLink::objects()
+    let id = rustango::auth::sso::SsoLink::objects()
         .filter("subject", subject.clone())
         .fetch(pool)
         .await
@@ -1034,7 +1034,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
     )
     .unwrap();
     assert!(html.contains("stored provider_source"), "{html}");
-    let rows = rustango::sso::SsoLink::objects()
+    let rows = rustango::auth::sso::SsoLink::objects()
         .filter("subject", subject)
         .fetch(pool)
         .await
@@ -1042,7 +1042,7 @@ async fn admin_link_sources_follow_the_database(pool: &Pool) {
     assert_eq!(rows[0].user_id, 1, "the edit is not saved");
     // Its links name users 1 and 2, whoever they are by the next suite.
     for user_id in [1_i64, 2] {
-        rustango::sso::SsoLink::objects()
+        rustango::auth::sso::SsoLink::objects()
             .filter("user_id", user_id)
             .filter("provider_id", 1_i64)
             .delete_on(pool)

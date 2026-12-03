@@ -10,7 +10,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", not(feature = "postgres")))]
 
-use rustango::auth_decorators::{
+use rustango::auth::decorators::{
     login_required, permission_required, permission_required_or_403, superuser_required,
     user_passes_test, user_passes_test_or_403, LoginRequiredConfig,
 };

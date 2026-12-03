@@ -79,7 +79,7 @@ pub mod login;
 pub mod manage;
 /// Member (end-user) social SSO — OpenID Connect / social OAuth login
 /// for a tenant's own user pool, with optional auto-provisioning.
-/// Reuses the admin-independent `crate::sso` core + the DB-backed
+/// Reuses the admin-independent `crate::auth::sso` core + the DB-backed
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;

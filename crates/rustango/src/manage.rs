@@ -445,7 +445,7 @@ impl Cli {
     /// See [`crate::tenancy::configure_login_field`].
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn login_field(self, field: crate::login_field::LoginField) -> Self {
+    pub fn login_field(self, field: crate::auth::login_field::LoginField) -> Self {
         if !crate::tenancy::configure_login_field(field) {
             tracing::warn!(
                 target: "rustango::tenancy::login",
@@ -987,9 +987,11 @@ impl Cli {
         // is explicitly `false` (e.g. dev_settings.toml for local HTTP).
         // Process-wide so the operator + tenant consoles honor it without
         // per-Builder wiring; first call wins, like the other boot globals.
-        // Same gate as `crate::session`: without it there is no cookie to mark.
+        // Same gate as `crate::auth::signed_cookie`: without it there is no cookie to mark.
         #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-        let _ = crate::session::set_secure_cookies(s.security.secure_cookies.unwrap_or(true));
+        let _ = crate::auth::signed_cookie::set_secure_cookies(
+            s.security.secure_cookies.unwrap_or(true),
+        );
 
         // #1609 / #1732 — login limits and the hash-slot wait; code-side config wins.
         apply_login_settings(&s.auth);
@@ -2556,7 +2558,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
     #[cfg(feature = "passwords")]
     if let Some(ms) = a.hash_wait_ms {
         let wait = std::time::Duration::from_millis(ms);
-        if !crate::passwords::configure_hash_wait_from_settings(wait) {
+        if !crate::auth::passwords::configure_hash_wait_from_settings(wait) {
             ignored("hash_wait_ms");
         }
     }
@@ -2565,7 +2567,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         || a.argon2_iterations.is_some()
         || a.argon2_parallelism.is_some()
     {
-        use crate::passwords::{configure_argon2_from_settings, Argon2Params};
+        use crate::auth::passwords::{configure_argon2_from_settings, Argon2Params};
         let d = Argon2Params::DEFAULT;
         match Argon2Params::new(
             a.argon2_memory_kib.unwrap_or(d.memory_kib()),
@@ -2588,14 +2590,14 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         || a.login_global_limit.is_some()
         || a.login_global_window_secs.is_some()
     {
-        use crate::login_throttle::{configure_from_settings, LoginLimits, LoginThrottle};
+        use crate::auth::login_throttle::{configure_from_settings, LoginLimits, LoginThrottle};
         if !configure_from_settings(LoginThrottle::new(LoginLimits::from_settings(a))) {
             ignored("login_*");
         }
     }
     #[cfg(feature = "cache")]
     if a.lockout_threshold.is_some() || a.lockout_duration_secs.is_some() {
-        use crate::account_lockout::{
+        use crate::auth::account_lockout::{
             configure_from_settings, Lockout, DEFAULT_LOCKOUT_DURATION_SECS, DEFAULT_MAX_ATTEMPTS,
         };
         let lockout = Lockout::new(std::sync::Arc::new(crate::cache::InMemoryCache::new()))
@@ -4250,14 +4252,14 @@ mod tests {
     async fn with_csrf_cookie_follows_the_session_policy() {
         assert!(Cli::new().csrf.is_none(), "default off");
         // The policy is a write-once global; assert against whatever it holds.
-        let _ = crate::session::set_secure_cookies(false);
+        let _ = crate::auth::signed_cookie::set_secure_cookies(false);
         let mount = Cli::new().with_csrf().csrf.expect("set");
         assert!(matches!(mount, CsrfMount::SessionPolicy));
         assert!(mount.layer(&[], &[], &[]).follows_session_policy());
         let cookie = csrf_cookie(CsrfMount::SessionPolicy).await;
         assert_eq!(
             cookie.contains("Secure"),
-            crate::session::secure_cookies(),
+            crate::auth::signed_cookie::secure_cookies(),
             "{cookie}"
         );
     }

@@ -471,7 +471,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
         ),
     });
-    use rustango::auth_decorators::{permission_required, permission_required_or_403};
+    use rustango::auth::decorators::{permission_required, permission_required_or_403};
     let app = Router::new()
         .route("/a", get(|| async { "ok" }))
         .layer(permission_required("/login", "post.add"))
@@ -499,7 +499,9 @@ async fn a_decorator_permission_read_error_is_a_503() {
 async fn optional_auth_leaves_no_backend_scope_behind() {
     async fn scope(parts: axum::http::request::Parts) -> String {
         let tenant = parts.extensions.get::<rustango::tenancy::TenantSlug>();
-        let ip = parts.extensions.get::<rustango::login_throttle::ClientIp>();
+        let ip = parts
+            .extensions
+            .get::<rustango::auth::login_throttle::ClientIp>();
         format!("{}/{}", tenant.is_some(), ip.is_some())
     }
     let template = "sqlite:file:xtenant_optscope_{slug}?mode=memory&cache=shared";

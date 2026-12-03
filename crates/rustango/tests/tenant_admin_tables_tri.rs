@@ -262,7 +262,7 @@ async fn single_database_admin(backend: Backend) {
     assert_no_passkey_admin(&router).await;
     // `migrate` creates the passkey store sign-in reads (#2364).
     #[cfg(feature = "passkey")]
-    rustango::passkey::for_user(&pool, 1)
+    rustango::auth::passkey::for_user(&pool, 1)
         .await
         .expect("passkey table");
 }
@@ -272,11 +272,13 @@ async fn single_database_admin(backend: Backend) {
 async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
     #[cfg(feature = "passkey")]
     {
-        rustango::passkey::for_user(tenant, 1)
+        rustango::auth::passkey::for_user(tenant, 1)
             .await
             .expect("tenant passkey table");
         assert!(
-            rustango::passkey::for_user(registry, 1).await.is_err(),
+            rustango::auth::passkey::for_user(registry, 1)
+                .await
+                .is_err(),
             "the registry holds a passkey table"
         );
     }
@@ -475,20 +477,22 @@ async fn schema_mode_passkeys_stay_per_tenant() {
     assert!(report.all_ok(), "{report:?}");
     let a = pools.scoped_pool_dyn(&orgs[0]).await.unwrap();
     let b = pools.scoped_pool_dyn(&orgs[1]).await.unwrap();
-    rustango::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
+    rustango::auth::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
         .await
         .expect("enroll on tenant a");
-    assert!(rustango::passkey::by_credential_id(&a, "cred-a")
+    assert!(rustango::auth::passkey::by_credential_id(&a, "cred-a")
         .await
         .unwrap()
         .is_some());
-    let on_b = rustango::passkey::by_credential_id(&b, "cred-a").await;
+    let on_b = rustango::auth::passkey::by_credential_id(&b, "cred-a").await;
     assert!(
         matches!(on_b, Ok(None)),
         "tenant b sees a's passkey: {on_b:?}"
     );
     assert!(
-        rustango::passkey::for_user(&registry, 7).await.is_err(),
+        rustango::auth::passkey::for_user(&registry, 7)
+            .await
+            .is_err(),
         "the registry holds a passkey table"
     );
 }

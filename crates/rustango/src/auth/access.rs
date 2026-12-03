@@ -1,7 +1,7 @@
 //! Who may call a generated route: decided when the router mounts, checked
 //! per request. ViewSet and the template views share it, so a surface over a
 //! model cannot mount with nobody having said who may use it. Routers over no
-//! model take a [`RouteAccess`](crate::access::RouteAccess) argument instead.
+//! model take a [`RouteAccess`](crate::auth::access::RouteAccess) argument instead.
 
 use axum::http::request::Parts;
 
@@ -151,7 +151,7 @@ impl Caller {
         {
             let principal = crate::tenancy::Principal::from_parts(parts);
             let tenant_bound = principal.as_ref().is_some_and(|p| p.tenant.is_some())
-                || crate::object_permissions::credential_tenant(parts).is_some()
+                || crate::auth::object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
             if (caller.is_some() || principal.is_some()) && tenant_bound {
                 return Err(Outcome::Forbidden);
@@ -272,9 +272,15 @@ pub(crate) async fn lacking_cascade_perms(
     model: &crate::core::ModelSchema,
     caller: Option<&Caller>,
     pool: &Pool,
-) -> Result<Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>, Outcome> {
+) -> Result<
+    Vec<(
+        &'static str,
+        crate::auth::object_permissions::cascade::Cascaded,
+    )>,
+    Outcome,
+> {
     let mut lacking = Vec::new();
-    for (table, how) in crate::object_permissions::cascade::cascade_tables(model) {
+    for (table, how) in crate::auth::object_permissions::cascade::cascade_tables(model) {
         match check_codenames(&[format!("{table}.{}", how.perm())], caller, pool).await {
             Outcome::Allow => {}
             Outcome::Unavailable(e) => return Err(Outcome::Unavailable(e)),
@@ -336,8 +342,8 @@ impl Binding {
     pub(crate) fn of(parts: &Parts, org: &crate::tenancy::Org) -> Self {
         let routed = crate::tenancy::TenantSlug::of(org);
         // The org id too: a credential of a purged tenant is not the heir's.
-        let other_org =
-            crate::object_permissions::credential_tenant(parts).is_some_and(|c| Some(c) != routed);
+        let other_org = crate::auth::object_permissions::credential_tenant(parts)
+            .is_some_and(|c| Some(c) != routed);
         match crate::tenancy::Principal::from_parts(parts).map(|p| p.tenant) {
             Some(Some(t)) if t != org.slug || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,

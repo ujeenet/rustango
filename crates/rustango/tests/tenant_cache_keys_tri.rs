@@ -129,7 +129,7 @@ fn app(root: BoxedCache, pages: CachePageLayer) -> Router {
                 .await
                 .expect("a tenant");
             scope.app().set("stats", "1", None).await.unwrap();
-            let session = rustango::sessions::Session::new();
+            let session = rustango::auth::session_store::Session::new();
             scope.sessions().save(&session).await.unwrap();
             scope.flags().enable_for_user("beta", "5").await.unwrap();
             let locks = scope.locks();

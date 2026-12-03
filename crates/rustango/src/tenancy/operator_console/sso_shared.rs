@@ -145,7 +145,7 @@ impl SharedSsoForm {
         };
         let kind = self.kind.trim();
         let issuer_url = opt(&self.issuer_url);
-        crate::sso::check_provider(kind, issuer_url.as_deref()).map_err(|e| e.to_string())?;
+        crate::auth::sso::check_provider(kind, issuer_url.as_deref()).map_err(|e| e.to_string())?;
         for (name, value, max) in [
             ("button label", label, 150),
             ("issuer URL", issuer_url.as_deref().unwrap_or(""), 255),
@@ -161,7 +161,7 @@ impl SharedSsoForm {
         }
         // The same parsers as the admin, so a saved row always parses.
         let list = |col: &str, raw: &str, max: usize| {
-            let v = crate::sso::policy::normalise_list(col, raw)?;
+            let v = crate::auth::sso::policy::normalise_list(col, raw)?;
             match &v {
                 Some(s) if s.len() > max => Err(format!(
                     "{} must be at most {max} characters",
@@ -178,8 +178,8 @@ impl SharedSsoForm {
             "" => serde_json::json!({}),
             s => serde_json::from_str(s).map_err(|e| format!("required claims: {e}"))?,
         };
-        crate::sso::policy::RequiredClaims::parse(&claims).map_err(|e| e.to_string())?;
-        let max = crate::sso::policy::MAX_DEACTIVATE_DAYS;
+        crate::auth::sso::policy::RequiredClaims::parse(&claims).map_err(|e| e.to_string())?;
+        let max = crate::auth::sso::policy::MAX_DEACTIVATE_DAYS;
         let days = positive("deactivate after days", &self.auto_deactivate_after_days)?
             .map(|d| {
                 i32::try_from(d)
@@ -274,7 +274,7 @@ fn base_ctx(state: &ConsoleState, op: &auth::Operator) -> Context {
     ctx.insert("operator_username", &op.username);
     ctx.insert("edit_enabled", &state.pools.is_some());
     // The kind presets are `SsoProvider`'s; the form's text is the shared model's own.
-    let kinds: Vec<(&str, &str)> = <crate::sso::SsoProvider as crate::core::Model>::SCHEMA
+    let kinds: Vec<(&str, &str)> = <crate::auth::sso::SsoProvider as crate::core::Model>::SCHEMA
         .field("kind")
         .and_then(|f| f.choices)
         .unwrap_or_default()

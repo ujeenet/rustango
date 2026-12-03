@@ -161,7 +161,7 @@ impl<L: ProviderLoader> CachedRegistry<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oauth2::providers;
+    use crate::auth::oauth2::providers;
 
     #[test]
     fn register_and_lookup_in_memory() {

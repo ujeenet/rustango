@@ -101,7 +101,7 @@ fn the_walk_covers_every_framework_model() {
 
 #[tokio::test]
 async fn the_provider_form_shows_each_help_text() {
-    use rustango::sso::SsoProvider;
+    use rustango::auth::sso::SsoProvider;
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     rustango::testkit::create_tables_for::<SsoProvider>(&pool)
         .await

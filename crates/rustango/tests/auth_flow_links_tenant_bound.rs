@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use rustango::auth_flows::{confirm_password_reset_pool, AuthFlowError, LinkScope, PasswordReset};
+use rustango::auth::flows::{confirm_password_reset_pool, AuthFlowError, LinkScope, PasswordReset};
 use rustango::extractors::Tenant;
 use rustango::sql::{Auto, Pool};
 

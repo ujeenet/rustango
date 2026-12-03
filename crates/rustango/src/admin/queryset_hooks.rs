@@ -1,13 +1,13 @@
 //! The admin's row scope: every queryset scope of a table, plus its
 //! soft-delete liveness. The scope registry moved to
-//! [`crate::object_permissions`]; its old paths stay re-exported here.
+//! [`crate::auth::object_permissions`]; its old paths stay re-exported here.
 
 use axum::http::request::Parts;
 
 use crate::core::{Filter, ModelSchema, SelectQuery, SqlValue, WhereExpr};
 
-pub use crate::object_permissions::queryset_scopes_for as for_table;
-pub use crate::object_permissions::QuerySetScopeFn as QuerySetHookFn;
+pub use crate::auth::object_permissions::queryset_scopes_for as for_table;
+pub use crate::auth::object_permissions::QuerySetScopeFn as QuerySetHookFn;
 
 /// The rows of one table a request may reach: every hook's filters,
 /// ANDed. The list, by-pk reads, actions, autocomplete and facets all
@@ -27,7 +27,7 @@ impl RowScope {
 
     fn with_liveness(model: &'static ModelSchema, parts: &Parts, trashed: bool) -> Self {
         Self(
-            crate::object_permissions::Hooks::All
+            crate::auth::object_permissions::Hooks::All
                 .scope_filters(model.table, parts)
                 .into_iter()
                 .chain(crate::orm::soft_delete::liveness_predicate(model, trashed))

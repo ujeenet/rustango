@@ -14,7 +14,7 @@
 //!
 //! For a link that logs someone in or changes data, enforce single
 //! use yourself: delete or rotate the record after the first click,
-//! or use the `verify_single_use` variants in [`crate::auth_flows`].
+//! or use the `verify_single_use` variants in [`crate::auth::flows`].
 //!
 //! ## Quick start
 //!

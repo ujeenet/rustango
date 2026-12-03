@@ -163,10 +163,10 @@ pub(crate) fn warn_scan_cap(table: &'static str, cap: usize) {
 macro_rules! register_queryset_scope {
     ($table:expr, $hook:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::object_permissions::QuerySetScope {
+            $crate::auth::object_permissions::QuerySetScope {
                 table: $table,
                 hook: {
-                    const _HOOK: $crate::object_permissions::QuerySetScopeFn = $hook;
+                    const _HOOK: $crate::auth::object_permissions::QuerySetScopeFn = $hook;
                     _HOOK
                 },
             }

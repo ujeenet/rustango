@@ -244,7 +244,7 @@ au-dessus de `LISTEN`/`NOTIFY` de PostgreSQL, si bien qu'un worker d'un autre
 processus peut publier :
 
 ```rust
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:

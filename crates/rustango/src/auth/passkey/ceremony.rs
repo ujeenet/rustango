@@ -244,7 +244,7 @@ pub fn authentication_options_json(
 /// and the PRF extension.
 ///
 /// ```
-/// use rustango::passkey::{RegistrationOptions, UserVerification};
+/// use rustango::auth::passkey::{RegistrationOptions, UserVerification};
 /// let opts = RegistrationOptions::new("example.com", "Example", b"u1", "alice", b"chal")
 ///     .user_verification(UserVerification::Required)
 ///     .prf()
@@ -338,7 +338,7 @@ impl<'a> RegistrationOptions<'a> {
 /// per-credential salt.
 ///
 /// ```
-/// use rustango::passkey::{AuthenticationOptions, UserVerification};
+/// use rustango::auth::passkey::{AuthenticationOptions, UserVerification};
 /// let ids = ["cred1".to_owned()];
 /// let opts = AuthenticationOptions::new("example.com", b"chal")
 ///     .allow(&ids)
@@ -471,7 +471,7 @@ mod tests {
     use ciborium::value::Value;
     use sha2::{Digest, Sha256};
 
-    use crate::passkey::verify::tests::TestSigner;
+    use crate::auth::passkey::verify::tests::TestSigner;
 
     fn rp_hash(rp_id: &str) -> [u8; 32] {
         let mut h = Sha256::new();

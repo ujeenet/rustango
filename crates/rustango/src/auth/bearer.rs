@@ -14,7 +14,7 @@ use axum::response::Response;
 /// use axum::http::{header, HeaderMap};
 /// let mut h = HeaderMap::new();
 /// h.insert(header::AUTHORIZATION, "bearer abc".parse().unwrap());
-/// assert_eq!(rustango::bearer::token(&h), Some("abc"));
+/// assert_eq!(rustango::auth::bearer::token(&h), Some("abc"));
 /// ```
 #[must_use]
 pub fn token(headers: &HeaderMap) -> Option<&str> {

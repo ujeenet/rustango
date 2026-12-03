@@ -489,12 +489,12 @@ pub(crate) use store::*;
 #[cfg(feature = "tenancy")]
 mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
+    use crate::auth::sso::link::{self, ProviderKey};
+    use crate::auth::sso::policy::SsoInvite;
+    use crate::auth::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
     use crate::sql::{ExecError, FetcherPool as _, FetcherTx as _, Pool, PoolTx};
-    use crate::sso::link::{self, ProviderKey};
-    use crate::sso::policy::SsoInvite;
-    use crate::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
     use crate::tenancy::permissions::{Role, UserRole};
     use crate::tenancy::User;
 
@@ -751,7 +751,7 @@ mod store {
                 hash: unusable_hash().await?,
                 api_keys: here("rustango_api_keys").await?,
                 #[cfg(feature = "passkey")]
-                passkeys: here(crate::passkey::WebauthnCredential::SCHEMA.table).await?,
+                passkeys: here(crate::auth::passkey::WebauthnCredential::SCHEMA.table).await?,
                 #[cfg(feature = "mcp")]
                 agents: here("rustango_agents").await?,
             })
@@ -791,7 +791,7 @@ mod store {
             }
             #[cfg(feature = "passkey")]
             if self.passkeys {
-                let q = crate::passkey::WebauthnCredential::objects()
+                let q = crate::auth::passkey::WebauthnCredential::objects()
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
@@ -1164,8 +1164,8 @@ mod store {
         // Every sign-in repeats it: capped like refusals.
         let table = "rustango_user_roles";
         let pk = user_id.to_string();
-        if crate::sso::policy::recent_audit_rows(pool, table, &pk).await
-            >= crate::sso::policy::MAX_REFUSAL_ROWS
+        if crate::auth::sso::policy::recent_audit_rows(pool, table, &pk).await
+            >= crate::auth::sso::policy::MAX_REFUSAL_ROWS
         {
             return;
         }
@@ -1251,7 +1251,7 @@ mod tests {
 
     #[test]
     fn role_map_reads_only_its_claims_and_names_what_it_manages() {
-        use crate::oauth2::NormalizedUser;
+        use crate::auth::oauth2::NormalizedUser;
         let map = RoleMap::parse(
             Some(&serde_json::json!({"g-ed": "Editor", "App.Admin": ["Admin", "Editor"]})),
             None,

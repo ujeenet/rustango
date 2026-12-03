@@ -18,9 +18,9 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::get;
 use axum::Router;
+use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
 use rustango::core::Column as _;
 use rustango::extractors::TenantContext;
-use rustango::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
@@ -59,7 +59,7 @@ fn limits() {
         ip_limit: IP_LIMIT,
         ..LoginLimits::default()
     }));
-    let _ = rustango::passwords::configure_hash_wait(Duration::from_millis(50));
+    let _ = rustango::auth::passwords::configure_hash_wait(Duration::from_millis(50));
 }
 
 #[derive(Clone)]
@@ -1071,8 +1071,8 @@ async fn logout_with_an_expired_access_token_ends_the_family() {
 #[tokio::test]
 async fn logout_does_not_end_another_tenants_family() {
     let _g = SUITE.lock().await;
-    let store: Arc<dyn rustango::jti_store::JtiStore> =
-        Arc::new(rustango::jti_store::InMemoryJtiStore::new());
+    let store: Arc<dyn rustango::auth::jti_store::JtiStore> =
+        Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new());
     let acme = boot_with(|c| c.jti_store = Some(store.clone())).await;
     let globex = boot_with(|c| c.jti_store = Some(store.clone())).await;
     let name = unique("xf");
@@ -1278,7 +1278,7 @@ async fn an_expired_api_key_costs_a_verify_like_an_unknown_one() {
     let r = env.api_key(&next_ip(), &expired).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let unknown = env.api_key(&next_ip(), "abcdef12.0000000000000000").await;
     let exp = env.api_key(&next_ip(), &expired).await;
     drop(held);
@@ -1352,7 +1352,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     };
 
     // Every slot held, so no request gets one within the wait (#1786).
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
 
     let change = "current_password=right-pass-123&new_password=another-pass-9&confirm_password=another-pass-9";
     let console_change = env
@@ -1461,7 +1461,7 @@ fn has_session(r: &axum::response::Response) -> bool {
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn sso_only_refuses_every_password_path_but_a_superuser() {
-    use rustango::sso::policy::SsoTenantPolicy;
+    use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
     rustango::tenancy::permissions::ensure_tables_pool(&env.tenant)
@@ -1514,7 +1514,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     {
         through.push("authenticate_user_pool");
     }
-    use rustango::auth_flows::{AuthFlowError, LinkScope, PasswordReset};
+    use rustango::auth::flows::{AuthFlowError, LinkScope, PasswordReset};
     let tenant = tenant_of(&env);
     let secret = b"reset-secret-reset-secret-32byte";
     let url = PasswordReset::issue(
@@ -1524,7 +1524,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         secret,
         Duration::from_secs(600),
     );
-    if rustango::auth_flows::confirm_password_reset_pool(
+    if rustango::auth::flows::confirm_password_reset_pool(
         &tenant,
         &url,
         "Another-strong-pass-9!",
@@ -1546,7 +1546,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
             secret,
             Duration::from_secs(600),
         );
-        if rustango::auth_flows::confirm_password_reset_single_use(
+        if rustango::auth::flows::confirm_password_reset_single_use(
             &tenant,
             &url,
             "Another-strong-pass-9!",
@@ -1583,8 +1583,8 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
 #[cfg(all(feature = "sso", feature = "cache"))]
 #[tokio::test]
 async fn sso_only_refuses_the_reset_into_variants() {
-    use rustango::auth_flows::{AuthFlowError, LinkScope, PasswordReset};
-    use rustango::sso::policy::SsoTenantPolicy;
+    use rustango::auth::flows::{AuthFlowError, LinkScope, PasswordReset};
+    use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
     let tenant = tenant_of(&env);
@@ -1626,7 +1626,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let table = "rustango_users";
     let pass = "Another-strong-pass-9!";
     assert_eq!(
-        rustango::auth_flows::confirm_password_reset_pool_into(
+        rustango::auth::flows::confirm_password_reset_pool_into(
             &tenant,
             &url,
             pass,
@@ -1639,7 +1639,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
         Err(AuthFlowError::PasswordLoginDisabled)
     );
     let once = || {
-        rustango::auth_flows::confirm_password_reset_single_use_into(
+        rustango::auth::flows::confirm_password_reset_single_use_into(
             &tenant,
             &url,
             pass,

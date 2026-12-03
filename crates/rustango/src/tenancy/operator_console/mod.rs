@@ -1495,12 +1495,12 @@ struct LoginSubmit {
 
 async fn login_submit(
     State(state): State<ConsoleState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginSubmit>,
 ) -> Response<Body> {
-    use crate::login_throttle::{LoginRefused, LoginScope};
+    use crate::auth::login_throttle::{LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
@@ -1508,7 +1508,7 @@ async fn login_submit(
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
-    let mut attempt = match crate::login_throttle::shared()
+    let mut attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Operator, &ip, &form.username)
         .await
     {
@@ -1622,7 +1622,7 @@ async fn logout(
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
-                crate::session::revoke_sessions::<auth::Operator>(
+                crate::auth::signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
                     op.sessions_revoked_at,
@@ -1646,7 +1646,7 @@ async fn logout(
         .same_site(SameSite::Lax)
         // Match the Secure attribute used when the cookie was set so the
         // browser reliably clears it (audit H2).
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(0))
         .build();
     let mut resp = Redirect::to("/login").into_response();
@@ -1673,7 +1673,7 @@ fn new_session_cookie(state: &ConsoleState, id: i64, op: &auth::Operator) -> Hea
         SESSION_IDLE_SECS.min(state.session_lifetime),
         session::PasswordFingerprint::of(&state.session_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     session_cookie(&state.session_secret, &payload)
 }
 
@@ -1686,7 +1686,7 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
         .same_site(SameSite::Lax)
         // Audit H2 — Secure on the prod tier (HTTPS); off in dev so
         // local plain-HTTP login still works.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(left.max(0)))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -1772,7 +1772,7 @@ async fn change_password_form(
     ctx.insert("operator_username", &op.username);
     ctx.insert(
         "password_min_length",
-        &crate::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     ctx.insert("error", &messages.error);
     ctx.insert("success", &messages.ok);
@@ -1793,7 +1793,7 @@ struct OpChangePasswordForm {
 async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
@@ -1810,7 +1810,9 @@ async fn change_password_submit(
     if form.new_password == form.current_password {
         return redir_err("New password must differ from the current password.");
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&form.new_password) {
+    if let Err(e) =
+        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
+    {
         return redir_err(&e.message);
     }
 
@@ -1839,13 +1841,13 @@ async fn change_password_submit(
     let verify = async {
         match super::password::verify_async(&form.current_password, &op_row.password_hash).await {
             Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::login_throttle::LoginRefused::Busy),
+            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
             Err(_) => Ok(false),
         }
     };
-    let ok = match crate::login_throttle::shared()
+    let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
-            &crate::login_throttle::LoginScope::Operator,
+            &crate::auth::login_throttle::LoginScope::Operator,
             &ip,
             &op_row.username,
             verify,
@@ -1861,7 +1863,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
         }
         Err(e) => {
             return redir_err(&withheld_in(
@@ -1872,7 +1874,7 @@ async fn change_password_submit(
             ))
         }
     };
-    match crate::passwords::store_password_change(
+    match crate::auth::passwords::store_password_change(
         &state.registry,
         <auth::Operator as crate::core::Model>::SCHEMA,
         &op_row.id,
@@ -2598,10 +2600,10 @@ use crate::http::url_codec::url_encode as urlencoding_lite;
 ///
 /// Only same-origin relative paths pass, so a post-login redirect
 /// cannot be pointed at another site. The check itself lives in
-/// [`crate::auth_decorators::safe_next`]. Message keys are dropped, so
+/// [`crate::auth::decorators::safe_next`]. Message keys are dropped, so
 /// `next` cannot carry text onto the page.
 fn sanitize_next(next: Option<&str>) -> String {
-    next.and_then(crate::auth_decorators::safe_next)
+    next.and_then(crate::auth::decorators::safe_next)
         .map_or_else(|| "/".to_owned(), flash::strip_from_next)
 }
 
@@ -2665,7 +2667,7 @@ async fn org_impersonate(
         handoff::HANDOFF_TTL_SECS,
         handoff::PasswordFingerprint::of(&tenant_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     let token = handoff::mint(&tenant_secret, &payload);
 
     // Build the redirect: tenant host, the handoff path, and the token.

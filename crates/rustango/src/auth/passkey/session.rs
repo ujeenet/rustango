@@ -11,7 +11,7 @@
 //! after [`CHALLENGE_TTL`] and opens only once (#1841).
 //!
 //! ```ignore
-//! use rustango::passkey::CeremonyPurpose::Registration;
+//! use rustango::auth::passkey::CeremonyPurpose::Registration;
 //! // /passkey/register/start
 //! let challenge = passkey::generate_challenge();
 //! let opts = passkey::registration_options_json(rp_id, rp_name, &uid, name, &challenge, &[]);

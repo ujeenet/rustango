@@ -1,13 +1,13 @@
 //! The member flow's outcome, decided through `sso::policy::admit`.
 #![allow(dead_code)]
 
-use rustango::oauth2::NormalizedUser;
-use rustango::sql::Pool;
-use rustango::sso::policy::{
+use rustango::auth::oauth2::NormalizedUser;
+use rustango::auth::sso::policy::{
     admit, AdmitRequest, Denied, EffectivePolicy, Identity, Refusal, SignupMode, Surface,
     TenantSettings,
 };
-use rustango::sso::ProviderKey;
+use rustango::auth::sso::ProviderKey;
+use rustango::sql::Pool;
 use rustango::tenancy::member_auth::TenantAccounts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

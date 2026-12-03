@@ -37,7 +37,7 @@
 //! in a write body unless the request's `AuthenticatedUser` is a superuser.
 //! A create that sets a locked NOT NULL field with no default is a `403`.
 //!
-//! The [`object_permissions`](crate::object_permissions) hooks and queryset
+//! The [`object_permissions`](crate::auth::object_permissions) hooks and queryset
 //! scopes run as in the admin: a row `view` hides is a `404`, a refused
 //! `add` / `change` / `delete` a `403`. See [`ViewSet::skip_object_permissions`](crate::api::viewset::ViewSet::skip_object_permissions).
 //! Update and delete judge the row locked in their transaction. One limit: a
@@ -760,7 +760,7 @@ pub struct ViewSet {
     /// Most rows one bulk create may carry. See [`ViewSet::max_bulk_create`].
     max_bulk_create: usize,
     /// The object-permission hooks it runs. See [`ViewSet::skip_object_permissions`].
-    hooks: crate::object_permissions::Hooks,
+    hooks: crate::auth::object_permissions::Hooks,
     /// Rows a list's "view" hook scan reads. See [`ViewSet::view_hook_scan_cap`].
     view_hook_scan_cap: usize,
     /// Per FK field, the rows a write may point it at. See [`ViewSet::related_filter`].
@@ -814,7 +814,7 @@ impl ViewSet {
             count: true,
             pk_param: "pk".to_owned(),
             max_bulk_create: 1000,
-            hooks: crate::object_permissions::Hooks::All,
+            hooks: crate::auth::object_permissions::Hooks::All,
             view_hook_scan_cap: crate::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
         };
@@ -1109,7 +1109,7 @@ impl ViewSet {
     /// itself. The framework's own hooks still run.
     #[must_use]
     pub fn skip_object_permissions(mut self) -> Self {
-        self.hooks = crate::object_permissions::Hooks::FrameworkOnly;
+        self.hooks = crate::auth::object_permissions::Hooks::FrameworkOnly;
         self
     }
 
@@ -1151,7 +1151,7 @@ impl ViewSet {
     }
 
     /// Fill `ViewSetPerms` with the four standard CRUD codenames for
-    /// `T`, via [`crate::permissions::codename_for`].
+    /// `T`, via [`crate::auth::permissions::codename_for`].
     ///
     /// `list` and `retrieve` get `view`, `create` gets `add`,
     /// `update` gets `change`, `destroy` gets `delete`.
@@ -1160,7 +1160,7 @@ impl ViewSet {
     /// actions. Needs the `tenancy` feature, where `has_perm` lives.
     #[cfg(feature = "tenancy")]
     pub fn permissions_for_model<T: crate::core::Model>(mut self) -> Self {
-        let cn = |action: &str| crate::permissions::codename_for::<T>(action);
+        let cn = |action: &str| crate::auth::permissions::codename_for::<T>(action);
         self.perms = ViewSetPerms {
             list: vec![cn("view")],
             retrieve: vec![cn("view")],
@@ -1218,8 +1218,8 @@ impl ViewSet {
 
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
-    fn action_gates(&self) -> Vec<(&'static str, crate::access::Gate)> {
-        use crate::access::Gate;
+    fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
+        use crate::auth::access::Gate;
         let p = &self.perms;
         let gate = |codenames: &[String], write: bool| {
             if !codenames.is_empty() {
@@ -1320,9 +1320,14 @@ impl ViewSet {
         self.assert_related_rows_are_unhooked();
         self.assert_no_credential_fields();
         let gates = self.action_gates();
-        let routes: Vec<(&str, &crate::access::Gate)> =
+        let routes: Vec<(&str, &crate::auth::access::Gate)> =
             gates.iter().map(|(a, g)| (*a, g)).collect();
-        crate::access::require_decided("ViewSet", self.schema.table, &routes, OPEN_WRITES_FIX);
+        crate::auth::access::require_decided(
+            "ViewSet",
+            self.schema.table,
+            &routes,
+            OPEN_WRITES_FIX,
+        );
         let state = Arc::new(ViewSetState {
             pool_source,
             vs: self.clone(),
@@ -1774,7 +1779,7 @@ impl ViewSetState {
         }
         match Self::caller(parts, conn) {
             Ok(caller) => {
-                crate::access::check_codenames(codenames, caller.as_ref(), &conn.pool).await
+                crate::auth::access::check_codenames(codenames, caller.as_ref(), &conn.pool).await
             }
             Err(refused) => refused,
         }
@@ -1784,11 +1789,11 @@ impl ViewSetState {
     fn caller(
         parts: &axum::http::request::Parts,
         conn: &AcquiredConn,
-    ) -> Result<Option<crate::access::Caller>, PermOutcome> {
+    ) -> Result<Option<crate::auth::access::Caller>, PermOutcome> {
         match &conn.scope {
-            Scope::Static => crate::access::Caller::on_fixed(parts),
+            Scope::Static => crate::auth::access::Caller::on_fixed(parts),
             #[cfg(feature = "tenancy")]
-            Scope::Tenant(org) => crate::access::Caller::on_tenant(parts, org),
+            Scope::Tenant(org) => crate::auth::access::Caller::on_tenant(parts, org),
             #[cfg(feature = "tenancy")]
             Scope::Unknown => Err(PermOutcome::Forbidden),
         }
@@ -1800,13 +1805,19 @@ impl ViewSetState {
         &self,
         parts: &axum::http::request::Parts,
         conn: &AcquiredConn,
-    ) -> Result<Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>, PermOutcome>
-    {
+    ) -> Result<
+        Vec<(
+            &'static str,
+            crate::auth::object_permissions::cascade::Cascaded,
+        )>,
+        PermOutcome,
+    > {
         if self.vs.perms.destroy.is_empty() {
             return Ok(Vec::new());
         }
         let caller = Self::caller(parts, conn)?;
-        crate::access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool).await
+        crate::auth::access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool)
+            .await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -2023,7 +2034,10 @@ struct WriteSet {
     /// FK fields whose target rows are narrowed for this principal.
     fk_targets: Vec<FkTarget>,
     /// The request and hooks a target's "view" hook judges with.
-    view_gate: (axum::http::request::Parts, crate::object_permissions::Hooks),
+    view_gate: (
+        axum::http::request::Parts,
+        crate::auth::object_permissions::Hooks,
+    ),
     /// The rows of this model the request reaches.
     owner_scope: Vec<WhereExpr>,
 }
@@ -2407,7 +2421,7 @@ fn pk_in(
     })
 }
 
-use crate::access::Outcome as PermOutcome;
+use crate::auth::access::Outcome as PermOutcome;
 
 /// The preamble every REST handler runs. Splits the request into
 /// parts and body, resolves a connection through the [`PoolSource`],
@@ -2434,7 +2448,7 @@ async fn enter(
         use crate::tenancy::{RequestTenant, TenantSlug};
         let marker = match &scope {
             Scope::Tenant(org) => {
-                use crate::access::Binding;
+                use crate::auth::access::Binding;
                 match Binding::of(&parts, org) {
                     Binding::Foreign => {
                         return Err(json_error(StatusCode::FORBIDDEN, "tenant mismatch"));
@@ -2446,7 +2460,7 @@ async fn enter(
             }
             // Shared data: the host's tenant must not make its credentials
             // count here. A tenant-routed request keeps saying so (`Unknown`).
-            _ if crate::access::routed_to_tenant(&parts.extensions) => RequestTenant::Unknown,
+            _ if crate::auth::access::routed_to_tenant(&parts.extensions) => RequestTenant::Unknown,
             _ => RequestTenant::Global,
         };
         parts.extensions.insert(marker);
@@ -2468,9 +2482,9 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
         // 401 means "authenticate", 403 means "you may not". A token
         // client treats 401 as its cue to refresh, so answering 403
         // to an anonymous request silently logs the member out.
-        PermOutcome::Unauthenticated => crate::bearer::challenge(
+        PermOutcome::Unauthenticated => crate::auth::bearer::challenge(
             json_error(StatusCode::UNAUTHORIZED, "authentication required"),
-            crate::bearer::Sent::of(&parts.headers),
+            crate::auth::bearer::Sent::of(&parts.headers),
         ),
         PermOutcome::Unavailable(e) => crate::http::api_errors::ApiError::logged(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2955,7 +2969,7 @@ async fn run_list(
     // since the scan never reaches the client.
     let hooked = state.vs.hooks.any(state.vs.schema.table, "view");
     if hooked && !matches!(state.vs.pagination, PaginationStyle::Cursor { .. }) {
-        use crate::object_permissions::ViewHookRows;
+        use crate::auth::object_permissions::ViewHookRows;
         let hooks = (parts, state.vs.hooks);
         let query = (where_clause.clone(), search_clause.clone());
         // The PK list shares the bind budget with the query's own `__in` values.
@@ -2963,7 +2977,7 @@ async fn run_list(
             state.vs.view_hook_scan_cap,
             in_budget.saturating_sub(in_values),
         );
-        match crate::object_permissions::view_hook_rows(
+        match crate::auth::object_permissions::view_hook_rows(
             &acq.pool,
             hooks,
             state.vs.schema,
@@ -3130,7 +3144,7 @@ async fn render_admitted(
     let admitted: Vec<SqlValue> = rows
         .iter()
         .filter(|row| hooks.allows(schema.table, "view", parts, Some(row)))
-        .filter_map(|row| crate::object_permissions::row_pk(row, pk_field))
+        .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
         .collect();
     let q = SelectQuery {
         where_clause: pk_in(schema, pk_field, admitted),
@@ -3545,11 +3559,11 @@ async fn cursor_page_admitted(
         None
     };
     if truncated && admitted.is_empty() {
-        crate::object_permissions::warn_scan_cap(schema.table, cap);
+        crate::auth::object_permissions::warn_scan_cap(schema.table, cap);
     }
     let pks: Vec<SqlValue> = page
         .iter()
-        .filter_map(|row| crate::object_permissions::row_pk(row, pk_field))
+        .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
         .collect();
     let q = SelectQuery {
         where_clause: pk_in(schema, pk_field, pks),
@@ -3754,7 +3768,7 @@ async fn gate_item(
         ItemRead::Always(Some(tx)) => hooks.judge_locked(tx, parts, q, action).await,
     }
     .map_err(|e| json_server_error("viewset::object_permissions", &e))?;
-    use crate::object_permissions::Verdict;
+    use crate::auth::object_permissions::Verdict;
     match verdict {
         None | Some(Verdict::Hidden) => Err(json_error(StatusCode::NOT_FOUND, "not found")),
         Some(Verdict::Refused) => Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
@@ -3922,7 +3936,7 @@ async fn insert_and_fetch_one(
 /// transaction: in the queryset scopes, admitted by the "view" hook and, on a
 /// create, by "add" (which also judges the request first).
 struct WrittenRow {
-    hooks: crate::object_permissions::Hooks,
+    hooks: crate::auth::object_permissions::Hooks,
     /// The request, kept only when there is something to check.
     parts: Option<axum::http::request::Parts>,
     /// The queryset scopes the written row must stay inside.
@@ -4789,7 +4803,7 @@ async fn handle_destroy(
     });
     if stamp.is_none() {
         let at = (&parts, state.vs.hooks);
-        let refusal = crate::object_permissions::cascade::cascade_refusal(
+        let refusal = crate::auth::object_permissions::cascade::cascade_refusal(
             &mut tx,
             at,
             schema,
@@ -4799,7 +4813,8 @@ async fn handle_destroy(
         match refusal.await {
             Ok(None) => {}
             Ok(Some((table, how))) => {
-                let msg = crate::object_permissions::cascade::refusal_message(table, how.perm());
+                let msg =
+                    crate::auth::object_permissions::cascade::refusal_message(table, how.perm());
                 return json_error(StatusCode::FORBIDDEN, &msg);
             }
             Err(e) => return json_server_error("viewset::destroy::cascade", &e),
@@ -4893,7 +4908,7 @@ impl ReadBack {
         Ok(rows
             .iter()
             .filter(|row| hooks.allows(schema.table, "view", parts, Some(row)))
-            .filter_map(|row| crate::object_permissions::row_pk(row, pk_field))
+            .filter_map(|row| crate::auth::object_permissions::row_pk(row, pk_field))
             .collect())
     }
 
@@ -5652,12 +5667,12 @@ mod sso_table_tests {
     fn viewset_refuses_every_sso_table() {
         #[allow(unused_mut)]
         let mut schemas: Vec<&'static ModelSchema> = vec![
-            crate::sso::SsoProvider::SCHEMA,
-            crate::sso::SsoLink::SCHEMA,
-            crate::sso::policy::SsoInvite::SCHEMA,
-            crate::sso::policy::SsoSharedOverride::SCHEMA,
-            crate::sso::policy::SsoTenantPolicy::SCHEMA,
-            crate::sso::policy::SsoLandingRule::SCHEMA,
+            crate::auth::sso::SsoProvider::SCHEMA,
+            crate::auth::sso::SsoLink::SCHEMA,
+            crate::auth::sso::policy::SsoInvite::SCHEMA,
+            crate::auth::sso::policy::SsoSharedOverride::SCHEMA,
+            crate::auth::sso::policy::SsoTenantPolicy::SCHEMA,
+            crate::auth::sso::policy::SsoLandingRule::SCHEMA,
         ];
         #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
         schemas.push(crate::tenancy::sso::SharedSsoProvider::SCHEMA);
@@ -5697,7 +5712,10 @@ mod sso_table_tests {
             ),
             (crate::tenancy::OperatorTotp::SCHEMA, "secret"),
             (crate::tenancy::OperatorTotp::SCHEMA, "pending_secret"),
-            (crate::sso::provider::SsoProvider::SCHEMA, "client_secret"),
+            (
+                crate::auth::sso::provider::SsoProvider::SCHEMA,
+                "client_secret",
+            ),
             (
                 crate::tenancy::sso::SharedSsoProvider::SCHEMA,
                 "client_secret",

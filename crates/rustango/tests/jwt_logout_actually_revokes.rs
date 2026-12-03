@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use axum::http::Request;
-use rustango::jti_store::InMemoryJtiStore;
+use rustango::auth::jti_store::InMemoryJtiStore;
 use rustango::sql::Pool;
 use rustango::tenancy::auth_backends::{AuthBackend, JwtBackend};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
@@ -39,7 +39,7 @@ fn secret() -> Vec<u8> {
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
     JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
-        rustango::jti_store::InMemoryJtiStore::new(),
+        rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
 

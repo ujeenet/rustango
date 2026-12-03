@@ -55,7 +55,7 @@ async fn across_processes(
 ) -> Result<(), rustango::http::sse::BusError> {
     use rustango::http::sse::PgEventBus;
     // The same secret in every process.
-    let secret = rustango::session::SessionSecret::from_bytes(vec![0; 32]);
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![0; 32]);
     let bus: PgEventBus<i64, Notification> =
         PgEventBus::connect(pool, "notifications", 100, &secret).await?;
     let _sub = bus.subscribe(user_id);

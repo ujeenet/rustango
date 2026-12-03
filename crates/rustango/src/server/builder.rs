@@ -526,7 +526,7 @@ impl<DB: Database> Builder<DB> {
 
     /// What tenant users sign in with. Process-wide; beats `[auth] login_field`.
     #[must_use]
-    pub fn login_field(self, field: crate::login_field::LoginField) -> Self {
+    pub fn login_field(self, field: crate::auth::login_field::LoginField) -> Self {
         if !crate::tenancy::configure_login_field(field) {
             tracing::warn!(
                 target: "rustango::tenancy::login",
@@ -1466,7 +1466,7 @@ impl<DB: Database> Builder<DB> {
         crate::sql::Pool: From<sqlx::Pool<DB>>,
     {
         #[cfg(feature = "sso")]
-        if crate::tenancy::login_field() == crate::login_field::LoginField::Email {
+        if crate::tenancy::login_field() == crate::auth::login_field::LoginField::Email {
             // Off the boot path: one slow tenant must not delay the bind.
             let pools = self.pools.clone();
             tokio::spawn(async move { crate::tenancy::login::warn_email_gaps(&pools).await });

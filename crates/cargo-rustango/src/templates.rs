@@ -1242,7 +1242,7 @@ use axum::routing::get;
 use axum::Router;
 use rustango::admin;
 use rustango::config::Settings;
-use rustango::session::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
+use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
 use rustango::sql::Pool;
 
 use crate::views;

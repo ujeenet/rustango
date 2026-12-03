@@ -7,7 +7,7 @@
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::{sqlx, Pool};
 use tower::ServiceExt as _;
 
@@ -122,7 +122,7 @@ async fn new_password_length_counts_characters_not_bytes() {
     }
     let hint = format!(
         "At least {} characters",
-        rustango::password_validators::BUILTIN_FORM_MIN_LENGTH
+        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     );
     assert!(html.contains(&hint), "{html}");
 }
@@ -166,6 +166,6 @@ fn new_password_inputs(html: &str) -> Vec<&str> {
 fn min_length_attr() -> String {
     format!(
         r#"minlength="{}""#,
-        rustango::password_validators::BUILTIN_FORM_MIN_LENGTH
+        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     )
 }

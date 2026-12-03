@@ -143,7 +143,7 @@ impl HandoffPayload {
     }
 }
 
-impl crate::session::Expiring for HandoffPayload {
+impl crate::auth::signed_cookie::Expiring for HandoffPayload {
     fn is_expired_at(&self, now: i64) -> bool {
         now >= self.exp
     }
@@ -153,7 +153,7 @@ impl crate::session::Expiring for HandoffPayload {
 /// tenant session key but not its tag, so neither verifies as the other.
 #[must_use]
 pub fn mint(secret: &SessionSecret, payload: &HandoffPayload) -> String {
-    crate::session::SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
+    crate::auth::signed_cookie::SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
 }
 
 /// Verify a handoff token, decode it, and check it is bound to
@@ -170,7 +170,7 @@ pub fn decode(
     value: &str,
 ) -> Result<HandoffPayload, HandoffError> {
     let payload: HandoffPayload =
-        crate::session::SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value)
+        crate::auth::signed_cookie::SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value)
             .map_err(SessionError::from)?;
     if !tenant.binds(&payload.slug, payload.org) {
         return Err(HandoffError::WrongTenant);
@@ -180,23 +180,23 @@ pub fn decode(
 
 /// Tracks which handoff tokens have been redeemed.
 ///
-/// Storage comes from [`crate::jti_store::JtiStore`]; the tenant admin
+/// Storage comes from [`crate::auth::jti_store::JtiStore`]; the tenant admin
 /// uses a [`DbJtiStore`](crate::tenancy::DbJtiStore) on the registry.
 pub struct JtiBlacklist {
-    store: Arc<dyn crate::jti_store::JtiStore>,
+    store: Arc<dyn crate::auth::jti_store::JtiStore>,
 }
 
 impl JtiBlacklist {
     #[cfg(test)]
     fn new() -> Self {
         Self {
-            store: Arc::new(crate::jti_store::InMemoryJtiStore::new()),
+            store: Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()),
         }
     }
 
     /// Back the blacklist with `store`, shared by every replica.
     #[must_use]
-    pub fn with_store(store: Arc<dyn crate::jti_store::JtiStore>) -> Self {
+    pub fn with_store(store: Arc<dyn crate::auth::jti_store::JtiStore>) -> Self {
         Self { store }
     }
 
@@ -271,7 +271,8 @@ mod tests {
         json.as_object_mut().unwrap().remove("org");
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json).unwrap());
-        let sig = crate::session::sign_tagged(&secret, HANDOFF_DOMAIN_TAG, b64.as_bytes());
+        let sig =
+            crate::auth::signed_cookie::sign_tagged(&secret, HANDOFF_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
         let zero = crate::tenancy::TenantSlug::new(0, "acme");
         assert_eq!(
@@ -283,11 +284,15 @@ mod tests {
     /// A store that records nothing.
     struct Broken;
 
-    impl crate::jti_store::JtiStore for Broken {
-        fn is_used<'a>(&'a self, _: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+    impl crate::auth::jti_store::JtiStore for Broken {
+        fn is_used<'a>(&'a self, _: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
-        fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            _: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
     }
@@ -421,7 +426,7 @@ mod tests {
         // default in-memory map. Two JtiBlacklist handles built from
         // the same store share state — that's exactly what a Redis-
         // backed store would give a multi-process deployment.
-        use crate::jti_store::{InMemoryJtiStore, JtiStore};
+        use crate::auth::jti_store::{InMemoryJtiStore, JtiStore};
         use std::sync::Arc;
         let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
         let bl_a = JtiBlacklist::with_store(Arc::clone(&shared));

@@ -11,7 +11,7 @@
 //! The cookie is `HttpOnly = false` (the SPA / form code MUST be
 //! able to read it) and `SameSite = Lax`. `Secure` comes from
 //! [`CsrfConfig::secure`] on the middleware and CBV paths (default `true`)
-//! and from [`crate::session::secure_cookies`] in [`ensure_token`]; no
+//! and from [`crate::auth::signed_cookie::secure_cookies`] in [`ensure_token`]; no
 //! path inspects the request's URL scheme. Token is 32 bytes of
 //! `OsRng` rendered as URL-safe base64 (no padding).
 //!
@@ -71,7 +71,7 @@ pub const CSRF_FORM_FIELD: &str = "_csrf";
 /// off (the SPA must read the cookie). Override via [`CsrfConfig`]
 /// + [`with_config`].
 ///
-/// Its cookie's `Secure` flag follows [`crate::session::secure_cookies`].
+/// Its cookie's `Secure` flag follows [`crate::auth::signed_cookie::secure_cookies`].
 pub fn layer() -> CsrfLayer {
     layer_with_session_policy(CsrfConfig::default())
 }
@@ -483,7 +483,7 @@ impl CsrfCookieSpec {
     fn session_policy(name: &str) -> Self {
         Self {
             name: name.to_owned(),
-            secure: crate::session::secure_cookies(),
+            secure: crate::auth::signed_cookie::secure_cookies(),
         }
     }
 
@@ -573,7 +573,7 @@ impl CsrfLayer {
         }
     }
 
-    /// Check tokens against the session's; [`crate::sessions::SessionLayer`] wraps it.
+    /// Check tokens against the session's; [`crate::auth::session_store::SessionLayer`] wraps it.
     #[cfg(feature = "sessions")]
     pub(crate) fn session_bound(cfg: CsrfConfig) -> Self {
         Self {
@@ -661,8 +661,10 @@ where
                         let report = is_browser_report(&req, &cfg.report_paths);
                         let expected = req
                             .extensions()
-                            .get::<crate::sessions::CurrentSession>()
-                            .and_then(crate::sessions::CurrentSession::existing_csrf_token);
+                            .get::<crate::auth::session_store::CurrentSession>()
+                            .and_then(
+                                crate::auth::session_store::CurrentSession::existing_csrf_token,
+                            );
                         match check_request(req, &cfg, expected.as_deref(), report, &reject).await {
                             Ok(req) => req,
                             Err(refused) => return Ok(refused),
@@ -785,7 +787,7 @@ fn is_enforced(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
 fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
     path_is_exempt(req.uri().path(), &cfg.token_api_prefixes)
         && !has_cookie_besides(req.headers(), &cfg.cookie_name)
-        && (crate::bearer::token(req.headers()).is_some()
+        && (crate::auth::bearer::token(req.headers()).is_some()
             || media_type(req).is_some_and(|m| m == "application/json" || m.ends_with("+json")))
 }
 
@@ -1515,8 +1517,8 @@ mod tests {
         // each test in its own process, so this is ours to set. If
         // something did get there first, only assert when the policy it
         // chose is the one this test is about.
-        let ours = crate::session::set_secure_cookies(true);
-        if !ours && !crate::session::secure_cookies() {
+        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
+        if !ours && !crate::auth::signed_cookie::secure_cookies() {
             return;
         }
         let headers = axum::http::HeaderMap::new();

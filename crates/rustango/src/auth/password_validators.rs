@@ -7,7 +7,7 @@
 //! sees the whole problem list at once.
 //!
 //! ```ignore
-//! use rustango::password_validators::{
+//! use rustango::auth::password_validators::{
 //!     PasswordValidatorChain, MinimumLengthValidator,
 //!     NumericPasswordValidator, UserAttributes,
 //! };
@@ -32,14 +32,14 @@
 //!
 //! Write your own by implementing [`PasswordValidator`] (one method).
 //!
-//! [`PasswordValidator`]: crate::password_validators::PasswordValidator
-//! [`PasswordValidatorChain`]: crate::password_validators::PasswordValidatorChain
-//! [`PasswordValidatorChain::validate`]: crate::password_validators::PasswordValidatorChain::validate
-//! [`MinimumLengthValidator`]: crate::password_validators::MinimumLengthValidator
-//! [`MaximumLengthValidator`]: crate::password_validators::MaximumLengthValidator
-//! [`NumericPasswordValidator`]: crate::password_validators::NumericPasswordValidator
-//! [`UserAttributeSimilarityValidator`]: crate::password_validators::UserAttributeSimilarityValidator
-//! [`CommonPasswordValidator`]: crate::password_validators::CommonPasswordValidator
+//! [`PasswordValidator`]: crate::auth::password_validators::PasswordValidator
+//! [`PasswordValidatorChain`]: crate::auth::password_validators::PasswordValidatorChain
+//! [`PasswordValidatorChain::validate`]: crate::auth::password_validators::PasswordValidatorChain::validate
+//! [`MinimumLengthValidator`]: crate::auth::password_validators::MinimumLengthValidator
+//! [`MaximumLengthValidator`]: crate::auth::password_validators::MaximumLengthValidator
+//! [`NumericPasswordValidator`]: crate::auth::password_validators::NumericPasswordValidator
+//! [`UserAttributeSimilarityValidator`]: crate::auth::password_validators::UserAttributeSimilarityValidator
+//! [`CommonPasswordValidator`]: crate::auth::password_validators::CommonPasswordValidator
 
 use std::collections::HashMap;
 use std::fmt;
@@ -272,14 +272,14 @@ impl PasswordValidator for MinimumLengthValidator {
 pub const BUILTIN_FORM_MIN_LENGTH: usize = 12;
 
 /// The one password policy for every built-in CLI verb, set-password link
-/// and change-password form: [`crate::passwords::strength_score`] must find nothing.
+/// and change-password form: [`crate::auth::passwords::strength_score`] must find nothing.
 ///
 /// # Errors
 /// `password_too_weak`, naming every rule the password breaks.
 #[cfg(feature = "passwords")]
 pub fn check_builtin_form_password(password: &str) -> Result<(), ValidationError> {
-    use crate::passwords::StrengthIssue;
-    let issues = crate::passwords::strength_score(password);
+    use crate::auth::passwords::StrengthIssue;
+    let issues = crate::auth::passwords::strength_score(password);
     if issues.is_empty() {
         return Ok(());
     }

@@ -336,13 +336,13 @@ pub(super) fn b64url_encode(bytes: &[u8]) -> String {
 pub(super) mod tests {
     use super::*;
     /// A P-256 test key that signs as an authenticator does (DER).
-    pub(in crate::passkey) struct TestSigner {
+    pub(in crate::auth::passkey) struct TestSigner {
         pair: ring::signature::EcdsaKeyPair,
         rng: ring::rand::SystemRandom,
     }
 
     impl TestSigner {
-        pub(in crate::passkey) fn new() -> Self {
+        pub(in crate::auth::passkey) fn new() -> Self {
             use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING as ALG};
             let rng = ring::rand::SystemRandom::new();
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ALG, &rng).unwrap();
@@ -351,16 +351,16 @@ pub(super) mod tests {
         }
 
         /// The uncompressed SEC1 public point.
-        pub(in crate::passkey) fn point(&self) -> &[u8] {
+        pub(in crate::auth::passkey) fn point(&self) -> &[u8] {
             use ring::signature::KeyPair as _;
             self.pair.public_key().as_ref()
         }
 
-        pub(in crate::passkey) fn cose(&self) -> Vec<u8> {
+        pub(in crate::auth::passkey) fn cose(&self) -> Vec<u8> {
             cose_key_from_point(self.point())
         }
 
-        pub(in crate::passkey) fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        pub(in crate::auth::passkey) fn sign(&self, msg: &[u8]) -> Vec<u8> {
             self.pair.sign(&self.rng, msg).unwrap().as_ref().to_vec()
         }
     }

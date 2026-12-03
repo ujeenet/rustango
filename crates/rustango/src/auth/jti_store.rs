@@ -22,8 +22,8 @@
 //!   [`RedisCache`](crate::cache::redis_backend::RedisCache) is the
 //!   smallest bridge.
 //!
-//! [`InMemoryJtiStore`]: crate::jti_store::InMemoryJtiStore
-//! [`JtiStore`]: crate::jti_store::JtiStore
+//! [`InMemoryJtiStore`]: crate::auth::jti_store::InMemoryJtiStore
+//! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};

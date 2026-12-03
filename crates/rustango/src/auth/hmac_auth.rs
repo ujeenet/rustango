@@ -5,7 +5,7 @@
 //! request. The shared key is never transmitted, and replay attacks
 //! are bounded by a configurable `X-Date` tolerance window.
 //!
-//! With [`crate::api_keys`] the key itself travels on every call.
+//! With [`crate::auth::api_keys`] the key itself travels on every call.
 //! Pick HMAC when callers can sign and you do not trust the channel.
 //! Pick bearer tokens when TLS is enough and clients must stay simple.
 //!
@@ -30,18 +30,18 @@
 //!
 //! The host is the `Host` header (or the HTTP/2 authority) without the
 //! port. Unpinned, a replay to another service sharing the key passes
-//! if it keeps the first `Host`; shared keys need [`HmacAuthLayer::host`](crate::hmac_auth::HmacAuthLayer::host).
-//! [`HmacAuthLayer::signed_headers`](crate::hmac_auth::HmacAuthLayer::signed_headers) and [`HmacAuthLayer::sign_port`](crate::hmac_auth::HmacAuthLayer::sign_port) append
-//! one `name:value` line each, sorted; sign those with [`RequestToSign`](crate::hmac_auth::RequestToSign).
+//! if it keeps the first `Host`; shared keys need [`HmacAuthLayer::host`](crate::auth::hmac_auth::HmacAuthLayer::host).
+//! [`HmacAuthLayer::signed_headers`](crate::auth::hmac_auth::HmacAuthLayer::signed_headers) and [`HmacAuthLayer::sign_port`](crate::auth::hmac_auth::HmacAuthLayer::sign_port) append
+//! one `name:value` line each, sorted; sign those with [`RequestToSign`](crate::auth::hmac_auth::RequestToSign).
 //! The tenant header is not signed unless listed (#2492). On a tenant-resolved
-//! app, [`HmacAuthLayer::bind_tenants`](crate::hmac_auth::HmacAuthLayer::bind_tenants) ties each key to its tenant.
+//! app, [`HmacAuthLayer::bind_tenants`](crate::auth::hmac_auth::HmacAuthLayer::bind_tenants) ties each key to its tenant.
 //! The query is sorted, so `?b=2&a=1` and `?a=1&b=2` sign the same.
 //! The body is hashed first, so the verifier hashes it only once.
 //!
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::hmac_auth::{HmacAuthLayer, KeyResolver};
+//! use rustango::auth::hmac_auth::{HmacAuthLayer, KeyResolver};
 //! use tower::ServiceBuilder;
 //! use std::sync::Arc;
 //!
@@ -61,7 +61,7 @@
 //! Use [`sign_request`] to build the `Authorization` header value
 //! that this layer will accept.
 //!
-//! [`sign_request`]: crate::hmac_auth::sign_request
+//! [`sign_request`]: crate::auth::hmac_auth::sign_request
 
 use std::convert::Infallible;
 use std::pin::Pin;

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::AdminSession;
-use rustango::object_permissions::Actor;
+use rustango::auth::object_permissions::Actor;
 use rustango::sql::{sqlx, Auto, FetcherPool as _};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
@@ -336,8 +336,8 @@ async fn impersonating_a_port_routed_org_lands_on_its_port() {
 async fn the_handoff_uses_https_when_cookies_are_secure() {
     let env = boot().await;
     // Process-wide and set once; skip if an earlier test fixed it off.
-    let ours = rustango::session::set_secure_cookies(true);
-    if (!ours && !rustango::session::secure_cookies())
+    let ours = rustango::auth::signed_cookie::set_secure_cookies(true);
+    if (!ours && !rustango::auth::signed_cookie::secure_cookies())
         || std::env::var("RUSTANGO_TENANT_SCHEME").is_ok_and(|s| !s.is_empty())
     {
         return;
@@ -1018,7 +1018,7 @@ async fn an_ended_impersonation_stays_ended_on_another_replica() {
 /// after `with_session`.
 fn admin_with_jti(
     env: &Env,
-    store: Arc<dyn rustango::jti_store::JtiStore>,
+    store: Arc<dyn rustango::auth::jti_store::JtiStore>,
     store_first: bool,
 ) -> axum::Router {
     let reg_url = format!(
@@ -1045,7 +1045,7 @@ fn admin_with_jti(
 /// whatever the builder call order, and only that store is read (#2176).
 #[tokio::test]
 async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
-    use rustango::jti_store::{InMemoryJtiStore, JtiStore as _};
+    use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore as _};
     let mut env = boot().await;
     for store_first in [false, true] {
         let store = Arc::new(InMemoryJtiStore::new());

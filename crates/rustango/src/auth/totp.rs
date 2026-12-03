@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::totp::{TotpSecret, generate, verify, otpauth_url};
+//! use rustango::auth::totp::{TotpSecret, generate, verify, otpauth_url};
 //!
 //! // Enrollment: generate a fresh secret, store it on the user row
 //! let secret = TotpSecret::generate();

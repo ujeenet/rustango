@@ -11,7 +11,7 @@ forme de `JwtLifecycle` — et un routeur clé en main qui monte pour vous
 
 > **Source :** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) et `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::jti_store` (`JtiStore`, `InMemoryJtiStore`) — derrière `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — derrière `jwt` +
 > `tenancy`.
 >
 > **Version exécutable :** le moteur de tokens est couvert par le test
@@ -249,7 +249,7 @@ un magasin partagé et durable (Redis / BD) pour qu'une déconnexion sur une
 réplica soit honorée par toutes :
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 use std::sync::Arc;
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // à remplacer par Redis en prod
@@ -276,7 +276,7 @@ comme `Arc<dyn JtiStore>`, et un `async fn` natif dans un trait n'est pas
 compatible avec les objets dyn) :
 
 ```rust
-use rustango::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore};
 
 impl JtiStore for PgJtiStore {
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
@@ -349,7 +349,7 @@ sauf si vous utilisez `refresh_with`.
 
   Avant 0.57.5, c'étaient deux
   segments sans en-tête, signés sur la seule charge utile — lisibles par rien
-  d'autre que rustango, et rejetés jusque par `rustango::jwt::decode`. Si vous
+  d'autre que rustango, et rejetés jusque par `rustango::auth::jwt::decode`. Si vous
   aviez écrit un vérificateur maison pour contourner cela, vous pouvez le jeter.
 
   Depuis 0.62.0, un jeton en deux segments est refusé, par `JwtLifecycle`

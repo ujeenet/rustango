@@ -23,7 +23,7 @@
 //! ## Quick start (built-in provider)
 //!
 //! ```ignore
-//! use rustango::oauth2::{providers, OAuth2Provider};
+//! use rustango::auth::oauth2::{providers, OAuth2Provider};
 //!
 //! let google = providers::google(
 //!     std::env::var("GOOGLE_CLIENT_ID").unwrap(),
@@ -55,9 +55,9 @@
 //! `jwks_uri` is accepted, but then no id_token is verified: identity comes
 //! from the userinfo endpoint only.
 //!
-//! [`OAuth2Registry`]: crate::oauth2::OAuth2Registry
-//! [`OAuth2Provider`]: crate::oauth2::OAuth2Provider
-//! [`OAuth2Provider::from_discovery`]: crate::oauth2::OAuth2Provider::from_discovery
+//! [`OAuth2Registry`]: crate::auth::oauth2::OAuth2Registry
+//! [`OAuth2Provider`]: crate::auth::oauth2::OAuth2Provider
+//! [`OAuth2Provider::from_discovery`]: crate::auth::oauth2::OAuth2Provider::from_discovery
 
 use std::collections::HashMap;
 use std::sync::Arc;

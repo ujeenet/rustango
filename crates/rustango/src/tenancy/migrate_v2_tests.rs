@@ -530,7 +530,7 @@ async fn the_tenant_login_cannot_write_the_ledger() {
     let Some(f) = PgFleet::new("revoke").await else {
         return;
     };
-    let secret = crate::session::SessionSecret::from_bytes(vec![42; 32]);
+    let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(vec![42; 32]);
     let pools = TenantPools::new(f.pg.clone())
         .config(crate::tenancy::TenantPoolsConfig {
             schema_tenant_roles: true,

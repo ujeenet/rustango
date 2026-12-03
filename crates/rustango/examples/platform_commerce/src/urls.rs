@@ -20,10 +20,10 @@ pub fn api(
     queue: Arc<DatabaseJobQueue>,
     fail_ratio_pct: u8,
     cache: rustango::cache::BoxedCache,
-) -> Result<Router<()>, rustango::session::SessionSecretError> {
+) -> Result<Router<()>, rustango::auth::signed_cookie::SessionSecretError> {
     // Prod refuses to start without RUSTANGO_SESSION_SECRET; dev keeps a key in ./var/.
-    let secret = rustango::session::try_load_session_secret_for_tier(
-        &rustango::session::tier_from_env(),
+    let secret = rustango::auth::signed_cookie::try_load_session_secret_for_tier(
+        &rustango::auth::signed_cookie::tier_from_env(),
         std::path::Path::new("./var/.rustango_session.key"),
     )?;
     Ok(Router::new()

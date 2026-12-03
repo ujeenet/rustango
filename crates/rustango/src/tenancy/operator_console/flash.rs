@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Redirect};
 
 use super::ConsoleState;
-use crate::session::SessionSecret;
+use crate::auth::signed_cookie::SessionSecret;
 
 /// Query keys whose value a console page shows as text.
 const KEYS: [&str; 3] = ["error", "notice", "ok"];
@@ -118,7 +118,7 @@ fn signature(secret: &SessionSecret, path: &str, msgs: &[(&str, &str)], exp: i64
     for (k, v) in msgs {
         msg.extend_from_slice(format!("\0{k}={}:{v}", v.len()).as_bytes());
     }
-    crate::http::url_codec::urlsafe_base64_encode(&crate::session::sign(secret, &msg))
+    crate::http::url_codec::urlsafe_base64_encode(&crate::auth::signed_cookie::sign(secret, &msg))
 }
 
 /// `location` with the signature for `pending` appended.

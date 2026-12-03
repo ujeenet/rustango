@@ -4,7 +4,7 @@
 //! * POST /accounts/login    — verify password, mint HS256 JWT
 //! * GET  /accounts/me       — Bearer-token-authenticated user lookup
 //!
-//! Exercises `rustango::passwords::{hash, verify}` + `rustango::jwt::{encode, decode}`
+//! Exercises `rustango::auth::passwords::{hash, verify}` + `rustango::auth::jwt::{encode, decode}`
 //! end-to-end. The JWT secret is read from `SHOWCASE_JWT_SECRET` so
 //! the playwright suite can pre-set it; falls back to a random
 //! per-process secret if unset (rejects any token after restart).
@@ -17,8 +17,8 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Op;
-use rustango::jwt::{decode, encode, Claims};
-use rustango::passwords;
+use rustango::auth::jwt::{decode, encode, Claims};
+use rustango::auth::passwords;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use super::models::User;

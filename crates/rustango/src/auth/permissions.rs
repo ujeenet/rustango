@@ -11,7 +11,7 @@
 //! rustango::tenancy::permissions::has_perm_pool(uid, "post.change", &pool).await?;
 //!
 //! // By model type:
-//! rustango::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool).await?;
+//! rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool).await?;
 //! ```
 //!
 //! Codenames stay `{table}.{action}`; the typed helpers just build that

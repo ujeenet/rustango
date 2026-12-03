@@ -493,7 +493,7 @@ que ha iniciado sesión, igual que la consola de operador: pídeselo a otro admi
 
 Desmarcar **active** en el admin también fija `sessions_revoked_at`. Una escritura
 directa del ORM en `active` no lo hace; en tu propio código usa
-`rustango::session::deactivate::<AdminUser>(&pool, id)` (o `Operator`, `User`),
+`rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (o `Operator`, `User`),
 para que una reactivación posterior no reviva ninguna cookie antigua.
 
 ---

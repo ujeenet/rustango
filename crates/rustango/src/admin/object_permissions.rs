@@ -1,8 +1,8 @@
 //! The admin's superuser-only field locks. The per-row hooks moved to
-//! [`crate::object_permissions`]; their old paths stay re-exported here.
+//! [`crate::auth::object_permissions`]; their old paths stay re-exported here.
 
-pub(crate) use crate::object_permissions::has_hook;
-pub use crate::object_permissions::{is_allowed, ObjectPermissionFn};
+pub(crate) use crate::auth::object_permissions::has_hook;
+pub use crate::auth::object_permissions::{is_allowed, ObjectPermissionFn};
 
 /// An admin form write a superuser-only field lock applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub(crate) fn locked_for(
     action: AdminWrite,
     parts: &axum::http::request::Parts,
 ) -> Vec<&'static str> {
-    if crate::object_permissions::is_superuser(parts) {
+    if crate::auth::object_permissions::is_superuser(parts) {
         Vec::new()
     } else {
         superuser_fields(table, action)
@@ -122,15 +122,15 @@ macro_rules! lock_user_credentials {
     ($model:ty, $table:literal) => {
         crate::register_admin_superuser_fields!($model, Add, [is_superuser]);
         crate::register_admin_superuser_fields!($model, Change, [is_superuser, password_hash]);
-        crate::object_permissions::register_framework_object_permission!(
+        crate::auth::object_permissions::register_framework_object_permission!(
             $table,
             "change",
-            crate::object_permissions::superuser_row_needs_superuser
+            crate::auth::object_permissions::superuser_row_needs_superuser
         );
-        crate::object_permissions::register_framework_object_permission!(
+        crate::auth::object_permissions::register_framework_object_permission!(
             $table,
             "delete",
-            crate::object_permissions::superuser_row_needs_superuser
+            crate::auth::object_permissions::superuser_row_needs_superuser
         );
     };
 }

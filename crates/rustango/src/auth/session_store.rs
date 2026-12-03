@@ -9,14 +9,14 @@
 //! per authenticated request.
 //!
 //! Send the cookie with `HttpOnly`, `Secure` and a `SameSite` value,
-//! and call [`SessionStore::save`](crate::sessions::SessionStore::save)
+//! and call [`SessionStore::save`](crate::auth::session_store::SessionStore::save)
 //! again after login so the user gets
 //! a new ID. Reusing the ID across the login boundary leaves the door
 //! open to session fixation.
 //!
-//! [`SessionLayer`](crate::sessions::SessionLayer) sets and reads the cookie for you; handlers take
-//! [`CurrentSession`](crate::sessions::CurrentSession). [`SessionStore::login`](crate::sessions::SessionStore::login) binds a session to a user,
-//! so [`SessionStore::sessions_of`](crate::sessions::SessionStore::sessions_of) lists and `revoke_all` ends them.
+//! [`SessionLayer`](crate::auth::session_store::SessionLayer) sets and reads the cookie for you; handlers take
+//! [`CurrentSession`](crate::auth::session_store::CurrentSession). [`SessionStore::login`](crate::auth::session_store::SessionStore::login) binds a session to a user,
+//! so [`SessionStore::sessions_of`](crate::auth::session_store::SessionStore::sessions_of) lists and `revoke_all` ends them.
 //!
 //! Under tenancy, scope the store per request with `SessionStore::for_tenant`:
 //! session ids carry no tenant, and on a shared apex host one cookie reaches
@@ -25,7 +25,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::sessions::{Session, SessionStore};
+//! use rustango::auth::session_store::{Session, SessionStore};
 //! use rustango::cache::{BoxedCache, InMemoryCache};
 //! use std::sync::Arc;
 //!

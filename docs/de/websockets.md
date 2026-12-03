@@ -242,7 +242,7 @@ PostgreSQL `LISTEN`/`NOTIFY`, sodass ein Worker in einem anderen Prozess
 publizieren kann:
 
 ```rust
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:

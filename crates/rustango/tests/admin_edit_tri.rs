@@ -1338,7 +1338,9 @@ async fn bare_admin_serves_the_favicon_it_links(pool: &Pool) {
     assert_eq!(kind.as_deref(), Some("image/png"));
     // Served before the session gate.
     let gated = rustango::admin::Builder::new(pool.clone())
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build();
     let gated = axum::Router::new().nest("/__admin", gated);
     let req = Request::builder()

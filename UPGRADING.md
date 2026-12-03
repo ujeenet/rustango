@@ -298,6 +298,28 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::fixtures` | `rustango::orm::fixtures` |
 | `rustango::databases` | `rustango::orm::databases` |
 | `rustango::signals` | `rustango::orm::signals` |
+| `rustango::access` | `rustango::auth::access` |
+| `rustango::passwords` | `rustango::auth::passwords` |
+| `rustango::password_hashers` | `rustango::auth::password_hashers` |
+| `rustango::password_validators` | `rustango::auth::password_validators` |
+| `rustango::jwt` | `rustango::auth::jwt` |
+| `rustango::jti_store` | `rustango::auth::jti_store` |
+| `rustango::totp` | `rustango::auth::totp` |
+| `rustango::passkey` | `rustango::auth::passkey` |
+| `rustango::hmac_auth` | `rustango::auth::hmac_auth` |
+| `rustango::api_keys` | `rustango::auth::api_keys` |
+| `rustango::bearer` | `rustango::auth::bearer` |
+| `rustango::auth_decorators` | `rustango::auth::decorators` |
+| `rustango::auth_flows` | `rustango::auth::flows` |
+| `rustango::permissions` | `rustango::auth::permissions` |
+| `rustango::object_permissions` | `rustango::auth::object_permissions` |
+| `rustango::account_lockout` | `rustango::auth::account_lockout` |
+| `rustango::login_field` | `rustango::auth::login_field` |
+| `rustango::login_throttle` | `rustango::auth::login_throttle` |
+| `rustango::oauth2` | `rustango::auth::oauth2` |
+| `rustango::session` | `rustango::auth::signed_cookie` |
+| `rustango::sessions` | `rustango::auth::session_store` |
+| `rustango::sso` | `rustango::auth::sso` |
 
 ---
 

@@ -60,7 +60,7 @@ impl MountPrefix {
     /// `path` under the prefix when it is a local path (`/…`). Absolute
     /// and scheme-relative URLs pass through.
     pub(super) fn url(&self, path: &str) -> String {
-        if self.0.is_empty() || crate::auth_decorators::safe_next(path).is_none() {
+        if self.0.is_empty() || crate::auth::decorators::safe_next(path).is_none() {
             return path.to_owned();
         }
         // `nest` answers `/ops`, not `/ops/`.

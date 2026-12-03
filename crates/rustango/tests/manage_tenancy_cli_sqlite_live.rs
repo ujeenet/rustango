@@ -42,10 +42,9 @@ fn migration(name: &str, table: &str, scope: MigrationScope) -> Migration {
 /// and one tenant-scoped migration.
 async fn boot() -> Booted {
     // `create-api-key` loads a key, never makes one.
-    rustango::tenancy::set_api_key_secret(rustango::session::SessionSecret::from_bytes(vec![
-        7;
-        32
-    ]));
+    rustango::tenancy::set_api_key_secret(
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+    );
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let raw = sqlx::SqlitePool::connect(&url).await.expect("connect");
@@ -519,7 +518,7 @@ async fn user_verbs_take_flags_anywhere() {
 #[cfg(feature = "passkey")]
 #[tokio::test]
 async fn revoke_passkey_removes_the_users_credentials() {
-    use rustango::passkey;
+    use rustango::auth::passkey;
     let b = boot().await;
     b.tenant("acme").await;
     for name in ["bob", "eve"] {

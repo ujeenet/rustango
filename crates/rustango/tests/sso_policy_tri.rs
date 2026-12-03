@@ -3,18 +3,18 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
-use rustango::core::SqlValue;
-use rustango::oauth2::NormalizedUser;
-use rustango::orm::casts::{Cast, EncryptedString};
-use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::sso::link::{
+use rustango::auth::oauth2::NormalizedUser;
+use rustango::auth::sso::link::{
     create_link, key_sha256, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
-use rustango::sso::policy::{
+use rustango::auth::sso::policy::{
     admit, AdmitRequest, Admitted, Denied, Identity, Refusal, SharedOverride, SignInPolicy,
     SignupMode, SsoInvite, SsoSharedOverride, SsoTenantPolicy, Surface, TenantSettings,
 };
-use rustango::sso::{resolve_by_slug, LinkSource, SsoProvider};
+use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoProvider};
+use rustango::core::SqlValue;
+use rustango::orm::casts::{Cast, EncryptedString};
+use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
 use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
@@ -107,7 +107,7 @@ async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-policy-tri-key");
     drop_table(pool, "rustango_sso_links").await;
     rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
-    rustango::sso::link::ensure_table(pool)
+    rustango::auth::sso::link::ensure_table(pool)
         .await
         .expect("links table");
     // Users and roles are shared with other suites: create what is missing.
@@ -474,7 +474,9 @@ async fn current_sso_tables(pool: Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     fresh_table::<SsoProvider>(&pool).await;
     drop_table(&pool, "rustango_sso_links").await;
-    rustango::sso::link::ensure_table(&pool).await.unwrap();
+    rustango::auth::sso::link::ensure_table(&pool)
+        .await
+        .unwrap();
 }
 
 /// A scenario that panics still gets its tables back.
@@ -1593,7 +1595,8 @@ async fn tenant_settings(pool: &Pool, password_login: &str, sso_only: bool, per_
 }
 
 async fn may_use_password(pool: &Pool, id: i64) -> bool {
-    rustango::sso::lifecycle::password_login_allowed(pool, None, &user_by_id(pool, id).await).await
+    rustango::auth::sso::lifecycle::password_login_allowed(pool, None, &user_by_id(pool, id).await)
+        .await
 }
 
 /// `sso_only` on a provider or the tenant keeps its users off passwords;
@@ -1983,7 +1986,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         .execute_pool(pool)
         .await
         .unwrap();
-    let done = rustango::sso::lifecycle::deactivate_idle(pool, None)
+    let done = rustango::auth::sso::lifecycle::deactivate_idle(pool, None)
         .await
         .unwrap();
     assert!(user_by_id(pool, pw).await.active, "a password user stays");
@@ -1994,7 +1997,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         assert!(user_by_id(pool, *id).await.active);
     }
     // Run again: nothing more.
-    assert!(rustango::sso::lifecycle::deactivate_idle(pool, None)
+    assert!(rustango::auth::sso::lifecycle::deactivate_idle(pool, None)
         .await
         .unwrap()
         .deactivated
@@ -2029,8 +2032,8 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
     key.insert(pool).await.unwrap();
     #[cfg(feature = "passkey")]
     {
-        rustango::passkey::ensure_table(pool).await.unwrap();
-        let mut cred = rustango::passkey::WebauthnCredential {
+        rustango::auth::passkey::ensure_table(pool).await.unwrap();
+        let mut cred = rustango::auth::passkey::WebauthnCredential {
             id: Auto::default(),
             user_id: id,
             credential_id: format!("cred-{t}"),
@@ -2062,7 +2065,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .is_empty());
     #[cfg(feature = "passkey")]
     assert!(
-        rustango::passkey::WebauthnCredential::objects()
+        rustango::auth::passkey::WebauthnCredential::objects()
             .filter("user_id", id)
             .fetch(pool)
             .await
@@ -2122,7 +2125,7 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
 
 /// One landing rule row, written as stored: no admin save check.
 async fn landing_rule(pool: &Pool, position: i32, kind: &str, value: Option<&str>, url: &str) {
-    rustango::sso::policy::SsoLandingRule {
+    rustango::auth::sso::policy::SsoLandingRule {
         id: Auto::default(),
         position,
         match_kind: kind.into(),
@@ -2179,7 +2182,8 @@ async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
 }
 
 async fn empty_landing_rules(pool: Pool) {
-    rustango::testkit::matrix::fresh_table::<rustango::sso::policy::SsoLandingRule>(&pool).await;
+    rustango::testkit::matrix::fresh_table::<rustango::auth::sso::policy::SsoLandingRule>(&pool)
+        .await;
 }
 
 /// Rules apply in `(position, id)` order; a bad or looping path is skipped
@@ -2402,7 +2406,7 @@ fn no_callback_bypasses_admit() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with("sso/policy/") || rel == "sso/link.rs" {
+        if rel.starts_with("auth/sso/policy/") || rel == "auth/sso/link.rs" {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap();

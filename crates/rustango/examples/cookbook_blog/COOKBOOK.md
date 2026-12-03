@@ -3431,7 +3431,7 @@ let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 
 ### 16.225 — Permissions facade, fixtures, auth
 
-The top-level `rustango::permissions::*_for_model_pool<T>` typed
+The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
 helpers, `tenancy::auth::authenticate_user_pool`, and `fixtures::
 load_all_pool` / `Fixture::load_into_pool` all run on any backend.
 

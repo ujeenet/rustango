@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 
-use crate::jti_store::{JtiFuture, JtiStore};
+use crate::auth::jti_store::{JtiFuture, JtiStore};
 
 /// One issued access+refresh pair. `Debug` hides both.
 #[derive(Clone)]
@@ -322,7 +322,7 @@ impl JwtLifecycle {
     /// registry of the tenant context `auth_routes` or the MCP router
     /// serves this lifecycle under, bound on its first request; until then
     /// every token is refused. Used anywhere else, pass a store here:
-    /// [`InMemoryJtiStore`](crate::jti_store::InMemoryJtiStore) only for a
+    /// [`InMemoryJtiStore`](crate::auth::jti_store::InMemoryJtiStore) only for a
     /// single process, as a revocation there is unseen by other replicas.
     #[must_use]
     pub fn with_jti_store(mut self, store: Arc<dyn JtiStore>) -> Self {
@@ -333,7 +333,7 @@ impl JwtLifecycle {
     /// [`Self::new`] with an in-memory store, for unit tests.
     #[cfg(test)]
     pub(crate) fn for_test(secret: Vec<u8>) -> Self {
-        Self::new(secret).with_jti_store(Arc::new(crate::jti_store::InMemoryJtiStore::new()))
+        Self::new(secret).with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
     }
 
     /// Bind the default store to `registry`. The first binding wins; a
@@ -417,7 +417,7 @@ impl JwtLifecycle {
     /// invalid, expired, blacklisted, or wrong type.
     ///
     /// Async since v0.52 — the revocation check consults the
-    /// [`crate::jti_store::JtiStore`], which may be a durable backend (#1191).
+    /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend (#1191).
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
         let claims = self.verify_token(token).await?;
@@ -553,8 +553,11 @@ impl JwtLifecycle {
         payload.insert("typ".into(), serde_json::Value::String(typ.into()));
 
         // The one HS256 codec; the key length is asserted at construction.
-        crate::jwt::encode(&crate::jwt::Claims::from_map(payload), self.secret.bytes())
-            .expect("JwtLifecycle signing key is >= 32 bytes")
+        crate::auth::jwt::encode(
+            &crate::auth::jwt::Claims::from_map(payload),
+            self.secret.bytes(),
+        )
+        .expect("JwtLifecycle signing key is >= 32 bytes")
     }
 
     async fn verify_token(&self, token: &str) -> Option<JwtClaims> {
@@ -641,7 +644,7 @@ impl JwtLifecycle {
     /// JTI, and at logout to end its family (#2419).
     pub(crate) fn decode_signed(&self, token: &str) -> Option<JwtClaims> {
         // Three segments only: the older two-part shape is gone.
-        let mut payload = crate::jwt::verify(token, self.secret.bytes())
+        let mut payload = crate::auth::jwt::verify(token, self.secret.bytes())
             .ok()?
             .into_map();
 
@@ -818,13 +821,17 @@ mod tests {
     /// never yields, which hides the check-then-mark race.
     struct YieldingStore(std::sync::Mutex<std::collections::HashSet<String>>);
     impl JtiStore for YieldingStore {
-        fn is_used<'a>(&'a self, jti: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
                 self.0.lock().unwrap().contains(jti)
             })
         }
-        fn mark_used<'a>(&'a self, jti: &'a str, _: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            jti: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
                 self.0.lock().unwrap().insert(jti.to_owned())
@@ -1068,7 +1075,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_jti_store_makes_revoke_visible_across_handles() {
-        use crate::jti_store::{InMemoryJtiStore, JtiStore};
+        use crate::auth::jti_store::{InMemoryJtiStore, JtiStore};
         let secret = b"shared-test-secret-32-bytes-long".to_vec();
         let shared: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
 

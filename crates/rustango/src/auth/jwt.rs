@@ -16,7 +16,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::jwt::{Claims, encode, decode};
+//! use rustango::auth::jwt::{Claims, encode, decode};
 //! use std::time::Duration;
 //!
 //! let secret = b"thirty-two-bytes-of-shared-secret-mat";

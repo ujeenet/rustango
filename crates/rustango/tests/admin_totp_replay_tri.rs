@@ -7,9 +7,9 @@
 ))]
 
 use rustango::admin::totp_store::{self, AdminTotp};
+use rustango::auth::totp::{self, TotpSecret};
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::totp::{self, TotpSecret};
 use rustango::tri_dialect_test;
 
 const UID: i64 = 41;

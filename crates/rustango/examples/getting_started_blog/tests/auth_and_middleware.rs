@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-// ---- Step 14: JWT issue / verify with the standalone `rustango::jwt` ----
-use rustango::jwt::{decode, encode, Claims};
+// ---- Step 14: JWT issue / verify with the standalone `rustango::auth::jwt` ----
+use rustango::auth::jwt::{decode, encode, Claims};
 
 #[test]
 fn jwt_issue_and_verify_roundtrip() {

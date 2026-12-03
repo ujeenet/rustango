@@ -62,7 +62,9 @@ async fn pool() -> Pool {
 fn app_with_session_auth(pool: Pool) -> axum::Router {
     rustango::admin::Builder::new(pool)
         .admin_prefix("")
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build()
 }
 

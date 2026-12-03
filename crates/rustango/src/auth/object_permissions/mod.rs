@@ -19,7 +19,7 @@
 //!
 //! ```ignore
 //! use axum::http::request::Parts;
-//! use rustango::object_permissions::Actor;
+//! use rustango::auth::object_permissions::Actor;
 //! use serde_json::Value;
 //!
 //! // Only the row's owner may edit or delete it.
@@ -41,7 +41,7 @@
 //!
 //! Plain strings, so a new action such as `"approve"` needs no change
 //! here. The built-in handlers use `"add"`, `"change"`, `"delete"` and
-//! `"view"`; a custom view can call [`is_allowed`](crate::object_permissions::is_allowed) with a name of its own.
+//! `"view"`; a custom view can call [`is_allowed`](crate::auth::object_permissions::is_allowed) with a name of its own.
 
 mod actor;
 pub(crate) mod cascade;
@@ -341,14 +341,14 @@ pub(crate) fn has_hook(table: &str, action: &str) -> bool {
 macro_rules! register_object_permission {
     ($table:expr, $action:expr, $check:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::object_permissions::ObjectPermission {
+            $crate::auth::object_permissions::ObjectPermission {
                 table: $table,
                 action: $action,
                 check: {
-                    const _CHECK: $crate::object_permissions::ObjectPermissionFn = $check;
+                    const _CHECK: $crate::auth::object_permissions::ObjectPermissionFn = $check;
                     _CHECK
                 },
-                origin: $crate::object_permissions::HookOrigin::App,
+                origin: $crate::auth::object_permissions::HookOrigin::App,
             }
         }
     };
@@ -358,14 +358,14 @@ macro_rules! register_object_permission {
 macro_rules! register_framework_object_permission {
     ($table:expr, $action:expr, $check:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::object_permissions::ObjectPermission {
+            $crate::auth::object_permissions::ObjectPermission {
                 table: $table,
                 action: $action,
                 check: {
-                    const _CHECK: $crate::object_permissions::ObjectPermissionFn = $check;
+                    const _CHECK: $crate::auth::object_permissions::ObjectPermissionFn = $check;
                     _CHECK
                 },
-                origin: $crate::object_permissions::HookOrigin::Framework,
+                origin: $crate::auth::object_permissions::HookOrigin::Framework,
             }
         }
     };

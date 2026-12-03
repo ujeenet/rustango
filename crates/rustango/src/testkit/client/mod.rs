@@ -182,7 +182,7 @@ impl TestClient {
             ttl_secs,
             tenant_console::PasswordFingerprint::of(secret, &user.password_hash),
         );
-        payload.iat = crate::session::issued_at(user.sessions_revoked_at);
+        payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
         let cookie = tenant_console::encode(secret, &payload);
         self.set_cookie(tenant_console::COOKIE_NAME, cookie);
         self
@@ -215,7 +215,7 @@ impl TestClient {
             ttl_secs,
             session::PasswordFingerprint::of(secret, &operator.password_hash),
         );
-        payload.iat = crate::session::issued_at(operator.sessions_revoked_at);
+        payload.iat = crate::auth::signed_cookie::issued_at(operator.sessions_revoked_at);
         let cookie = session::encode(secret, &payload);
         self.set_cookie(session::COOKIE_NAME, cookie);
         self

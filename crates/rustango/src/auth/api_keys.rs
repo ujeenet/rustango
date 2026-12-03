@@ -15,7 +15,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::api_keys::{generate_key, verify_key, hash_secret};
+//! use rustango::auth::api_keys::{generate_key, verify_key, hash_secret};
 //!
 //! // Issuing a new key:
 //! let (full_token, prefix, hash) = generate_key()?;
@@ -35,7 +35,7 @@
 
 use rand::{rngs::OsRng, RngCore};
 
-use crate::passwords::PasswordError;
+use crate::auth::passwords::PasswordError;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -96,14 +96,14 @@ fn new_token() -> (String, String) {
     )
 }
 
-/// Hash a secret with argon2id via [`crate::passwords::hash`]. The
+/// Hash a secret with argon2id via [`crate::auth::passwords::hash`]. The
 /// result is a PHC string (`$argon2id$v=19$...`). Store this, never
 /// the secret. From async code use [`hash_secret_async`].
 ///
 /// # Errors
 /// [`ApiKeyError::Hash`] if argon2 fails.
 pub fn hash_secret(secret: &str) -> Result<String, ApiKeyError> {
-    Ok(crate::passwords::hash(secret)?)
+    Ok(crate::auth::passwords::hash(secret)?)
 }
 
 /// [`hash_secret`] on the blocking pool.
@@ -111,7 +111,7 @@ pub fn hash_secret(secret: &str) -> Result<String, ApiKeyError> {
 /// # Errors
 /// As [`hash_secret`], or [`ApiKeyError::Busy`].
 pub async fn hash_secret_async(secret: &str) -> Result<String, ApiKeyError> {
-    Ok(crate::passwords::hash_async(secret).await?)
+    Ok(crate::auth::passwords::hash_async(secret).await?)
 }
 
 /// Check a plaintext secret against a stored argon2 hash, in constant
@@ -122,7 +122,7 @@ pub async fn hash_secret_async(secret: &str) -> Result<String, ApiKeyError> {
 /// [`ApiKeyError::Verify`] if `stored_hash` is not a valid argon2
 /// PHC string.
 pub fn verify_key(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> {
-    Ok(crate::passwords::verify(secret, stored_hash)?)
+    Ok(crate::auth::passwords::verify(secret, stored_hash)?)
 }
 
 /// [`verify_key`] on the blocking pool.
@@ -130,7 +130,7 @@ pub fn verify_key(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> 
 /// # Errors
 /// As [`verify_key`], or [`ApiKeyError::Busy`].
 pub async fn verify_key_async(secret: &str, stored_hash: &str) -> Result<bool, ApiKeyError> {
-    Ok(crate::passwords::verify_async(secret, stored_hash).await?)
+    Ok(crate::auth::passwords::verify_async(secret, stored_hash).await?)
 }
 
 /// Split a `{prefix}.{secret}` token, or `None` if it is malformed.

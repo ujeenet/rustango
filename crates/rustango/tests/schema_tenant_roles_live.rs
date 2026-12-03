@@ -7,8 +7,8 @@
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::Column as _;
-use rustango::session::SessionSecret;
 use rustango::sql::sqlx::{self, PgPool};
 use rustango::tenancy::{Org, TenantPools, TenantPoolsConfig};
 use scratch_db::ScratchDb;

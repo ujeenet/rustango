@@ -256,15 +256,15 @@ crate::register_admin_view!(
     perm = "add",
 );
 
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "unlink",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "relink",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 
 /// The `SsoLink` admin actions: unlink, and re-link on the next sign-in.
@@ -306,7 +306,7 @@ pub(crate) fn register_link_actions(b: crate::admin::Builder) -> crate::admin::B
 /// The failed delete; the caller rolls `tx` back.
 pub async fn unlink(tx: &mut crate::sql::PoolTx<'_>, pks: &[SqlValue]) -> Result<(), String> {
     for pk in pks {
-        let query = crate::sso::SsoLink::objects()
+        let query = crate::auth::sso::SsoLink::objects()
             .filter("id", pk.clone())
             .compile_delete()
             .map_err(|e| e.to_string())?;
@@ -332,14 +332,14 @@ pub async fn relink(
 ) -> Result<(), String> {
     #[cfg(feature = "tenancy")]
     {
+        use crate::auth::sso::link::AccountLookup as _;
         use crate::sql::FetcherPool as _;
-        use crate::sso::link::AccountLookup as _;
         let invited_by = current_user_id();
         // The checks read committed rows on `pool` before `tx` writes; the
         // account and provider readers have no transaction form.
         let mut planned = Vec::new();
         for pk in pks {
-            let Some(link) = crate::sso::SsoLink::objects()
+            let Some(link) = crate::auth::sso::SsoLink::objects()
                 .filter("id", pk.clone())
                 .fetch(pool)
                 .await
@@ -350,7 +350,7 @@ pub async fn relink(
                 continue;
             };
             let who = format!("link {}", link.subject);
-            if link.provider_source == crate::sso::LinkSource::Admin.as_str() {
+            if link.provider_source == crate::auth::sso::LinkSource::Admin.as_str() {
                 return Err(format!(
                     "{who}: admin links are never re-linked; unlink and add a link instead"
                 ));
@@ -381,7 +381,7 @@ pub async fn relink(
                 ));
             }
             // Only a sign-in through the old link's provider may use the invite.
-            let key = crate::sso::ProviderKey::of_link(&link)
+            let key = crate::auth::sso::ProviderKey::of_link(&link)
                 .ok_or_else(|| format!("{who}: the link names an unknown provider source"))?;
             let invite = SsoInvite {
                 id: crate::sql::Auto::Unset,
@@ -401,7 +401,7 @@ pub async fn relink(
             planned.push((pk.clone(), invite));
         }
         for (pk, mut invite) in planned {
-            let query = crate::sso::SsoLink::objects()
+            let query = crate::auth::sso::SsoLink::objects()
                 .filter("id", pk)
                 .compile_delete()
                 .map_err(|e| e.to_string())?;
@@ -426,11 +426,11 @@ pub async fn relink(
 /// sign-in reads it. A shared provider's row is in the registry, out of
 /// reach here: no.
 #[cfg(feature = "tenancy")]
-async fn links_staff(pool: &Pool, link: &crate::sso::SsoLink) -> bool {
-    if link.provider_source != crate::sso::LinkSource::Tenant.as_str() {
+async fn links_staff(pool: &Pool, link: &crate::auth::sso::SsoLink) -> bool {
+    if link.provider_source != crate::auth::sso::LinkSource::Tenant.as_str() {
         return false;
     }
-    crate::sso::provider::read_rules::<crate::sso::SsoProvider>(pool, link.provider_id)
+    crate::auth::sso::provider::read_rules::<crate::auth::sso::SsoProvider>(pool, link.provider_id)
         .await
         .1
         .is_ok_and(|s| s.allow_email_link_staff)

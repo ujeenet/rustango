@@ -10,7 +10,7 @@
 //! It sits at the crate root with no feature gate, so `admin` gets the
 //! same primitives when `tenancy` is off.
 //!
-//! [`sign`]: crate::session::sign
+//! [`sign`]: crate::auth::signed_cookie::sign
 
 use base64::Engine;
 use hmac::{Hmac, Mac};

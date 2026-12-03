@@ -59,7 +59,7 @@ async fn forget_slug(org: &Org, report: &mut Report) {
     let Some(tenant) = super::TenantSlug::of(org) else {
         return;
     };
-    if let Err(e) = crate::login_throttle::forget_tenant(&tenant).await {
+    if let Err(e) = crate::auth::login_throttle::forget_tenant(&tenant).await {
         report
             .notes
             .push(format!("the tenant's login state was not cleared: {e}"));
@@ -1364,9 +1364,9 @@ mod forget_tests {
         let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         for t in [&old, &heir] {
-            let sid = crate::sessions::SessionStore::new(cache.clone())
+            let sid = crate::auth::session_store::SessionStore::new(cache.clone())
                 .for_tenant(t)
-                .save(&crate::sessions::Session::new())
+                .save(&crate::auth::session_store::Session::new())
                 .await
                 .unwrap();
             assert!(!sid.is_empty());

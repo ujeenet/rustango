@@ -90,7 +90,7 @@ use axum::Router;
 use serde_json::Value;
 use tera::{Context, Tera};
 
-use crate::access::Gate;
+use crate::auth::access::Gate;
 use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
 use crate::sql::Pool;
 use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
@@ -110,7 +110,7 @@ macro_rules! pk_or_404 {
 /// (#2082) and the queryset scopes, as a ViewSet's.
 fn row_scope(model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
     #[cfg(feature = "admin")]
-    return crate::object_permissions::Hooks::All.row_scope(model, parts);
+    return crate::auth::object_permissions::Hooks::All.row_scope(model, parts);
     #[cfg(not(feature = "admin"))]
     {
         let _ = parts;
@@ -158,7 +158,7 @@ async fn lock_row(
     let mut tx = tx;
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::Hooks;
+        use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges(q.model.table, action) {
             let judged = match Hooks::All.judge_locked(&mut tx, parts, q, action).await {
                 Ok(v) => verdict(v),
@@ -188,7 +188,7 @@ impl WrittenCheck {
     /// `None` when there is nothing to check.
     fn created(model: &'static ModelSchema, parts: &Parts) -> Result<Option<Self>, Response> {
         #[cfg(feature = "admin")]
-        if !crate::object_permissions::Hooks::All.allows(model.table, "add", parts, None) {
+        if !crate::auth::object_permissions::Hooks::All.allows(model.table, "add", parts, None) {
             return Err(refused());
         }
         Ok(Self::of(model, parts, Some("add")))
@@ -202,7 +202,7 @@ impl WrittenCheck {
     ) -> Option<Self> {
         #[cfg(feature = "admin")]
         {
-            use crate::object_permissions::Hooks;
+            use crate::auth::object_permissions::Hooks;
             let scope = Hooks::All.scope_where(model.table, parts);
             Hooks::All
                 .checks_written(model.table, &scope, action)
@@ -223,7 +223,7 @@ impl WrittenCheck {
         row: (&'static ModelSchema, &'static FieldSchema, SqlValue),
     ) -> Result<bool, crate::sql::ExecError> {
         #[cfg(feature = "admin")]
-        return crate::object_permissions::Hooks::All
+        return crate::auth::object_permissions::Hooks::All
             .admits_written(tx, parts, row, &self.scope, self.action)
             .await;
         #[cfg(not(feature = "admin"))]
@@ -240,8 +240,8 @@ fn refused() -> Response {
 
 /// Missing or hidden is a 404, refused a 403.
 #[cfg(feature = "admin")]
-fn verdict(v: Option<crate::object_permissions::Verdict>) -> Result<(), Response> {
-    use crate::object_permissions::Verdict;
+fn verdict(v: Option<crate::auth::object_permissions::Verdict>) -> Result<(), Response> {
+    use crate::auth::object_permissions::Verdict;
     match v {
         None | Some(Verdict::Hidden) => Err((StatusCode::NOT_FOUND, "not found").into_response()),
         Some(Verdict::Refused) => Err(refused()),
@@ -269,7 +269,7 @@ async fn item_object(
     let q = SelectQuery::by_pk(schema, lookup.column, key).visible(parts);
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::Hooks;
+        use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges(schema.table, action) {
             let all: Vec<_> = schema.scalar_fields().collect();
             let row = select_one_row_as_json(pool, &q, &all)
@@ -305,7 +305,7 @@ async fn hide_from_list(
 ) -> Result<(), Response> {
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::{view_hook_rows, Hooks, ViewHookRows};
+        use crate::auth::object_permissions::{view_hook_rows, Hooks, ViewHookRows};
         let budget = crate::list_params::in_values_budget(pool.dialect().max_bind_params());
         let query = (where_clause.clone(), None);
         match view_hook_rows(pool, (parts, Hooks::All), model, query, (cap, budget)).await {
@@ -668,7 +668,7 @@ fn guarded(
     if writes != Writes::No {
         routes.push(("POST", &access.write));
     }
-    crate::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
+    crate::auth::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
     if access.read == Gate::Anonymous && (writes == Writes::No || access.write == Gate::Anonymous) {
         return router;
     }
@@ -692,13 +692,21 @@ struct GateState {
 /// lacks, set by a codename gate. Absent: the gate named no codenames.
 #[cfg(feature = "admin")]
 #[derive(Clone)]
-struct CascadeDenied(Vec<(&'static str, crate::object_permissions::cascade::Cascaded)>);
+struct CascadeDenied(
+    Vec<(
+        &'static str,
+        crate::auth::object_permissions::cascade::Cascaded,
+    )>,
+);
 
 /// [`CascadeDenied`] of this request; empty when the gate set none.
 #[cfg(feature = "admin")]
 fn cascade_denied(
     parts: &Parts,
-) -> &[(&'static str, crate::object_permissions::cascade::Cascaded)] {
+) -> &[(
+    &'static str,
+    crate::auth::object_permissions::cascade::Cascaded,
+)] {
     parts
         .extensions
         .get::<CascadeDenied>()
@@ -746,8 +754,8 @@ async fn view_outcome(
     parts: &mut Parts,
     pool: Option<&Pool>,
     deletes: Option<&'static ModelSchema>,
-) -> Result<crate::access::Outcome, Response> {
-    use crate::access::Caller;
+) -> Result<crate::auth::access::Outcome, Response> {
+    use crate::auth::access::Caller;
     use axum::extract::FromRequestParts as _;
     let (caller, pool) = match pool {
         // No cookie fallback: a session belongs to a tenant, this pool to none.
@@ -768,10 +776,10 @@ async fn view_outcome(
         Err(refused) => return Ok(refused),
     };
     let outcome = gate.check(caller.as_ref(), &pool).await;
-    if let (crate::access::Outcome::Allow, Gate::Codenames(_), Some(model)) =
+    if let (crate::auth::access::Outcome::Allow, Gate::Codenames(_), Some(model)) =
         (&outcome, gate, deletes)
     {
-        match crate::access::lacking_cascade_perms(model, caller.as_ref(), &pool).await {
+        match crate::auth::access::lacking_cascade_perms(model, caller.as_ref(), &pool).await {
             Ok(denied) => {
                 parts.extensions.insert(CascadeDenied(denied));
             }
@@ -785,12 +793,12 @@ async fn view_outcome(
 #[cfg(feature = "tenancy")]
 async fn session_caller(
     parts: &Parts,
-) -> Result<Option<crate::access::Caller>, crate::access::Outcome> {
+) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
     let user = crate::extractors::SessionUser::read(parts)
         .await
-        .map_err(crate::access::Outcome::Unavailable)?;
+        .map_err(crate::auth::access::Outcome::Unavailable)?;
     Ok(user.and_then(|u| {
-        Some(crate::access::Caller {
+        Some(crate::auth::access::Caller {
             id: *u.id.get()?,
             is_superuser: u.is_superuser,
         })
@@ -804,8 +812,8 @@ async fn view_outcome(
     _parts: &mut Parts,
     _pool: Option<&Pool>,
     _deletes: Option<&'static ModelSchema>,
-) -> Result<crate::access::Outcome, Response> {
-    Ok(crate::access::Outcome::Forbidden)
+) -> Result<crate::auth::access::Outcome, Response> {
+    Ok(crate::auth::access::Outcome::Forbidden)
 }
 
 impl ListView {
@@ -2853,7 +2861,7 @@ async fn hidden_fk(
     // Scopes and live rows need no hooks; only the "view" hook is admin's.
     #[cfg(feature = "admin")]
     let gated = |model: &'static ModelSchema| {
-        crate::object_permissions::Hooks::All.any(model.table, "view")
+        crate::auth::object_permissions::Hooks::All.any(model.table, "view")
     };
     #[cfg(not(feature = "admin"))]
     let gated = |_: &'static ModelSchema| false;
@@ -2872,7 +2880,7 @@ async fn hidden_fk(
         .collect();
     #[cfg(feature = "admin")]
     let admits = |t: &FkTarget, row: &Value| {
-        crate::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
+        crate::auth::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
     };
     #[cfg(not(feature = "admin"))]
     let admits = |_: &FkTarget, _: &Value| true;
@@ -2904,7 +2912,7 @@ async fn update_row(
     (pk_field, key): (&'static FieldSchema, SqlValue),
 ) -> Result<u64, WriteFailed> {
     #[cfg(feature = "admin")]
-    let rechecks = crate::object_permissions::Hooks::All.update_rechecks(schema.table);
+    let rechecks = crate::auth::object_permissions::Hooks::All.update_rechecks(schema.table);
     #[cfg(not(feature = "admin"))]
     let rechecks = false;
     let update = crate::orm::audit::TxUpdate::for_model(schema, rechecks)
@@ -4008,7 +4016,7 @@ async fn fetch_fk_display_map_pool(
     // A target row its "view" hook hides gets no `_display`.
     #[cfg(feature = "admin")]
     {
-        let hooks = crate::object_permissions::Hooks::All;
+        let hooks = crate::auth::object_permissions::Hooks::All;
         rows.retain(|r| hooks.allows(target.table, "view", parts, Some(r)));
     }
     Ok(extract_fk_display_map(fk, &rows))
@@ -4184,7 +4192,7 @@ async fn visible_pks_pool(
     let q = SelectQuery::by_pk_in(schema, pk_field.column, pks.to_vec()).visible(parts);
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::Hooks;
+        use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges_bulk(schema.table, (perm, named)) {
             let fields: Vec<_> = schema.scalar_fields().collect();
             let rows = select_rows_as_json(pool, &q, &fields)
@@ -4231,10 +4239,10 @@ fn admitted_pks(
     (schema, pk_field): (&'static ModelSchema, &'static crate::core::FieldSchema),
     parts: &Parts,
     pks: &[SqlValue],
-    judged: impl IntoIterator<Item = (Value, crate::object_permissions::Verdict)>,
+    judged: impl IntoIterator<Item = (Value, crate::auth::object_permissions::Verdict)>,
     named: Option<&str>,
 ) -> Result<Vec<SqlValue>, Response> {
-    let admitted = crate::object_permissions::Hooks::All
+    let admitted = crate::auth::object_permissions::Hooks::All
         .admit_rows(schema.table, parts, judged, named)
         .map_err(|_| refused())?;
     Ok(kept_pks(pk_field, pks, &admitted))
@@ -4279,7 +4287,7 @@ async fn locked_pks(
     let q = SelectQuery::by_pk_in(schema, pk_field.column, pks.to_vec()).visible(parts);
     #[cfg(feature = "admin")]
     {
-        let judged = crate::object_permissions::Hooks::All
+        let judged = crate::auth::object_permissions::Hooks::All
             .judge_locked_rows(tx, parts, q, Some(perm))
             .await
             .map_err(failed)?;
@@ -4393,7 +4401,7 @@ async fn refuse_cascade(
 ) -> Result<(), Response> {
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::{cascade, Hooks};
+        use crate::auth::object_permissions::{cascade, Hooks};
         let denied = cascade_denied(parts);
         match cascade::cascade_refusal(tx, (parts, Hooks::All), schema, rows, denied).await {
             Ok(None) => Ok(()),
@@ -4423,7 +4431,7 @@ async fn locked_delete_pks(
 ) -> Result<Vec<SqlValue>, Response> {
     #[cfg(feature = "admin")]
     {
-        use crate::object_permissions::Hooks;
+        use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges(schema.table, Some("delete")) {
             return locked_pks(tx, (schema, pk_field), parts, pks, ("delete", None)).await;
         }
@@ -7776,8 +7784,8 @@ mod tests {
     #[tokio::test]
     async fn cbv_cookie_without_an_app_layer_follows_the_session_policy() {
         // nextest gives each test its own process, so the `OnceLock` is ours.
-        let ours = crate::session::set_secure_cookies(false);
-        if !ours && crate::session::secure_cookies() {
+        let ours = crate::auth::signed_cookie::set_secure_cookies(false);
+        if !ours && crate::auth::signed_cookie::secure_cookies() {
             return;
         }
         let mut tera = Tera::default();

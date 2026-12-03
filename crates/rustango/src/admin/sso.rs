@@ -1,20 +1,20 @@
 //! Bare-admin SSO login wiring, behind the `admin-sso` feature.
 //!
 //! The reusable SSO core (types, `build_provider`, `verified_email`,
-//! `SSO_FLOW_COOKIE`) lives in [`crate::sso`]. This module only wires
+//! `SSO_FLOW_COOKIE`) lives in [`crate::auth::sso`]. This module only wires
 //! it to the bare admin: it builds a
-//! [`ResolvedSso`](crate::sso::ResolvedSso) from an
-//! [`SsoProvider`](crate::sso::SsoProvider) row, runs the handshake,
+//! [`ResolvedSso`](crate::auth::sso::ResolvedSso) from an
+//! [`SsoProvider`](crate::auth::sso::SsoProvider) row, runs the handshake,
 //! signs in the [`AdminUser`] linked to the IdP subject, and mints the
 //! admin session cookie.
 //!
 //! SSO never creates an admin account or links one by email: an admin
-//! adds the [`SsoLink`](crate::sso::SsoLink) row. The refusal log names the subject.
+//! adds the [`SsoLink`](crate::auth::sso::SsoLink) row. The refusal log names the subject.
 //!
 //! The re-export below keeps the older `crate::admin::sso::…` paths
 //! working for callers such as [`crate::tenancy::sso`].
 
-pub use crate::sso::*;
+pub use crate::auth::sso::*;
 
 use axum::{
     extract::{Query, State},
@@ -27,10 +27,10 @@ use axum::{
 use super::session::{self, AdminSession, SESSION_COOKIE};
 use super::urls::AppState;
 use super::user::AdminUser;
+use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
 use crate::orm::signals::auth::{
     meta_from_parts, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
 };
-use crate::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
 
 /// The auth-signal `source` for a bare-admin SSO sign-in.
 const SIGNAL_SOURCE: &str = "admin_sso";
@@ -138,7 +138,9 @@ async fn sso_begin(
         return login_error(&state, "disabled");
     };
     let scope = sso_scope(&state);
-    if let Err(refused) = crate::sso::policy::throttle_check(&scope, &extensions, &headers).await {
+    if let Err(refused) =
+        crate::auth::sso::policy::throttle_check(&scope, &extensions, &headers).await
+    {
         return refused;
     }
     let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
@@ -207,12 +209,13 @@ async fn sso_callback(
         Err(_) => return login_error(&state, "expired"),
     };
     let scope = sso_scope(&state);
-    let attempt = match crate::sso::policy::throttle_begin(&scope, &extensions, &headers).await {
-        Ok(a) => a,
-        Err(refused) => return refused,
-    };
+    let attempt =
+        match crate::auth::sso::policy::throttle_begin(&scope, &extensions, &headers).await {
+            Ok(a) => a,
+            Err(refused) => return refused,
+        };
     // Claimed only past the throttle, so a throttled callback can be retried.
-    if !crate::sso::claim_flow(&flow) {
+    if !crate::auth::sso::claim_flow(&flow) {
         return login_error(&state, "expired");
     }
     let Some(redirect_uri) = derive_bare_redirect(&headers, &extensions, &state, &slug) else {
@@ -235,7 +238,7 @@ async fn sso_callback(
     };
     let identity = match provider.complete(&flow, &code, &cb_state).await {
         Ok((u, tokens)) => {
-            crate::sso::policy::Identity::from_handshake(&provider, u, &tokens, &flow).await
+            crate::auth::sso::policy::Identity::from_handshake(&provider, u, &tokens, &flow).await
         }
         Err(e) => {
             tracing::warn!(target: "rustango::admin::sso", "handshake: {e}");
@@ -250,22 +253,22 @@ async fn sso_callback(
     let accounts = AdminAccounts(&state.pool);
     let path = format!("/login/sso/{slug}");
     let meta = || meta_from_parts(&extensions, &headers, Some(&path));
-    let policy = crate::sso::policy::EffectivePolicy::new(cfg.policy.clone(), false)
+    let policy = crate::auth::sso::policy::EffectivePolicy::new(cfg.policy.clone(), false)
         .with_lifecycle(cfg.lifecycle.clone());
-    let request = crate::sso::policy::AdmitRequest::new(
+    let request = crate::auth::sso::policy::AdmitRequest::new(
         &state.pool,
-        crate::sso::policy::Surface::BareAdmin,
+        crate::auth::sso::policy::Surface::BareAdmin,
         &key,
         &policy,
         &identity,
     )
     .provider(&slug);
-    let uid = match crate::sso::policy::admit(request, &accounts).await {
+    let uid = match crate::auth::sso::policy::admit(request, &accounts).await {
         Ok(a) => a.user_id,
-        Err(crate::sso::policy::Denied::Refused(r)) => {
-            let ctx = crate::sso::policy::RefusalContext {
+        Err(crate::auth::sso::policy::Denied::Refused(r)) => {
+            let ctx = crate::auth::sso::policy::RefusalContext {
                 pool: &state.pool,
-                surface: crate::sso::policy::Surface::BareAdmin,
+                surface: crate::auth::sso::policy::Surface::BareAdmin,
                 signal_source: SIGNAL_SOURCE,
                 provider: &slug,
                 key: &key,
@@ -275,7 +278,7 @@ async fn sso_callback(
                 headers: &headers,
                 path: &path,
             };
-            crate::sso::policy::refuse(&ctx, &r).await;
+            crate::auth::sso::policy::refuse(&ctx, &r).await;
             attempt.failed().await;
             return login_error(&state, "nouser");
         }
@@ -339,7 +342,8 @@ async fn mint_session(
         tracing::error!(target: "rustango::admin::sso", "signed-in user has no id");
         return login_error(state, "config");
     };
-    let auth_hash = crate::session::PasswordFingerprint::of(secret, &user.password_hash);
+    let auth_hash =
+        crate::auth::signed_cookie::PasswordFingerprint::of(secret, &user.password_hash);
     let cookie_value = session::encode_for(
         secret,
         AdminSession::new(uid, user.username.clone(), user.is_superuser),
@@ -370,8 +374,8 @@ async fn mint_session(
 }
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.
-fn flow_cookie(state: &AppState) -> crate::sso::FlowCookie<'static> {
-    crate::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies)
+fn flow_cookie(state: &AppState) -> crate::auth::sso::FlowCookie<'static> {
+    crate::auth::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies)
 }
 
 /// Expire the flow cookie.
@@ -396,7 +400,7 @@ fn clear_cookie(resp: &mut Response, name: &str) {
 #[cfg(feature = "totp")]
 mod second_factor {
     use super::*;
-    use crate::session::PendingSecondFactor as Pending;
+    use crate::auth::signed_cookie::PendingSecondFactor as Pending;
 
     const PENDING_COOKIE: &str = "rustango_admin_sso_totp";
     /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -454,13 +458,13 @@ mod second_factor {
     // POST /login/sso-totp: redeem the code, then mint the session.
     pub(super) async fn submit(
         State(state): State<AppState>,
-        ip: crate::login_throttle::ClientIp,
+        ip: crate::auth::login_throttle::ClientIp,
         uri: axum::http::Uri,
         extensions: axum::http::Extensions,
         headers: HeaderMap,
         crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
     ) -> Response {
-        use crate::login_throttle::LoginScope;
+        use crate::auth::login_throttle::LoginScope;
         let Some(secret) = state.config.session_secret.as_ref() else {
             return login_error(&state, "disabled");
         };
@@ -485,7 +489,7 @@ mod second_factor {
             return login_error(&state, "expired");
         }
         // Same lock and limits as the password login's code check.
-        let attempt = match crate::login_throttle::shared()
+        let attempt = match crate::auth::login_throttle::shared()
             .begin(&LoginScope::Admin, &ip, &user.username)
             .await
         {
@@ -637,10 +641,10 @@ mod tests {
 }
 
 /// This admin's SSO throttle scope: its tenant by org id, else its slug, else the bare admin.
-fn sso_scope(state: &AppState) -> crate::login_throttle::LoginScope {
+fn sso_scope(state: &AppState) -> crate::auth::login_throttle::LoginScope {
     #[cfg(feature = "tenancy")]
     if let Some(org) = &state.config.org {
-        return crate::sso::policy::org_throttle_scope(org);
+        return crate::auth::sso::policy::org_throttle_scope(org);
     }
-    crate::sso::policy::throttle_scope(state.config.tenant.as_deref())
+    crate::auth::sso::policy::throttle_scope(state.config.tenant.as_deref())
 }

@@ -624,7 +624,7 @@ where
             #[cfg(feature = "sessions")]
             let session = req
                 .extensions()
-                .get::<crate::sessions::CurrentSession>()
+                .get::<crate::auth::session_store::CurrentSession>()
                 .cloned();
             let resp = inner.call(req).await?;
             #[cfg(feature = "sessions")]

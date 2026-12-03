@@ -166,7 +166,7 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
                 .await
                 .unwrap();
             assert!(
-                rustango::session::deactivate::<rustango::tenancy::Operator>(p, id)
+                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
                     .await
                     .unwrap()
             );
@@ -176,7 +176,7 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
             // Stamps outside the block, then deactivates inside it.
             let id = op.base;
             assert!(
-                rustango::session::deactivate::<rustango::tenancy::Operator>(p, id)
+                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
                     .await
                     .unwrap()
             );

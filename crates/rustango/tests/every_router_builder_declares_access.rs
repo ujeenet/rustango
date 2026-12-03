@@ -147,7 +147,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "takes a `RouteAccess` argument, so it cannot mount undecided",
     ),
     (
-        "oauth2/router.rs",
+        "auth/oauth2/router.rs",
         "",
         "oauth2_router",
         "the sign-in flow itself; it is how a user authenticates",

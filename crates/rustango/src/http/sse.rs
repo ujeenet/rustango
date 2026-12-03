@@ -341,8 +341,12 @@ mod pg {
     }
 
     /// The channel `LISTEN`/`NOTIFY` use for `name` on `scope`'s schema.
-    fn wire_channel(secret: &crate::session::SessionSecret, scope: &str, name: &str) -> String {
-        let mac = crate::session::sign_tagged(
+    fn wire_channel(
+        secret: &crate::auth::signed_cookie::SessionSecret,
+        scope: &str,
+        name: &str,
+    ) -> String {
+        let mac = crate::auth::signed_cookie::sign_tagged(
             secret,
             b"rustango.event-bus.v1",
             format!("{scope}\0{name}").as_bytes(),
@@ -366,7 +370,7 @@ mod pg {
             pool: &Pool,
             channel: &str,
             capacity: usize,
-            secret: &crate::session::SessionSecret,
+            secret: &crate::auth::signed_cookie::SessionSecret,
         ) -> Result<Self, BusError> {
             let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?.clone();
             if channel.is_empty() || channel.len() > 63 {

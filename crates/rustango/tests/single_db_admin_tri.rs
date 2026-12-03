@@ -78,7 +78,9 @@ async fn reload(pool: &Pool, username: &str) -> AdminUser {
 fn app(pool: &Pool) -> Router {
     rustango::admin::Builder::new(pool.clone())
         .admin_prefix("")
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build()
 }
 
@@ -208,7 +210,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .expect("reset-password");
     assert!(out.contains("password reset"), "{out}");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::passwords::verify("Reset-pw-0001", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify("Reset-pw-0001", &after.password_hash).unwrap());
 
     let wrong = manage(
         pool,
@@ -237,7 +239,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .await
     .expect("change-password");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::passwords::verify("Change-pw-0002", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify("Change-pw-0002", &after.password_hash).unwrap());
     let pk = admin_id(&me).to_string();
     assert_eq!(
         audit_sources(pool, "rustango_admin_users", &pk).await,
@@ -320,7 +322,7 @@ async fn audit_cleanup_trims_old_entries(pool: &Pool) {
 #[cfg(feature = "totp")]
 async fn totp_off_by_code_and_by_cli(pool: &Pool) {
     use rustango::admin::totp_store;
-    use rustango::totp::{self, TotpSecret};
+    use rustango::auth::totp::{self, TotpSecret};
     let me = seed(pool, "totp").await;
     let uid = admin_id(&me);
     let app = app(pool);

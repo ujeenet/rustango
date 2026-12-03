@@ -44,11 +44,11 @@
 //! A parent can have several inlines. Each registration becomes its
 //! own panel, in registration order.
 
+use crate::auth::object_permissions::cascade::Cascaded;
 use crate::core::{
     FieldSchema, Filter, ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, SelectQuery, SqlValue,
     WhereExpr, WriteKind,
 };
-use crate::object_permissions::cascade::Cascaded;
 use crate::sql::{select_rows_as_json, ExecError, Pool};
 use std::collections::{HashMap, HashSet};
 
@@ -1626,9 +1626,10 @@ impl InlineRemove {
         let Self::Hard { query, denied } = self else {
             return Ok(None);
         };
-        let at = (parts, crate::object_permissions::Hooks::All);
+        let at = (parts, crate::auth::object_permissions::Hooks::All);
         let rows = query.where_clause.clone();
-        crate::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied).await
+        crate::auth::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied)
+            .await
     }
 
     fn op(&self) -> crate::orm::audit::AuditOp {
@@ -2147,7 +2148,7 @@ pub(crate) async fn apply_plan_tx(
                     claims,
                 } => {
                     // `change` judged again on the row locked here, as the parent's edit.
-                    if crate::object_permissions::Hooks::All.judges(table, Some("change"))
+                    if crate::auth::object_permissions::Hooks::All.judges(table, Some("change"))
                         && lock_judged_row(tx, parts, locked(&query.where_clause), "change")
                             .await?
                             .is_none()
@@ -2301,7 +2302,7 @@ async fn lock_judged_row(
     action: &'static str,
 ) -> Result<Option<serde_json::Value>, InlineApplyError> {
     let child = select.model;
-    let judged = crate::object_permissions::Hooks::All
+    let judged = crate::auth::object_permissions::Hooks::All
         .judge_locked_rows(tx, parts, select, Some(action))
         .await
         .map_err(|error| InlineApplyError::Write { child, error })?;

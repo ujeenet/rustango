@@ -35,7 +35,7 @@ pub struct Note {
 
 /// Only a superuser of this tenant sees a note.
 fn superuser_view(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
-    rustango::object_permissions::is_superuser(parts)
+    rustango::auth::object_permissions::is_superuser(parts)
 }
 rustango::register_object_permission!("vopt_note", "view", superuser_view);
 

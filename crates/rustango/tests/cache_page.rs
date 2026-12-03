@@ -1733,8 +1733,8 @@ async fn a_locale_layer_outside_the_cache_keys_the_page_by_language() {
 #[cfg(all(feature = "sessions", feature = "csrf"))]
 #[tokio::test]
 async fn a_page_that_mints_a_session_token_is_not_stored() {
+    use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
     use rustango::cache::BoxedCache;
-    use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
     let store = SessionStore::new(Arc::new(InMemoryCache::new()) as BoxedCache);
     let app: Router = Router::new()
         .route(

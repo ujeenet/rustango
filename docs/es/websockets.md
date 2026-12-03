@@ -241,7 +241,7 @@ muestra y sigue escuchando. `recv()` devuelve `None` cuando el bus ya no existe.
 publicar:
 
 ```rust
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:

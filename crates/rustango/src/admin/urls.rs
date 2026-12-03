@@ -238,10 +238,10 @@ pub(crate) struct Config {
     /// `/login` and `/logout` and puts every other admin route
     /// behind a valid signed-cookie session. Set it with
     /// [`Builder::with_session_auth`]. `None` means no session auth.
-    pub(crate) session_secret: Option<crate::session::SessionSecret>,
+    pub(crate) session_secret: Option<crate::auth::signed_cookie::SessionSecret>,
     /// When true the admin session cookie carries `Secure`, so it is
     /// sent over HTTPS only. `Builder::new` follows
-    /// [`crate::session::secure_cookies`]; `Builder::from_settings`
+    /// [`crate::auth::signed_cookie::secure_cookies`]; `Builder::from_settings`
     /// defaults to `true`. Set it with [`Builder::secure_cookies`].
     pub(crate) secure_cookies: bool,
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
@@ -261,10 +261,10 @@ impl Builder {
         config.audit_url = "/__audit".to_owned();
         config.static_url = "/__static__".to_owned();
         // The process policy: `[security].secure_cookies`, else the prod tier.
-        config.secure_cookies = crate::session::secure_cookies();
+        config.secure_cookies = crate::auth::signed_cookie::secure_cookies();
         let b = Self { pool, config };
         #[cfg(feature = "sso")]
-        let b = crate::sso::policy::admin::register_link_actions(b);
+        let b = crate::auth::sso::policy::admin::register_link_actions(b);
         b
     }
 
@@ -359,7 +359,7 @@ impl Builder {
 
     /// Set whether the admin session cookie carries `Secure`, which
     /// makes it HTTPS-only. `Builder::new` follows
-    /// [`crate::session::secure_cookies`], `from_settings` defaults to
+    /// [`crate::auth::signed_cookie::secure_cookies`], `from_settings` defaults to
     /// `true`. Leave it `false` **only** for
     /// local plain-HTTP work: a browser will not send a `Secure`
     /// cookie over HTTP.
@@ -415,13 +415,13 @@ impl Builder {
     /// your first operator with
     /// `AdminUser::new_with_password(...).insert(pool)`.
     ///
-    /// The signing key is a [`crate::session::SessionSecret`], the
+    /// The signing key is a [`crate::auth::signed_cookie::SessionSecret`], the
     /// same primitive `tenancy::session` uses, so a host running
     /// both layers can share one key. The cookie names and payloads
     /// differ, so the two layers never decode each other's cookies.
     ///
     /// ```ignore
-    /// use rustango::session::SessionSecret;
+    /// use rustango::auth::signed_cookie::SessionSecret;
     ///
     /// let secret = SessionSecret::from_env_or_random();
     /// let admin = rustango::admin::Builder::new(pool)
@@ -430,7 +430,7 @@ impl Builder {
     ///     .build();
     /// ```
     #[must_use]
-    pub fn with_session_auth(mut self, secret: crate::session::SessionSecret) -> Self {
+    pub fn with_session_auth(mut self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         self.config.session_secret = Some(secret);
         self
     }
@@ -1306,7 +1306,9 @@ mod scope_filter_tests {
     #[tokio::test]
     async fn admin_users_visible_when_session_auth_configured() {
         let mut cfg = Config::default();
-        cfg.session_secret = Some(crate::session::SessionSecret::from_bytes(vec![0u8; 32]));
+        cfg.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![0u8; 32],
+        ));
         let state = AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(cfg),
@@ -1434,8 +1436,8 @@ mod scope_filter_tests {
     async fn builder_new_follows_the_secure_cookie_policy() {
         // The override is a `OnceLock` and nextest gives each test its own
         // process; if something set it first, only assert on a secure policy.
-        let ours = crate::session::set_secure_cookies(true);
-        if ours || crate::session::secure_cookies() {
+        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
+        if ours || crate::auth::signed_cookie::secure_cookies() {
             assert!(Builder::new(lazy_pg_pool()).config.secure_cookies);
         }
         // An explicit call still wins.

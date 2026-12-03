@@ -228,7 +228,7 @@ pub fn redirect(url: impl Into<String>) -> Response {
 /// `params` does not fit the pattern; an off-site URL is no route name,
 /// so it is `UnknownName`.
 ///
-/// [`safe_next`]: crate::auth_decorators::safe_next
+/// [`safe_next`]: crate::auth::decorators::safe_next
 ///
 /// ```ignore
 /// use std::collections::HashMap;
@@ -251,7 +251,7 @@ pub fn resolve_url(
     if spec.starts_with("./") || spec.starts_with("../") {
         return Ok(spec.to_owned());
     }
-    if let Some(path) = crate::auth_decorators::safe_next(spec) {
+    if let Some(path) = crate::auth::decorators::safe_next(spec) {
         return Ok(path);
     }
     crate::http::urls::reverse(spec, params)
@@ -388,7 +388,7 @@ pub fn json_bad_request<T: serde::Serialize>(data: &T) -> Response {
 
 /// [`json_response`] with `401 Unauthorized`, for a request with no
 /// credentials. Pairs with
-/// [`crate::auth_decorators::login_required_or_401`].
+/// [`crate::auth::decorators::login_required_or_401`].
 #[must_use]
 pub fn json_unauthorized<T: serde::Serialize>(data: &T) -> Response {
     json_response(data, 401)
@@ -396,7 +396,7 @@ pub fn json_unauthorized<T: serde::Serialize>(data: &T) -> Response {
 
 /// [`json_response`] with `403 Forbidden`, for a caller who is logged in
 /// but lacks the permission. Pairs with
-/// [`crate::auth_decorators::user_passes_test_or_403`].
+/// [`crate::auth::decorators::user_passes_test_or_403`].
 #[must_use]
 pub fn json_forbidden<T: serde::Serialize>(data: &T) -> Response {
     json_response(data, 403)

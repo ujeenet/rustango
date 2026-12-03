@@ -10,21 +10,21 @@
 //! models), not config — each surface loads its enabled providers and
 //! builds one [`OAuth2Provider`] per login.
 //!
-//! It reuses the existing [`crate::oauth2`] handshake
-//! ([`OAuth2Provider::begin`]/[`complete`](crate::oauth2::OAuth2Provider::complete) +
+//! It reuses the existing [`crate::auth::oauth2`] handshake
+//! ([`OAuth2Provider::begin`]/[`complete`](crate::auth::oauth2::OAuth2Provider::complete) +
 //! [`seal_flow`]/[`open_flow`]) to prove identity, then signs in the user
-//! linked to the IdP subject ([`link`](crate::sso::link)) and mints that surface's normal
+//! linked to the IdP subject ([`link`](crate::auth::sso::link)) and mints that surface's normal
 //! session cookie. SSO never auto-provisions an admin. (The member flow
 //! may opt into auto-provisioning.)
 //!
 //! The client secret is stored encrypted in the provider row and decrypted
 //! only when the provider is built for a login.
 //!
-//! [`SsoProvider`]: crate::sso::SsoProvider
-//! [`OAuth2Provider`]: crate::oauth2::OAuth2Provider
-//! [`OAuth2Provider::begin`]: crate::oauth2::OAuth2Provider::begin
-//! [`seal_flow`]: crate::oauth2::seal_flow
-//! [`open_flow`]: crate::oauth2::open_flow
+//! [`SsoProvider`]: crate::auth::sso::SsoProvider
+//! [`OAuth2Provider`]: crate::auth::oauth2::OAuth2Provider
+//! [`OAuth2Provider::begin`]: crate::auth::oauth2::OAuth2Provider::begin
+//! [`seal_flow`]: crate::auth::oauth2::seal_flow
+//! [`open_flow`]: crate::auth::oauth2::open_flow
 
 #[cfg(any(feature = "tenancy", feature = "admin-sso"))]
 pub(crate) mod check;
@@ -37,13 +37,15 @@ pub mod provider;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 
+use crate::auth::oauth2::{providers, ClientConfig, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
-use crate::oauth2::{providers, ClientConfig, OAuth2Provider, OAuthError};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-pub use crate::oauth2::{open_flow, seal_flow, FlowPurpose, FlowScope, NormalizedUser, OAuth2Flow};
+pub use crate::auth::oauth2::{
+    open_flow, seal_flow, FlowPurpose, FlowScope, NormalizedUser, OAuth2Flow,
+};
 
 /// Cookie the sealed [`OAuth2Flow`] round-trips in between the login
 /// redirect and the callback. Distinct from the standalone
@@ -133,7 +135,7 @@ const USED_FLOWS_MAX: usize = 100_000;
 /// Claim `flow` for its one callback: `false` when this process already
 /// took it. Per process; across replicas the IdP's one-time code still holds.
 pub(crate) fn claim_flow(flow: &OAuth2Flow) -> bool {
-    let keep = Duration::from_secs(crate::oauth2::MAX_FLOW_AGE_SECS + 60);
+    let keep = Duration::from_secs(crate::auth::oauth2::MAX_FLOW_AGE_SECS + 60);
     let mut used = USED_FLOWS.lock().unwrap_or_else(PoisonError::into_inner);
     while let Some((at, state)) = used.order.front().cloned() {
         if at.elapsed() < keep && used.order.len() < USED_FLOWS_MAX {
@@ -388,7 +390,7 @@ struct Endpoints {
     auth_url: String,
     token_url: String,
     userinfo_url: Option<String>,
-    id_token_keys: Option<(String, crate::oauth2::IssuerRule)>,
+    id_token_keys: Option<(String, crate::auth::oauth2::IssuerRule)>,
 }
 
 /// A discovery outcome: the endpoints, or the failure's message.
@@ -642,10 +644,12 @@ mod tests {
     /// A flow completes once.
     #[test]
     fn a_flow_is_claimed_once() {
-        let (_, flow) = crate::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
+        let (_, flow) =
+            crate::auth::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
         assert!(claim_flow(&flow));
         assert!(!claim_flow(&flow));
-        let (_, other) = crate::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
+        let (_, other) =
+            crate::auth::oauth2::OAuth2Provider::new("t", "c", "s", "r", "a", "t").begin();
         assert!(claim_flow(&other));
     }
 

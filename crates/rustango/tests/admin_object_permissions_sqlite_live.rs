@@ -301,21 +301,21 @@ pub struct OpCtx {
 }
 
 /// The actor each `view` hook call saw; owner 7's rows are hidden.
-static HOOK_ACTORS: std::sync::Mutex<Vec<rustango::object_permissions::Actor>> =
+static HOOK_ACTORS: std::sync::Mutex<Vec<rustango::auth::object_permissions::Actor>> =
     std::sync::Mutex::new(Vec::new());
 
 fn ctx_view(parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
     HOOK_ACTORS
         .lock()
         .unwrap()
-        .push(rustango::object_permissions::Actor::of(parts));
+        .push(rustango::auth::object_permissions::Actor::of(parts));
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) != Some(7)
 }
 rustango::register_object_permission!("op_ctx", "view", ctx_view);
 
 type CtxSeen = (
     Vec<rustango::core::SqlValue>,
-    rustango::object_permissions::Actor,
+    rustango::auth::object_permissions::Actor,
     String,
     String,
     Option<std::net::IpAddr>,
@@ -379,7 +379,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
         !hooks.is_empty() && hooks.iter().all(|a| a == actor),
         "{hooks:?} vs {actor:?}"
     );
-    assert_eq!(actor, &rustango::object_permissions::Actor::OpenAdmin);
+    assert_eq!(actor, &rustango::auth::object_permissions::Actor::OpenAdmin);
     assert_eq!(
         (method.as_str(), path.as_str()),
         ("POST", "/op_ctx/__action")

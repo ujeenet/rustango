@@ -244,7 +244,7 @@ listening. `recv()` gives `None` once the bus is gone.
 PostgreSQL `LISTEN`/`NOTIFY`, so a worker in another process can publish:
 
 ```rust
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:

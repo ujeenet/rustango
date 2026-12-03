@@ -158,7 +158,7 @@ pub(crate) fn tenant_scheme_setting() -> Option<String> {
 pub(crate) fn tenant_origin(host: &str, port_suffix: &str) -> String {
     let scheme = pick_tenant_scheme(
         tenant_scheme_setting(),
-        crate::session::secure_cookies(),
+        crate::auth::signed_cookie::secure_cookies(),
         host,
     );
     format!("{scheme}://{host}{port_suffix}")

@@ -136,3 +136,25 @@ mod orm {
         None
     }
 }
+
+mod auth {
+    use rustango::password_hashers::*;
+
+    fn glob(h: Argon2idHasher) -> Argon2idHasher {
+        h
+    }
+
+    #[cfg(feature = "tenancy")]
+    fn renamed(
+        s: rustango::session::SessionSecret,
+    ) -> rustango::auth::signed_cookie::SessionSecret {
+        s
+    }
+
+    #[cfg(feature = "sessions")]
+    fn renamed_store(
+        s: rustango::sessions::SessionStore,
+    ) -> rustango::auth::session_store::SessionStore {
+        s
+    }
+}

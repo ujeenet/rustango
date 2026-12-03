@@ -80,9 +80,9 @@ pub struct Config {
     pub session_secret: Option<Vec<u8>>,
     /// Revocation store. `None` (default) keeps revocations in the
     /// registry database of the request's tenant context, seen by every
-    /// replica. [`InMemoryJtiStore`](crate::jti_store::InMemoryJtiStore)
+    /// replica. [`InMemoryJtiStore`](crate::auth::jti_store::InMemoryJtiStore)
     /// is single-process: a logout there is unseen by other replicas.
-    pub jti_store: Option<Arc<dyn crate::jti_store::JtiStore>>,
+    pub jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
     /// Extra claims baked into both tokens at login, on top of the
     /// `tenant` claim the router always sets. Every refresh runs
     /// it again on the user's current row.
@@ -170,8 +170,9 @@ impl Config {
         let secret = match &self.session_secret {
             Some(explicit) => explicit.clone(),
             None => {
-                let raw = std::env::var(crate::session::SESSION_SECRET_ENV).unwrap_or_default();
-                crate::session::SessionSecret::from_b64(&raw)
+                let raw = std::env::var(crate::auth::signed_cookie::SESSION_SECRET_ENV)
+                    .unwrap_or_default();
+                crate::auth::signed_cookie::SessionSecret::from_b64(&raw)
                     .map(|s| s.key().to_vec())
                     .unwrap_or_default()
             }
@@ -260,7 +261,7 @@ pub struct JwtAuth(Arc<AuthState>);
 struct AuthState {
     jwt: JwtLifecycle,
     /// Same key as `jwt`; fingerprints the password hash into `pwf`.
-    pwf_secret: crate::session::SessionSecret,
+    pwf_secret: crate::auth::signed_cookie::SessionSecret,
     session_cap_secs: i64,
     reuse_grace_secs: i64,
     /// Per-user refresh buckets; `None` when the limit is off.
@@ -283,7 +284,7 @@ impl JwtAuth {
             "auth_routes::Config::refresh_reuse_grace_secs must be >= 0",
         );
         let key = cfg.signing_key();
-        let pwf_secret = crate::session::SessionSecret::from_bytes(key.clone());
+        let pwf_secret = crate::auth::signed_cookie::SessionSecret::from_bytes(key.clone());
         let jwt = cfg.build_jwt_with(key);
         if jwt.jti_store_is_process_local() {
             static WARNED: std::sync::Once = std::sync::Once::new();
@@ -413,7 +414,7 @@ fn login_claims(
 /// `jwt.refresh` copies custom claims, so every rotation carries them.
 pub(crate) struct RefreshSession {
     /// Fingerprint of the password hash at login.
-    pwf: crate::session::PasswordFingerprint,
+    pwf: crate::auth::signed_cookie::PasswordFingerprint,
     /// Session start: the login's `iat`, for the absolute cap.
     sat: i64,
     /// Family id, revoked when a rotated token is replayed.
@@ -422,9 +423,9 @@ pub(crate) struct RefreshSession {
 
 /// What a bearer path checks a login session against (#2247).
 pub(crate) struct SessionCheck<'a> {
-    pub(crate) pwf_secret: &'a crate::session::SessionSecret,
+    pub(crate) pwf_secret: &'a crate::auth::signed_cookie::SessionSecret,
     /// Where revoked families are recorded; `None` skips that check.
-    pub(crate) families: Option<&'a dyn crate::jti_store::JtiStore>,
+    pub(crate) families: Option<&'a dyn crate::auth::jti_store::JtiStore>,
     /// The absolute cap; `None` where the backend does not know it.
     pub(crate) cap_secs: Option<i64>,
 }
@@ -439,13 +440,16 @@ impl RefreshSession {
     }
 
     pub(crate) fn for_user(
-        pwf_secret: &crate::session::SessionSecret,
+        pwf_secret: &crate::auth::signed_cookie::SessionSecret,
         user: &crate::tenancy::auth::User,
     ) -> Self {
         Self {
-            pwf: crate::session::PasswordFingerprint::of(pwf_secret, &user.password_hash),
+            pwf: crate::auth::signed_cookie::PasswordFingerprint::of(
+                pwf_secret,
+                &user.password_hash,
+            ),
             // After the last logout, so a login in that second still refreshes (#2036).
-            sat: crate::session::issued_at(user.sessions_revoked_at),
+            sat: crate::auth::signed_cookie::issued_at(user.sessions_revoked_at),
             fam: crate::tenancy::jwt_lifecycle::random_jti(),
         }
     }
@@ -607,7 +611,7 @@ pub struct LoginOutput {
 fn login<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     Json(body): Json<LoginInput>,
@@ -618,12 +622,12 @@ fn login<T: Into<TenantScope>>(
 async fn login_in(
     auth: JwtAuth,
     t: TenantScope,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
-    use crate::login_throttle::LoginRefused;
+    use crate::auth::login_throttle::LoginRefused;
     use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
@@ -644,9 +648,9 @@ async fn login_in(
 
     // Rate limits and the account lock, before the lookup (#1609). Same
     // scope as the tenant admin login, which shares the user table.
-    let mut attempt = crate::login_throttle::shared()
+    let mut attempt = crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Tenant(tenant.clone()),
+            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
             &ip,
             &body.username,
         )
@@ -710,7 +714,7 @@ async fn login_in(
     }
 
     attempt.succeeded().await;
-    user.password_hash = crate::passwords::upgrade_stored_hash(
+    user.password_hash = crate::auth::passwords::upgrade_stored_hash(
         t.pool(),
         <User as crate::core::Model>::SCHEMA,
         uid,
@@ -1082,7 +1086,7 @@ async fn bearer_in(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let Some(token) = crate::bearer::token(req.headers()) else {
+    let Some(token) = crate::auth::bearer::token(req.headers()) else {
         return missing_bearer();
     };
 
@@ -1183,17 +1187,17 @@ fn bound_tenant(auth: &JwtAuth, t: &TenantScope) -> Result<TenantSlug, Response>
 
 /// A 401 for a token that was sent and refused.
 fn unauthorized(msg: &'static str) -> Response {
-    crate::bearer::challenge(
+    crate::auth::bearer::challenge(
         err(StatusCode::UNAUTHORIZED, msg),
-        crate::bearer::Sent::BadToken,
+        crate::auth::bearer::Sent::BadToken,
     )
 }
 
 /// A 401 for a request with no bearer token.
 fn missing_bearer() -> Response {
-    crate::bearer::challenge(
+    crate::auth::bearer::challenge(
         err(StatusCode::UNAUTHORIZED, "missing Bearer token"),
-        crate::bearer::Sent::Nothing,
+        crate::auth::bearer::Sent::Nothing,
     )
 }
 
@@ -1219,7 +1223,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Bearer {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        crate::bearer::token(&parts.headers)
+        crate::auth::bearer::token(&parts.headers)
             .map(|t| Bearer(t.to_owned()))
             .ok_or_else(missing_bearer)
     }
@@ -1392,11 +1396,15 @@ mod tests {
     struct FailingStore;
 
     #[cfg(feature = "sqlite")]
-    impl crate::jti_store::JtiStore for FailingStore {
-        fn is_used<'a>(&'a self, _: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+    impl crate::auth::jti_store::JtiStore for FailingStore {
+        fn is_used<'a>(&'a self, _: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
-        fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            _: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
     }
@@ -1443,11 +1451,15 @@ mod tests {
     struct TtlStore(std::sync::Mutex<std::collections::HashSet<String>>);
 
     #[cfg(feature = "sqlite")]
-    impl crate::jti_store::JtiStore for TtlStore {
-        fn is_used<'a>(&'a self, k: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+    impl crate::auth::jti_store::JtiStore for TtlStore {
+        fn is_used<'a>(&'a self, k: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move { self.0.lock().unwrap().contains(k) })
         }
-        fn mark_used<'a>(&'a self, k: &'a str, exp: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            k: &'a str,
+            exp: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move {
                 exp > chrono::Utc::now().timestamp() && self.0.lock().unwrap().insert(k.to_owned())
             })
@@ -1486,7 +1498,7 @@ mod tests {
     /// handlers, rather than being dropped on the floor (#1190).
     #[tokio::test]
     async fn a_custom_jti_store_is_installed() {
-        use crate::jti_store::{JtiFuture, JtiStore};
+        use crate::auth::jti_store::{JtiFuture, JtiStore};
 
         #[derive(Default)]
         struct MarkerStore(std::sync::atomic::AtomicUsize);
@@ -1605,9 +1617,11 @@ mod tests {
 
         let token = login_access(&auth, &user);
         assert_eq!(auth.verify_for_tenant(&token, &t).await, Ok(id));
-        crate::session::revoke_sessions::<crate::tenancy::auth::User>(&pool, id, None, 0)
-            .await
-            .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
+            &pool, id, None, 0,
+        )
+        .await
+        .unwrap();
         assert!(auth.verify_for_tenant(&token, &t).await.is_err(), "logout");
     }
 
@@ -1742,9 +1756,11 @@ mod tests {
         let second = rotate(&auth, &pool, &first).await.expect("rotates before");
 
         let id = user.id.get().copied().unwrap();
-        crate::session::revoke_sessions::<crate::tenancy::auth::User>(&pool, id, None, 0)
-            .await
-            .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
+            &pool, id, None, 0,
+        )
+        .await
+        .unwrap();
         assert_eq!(rotate(&auth, &pool, &second).await, None, "chain ended");
 
         // A login right after the logout, even in its second, refreshes.
@@ -1831,8 +1847,8 @@ mod tests {
     #[tokio::test]
     async fn jwt_backend_refuses_an_ended_login_session() {
         use crate::tenancy::auth_backends::{AuthBackend as _, AuthError, JwtBackend};
-        let store: Arc<dyn crate::jti_store::JtiStore> =
-            Arc::new(crate::jti_store::InMemoryJtiStore::new());
+        let store: Arc<dyn crate::auth::jti_store::JtiStore> =
+            Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
             .await
@@ -1888,9 +1904,11 @@ mod tests {
 
         let access = pair(&user).access;
         assert_eq!(check(access.clone()).await.ok(), Some(Some(id)));
-        crate::session::revoke_sessions::<crate::tenancy::auth::User>(&pool, id, None, 0)
-            .await
-            .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
+            &pool, id, None, 0,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(check(access).await, Err(AuthError::InvalidToken)),
             "logout-all"
@@ -2054,7 +2072,7 @@ mod tests {
     async fn config_uses_explicit_secret_when_set() {
         let cfg = Config {
             session_secret: Some(b"super-secret-key-for-tests-32b!!".to_vec()),
-            jti_store: Some(Arc::new(crate::jti_store::InMemoryJtiStore::new())),
+            jti_store: Some(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new())),
             ..Default::default()
         };
         assert!(cfg.session_secret.as_ref().unwrap().len() >= 32);

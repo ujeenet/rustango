@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::account_lockout::Lockout;
+//! use rustango::auth::account_lockout::Lockout;
 //! use rustango::cache::InMemoryCache;
 //! use std::sync::Arc;
 //! use std::time::Duration;

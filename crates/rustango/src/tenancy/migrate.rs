@@ -972,7 +972,7 @@ async fn warn_hidden_public_passkeys(registry: &crate::sql::Pool, slug: &str, sc
     if !existed_here(registry, PASSKEY_TABLE).await {
         return;
     }
-    let rows = crate::passkey::WebauthnCredential::objects()
+    let rows = crate::auth::passkey::WebauthnCredential::objects()
         .count(registry)
         .await
         .unwrap_or(0);

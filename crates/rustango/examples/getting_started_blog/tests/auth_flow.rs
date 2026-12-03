@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
 
 use getting_started_blog::urls;
-use rustango::jwt::{self, Claims};
+use rustango::auth::jwt::{self, Claims};
 use rustango::sql::Pool;
 use rustango::testkit::client::TestClient;
 use serde_json::{json, Value};
@@ -182,7 +182,7 @@ async fn repeated_failed_logins_from_one_ip_are_429() {
     let Some(c) = client().await else { return };
     // An address of its own, so other tests' logins do not count here.
     let ip: std::net::SocketAddr = "192.0.2.77:4000".parse().unwrap();
-    let limit = rustango::login_throttle::DEFAULT_IP_LIMIT as usize;
+    let limit = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize;
     let mut statuses = Vec::new();
     // The bucket refills slowly while we try, so allow a few extra attempts.
     while statuses.len() < 2 * limit && statuses.last() != Some(&429) {

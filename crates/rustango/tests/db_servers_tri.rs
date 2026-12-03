@@ -666,9 +666,9 @@ async fn reseal_covers_operator_totp(_: &Pool) {
 #[cfg(feature = "totp")]
 async fn reseal_covers_operator_totp(pool: &Pool) {
     {
+        use rustango::auth::totp::{self, TotpSecret};
         use rustango::sql::UpdaterPool as _;
         use rustango::tenancy::OperatorTotp;
-        use rustango::totp::{self, TotpSecret};
         let _g = env_lock().lock().await;
         let old = "old-totp-key-0123456789abcdef0123456789";
         std::env::set_var("RUSTANGO_SECRET_KEY", old);

@@ -303,8 +303,8 @@ impl FirstAdminHandover {
         user_id: i64,
         request_host: Option<&str>,
     ) -> Result<SetPasswordLink, TenancyError> {
-        let signed = crate::auth_flows::PasswordReset::issue(
-            &crate::auth_flows::LinkScope::from(org),
+        let signed = crate::auth::flows::PasswordReset::issue(
+            &crate::auth::flows::LinkScope::from(org),
             LINK_BASE,
             user_id,
             &self.key,
@@ -332,9 +332,9 @@ impl FirstAdminHandover {
             .collect();
         let field = super::login_field();
         let sign_in_as = match field {
-            crate::login_field::LoginField::Username => &admin.username,
+            crate::auth::login_field::LoginField::Username => &admin.username,
             #[cfg(feature = "sso")]
-            crate::login_field::LoginField::Email => &admin.email,
+            crate::auth::login_field::LoginField::Email => &admin.email,
         };
         crate::email::Email::new()
             .to(admin.email.clone())
@@ -355,7 +355,7 @@ impl FirstAdminHandover {
 /// The key links are signed with: derived, so a link is never a valid MAC
 /// of a session cookie or anything else signed with the same secret.
 pub(crate) fn link_key(secret: &SessionSecret) -> [u8; 32] {
-    crate::session::sign(secret, b"rustango-set-password-link-v1")
+    crate::auth::signed_cookie::sign(secret, b"rustango-set-password-link-v1")
 }
 
 /// Whether a request query carries a set-password link.
@@ -594,19 +594,19 @@ mod tests {
         );
         assert!(is_link_query(query));
         let key = link_key(&secret());
-        let scope = crate::auth_flows::LinkScope::from(&tenant);
+        let scope = crate::auth::flows::LinkScope::from(&tenant);
         assert_eq!(
-            crate::auth_flows::PasswordReset::verify(&scope, &signed_link(query), &key),
+            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &key),
             Ok(42)
         );
         // Same slug, new id: a purged and re-created tenant.
-        let other = crate::auth_flows::LinkScope::from(&org(8));
+        let other = crate::auth::flows::LinkScope::from(&org(8));
         assert!(
-            crate::auth_flows::PasswordReset::verify(&other, &signed_link(query), &key).is_err()
+            crate::auth::flows::PasswordReset::verify(&other, &signed_link(query), &key).is_err()
         );
         let wrong = link_key(&SessionSecret::from_bytes(vec![1; 32]));
         assert!(
-            crate::auth_flows::PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err()
+            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err()
         );
     }
 }

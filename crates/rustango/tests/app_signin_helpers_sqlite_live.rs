@@ -8,11 +8,11 @@ use rustango::sql::Pool;
 #[test]
 fn bearer_token_reads_the_header_like_the_built_in_logins() {
     let mut h = HeaderMap::new();
-    assert_eq!(rustango::bearer::token(&h), None);
+    assert_eq!(rustango::auth::bearer::token(&h), None);
     h.insert(header::AUTHORIZATION, "bearer  abc ".parse().unwrap());
-    assert_eq!(rustango::bearer::token(&h), Some("abc"));
+    assert_eq!(rustango::auth::bearer::token(&h), Some("abc"));
     h.insert(header::AUTHORIZATION, "Basic abc".parse().unwrap());
-    assert_eq!(rustango::bearer::token(&h), None);
+    assert_eq!(rustango::auth::bearer::token(&h), None);
 }
 
 #[tokio::test]

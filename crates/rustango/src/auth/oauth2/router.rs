@@ -14,7 +14,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::oauth2::{providers, router::{oauth2_router, AuthSuccess}, OAuth2Registry};
+//! use rustango::auth::oauth2::{providers, router::{oauth2_router, AuthSuccess}, OAuth2Registry};
 //! use axum::response::{IntoResponse, Redirect};
 //! use std::sync::Arc;
 //!
@@ -166,7 +166,7 @@ struct CallbackParams {
 
 /// A callback admitted by the SSO throttle (needs `admin`; else nothing).
 #[cfg(feature = "admin")]
-type Attempt = crate::login_throttle::LoginAttempt;
+type Attempt = crate::auth::login_throttle::LoginAttempt;
 #[cfg(not(feature = "admin"))]
 type Attempt = ();
 
@@ -176,13 +176,13 @@ type Attempt = ();
 fn throttle_scope(
     tenant: &str,
     extensions: &axum::http::Extensions,
-) -> crate::login_throttle::LoginScope {
+) -> crate::auth::login_throttle::LoginScope {
     #[cfg(feature = "tenancy")]
     if let Some(t) = crate::tenancy::RequestTenant::get(extensions).and_then(|t| t.tenant()) {
-        return crate::login_throttle::LoginScope::sso_tenant("app", t);
+        return crate::auth::login_throttle::LoginScope::sso_tenant("app", t);
     }
     let _ = extensions;
-    crate::login_throttle::LoginScope::Sso(format!("app/{tenant}"))
+    crate::auth::login_throttle::LoginScope::Sso(format!("app/{tenant}"))
 }
 
 /// Refuse a start from an IP whose SSO failures are spent.
@@ -194,8 +194,8 @@ async fn throttle_check(
 ) -> Result<(), Response> {
     #[cfg(feature = "admin")]
     {
-        let ip = crate::login_throttle::ClientIp::from_parts(extensions, headers);
-        crate::login_throttle::shared()
+        let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+        crate::auth::login_throttle::shared()
             .check(&throttle_scope(tenant, extensions), &ip, "")
             .await
             .map_err(|r| r.into_response())
@@ -216,8 +216,8 @@ async fn throttle_begin(
 ) -> Result<Attempt, Response> {
     #[cfg(feature = "admin")]
     {
-        let ip = crate::login_throttle::ClientIp::from_parts(extensions, headers);
-        crate::login_throttle::shared()
+        let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+        crate::auth::login_throttle::shared()
             .begin(&throttle_scope(tenant, extensions), &ip, "")
             .await
             .map_err(|r| r.into_response())
@@ -411,17 +411,17 @@ mod tests {
         let mut ext = axum::http::Extensions::new();
         assert_eq!(
             super::throttle_scope("acme", &ext),
-            crate::login_throttle::LoginScope::Sso("app/acme".into())
+            crate::auth::login_throttle::LoginScope::Sso("app/acme".into())
         );
         ext.insert(RequestTenant::Tenant(TenantSlug::new(1, "acme")));
         assert_eq!(
             super::throttle_scope("acme", &ext),
-            crate::login_throttle::LoginScope::sso_tenant("app", &TenantSlug::new(1, "acme"))
+            crate::auth::login_throttle::LoginScope::sso_tenant("app", &TenantSlug::new(1, "acme"))
         );
     }
 
     use super::*;
-    use crate::oauth2::providers;
+    use crate::auth::oauth2::providers;
     use axum::body::Body;
     use axum::http::Request;
     use axum::response::Redirect;

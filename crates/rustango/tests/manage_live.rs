@@ -781,8 +781,8 @@ async fn purge_tenant_drops_a_legacy_schema_name() {
 /// no `tenant:{slug}:` cache entries of the old one.
 #[tokio::test]
 async fn purge_tenant_forgets_slug_keyed_state() {
+    use rustango::auth::login_throttle::{shared, ClientIp, LoginScope};
     use rustango::cache::{BoxedCache, InMemoryCache};
-    use rustango::login_throttle::{shared, ClientIp, LoginScope};
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -1678,8 +1678,8 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
+    use rustango::auth::sso::{link::create_link, resolve_by_slug, LinkSource, SsoProvider};
     use rustango::sql::Auto;
-    use rustango::sso::{link::create_link, resolve_by_slug, LinkSource, SsoProvider};
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -1718,7 +1718,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     rustango::testkit::create_tables_for::<SsoProvider>(&ddl)
         .await
         .unwrap();
-    rustango::sso::link::ensure_table(&ddl).await.unwrap();
+    rustango::auth::sso::link::ensure_table(&ddl).await.unwrap();
     let mut user = rustango::tenancy::User {
         username: "ann".into(),
         email: Some("ann@example.com".into()),

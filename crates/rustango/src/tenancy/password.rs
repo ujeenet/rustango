@@ -1,12 +1,12 @@
 //! Argon2id password hashing — used by the registry-scoped
 //! [`super::Operator`] and the per-tenant [`super::User`] models.
 //!
-//! Both identity domains share [`crate::passwords`]: hashes are stored as
+//! Both identity domains share [`crate::auth::passwords`]: hashes are stored as
 //! the standard PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`)
 //! so verification is self-describing — the parameters travel with the
-//! hash. New hashes use [`crate::passwords::argon2_params`]: the
+//! hash. New hashes use [`crate::auth::passwords::argon2_params`]: the
 //! OWASP cost (m=19456, t=2, p=1) unless `[auth] argon2_*` or
-//! [`crate::passwords::configure_argon2`] set another.
+//! [`crate::auth::passwords::configure_argon2`] set another.
 //!
 //! From async code use the `*_async` variants; the sync calls block a
 //! runtime worker.
@@ -17,7 +17,7 @@
 use argon2::password_hash::rand_core::OsRng;
 
 use super::error::TenancyError;
-use crate::passwords::PasswordError;
+use crate::auth::passwords::PasswordError;
 
 /// Hash a plaintext password with the configured Argon2id parameters.
 ///
@@ -34,7 +34,7 @@ pub fn hash(plaintext: &str) -> Result<String, TenancyError> {
             "password must not be empty".into(),
         ));
     }
-    crate::passwords::hash(plaintext).map_err(|e| match e {
+    crate::auth::passwords::hash(plaintext).map_err(|e| match e {
         PasswordError::Hash(m) => TenancyError::Validation(format!("argon2 hash failed: {m}")),
         other => TenancyError::Validation(other.to_string()),
     })
@@ -92,7 +92,7 @@ pub fn generate(length: usize) -> String {
 /// Returns [`TenancyError::Validation`] when `phc_hash` is malformed
 /// (not a valid PHC string).
 pub fn verify(plaintext: &str, phc_hash: &str) -> Result<bool, TenancyError> {
-    crate::passwords::verify(plaintext, phc_hash).map_err(|e| match e {
+    crate::auth::passwords::verify(plaintext, phc_hash).map_err(|e| match e {
         PasswordError::Verify(m) => {
             TenancyError::Validation(format!("malformed password hash: {m}"))
         }
@@ -103,10 +103,10 @@ pub fn verify(plaintext: &str, phc_hash: &str) -> Result<bool, TenancyError> {
 /// Spend a verification's worth of work against a fixed dummy hash and
 /// discard the result. Call on the user-not-found / inactive branch of
 /// a login flow so timing doesn't reveal whether an account exists
-/// (audit H1). Delegates to [`crate::passwords::verify_dummy`], at the
+/// (audit H1). Delegates to [`crate::auth::passwords::verify_dummy`], at the
 /// cost new hashes get.
 pub fn verify_dummy(plaintext: &str) {
-    crate::passwords::verify_dummy(plaintext);
+    crate::auth::passwords::verify_dummy(plaintext);
 }
 
 /// [`hash`] on the blocking pool. Use this from async code.
@@ -115,7 +115,7 @@ pub fn verify_dummy(plaintext: &str) {
 /// As [`hash`], or [`TenancyError::Busy`] when no hashing slot frees up.
 pub async fn hash_async(plaintext: &str) -> Result<String, TenancyError> {
     let plaintext = plaintext.to_owned();
-    crate::passwords::off_runtime(move || hash(&plaintext))
+    crate::auth::passwords::off_runtime(move || hash(&plaintext))
         .await
         .map_err(|_| TenancyError::Busy)?
 }
@@ -136,7 +136,7 @@ pub async fn verify_dummy_async(plaintext: &str) -> Result<(), TenancyError> {
     verify_dummy_async_in(HashLane::Login, plaintext).await
 }
 
-pub(crate) use crate::passwords::HashLane;
+pub(crate) use crate::auth::passwords::HashLane;
 
 /// [`verify_async`] in `lane`.
 pub(crate) async fn verify_async_in(
@@ -145,7 +145,7 @@ pub(crate) async fn verify_async_in(
     phc_hash: &str,
 ) -> Result<bool, TenancyError> {
     let (plaintext, phc_hash) = (plaintext.to_owned(), phc_hash.to_owned());
-    crate::passwords::off_runtime_in(lane, move || verify(&plaintext, &phc_hash))
+    crate::auth::passwords::off_runtime_in(lane, move || verify(&plaintext, &phc_hash))
         .await
         .map_err(|_| TenancyError::Busy)?
 }
@@ -156,7 +156,7 @@ pub(crate) async fn verify_dummy_async_in(
     plaintext: &str,
 ) -> Result<(), TenancyError> {
     let plaintext = plaintext.to_owned();
-    crate::passwords::off_runtime_in(lane, move || verify_dummy(&plaintext))
+    crate::auth::passwords::off_runtime_in(lane, move || verify_dummy(&plaintext))
         .await
         .map_err(|_| TenancyError::Busy)
 }
@@ -190,9 +190,9 @@ pub(crate) async fn first_verified<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::passwords::ticks_while;
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     use crate::core::Column as _;
-    use crate::passwords::ticks_while;
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     use crate::sql::{FetcherPool as _, UpdaterPool as _};
 
@@ -244,7 +244,7 @@ mod tests {
         row: &super::super::User,
     ) -> Result<bool, crate::sql::ExecError> {
         use crate::core::Model as _;
-        crate::passwords::store_password_change(
+        crate::auth::passwords::store_password_change(
             pool,
             super::super::User::SCHEMA,
             &row.id,

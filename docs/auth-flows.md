@@ -12,7 +12,7 @@ trust its parameters without storing anything.
 > **New to a term here?** *HMAC*, *token*, *expiry* — see the [glossary](glossary.md).
 
 > **Source:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) and
-> `rustango::auth_flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
+> `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — behind the `signed_url` / `auth_flows`
 > features (on by default; reset-confirm also needs `passwords` + a DB backend).
 >
@@ -76,7 +76,7 @@ hash** in one call.
 
 ```rust
 use std::time::Duration;
-use rustango::auth_flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -141,7 +141,7 @@ Two clicks at the same moment can also both pass the time check.
 Pass a cache and the token is consumed on first use:
 
 ```rust
-use rustango::auth_flows::confirm_password_reset_single_use;
+use rustango::auth::flows::confirm_password_reset_single_use;
 
 let user_id = confirm_password_reset_single_use(
     &t, &url, "a-brand-new-strong-password", secret, &cache,
@@ -165,7 +165,7 @@ before an email change). There's no built-in DB write here — you set your own
 "verified" column:
 
 ```rust
-use rustango::auth_flows::EmailVerification;
+use rustango::auth::flows::EmailVerification;
 
 // On signup:
 let url = EmailVerification::issue(&scope, callback, user_id, &email, secret, Duration::from_secs(86_400));
@@ -185,7 +185,7 @@ mint a [session](auth-sessions.md). Keep the TTL short (10–30 min) and make it
 **single-use** (next section), since the link *is* the credential:
 
 ```rust
-use rustango::auth_flows::MagicLink;
+use rustango::auth::flows::MagicLink;
 
 let url = MagicLink::issue(&scope, callback, &email, secret, Duration::from_secs(900));
 mailer.send(&Email::new().to(&email).subject("Your sign-in link").body(&url)).await?;

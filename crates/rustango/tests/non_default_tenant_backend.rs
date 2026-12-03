@@ -350,8 +350,8 @@ async fn assert_unauthorized_json(r: axum::response::Response, what: &str) {
 async fn member_sso_router_serves_a_non_default_backend() {
     use axum::routing::{get, post};
     use axum::Json;
+    use rustango::auth::sso::SsoProvider;
     use rustango::sql::{Auto, FetcherPool as _};
-    use rustango::sso::SsoProvider;
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
     use rustango::tenancy::User;
 
@@ -394,7 +394,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
     rustango::testkit::create_tables_for::<SsoProvider>(&env.tenant)
         .await
         .unwrap();
-    rustango::sso::link::ensure_table(&env.tenant)
+    rustango::auth::sso::link::ensure_table(&env.tenant)
         .await
         .unwrap();
     let mut provider = SsoProvider {

@@ -64,7 +64,7 @@ impl LandingMatch {
 /// # Errors
 /// A scheme, a host, a control character, a `.` or `..` segment, or too long.
 pub(crate) fn landing_path(url: &str) -> Result<String, String> {
-    use crate::auth_decorators::{has_dot_segment, resolved_path, safe_next};
+    use crate::auth::decorators::{has_dot_segment, resolved_path, safe_next};
     const MAX: usize = 500;
     let err = || Err("landing_url: a path on this site starting with `/`".to_owned());
     let Some(path) = safe_next(url) else {
@@ -259,8 +259,8 @@ mod tests {
         }
     }
 
-    fn profile() -> crate::oauth2::NormalizedUser {
-        crate::oauth2::NormalizedUser {
+    fn profile() -> crate::auth::oauth2::NormalizedUser {
+        crate::auth::oauth2::NormalizedUser {
             provider: "oidc".into(),
             provider_user_id: "sub-1".into(),
             email: None,

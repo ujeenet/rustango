@@ -70,7 +70,7 @@ impl CookieSpec {
 ///
 /// ```
 /// use rustango::cache::{BoxedCache, InMemoryCache};
-/// use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+/// use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
 /// # use axum::{routing::get, Router};
 /// # use std::sync::Arc;
 /// async fn me(s: CurrentSession) -> String {
@@ -835,7 +835,7 @@ mod tests {
     /// A user keeps at most `MAX_SESSIONS_PER_USER`; the oldest ends first.
     #[tokio::test]
     async fn a_users_sessions_are_capped() {
-        use crate::sessions::MAX_SESSIONS_PER_USER;
+        use crate::auth::session_store::MAX_SESSIONS_PER_USER;
         let store = store();
         let first = store.login("u1", &Session::new()).await.unwrap();
         for _ in 0..MAX_SESSIONS_PER_USER {

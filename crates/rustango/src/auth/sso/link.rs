@@ -195,41 +195,41 @@ pub struct SsoLink {
 
 // A link row decides who an IdP identity signs in as.
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "add",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "change",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_links",
     "delete",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 // A provider row can turn on email linking or add a new IdP.
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "add",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "change",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_sso_providers",
     "delete",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 
 // The admin writes `key_sha256` from the submitted issuer and subject.

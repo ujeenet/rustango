@@ -68,7 +68,7 @@ use super::error::TenancyError;
 /// own admin codenames following the same convention:
 /// `auth.access_<crate>_admin`. They seed the row at their own
 /// migration time and check it with
-/// [`crate::auth_decorators::permission_required`].
+/// [`crate::auth::decorators::permission_required`].
 pub const ACCESS_ADMIN_CODENAME: &str = "auth.access_admin";
 
 /// Logical "table" prefix used when seeding non-model-bound codenames

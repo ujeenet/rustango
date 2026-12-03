@@ -531,7 +531,7 @@ El helper pone el admin detrás de un inicio de sesión. Lee sus opciones de la 
 ```rust
 use rustango::admin;
 use rustango::config::Settings;
-use rustango::session::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
+use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
 use rustango::sql::Pool;
 
 pub fn admin_router(pool: Pool, settings: &Settings) -> Result<Router, SessionSecretError> {
@@ -742,7 +742,7 @@ Primero, algunas palabras:
 - El cliente devuelve el token en cada petición, en la cabecera `Authorization: Bearer <token>`.
 - Un **middleware** es código que se ejecuta antes de tu handler. Aquí comprueba el token.
 
-`rustango::passwords` calcula hashes de contraseñas (argon2id). `rustango::jwt` firma y comprueba tokens (HS256). Ambos están activos por defecto. El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
+`rustango::auth::passwords` calcula hashes de contraseñas (argon2id). `rustango::auth::jwt` firma y comprueba tokens (HS256). Ambos están activos por defecto. El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
 
 ### 14a. Un modelo de usuario
 
@@ -807,9 +807,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rustango::http::api_errors::ApiError;
 use rustango::core::{ModelSchema, WhereExpr};
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
 use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
@@ -1222,7 +1222,7 @@ Dos cosas que quizá notes al probarlo:
 
 ### 14g. Siguiente paso: tokens de refresco
 
-`rustango::jwt` emite tokens sueltos y sin estado: cuando uno caduca, el usuario vuelve a iniciar sesión, y no puedes anular un token antes de que caduque. Cuando necesites sesiones más largas o un cierre de sesión que actúe al momento, pasa al patrón completo: tokens de **acceso** de vida corta, un token de **refresco** de vida larga en una cookie HttpOnly, rotación y una lista negra de JTI para revocar. Activa la feature `tenancy` y usa `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, cuyos métodos `issue_pair_with` / `verify_access` / `refresh` gestionan el par por ti.
+`rustango::auth::jwt` emite tokens sueltos y sin estado: cuando uno caduca, el usuario vuelve a iniciar sesión, y no puedes anular un token antes de que caduque. Cuando necesites sesiones más largas o un cierre de sesión que actúe al momento, pasa al patrón completo: tokens de **acceso** de vida corta, un token de **refresco** de vida larga en una cookie HttpOnly, rotación y una lista negra de JTI para revocar. Activa la feature `tenancy` y usa `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, cuyos métodos `issue_pair_with` / `verify_access` / `refresh` gestionan el par por ti.
 
 ---
 

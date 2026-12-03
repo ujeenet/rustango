@@ -25,8 +25,8 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::auth::login_throttle::{ClientIp, LoginRefused};
 use crate::extractors::TenantScope;
-use crate::login_throttle::{ClientIp, LoginRefused};
 
 use super::auth::{mint_agent_jwt, MintError};
 use super::router::AuthedMcpState;

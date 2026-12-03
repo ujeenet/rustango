@@ -328,7 +328,7 @@ async fn the_form_shows_the_model_help_text(pool: &Pool) {
         "session_ttl_secs",
         "superuser_session_ttl_secs",
     ] {
-        let help = rustango::sso::SsoProvider::SCHEMA
+        let help = rustango::auth::sso::SsoProvider::SCHEMA
             .field(name)
             .and_then(|f| f.help_text)
             .unwrap_or_default();

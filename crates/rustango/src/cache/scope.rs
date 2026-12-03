@@ -82,8 +82,9 @@ impl CacheScope {
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]
-    pub fn sessions(&self) -> crate::sessions::SessionStore {
-        crate::sessions::SessionStore::new(self.root.clone()).in_space(self.space.clone())
+    pub fn sessions(&self) -> crate::auth::session_store::SessionStore {
+        crate::auth::session_store::SessionStore::new(self.root.clone())
+            .in_space(self.space.clone())
     }
 
     /// Feature flags with this tenant's per-user overrides.

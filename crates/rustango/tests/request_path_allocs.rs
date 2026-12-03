@@ -101,7 +101,7 @@ fn tags() -> serde_json::Value {
 #[cfg(feature = "sessions")]
 #[test]
 fn session_get_decodes_in_place() {
-    let mut s = rustango::sessions::Session::new();
+    let mut s = rustango::auth::session_store::Session::new();
     s.set("tags", tags());
     typed_read_costs_one_decode(|| s.get("tags"), &tags());
 }
@@ -109,7 +109,7 @@ fn session_get_decodes_in_place() {
 #[cfg(feature = "jwt")]
 #[test]
 fn jwt_claim_get_decodes_in_place() {
-    let mut c = rustango::jwt::Claims::empty();
+    let mut c = rustango::auth::jwt::Claims::empty();
     c.set("tags", tags());
     typed_read_costs_one_decode(|| c.get("tags"), &tags());
 }

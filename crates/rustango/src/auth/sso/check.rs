@@ -216,7 +216,7 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
         let multi_tenant = kind == "microsoft"
             || (kind == "oidc"
                 && text(r.get("issuer_url"))
-                    .is_some_and(|u| crate::oauth2::is_microsoft_multi_tenant(&u)));
+                    .is_some_and(|u| crate::auth::oauth2::is_microsoft_multi_tenant(&u)));
         if multi_tenant
             && !set("allowed_idp_tenants")
             && (claims_set(r.get("role_map")) || claims_set(r.get("required_claims")))

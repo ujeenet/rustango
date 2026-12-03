@@ -521,10 +521,6 @@ pub mod admin;
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) mod fk_target;
 
-/// Per-row permission hooks and queryset scopes, run by the admin and ViewSets.
-#[cfg(feature = "admin")]
-pub mod object_permissions;
-
 #[cfg(feature = "config")]
 pub mod config;
 
@@ -584,6 +580,9 @@ pub mod api;
 /// Server-rendered HTML — template views, filters, sitemaps, feeds, flat pages.
 pub mod templates;
 
+/// Authentication — passwords, tokens, sessions, permissions, OAuth2, SSO.
+pub mod auth;
+
 /// HTTP building blocks — error pages, cookies, URLs, SSE, webhooks, static files.
 pub mod http;
 
@@ -604,21 +603,6 @@ pub(crate) mod text_file;
 
 /// The credential word list, and its matcher for log and audit redaction.
 pub(crate) mod secret_keys;
-
-/// AWS-style canonical request signed with SHA-256, replay-bounded
-/// by an X-Date tolerance window. See [`hmac_auth::HmacAuthLayer`].
-#[cfg(feature = "hmac-auth")]
-pub mod hmac_auth;
-
-/// Standalone HS256 JWT — sign / verify / decode for magic links,
-/// microservice tokens, third-party SSO. See [`jwt::encode`] +
-/// [`jwt::decode`].
-#[cfg(feature = "jwt")]
-pub mod jwt;
-
-/// Pluggable JTI revocation / single-use store. The JWT routers default
-/// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
-pub mod jti_store;
 
 /// Multipart file upload helper — wraps axum's multipart extractor +
 /// the [`storage::Storage`] trait. See [`uploads::save_uploads`] +
@@ -650,17 +634,6 @@ pub mod jobs;
 /// subscribers and HTTP handlers must not unwind into their caller.
 pub(crate) mod panic_guard;
 
-/// Pre-built auth flows — password reset, email verification, magic-link login.
-/// See [`auth_flows::PasswordReset`] / [`auth_flows::EmailVerification`].
-#[cfg(feature = "auth_flows")]
-pub mod auth_flows;
-/// Typed front end for the `tenancy::permissions` engine —
-/// `has_perm_for_model_pool::<T>` / `grant_role_perm_for_model_pool::<T>` /
-/// `model_codenames_for::<T>`. Ask for a permission by model type instead
-/// of typing the codename string. Needs `tenancy`, which owns the tables.
-#[cfg(feature = "tenancy")]
-pub mod permissions;
-
 /// Unified `RustangoError` enum + `From` impls for every framework error type.
 /// Use in handlers: `async fn handler() -> RustangoResult<Json<X>> { ... }`.
 mod error;
@@ -685,11 +658,6 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-/// TOTP — RFC 6238 time-based one-time passwords for 2FA.
-/// See [`totp::generate`] / [`totp::verify`] / [`totp::otpauth_url`].
-#[cfg(feature = "totp")]
-pub mod totp;
-
 /// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
 
@@ -704,12 +672,6 @@ pub mod feature_flags;
 /// token-checked. See [`distributed_lock::DistributedLock`].
 #[cfg(feature = "cache")]
 pub mod distributed_lock;
-
-/// Server-side sessions backed by [`cache::Cache`] — opaque cookie
-/// ID, server-stored bag of typed values, revocable per-session.
-/// See [`sessions::Session`] + [`sessions::SessionStore`].
-#[cfg(feature = "sessions")]
-pub mod sessions;
 
 /// Prometheus-format metrics — counters + histograms exposed at
 /// `/metrics`. Pure-Rust, no Prometheus client crate.
@@ -730,22 +692,6 @@ pub mod webhook_delivery;
 ))]
 mod cidr;
 
-/// Generic API key generation + verification (argon2id-hashed).
-/// See [`api_keys::generate_key`] / [`api_keys::verify_key`].
-#[cfg(feature = "api_keys")]
-pub mod api_keys;
-
-/// Generic password hash/verify + strength heuristic. See [`passwords::hash`].
-#[cfg(feature = "passwords")]
-pub mod passwords;
-
-/// Passkey / WebAuthn — credential storage
-/// ([`passkey::WebauthnCredential`] plus the store API) and the
-/// registration / assertion ceremonies, verified in pure Rust (CBOR +
-/// ES256).
-#[cfg(feature = "passkey")]
-pub mod passkey;
-
 /// First-run welcome page — confidence signal that rustango is wired up.
 /// Mount under `/` while bootstrapping; replace once you have content.
 /// See [`welcome::welcome_router`].
@@ -755,38 +701,8 @@ pub mod welcome;
 /// One-call tracing-subscriber setup. See [`logging::setup`] / [`logging::Setup`].
 pub mod logging;
 
-/// Per-account login lockout — defends against credential stuffing.
-/// Cache-backed counter + lock flag. See [`account_lockout::Lockout`].
-#[cfg(feature = "cache")]
-pub mod account_lockout;
-
 #[cfg(any(feature = "cache", feature = "passwords"))]
 pub(crate) mod boot_slot;
-
-/// `[auth] login_field`: username or email for tenant sign-in.
-#[cfg(any(feature = "config", feature = "tenancy"))]
-pub mod login_field;
-
-/// Per-IP, per-account and global limits in front of every built-in
-/// password login. See [`login_throttle::LoginThrottle`].
-#[cfg(feature = "admin")]
-pub mod login_throttle;
-
-/// OAuth2 / OIDC social login. Works with plain OAuth2 providers (GitHub,
-/// Discord) and OIDC ones (Google, Microsoft, Keycloak) through their
-/// `/userinfo` endpoint. Per-tenant config via [`oauth2::OAuth2Registry`];
-/// the optional axum router is [`oauth2::router`] (needs `admin`).
-#[cfg(feature = "oauth2")]
-pub mod oauth2;
-
-/// SSO (OpenID Connect / social OAuth) login core, independent of the
-/// admin. Holds the shared handshake pieces (`ResolvedSso`,
-/// `build_provider`, `verified_email`, …) and the DB-backed
-/// [`sso::SsoProvider`] model. The admin, the tenant console and member
-/// auth all build on it; the `admin-sso` feature adds the admin login
-/// wiring.
-#[cfg(feature = "sso")]
-pub mod sso;
 
 /// Model Context Protocol (MCP) server — expose tools, prompts and
 /// resources to external agents over JSON-RPC 2.0 and Streamable HTTP.
@@ -802,10 +718,6 @@ pub mod tenancy;
 /// [`extractors::SessionOperator`].
 #[cfg(feature = "tenancy")]
 pub mod extractors;
-
-/// The access rule every generated surface mounts with; see [`access::RouteAccess`].
-#[cfg(any(feature = "admin", feature = "template_views"))]
-pub mod access;
 
 /// Shared list-endpoint query-parameter helpers — one place that owns the
 /// reserved-key skip list, `?ordering=` parsing and `?page_size=` clamping,
@@ -826,44 +738,9 @@ pub mod validators;
 /// The wall clock in unix seconds; a broken clock fails expiry checks closed.
 pub mod clock;
 
-/// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
-/// way every built-in token login does.
-#[cfg(feature = "_axum")]
-pub mod bearer;
-
 /// Flash messages — `messages.success/info/warning/error/debug`
 /// stored in a signed cookie until the next page renders them.
 // Reads and writes cookies through axum, so `_signing` alone (webhook, oauth2) is not enough.
-
-/// Access gates — `login_required` middleware and
-/// `?next=` round-trip helpers.
-#[cfg(feature = "_axum")]
-pub mod auth_decorators;
-
-/// Pluggable `AUTH_PASSWORD_VALIDATORS` chain — run an ordered list of
-/// [`password_validators::PasswordValidator`]s at signup and password
-/// change. Built-ins: `MinimumLengthValidator`, `MaximumLengthValidator`,
-/// `NumericPasswordValidator`, `UserAttributeSimilarityValidator`,
-/// `CommonPasswordValidator`.
-pub mod password_validators;
-
-/// Pluggable `PASSWORD_HASHERS` chain with **upgrade-on-login**. The first
-/// [`password_hashers::PasswordHasher`] in the list writes new hashes, and
-/// every entry verifies its own format. A login that matches an older
-/// hasher returns a fresh hash, so you can store the upgrade.
-pub mod password_hashers;
-
-/// Signed-cookie session primitives — an HMAC-SHA256 key wrapper and a
-/// `sign(secret, msg)` helper, shared by every layer that sets a signed
-/// cookie so the crypto lives in one place. See [`session::SessionSecret`].
-/// `csrf` too: its cookie reads `session::secure_cookies` (#1608).
-#[cfg(any(
-    feature = "admin",
-    feature = "tenancy",
-    feature = "csrf",
-    feature = "sse"
-))]
-pub mod session;
 
 /// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
 /// so no serve path handles only half of them. See

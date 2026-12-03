@@ -149,9 +149,9 @@ pub async fn seed(pool: &Pool) -> Result<(), Box<dyn std::error::Error + Send + 
 ///
 /// # Errors
 /// On the prod tier without a valid `RUSTANGO_SESSION_SECRET`.
-pub fn admin_router(pool: Pool) -> Result<axum::Router, rustango::session::SessionSecretError> {
+pub fn admin_router(pool: Pool) -> Result<axum::Router, rustango::auth::signed_cookie::SessionSecretError> {
     use rustango::admin::ActionPerm;
-    use rustango::session::{tier_from_env, try_load_session_secret_for_tier};
+    use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier};
     let secret = try_load_session_secret_for_tier(
         &tier_from_env(),
         std::path::Path::new("./var/.rustango_session.key"),

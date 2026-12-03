@@ -979,7 +979,7 @@ pub(crate) async fn legacy_sign_in(
     pool: &Pool,
     key: &ProviderKey,
     allow_email_link: bool,
-    profile: &crate::oauth2::NormalizedUser,
+    profile: &crate::auth::oauth2::NormalizedUser,
     accounts: &impl AccountLookup,
 ) -> Result<i64, LinkRefusal> {
     let identity = Identity::from_profile(profile.clone());
@@ -1238,7 +1238,7 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
     } else {
         tracing::debug!(target: "rustango::sso", subject, "sso refusal not audited again: too many recently");
     }
-    crate::sso::link::signal_refused(
+    crate::auth::sso::link::signal_refused(
         ctx.signal_source,
         &ctx.identity.profile,
         refusal.failure_reason(),
@@ -1270,8 +1270,8 @@ pub(crate) async fn recent_audit_rows(pool: &Pool, table: &'static str, entity_p
 /// The SSO throttle scope of a tenant slug (or the bare admin, `None`).
 /// Use [`org_throttle_scope`] when the org is known.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
-pub(crate) fn throttle_scope(tenant: Option<&str>) -> crate::login_throttle::LoginScope {
-    crate::login_throttle::LoginScope::Sso(match tenant {
+pub(crate) fn throttle_scope(tenant: Option<&str>) -> crate::auth::login_throttle::LoginScope {
+    crate::auth::login_throttle::LoginScope::Sso(match tenant {
         Some(t) => format!("tenant/{t}"),
         None => "admin".to_owned(),
     })
@@ -1279,9 +1279,11 @@ pub(crate) fn throttle_scope(tenant: Option<&str>) -> crate::login_throttle::Log
 
 /// The SSO throttle scope of `org`, bound to its id; the slug only for an org with none.
 #[cfg(all(feature = "tenancy", any(feature = "admin-sso", feature = "sso")))]
-pub(crate) fn org_throttle_scope(org: &crate::tenancy::Org) -> crate::login_throttle::LoginScope {
+pub(crate) fn org_throttle_scope(
+    org: &crate::tenancy::Org,
+) -> crate::auth::login_throttle::LoginScope {
     match crate::tenancy::TenantSlug::of(org) {
-        Some(t) => crate::login_throttle::LoginScope::sso_tenant("tenant", &t),
+        Some(t) => crate::auth::login_throttle::LoginScope::sso_tenant("tenant", &t),
         None => throttle_scope(Some(&org.slug)),
     }
 }
@@ -1292,15 +1294,15 @@ pub(crate) fn org_throttle_scope(org: &crate::tenancy::Org) -> crate::login_thro
 /// The `429` to send.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) async fn throttle_check(
-    scope: &crate::login_throttle::LoginScope,
+    scope: &crate::auth::login_throttle::LoginScope,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
 ) -> Result<(), axum::response::Response> {
-    let ip = crate::login_throttle::ClientIp::from_parts(extensions, headers);
-    crate::login_throttle::shared()
+    let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+    crate::auth::login_throttle::shared()
         .check(scope, &ip, "")
         .await
-        .map_err(crate::login_throttle::LoginRefused::into_response)
+        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
 
 /// Admit one SSO callback. Report a refusal on the attempt with `failed`,
@@ -1310,15 +1312,15 @@ pub(crate) async fn throttle_check(
 /// The `429` / `503` to send.
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) async fn throttle_begin(
-    scope: &crate::login_throttle::LoginScope,
+    scope: &crate::auth::login_throttle::LoginScope,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
-) -> Result<crate::login_throttle::LoginAttempt, axum::response::Response> {
-    let ip = crate::login_throttle::ClientIp::from_parts(extensions, headers);
-    crate::login_throttle::shared()
+) -> Result<crate::auth::login_throttle::LoginAttempt, axum::response::Response> {
+    let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
+    crate::auth::login_throttle::shared()
         .begin(scope, &ip, "")
         .await
-        .map_err(crate::login_throttle::LoginRefused::into_response)
+        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
 
 impl From<crate::sql::UnsavedRow> for Denied {
@@ -1331,7 +1333,7 @@ impl From<crate::sql::UnsavedRow> for Denied {
 mod tests {
     use super::identity::test_identity;
     use super::*;
-    use crate::oauth2::NormalizedUser;
+    use crate::auth::oauth2::NormalizedUser;
 
     fn person(email: &str, verified: bool, raw: serde_json::Value) -> Identity {
         test_identity(

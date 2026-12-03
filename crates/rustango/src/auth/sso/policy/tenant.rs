@@ -4,10 +4,10 @@
 use super::domain::PolicyError;
 use super::models::{SsoSharedOverride, SsoTenantPolicy};
 use super::{Lifecycle, PasswordLogin, RoleNames, SignInColumns, SignInPolicy, SignupMode};
+use crate::auth::sso::link::ProviderKey;
 use crate::core::Model as _;
 use crate::query::QuerySet;
 use crate::sql::{FetcherPool as _, Pool};
-use crate::sso::link::ProviderKey;
 
 /// Sign-ups per hour when the tenant sets no limit.
 pub const DEFAULT_SIGNUPS_PER_HOUR: u32 = 100;

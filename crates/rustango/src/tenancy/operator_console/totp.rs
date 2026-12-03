@@ -21,10 +21,10 @@ use super::{
     urlencoding_lite, ConsoleState,
 };
 use crate::admin::totp_store::Stored;
-use crate::login_throttle::CodeStep;
-use crate::session::PendingSecondFactor as Pending;
+use crate::auth::login_throttle::CodeStep;
+use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+use crate::auth::totp::TotpSecret;
 use crate::tenancy::{auth, operator_totp};
-use crate::totp::TotpSecret;
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
 /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -134,7 +134,7 @@ fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(max_age))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -146,7 +146,8 @@ fn code_url(next: &str) -> String {
 
 /// Key for the rehash sealed in the pending cookie, apart from the session MAC.
 fn upgrade_key(state: &ConsoleState) -> String {
-    let key = crate::session::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
+    let key =
+        crate::auth::signed_cookie::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
 }
 
@@ -209,7 +210,7 @@ fn expired(next: &str) -> Response<Body> {
 }
 
 fn otpauth(state: &ConsoleState, op: &auth::Operator, secret: &TotpSecret) -> String {
-    crate::totp::otpauth_url(&state.op_brand.name, &op.username, secret)
+    crate::auth::totp::otpauth_url(&state.op_brand.name, &op.username, secret)
 }
 
 /// The secret an enrollment shows: the one in progress, else a new one.
@@ -327,12 +328,12 @@ pub(super) struct CodeInput {
 
 pub(super) async fn code_submit(
     State(state): State<ConsoleState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
 ) -> Response<Body> {
-    use crate::login_throttle::LoginScope;
+    use crate::auth::login_throttle::LoginScope;
     use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
@@ -345,7 +346,7 @@ pub(super) async fn code_submit(
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let attempt = match crate::login_throttle::shared()
+    let attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Operator, &ip, &op.username)
         .await
     {
@@ -478,23 +479,23 @@ pub(super) struct AccountInput {
 
 async fn begin(
     op: &auth::Operator,
-    ip: &crate::login_throttle::ClientIp,
-) -> Result<crate::login_throttle::LoginAttempt, Response<Body>> {
-    crate::login_throttle::shared()
+    ip: &crate::auth::login_throttle::ClientIp,
+) -> Result<crate::auth::login_throttle::LoginAttempt, Response<Body>> {
+    crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Operator,
+            &crate::auth::login_throttle::LoginScope::Operator,
             ip,
             &op.username,
         )
         .await
-        .map_err(crate::login_throttle::LoginRefused::into_response)
+        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
 
 /// `POST /account/totp`: confirm the enrollment with a code.
 pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -543,7 +544,7 @@ pub(super) async fn account_confirm(
 pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
