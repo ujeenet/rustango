@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Tests for `rustango::migrate::manage::run` — the `manage`
+//! Tests for `rustango::manage::migrate::run` — the `manage`
 //! subcommand dispatcher.
 //!
 //! Most of `manage::run` is glue over already-tested runner functions,

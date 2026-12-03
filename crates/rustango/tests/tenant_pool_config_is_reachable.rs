@@ -87,7 +87,7 @@ async fn server_builder_applies_the_config() {
 /// reintroduce exactly this bug, silently, for whoever uses that path.
 #[test]
 fn no_path_builds_tenant_pools_while_ignoring_the_override() {
-    let src = include_str!("../src/manage.rs");
+    let src = include_str!("../src/manage/cli.rs");
 
     // The verb dispatch path is one method for every backend now; its
     // behaviour is `manage::tests::sqlite_tenancy_verbs_honour_with_tenant_pools`.

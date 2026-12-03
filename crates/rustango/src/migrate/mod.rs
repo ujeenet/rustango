@@ -27,14 +27,16 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 pub mod invert;
 pub mod make;
-// The migrate CLI dispatcher. `manage::run` takes a `&crate::sql::Pool`
-// and routes each verb to its companion in `crate::migrate::runner`.
-pub mod manage;
+/// Moved to [`crate::manage::migrate`] in 0.80.0.
+#[doc(hidden)]
+pub mod manage {
+    pub use crate::manage::migrate::*;
+}
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
 mod rebuild;
-mod runner;
+pub(crate) mod runner;
 pub mod scaffold;
 pub mod snapshot;
 /// Rewriting old `SQLite` datetime columns onto the one text shape that

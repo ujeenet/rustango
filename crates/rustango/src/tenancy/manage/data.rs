@@ -5,7 +5,7 @@ use std::io::Write;
 
 use sqlx::Database;
 
-use crate::migrate::manage::DataScope;
+use crate::manage::migrate::DataScope;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 
@@ -54,8 +54,8 @@ where
         None => (pools.registry_pool(), DataScope::Registry),
     };
     let run = match verb {
-        Verb::Dump => crate::migrate::manage::dumpdata_cmd(&pool, &rest, scope, w).await,
-        Verb::Load => crate::migrate::manage::loaddata_cmd(&pool, &rest, scope, w).await,
+        Verb::Dump => crate::manage::migrate::dumpdata_cmd(&pool, &rest, scope, w).await,
+        Verb::Load => crate::manage::migrate::loaddata_cmd(&pool, &rest, scope, w).await,
     };
     if rest.iter().any(|a| a == "--help" || a == "-h") {
         writeln!(

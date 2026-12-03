@@ -216,3 +216,21 @@ mod tenancy_auth {
         (p, u)
     }
 }
+
+mod migrate_cli {
+    use rustango::migrate::manage::*;
+
+    fn item() -> fn(
+        &std::path::Path,
+        &str,
+    ) -> Result<rustango::migrate::Migration, rustango::migrate::MigrateError> {
+        rustango::migrate::manage::make_empty
+    }
+
+    fn glob() -> fn(
+        &std::path::Path,
+        &str,
+    ) -> Result<rustango::migrate::Migration, rustango::migrate::MigrateError> {
+        make_empty
+    }
+}

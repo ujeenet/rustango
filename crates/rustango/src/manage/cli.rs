@@ -39,7 +39,7 @@ async fn auto_migrate(
     pool: &crate::sql::Pool,
     dir: &std::path::Path,
 ) -> Result<(), crate::migrate::MigrateError> {
-    let migrated = crate::migrate::manage::migrate_with_framework(
+    let migrated = crate::manage::migrate::migrate_with_framework(
         pool,
         dir,
         &mut std::io::stderr(),
@@ -1288,7 +1288,7 @@ impl Cli {
             );
         }
 
-        let res = crate::migrate::manage::run_pool_free(args, &self.migrations_dir, out)
+        let res = crate::manage::migrate::run_pool_free(args, &self.migrations_dir, out)
             .map(|r| r.map_err(Into::into))?;
         if res.is_ok() && is_help_verb(args) {
             return Some(self.command_set.write_help(out).map_err(Into::into));
@@ -1395,7 +1395,7 @@ impl Cli {
         if args.first().map(String::as_str) == Some("check") {
             self.build_nested(&pool)?;
         }
-        crate::migrate::manage::run(&pool, &self.migrations_dir, args).await?;
+        crate::manage::migrate::run(&pool, &self.migrations_dir, args).await?;
         Ok(())
     }
 
@@ -2824,7 +2824,7 @@ mod tests {
     /// checks there cover boot on every backend.
     #[test]
     fn one_cli_boot_route() {
-        let src = include_str!("manage.rs");
+        let src = include_str!("cli.rs");
         let body = src.split("\n#[cfg(test)]\nmod tests").next().unwrap();
         assert_eq!(body.matches("migrate_with_framework(").count(), 1);
         assert_eq!(body.matches("migrate_pool_locked(").count(), 1);
@@ -3263,7 +3263,7 @@ mod tests {
         auto_migrate(&pool, &dir).await.expect("boot serves");
         let mut out = Vec::new();
         let err =
-            crate::migrate::manage::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)
+            crate::manage::migrate::run_with_writer(&pool, &dir, ["migrate".into()], &mut out)
                 .await
                 .expect_err("CLI refuses");
         assert!(

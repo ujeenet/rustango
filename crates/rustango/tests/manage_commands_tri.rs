@@ -277,7 +277,7 @@ pub struct CheckItem {
 
 async fn manage_out(pool: &Pool, dir: &std::path::Path, argv: &[&str]) -> String {
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, dir, args(argv), &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args(argv), &mut out)
         .await
         .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
     String::from_utf8(out).unwrap()
@@ -366,7 +366,7 @@ async fn migrate_target_names_each_direction(backend: &Pool) {
         let (pool, dir) = (env.registry.clone(), dir.clone());
         async move {
             let mut out = Vec::new();
-            rustango::migrate::manage::run_with_writer(&pool, &dir, args(argv), &mut out)
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args(argv), &mut out)
                 .await
                 .expect_err("refused")
                 .to_string()
@@ -458,7 +458,7 @@ async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
 async fn cache_verb(pool: &Pool, verb: &str, table: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         pool,
         dir.path(),
         args(&[verb, "--table", table]),

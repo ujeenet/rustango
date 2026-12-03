@@ -9,7 +9,7 @@ async fn sqlite(tmp: &Path) -> Pool {
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    crate::migrate::manage::run_with_writer(pool, dir, args, &mut out).await?;
+    crate::manage::migrate::run_with_writer(pool, dir, args, &mut out).await?;
     Ok(String::from_utf8(out).unwrap())
 }
 
@@ -331,7 +331,7 @@ fn help_lists_the_dbmigrate_verbs() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    crate::migrate::manage::run_pool_free(&["--help".to_owned()], tmp.path(), &mut out)
+    crate::manage::migrate::run_pool_free(&["--help".to_owned()], tmp.path(), &mut out)
         .unwrap()
         .unwrap();
     assert!(String::from_utf8(out).unwrap().contains("dbmigrate <verb>"));

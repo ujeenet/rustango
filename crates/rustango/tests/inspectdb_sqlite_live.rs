@@ -48,7 +48,7 @@ async fn make_pool() -> Pool {
 async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
@@ -99,7 +99,7 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_sqlite() {
 async fn inspectdb_filters_by_table_flag_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec![
@@ -169,7 +169,7 @@ async fn inspectdb_emits_compiling_models_for_awkward_names_on_sqlite() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "Order_Items".into()],
@@ -205,7 +205,7 @@ async fn inspectdb_renames_a_model_table_on_sqlite() {
         .await
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "model".into()],

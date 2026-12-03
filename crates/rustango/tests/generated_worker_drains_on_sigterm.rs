@@ -38,7 +38,7 @@ fn generate(tag: &str) -> String {
 
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
     let mut out = Vec::new();
-    let dispatched = rustango::migrate::manage::run_pool_free(
+    let dispatched = rustango::manage::migrate::run_pool_free(
         &args,
         std::path::Path::new("migrations"),
         &mut out,
@@ -207,7 +207,7 @@ fn it_lands_in_src_bin() {
     let original = std::env::current_dir().expect("cwd");
     std::env::set_current_dir(&tmp).expect("chdir");
     let args = vec!["make:worker".to_owned(), "JobsWorker".to_owned()];
-    let _ = rustango::migrate::manage::run_pool_free(
+    let _ = rustango::manage::migrate::run_pool_free(
         &args,
         std::path::Path::new("migrations"),
         &mut Vec::new(),

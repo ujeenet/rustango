@@ -15,7 +15,7 @@
 //!
 //!     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
 //!     let dir: &std::path::Path = "./migrations".as_ref();
-//!     rustango::manage::run(&pool, dir, std::env::args().skip(1)).await?;
+//!     rustango::manage::migrate::run(&pool, dir, std::env::args().skip(1)).await?;
 //!     Ok(())
 //! }
 //! ```
@@ -44,10 +44,10 @@ use std::path::Path;
 use crate::core::inventory;
 use crate::sql::Pool;
 
-use super::ensure::{bootstrap_tables, BootstrapHolder};
-use super::error::MigrateError;
-use super::file::{self, Migration, Operation};
-use super::runner;
+use crate::migrate::ensure::{bootstrap_tables, BootstrapHolder};
+use crate::migrate::MigrateError;
+use crate::migrate::file::{self, Migration, Operation};
+use crate::migrate::runner;
 use crate::sql::connect_diagnosis::redact as redact_url;
 
 #[cfg(feature = "cache")]
@@ -86,10 +86,10 @@ use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
 
-pub(crate) use super::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
-pub(crate) use super::fixture_values::*;
-pub(crate) use super::handwritten::file_path;
-pub use super::handwritten::{
+pub(crate) use crate::migrate::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
+pub(crate) use crate::migrate::fixture_values::*;
+pub(crate) use crate::migrate::handwritten::file_path;
+pub use crate::migrate::handwritten::{
     append_data_op, make_data_migration, make_data_migration_in_scope, make_empty,
     make_empty_in_scope,
 };
@@ -264,7 +264,7 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
         // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
-        "inspectdb" => super::inspectdb::inspectdb_cmd(pool, &args[1..], writer).await,
+        "inspectdb" => crate::migrate::inspectdb::inspectdb_cmd(pool, &args[1..], writer).await,
         other => Err(MigrateError::Validation(crate::cli_verbs::unknown_verb(
             other, verbs,
         ))),

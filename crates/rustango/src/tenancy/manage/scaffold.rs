@@ -1,5 +1,5 @@
 //! Tenancy variant of `startapp` — same file layout as
-//! `rustango::migrate::manage startapp`, with one twist: when
+//! `rustango::manage::migrate startapp`, with one twist: when
 //! `--with-manage-bin` is passed, the generated `src/bin/manage.rs`
 //! runs `Cli::new().tenancy()` instead of the single-tenant `Cli`.
 //! Useful for bootstrapping multi-tenant projects.

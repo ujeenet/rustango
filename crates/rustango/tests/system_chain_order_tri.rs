@@ -136,7 +136,7 @@ async fn has_table(pool: &Pool, table: &str) -> bool {
 async fn manage_migrate(pool: &Pool, dir: &Path) -> Result<(), rustango::migrate::MigrateError> {
     std::fs::create_dir_all(dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, dir, ["migrate".to_owned()], &mut out).await
+    rustango::manage::migrate::run_with_writer(pool, dir, ["migrate".to_owned()], &mut out).await
 }
 
 /// The tenant-scope system file in `sys` (the one with no `scope` key).
@@ -251,7 +251,7 @@ async fn pending_project_add_column(backend: Backend) {
 async fn dry_run(pool: &Pool, dir: &Path) -> String {
     let mut out = Vec::new();
     let args = ["migrate".to_owned(), "--dry-run".to_owned()];
-    rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
         .await
         .expect("dry run");
     String::from_utf8(out).unwrap()
@@ -906,7 +906,7 @@ async fn migrate_target_runs_the_system_chain(backend: Backend) {
         vec![json!({ "CreateTable": "syschain_note" })],
     );
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
         ["migrate".to_owned(), "0001_initial".to_owned()],
@@ -931,7 +931,7 @@ async fn migrate_unknown_target_changes_nothing(backend: Backend) {
     system_chain(&root);
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
-    let err = rustango::migrate::manage::run_with_writer(
+    let err = rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
         ["migrate".to_owned(), "0001_typo".to_owned()],

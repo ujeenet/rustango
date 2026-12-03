@@ -133,7 +133,7 @@ pub(super) fn parse_inspectdb_args(args: &[String]) -> Result<InspectdbArgs, Mig
 /// Read the live schema through a [`crate::sql::Pool`] and write
 /// Rust source. Covers views as well as tables; a view's model gets
 /// `#[rustango(view)]` so the migration runner leaves it alone.
-pub(super) async fn inspectdb_cmd<W: Write>(
+pub(crate) async fn inspectdb_cmd<W: Write>(
     pool: &Pool,
     args: &[String],
     w: &mut W,
@@ -237,7 +237,7 @@ pub(super) struct ColumnRow {
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
 )]
-pub(super) async fn list_tables(
+pub(crate) async fn list_tables(
     pool: &Pool,
     schema: &str,
     only: Option<&str>,
@@ -275,7 +275,7 @@ pub(super) async fn list_columns(
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
 )]
-pub(super) async fn list_pk_columns(
+pub(crate) async fn list_pk_columns(
     pool: &Pool,
     schema: &str,
     table: &str,

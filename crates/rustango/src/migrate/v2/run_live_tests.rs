@@ -1467,7 +1467,7 @@ async fn missing_steps_run_nothing(b: B) {
     );
     // The CLI says the same.
     let mut out = Vec::new();
-    let e = crate::migrate::manage::run_with_writer(
+    let e = crate::manage::migrate::run_with_writer(
         pool,
         &dir,
         ["dbmigrate".to_owned(), "apply".to_owned()],
@@ -1790,7 +1790,7 @@ async fn down_to_follows_the_ledger(b: B) {
     );
     assert_eq!(columns(pool, "dt_pb").await, ["id"]);
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(
+    crate::manage::migrate::run_with_writer(
         pool,
         &dir,
         ["dbmigrate", "down", "--to", "blog:0001_bl", "--cascade"].map(String::from),
@@ -6511,7 +6511,7 @@ async fn v1_framework_tables_adopt_cleanly(b: B) {
     let dir = root.path().join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let state = framework_state(b);
@@ -6664,7 +6664,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     let sys = root.join("system").join("migrations");
     let shipped = fk_identities(pool, fks).await;
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     for (t, c) in fks {
@@ -6694,7 +6694,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     .unwrap();
     let mut plan = Vec::new();
     let dry = vec!["migrate".to_owned(), "--dry-run".to_owned()];
-    crate::migrate::manage::run_with_writer(pool, &dir, dry, &mut plan)
+    crate::manage::migrate::run_with_writer(pool, &dir, dry, &mut plan)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let plan = String::from_utf8(plan).unwrap();
@@ -6702,7 +6702,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
         plan.contains("its end state is already present") && !plan.contains("FOREIGN KEY"),
         "{b:?}: {plan}"
     );
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert!(crate::migrate::runner::applied_or_empty(pool, ledger)

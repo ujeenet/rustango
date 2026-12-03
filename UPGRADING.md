@@ -197,6 +197,8 @@ Removed (each was `#[deprecated]`):
 - `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
 - `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
 
+- `rustango::manage` now exists without the `manage` feature; it then holds only `manage::migrate`, the migration CLI. `Cli` and the commands still need `manage`.
+
 ### Module moves in 0.80.0
 
 Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
@@ -343,6 +345,7 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::tenancy::principal` | `rustango::auth::principal` |
 | `rustango::tenancy::{User, Principal, OptionalPrincipal, PrincipalKind, AuthenticatedUser, CurrentUser}` | `rustango::auth::…` |
 | `rustango::admin::object_permissions::{AdminWrite, AdminSuperuserFields}` | `rustango::auth::object_permissions::…` |
+| `rustango::migrate::manage` | `rustango::manage::migrate` |
 
 ---
 

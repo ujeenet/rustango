@@ -229,7 +229,7 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
         async move {
             std::fs::create_dir_all(&dir).unwrap();
             let mut out = Vec::new();
-            rustango::migrate::manage::run_with_writer(
+            rustango::manage::migrate::run_with_writer(
                 &pool,
                 &dir,
                 ["migrate".to_owned()],
@@ -294,7 +294,7 @@ async fn manage_migrate(
 ) -> Result<(), rustango::migrate::MigrateError> {
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, &dir, ["migrate".to_owned()], &mut out).await
+    rustango::manage::migrate::run_with_writer(pool, &dir, ["migrate".to_owned()], &mut out).await
 }
 
 async fn exec(pool: &rustango::sql::Pool, sql: &str) {

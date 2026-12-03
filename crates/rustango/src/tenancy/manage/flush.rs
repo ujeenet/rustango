@@ -4,7 +4,7 @@ use std::io::Write;
 
 use sqlx::Database;
 
-use crate::migrate::manage::FlushScope;
+use crate::manage::migrate::FlushScope;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 
@@ -51,7 +51,7 @@ where
     let scoped = pools.operator_pool_dyn(&org).await?.0;
     // Same name the scoped pool's `search_path` uses.
     let schema = org.own_schema();
-    crate::migrate::manage::flush_cmd(&scoped, &rest, FlushScope::Tenant { schema }, w)
+    crate::manage::migrate::flush_cmd(&scoped, &rest, FlushScope::Tenant { schema }, w)
         .await
         .map_err(TenancyError::Migrate)
 }

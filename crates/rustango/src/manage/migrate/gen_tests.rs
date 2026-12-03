@@ -655,7 +655,7 @@ fn tenant_viewset_mounts_an_auth_layer() {
 /// `startapp` already registered the module; the next step is migrations.
 #[test]
 fn startapp_report_does_not_ask_for_the_mod_it_added() {
-    let report = super::super::scaffold::StartAppReport {
+    let report = crate::migrate::scaffold::StartAppReport {
         written: vec!["src/shop/mod.rs".into()],
         patched: vec!["src/lib.rs".into(), "src/urls.rs".into()],
         ..Default::default()
@@ -1855,7 +1855,7 @@ fn create_mig(name: &str, prev: Option<&str>, table: &str) -> Migration {
         created_at: "2026-10-14T00:00:00Z".into(),
         prev: prev.map(str::to_owned),
         atomic: true,
-        scope: super::super::MigrationScope::Tenant,
+        scope: crate::migrate::MigrationScope::Tenant,
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: serde_json::from_value(serde_json::json!({
@@ -1864,7 +1864,7 @@ fn create_mig(name: &str, prev: Option<&str>, table: &str) -> Migration {
                             "nullable": false, "primary_key": true}]}]
         }))
         .unwrap(),
-        forward: vec![Operation::Schema(super::super::SchemaChange::CreateTable(
+        forward: vec![Operation::Schema(crate::migrate::SchemaChange::CreateTable(
             table.into(),
         ))],
     }
@@ -1897,7 +1897,7 @@ async fn previews_cover_the_system_chain() {
     let step = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .find(|m| m.scope == super::super::MigrationScope::Tenant)
+        .find(|m| m.scope == crate::migrate::MigrationScope::Tenant)
         .expect("a system step");
     crate::sql::raw_execute_pool(
         &pool,
@@ -1931,10 +1931,10 @@ async fn dry_run_leaves_project_owned_tables_to_the_project() {
     let table = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .filter(|m| m.scope == super::super::MigrationScope::Tenant)
+        .filter(|m| m.scope == crate::migrate::MigrationScope::Tenant)
         .find_map(|m| {
             m.forward.iter().find_map(|op| match op {
-                Operation::Schema(super::super::SchemaChange::CreateTable(t)) => Some(t.clone()),
+                Operation::Schema(crate::migrate::SchemaChange::CreateTable(t)) => Some(t.clone()),
                 _ => None,
             })
         })
@@ -2022,10 +2022,10 @@ async fn dry_run_shows_the_converge_of_project_owned_tables() {
     let (table, column) = file::list_dir(&root.path().join("system").join("migrations"))
         .unwrap()
         .into_iter()
-        .filter(|m| m.scope == super::super::MigrationScope::Tenant)
+        .filter(|m| m.scope == crate::migrate::MigrationScope::Tenant)
         .find_map(|m| {
             m.forward.iter().find_map(|op| match op {
-                Operation::Schema(super::super::SchemaChange::CreateTable(t)) => {
+                Operation::Schema(crate::migrate::SchemaChange::CreateTable(t)) => {
                     let fields = &m.snapshot.table(t)?.fields;
                     let id = fields.iter().find(|f| f.primary_key)?;
                     let other = fields.iter().find(|f| !f.primary_key)?;
@@ -2178,7 +2178,7 @@ async fn a_squashed_file_is_not_pending() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn squash_refuses_hand_written_ops() {
-    use super::super::{CallbackOp, SchemaChange};
+    use crate::migrate::{CallbackOp, SchemaChange};
     let hand = [
         Operation::Data(crate::migrate::file::DataOp {
             sql: "UPDATE t SET x = 1".into(),
