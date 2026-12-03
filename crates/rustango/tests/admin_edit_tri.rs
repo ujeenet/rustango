@@ -358,7 +358,7 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
 
 /// Queries one admin POST runs.
 async fn post_counting(pool: &Pool, uri: &str, form: &str) -> (StatusCode, usize) {
-    use rustango::test_assertions::QueryCounter;
+    use rustango::testkit::assertions::QueryCounter;
     QueryCounter::scope(async {
         let (status, _) = send(pool, "POST", uri, form).await;
         (status, QueryCounter::current())

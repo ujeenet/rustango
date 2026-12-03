@@ -184,7 +184,7 @@ impl Inherited {
             #[cfg(feature = "_http_layers")]
             tenant_label: grab(&crate::tenant_log::TENANT),
             #[cfg(feature = "config")]
-            settings: grab(&crate::test_settings::OVERLAY),
+            settings: grab(&crate::testkit::settings::OVERLAY),
         }
     }
 
@@ -199,7 +199,7 @@ impl Inherited {
         #[cfg(feature = "_http_layers")]
         let fut = scoped(&crate::tenant_log::TENANT, self.tenant_label, fut);
         #[cfg(feature = "config")]
-        let fut = scoped(&crate::test_settings::OVERLAY, self.settings, fut);
+        let fut = scoped(&crate::testkit::settings::OVERLAY, self.settings, fut);
         fut.await
     }
 
@@ -214,7 +214,7 @@ impl Inherited {
         #[cfg(feature = "_http_layers")]
         let f = move || sync_scoped(&crate::tenant_log::TENANT, self.tenant_label, f);
         #[cfg(feature = "config")]
-        let f = move || sync_scoped(&crate::test_settings::OVERLAY, self.settings, f);
+        let f = move || sync_scoped(&crate::testkit::settings::OVERLAY, self.settings, f);
         f()
     }
 }

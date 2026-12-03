@@ -13,7 +13,7 @@ vista, los ViewSets, el cliente de pruebas y OpenAPI.
 > `rustango::params` (`Params`) — detrás de la característica `admin`. Superficie
 > relacionada: `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Cuándo recurrir a él
 

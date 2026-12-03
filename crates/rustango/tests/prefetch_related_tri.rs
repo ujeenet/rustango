@@ -9,7 +9,7 @@ use rustango::sql::{
     fetch_with_prefetch_related, fetch_with_prefetch_related_filtered, transaction_pool, Auto,
     ExecError, FetcherPool as _, ForeignKey, Pool,
 };
-use rustango::test_assertions::QueryCounter;
+use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

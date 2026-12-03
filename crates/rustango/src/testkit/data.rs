@@ -32,7 +32,7 @@
 //!   `cargo nextest` runs each test in its own, so each builds it.
 //! - Treat a fixture as read only. Nothing rolls back a change one
 //!   test makes to it, so the next test would see the change. Wrap
-//!   tests that write in [`crate::test_db::with_rollback`].
+//!   tests that write in [`crate::testkit::db::with_rollback`].
 //! - The macros panic if the body panics. For real error handling,
 //!   write the `OnceLock` out by hand.
 

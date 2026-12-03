@@ -197,6 +197,21 @@ Removed (each was `#[deprecated]`):
 - `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
 - `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
 
+### Module moves in 0.80.0
+
+Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones.
+
+| old path | new path |
+|---|---|
+| `rustango::test_client` | `rustango::testkit::client` |
+| `rustango::test_server` | `rustango::testkit::server` |
+| `rustango::test_assertions` | `rustango::testkit::assertions` |
+| `rustango::test_filter` | `rustango::testkit::filter` |
+| `rustango::test_data` | `rustango::testkit::data` |
+| `rustango::test_factory` | `rustango::testkit::factory` |
+| `rustango::test_settings` | `rustango::testkit::settings` |
+| `rustango::test_db` | `rustango::testkit::db` |
+
 ---
 
 ## 0.73.0

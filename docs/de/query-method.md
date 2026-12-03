@@ -13,7 +13,7 @@ den Testclient und OpenAPI.
 > `rustango::params` (`Params`) — hinter dem `admin`-Feature. Verwandte Oberfläche:
 > `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Wann man dazu greift
 

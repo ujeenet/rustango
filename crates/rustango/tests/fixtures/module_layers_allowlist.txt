@@ -20,7 +20,7 @@ cli_args -> tenancy: TenancyError in a CLI parse result
 config -> login_field: LoginField setting type lives in auth
 config -> shutdown: DEFAULT_DRAIN_TIMEOUT lives in server::shutdown
 config -> sql: PoolTuning and redact live in sql
-config -> test_settings: settings overlay lives in testkit
+config -> testkit::settings: settings overlay lives in testkit
 dateformat -> i18n: timezone::localtime lives in i18n
 env -> sql: connect_diagnosis::redact lives in sql
 errors -> error: server_error_body/disclose_server_errors live in error
@@ -71,7 +71,7 @@ sql -> openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 task_context -> i18n: snapshots the i18n timezone task-local
 task_context -> tenant_log: snapshots the tenant log label task-local
-task_context -> test_settings: snapshots the settings overlay task-local
+task_context -> testkit::settings: snapshots the settings overlay task-local
 template_debug -> error: debug_details_enabled lives in error
 template_views -> admin: object_permissions::default_locked_flags lives under admin
 template_views -> error: error bodies live in error

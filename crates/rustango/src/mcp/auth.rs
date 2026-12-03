@@ -1023,7 +1023,7 @@ mod tests {
             Err(MintError::Refused(_)) => panic!("mint: refused"),
         };
         // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-        let agent = crate::test_assertions::assert_num_queries(
+        let agent = crate::testkit::assertions::assert_num_queries(
             6,
             authenticate_bearer(
                 &jwt,

@@ -1,6 +1,6 @@
 //! App-level integration tests.
 //!
-//! Run with `cargo test`. Uses `rustango::test_client::TestClient` to
+//! Run with `cargo test`. Uses `rustango::testkit::client::TestClient` to
 //! exercise the app's router in-process — no network, no real socket.
 
 use super::urls::api;

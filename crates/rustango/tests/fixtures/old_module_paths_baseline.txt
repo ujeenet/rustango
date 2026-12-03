@@ -1,0 +1,3 @@
+# Old root module paths still written in docs, scaffolder templates,
+# examples, READMEs and macro docs, checked by module_moves. One line per
+# file: `path count`. The count may only go down.

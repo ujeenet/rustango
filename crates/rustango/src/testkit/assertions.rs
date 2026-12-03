@@ -4,7 +4,7 @@
 //! `Response`:
 //!
 //! ```ignore
-//! use rustango::test_assertions::{assert_contains, assert_redirects, assert_status};
+//! use rustango::testkit::assertions::{assert_contains, assert_redirects, assert_status};
 //! use tower::ServiceExt;
 //!
 //! #[tokio::test]
@@ -43,24 +43,24 @@
 //! needs a render hook inside Tera, and "this form field errored",
 //! which needs the form errors from the rendered template context.
 //!
-//! [`assert_status`]: crate::test_assertions::assert_status
-//! [`assert_status_in`]: crate::test_assertions::assert_status_in
-//! [`assert_status_2xx`]: crate::test_assertions::assert_status_2xx
-//! [`assert_status_4xx`]: crate::test_assertions::assert_status_4xx
-//! [`assert_status_5xx`]: crate::test_assertions::assert_status_5xx
-//! [`assert_contains`]: crate::test_assertions::assert_contains
-//! [`assert_not_contains`]: crate::test_assertions::assert_not_contains
-//! [`assert_contains_count`]: crate::test_assertions::assert_contains_count
-//! [`assert_json_eq`]: crate::test_assertions::assert_json_eq
-//! [`assert_json_not_eq`]: crate::test_assertions::assert_json_not_eq
-//! [`assert_redirects`]: crate::test_assertions::assert_redirects
-//! [`assert_redirect_chain`]: crate::test_assertions::assert_redirect_chain
-//! [`assert_header`]: crate::test_assertions::assert_header
-//! [`assert_content_type`]: crate::test_assertions::assert_content_type
-//! [`assert_cookie_set`]: crate::test_assertions::assert_cookie_set
-//! [`assert_cookie_not_set`]: crate::test_assertions::assert_cookie_not_set
-//! [`assert_messages`]: crate::test_assertions::assert_messages
-//! [`query_counter`]: crate::test_assertions::query_counter
+//! [`assert_status`]: crate::testkit::assertions::assert_status
+//! [`assert_status_in`]: crate::testkit::assertions::assert_status_in
+//! [`assert_status_2xx`]: crate::testkit::assertions::assert_status_2xx
+//! [`assert_status_4xx`]: crate::testkit::assertions::assert_status_4xx
+//! [`assert_status_5xx`]: crate::testkit::assertions::assert_status_5xx
+//! [`assert_contains`]: crate::testkit::assertions::assert_contains
+//! [`assert_not_contains`]: crate::testkit::assertions::assert_not_contains
+//! [`assert_contains_count`]: crate::testkit::assertions::assert_contains_count
+//! [`assert_json_eq`]: crate::testkit::assertions::assert_json_eq
+//! [`assert_json_not_eq`]: crate::testkit::assertions::assert_json_not_eq
+//! [`assert_redirects`]: crate::testkit::assertions::assert_redirects
+//! [`assert_redirect_chain`]: crate::testkit::assertions::assert_redirect_chain
+//! [`assert_header`]: crate::testkit::assertions::assert_header
+//! [`assert_content_type`]: crate::testkit::assertions::assert_content_type
+//! [`assert_cookie_set`]: crate::testkit::assertions::assert_cookie_set
+//! [`assert_cookie_not_set`]: crate::testkit::assertions::assert_cookie_not_set
+//! [`assert_messages`]: crate::testkit::assertions::assert_messages
+//! [`query_counter`]: crate::testkit::assertions::query_counter
 
 // Every assertion below takes an `axum::Response`, so the HTTP half of this
 // module gates on `_axum`. `query_counter` lives in `sql` (the executor bumps
@@ -394,7 +394,7 @@ pub async fn assert_json_not_eq(res: Response, unexpected: &serde_json::Value) {
 }
 
 /// Assert the chain from
-/// [`crate::test_client::TestClient::get_following_redirects`] ends
+/// [`crate::testkit::client::TestClient::get_following_redirects`] ends
 /// at `final_path` with `final_status`.
 ///
 /// Each entry is the `(status, location)` of one hop, and the last

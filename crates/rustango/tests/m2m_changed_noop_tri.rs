@@ -283,9 +283,9 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         src_col: "post_id",
         dst_col: "tag_id",
     };
-    let statements = rustango::test_assertions::QueryCounter::scope(async {
+    let statements = rustango::testkit::assertions::QueryCounter::scope(async {
         tags().add(7_i64, pool).await.expect("add");
-        rustango::test_assertions::QueryCounter::current()
+        rustango::testkit::assertions::QueryCounter::current()
     })
     .await;
     assert_eq!(statements, 1, "add on a keyed junction is one insert");

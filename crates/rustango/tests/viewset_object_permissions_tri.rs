@@ -515,10 +515,10 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
     };
     let count = |body| {
         let app = app.clone();
-        rustango::test_assertions::QueryCounter::scope(async move {
+        rustango::testkit::assertions::QueryCounter::scope(async move {
             let (status, body) = send(&app, "POST", "/scoped", body).await;
             assert_eq!(status, StatusCode::CREATED, "{body}");
-            rustango::test_assertions::QueryCounter::current()
+            rustango::testkit::assertions::QueryCounter::current()
         })
     };
     let unlinked = count(bulk([None; 4])).await;

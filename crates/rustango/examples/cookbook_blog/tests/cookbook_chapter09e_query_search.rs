@@ -26,13 +26,13 @@
 //!
 //! [`QueryRouterExt::query`]: rustango::http_query::QueryRouterExt::query
 //! [`Params<T>`]: rustango::params::Params
-//! [`TestClient`]: rustango::test_client::TestClient
+//! [`TestClient`]: rustango::testkit::client::TestClient
 
 use axum::routing::get;
 use axum::Router;
 use rustango::http_query::QueryRouterExt as _;
 use rustango::params::Params;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde::Deserialize;
 
 // --------------------------------------------------------------------------

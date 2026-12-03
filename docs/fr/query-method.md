@@ -13,7 +13,7 @@ en cache par vue, les ViewSets, le client de test et OpenAPI.
 > `rustango::params` (`Params`) — derrière la fonctionnalité `admin`. Surface
 > connexe : `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Quand y recourir
 

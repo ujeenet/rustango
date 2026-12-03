@@ -1170,7 +1170,7 @@ enum Begin {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
     Commit,
-    /// `test_db::with_rollback`: undo the writes, keep the value.
+    /// `testkit::db::with_rollback`: undo the writes, keep the value.
     Rollback,
     /// A failed request: undo the writes and keep the response, even when
     /// the block failed too.

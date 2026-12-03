@@ -16,7 +16,7 @@
 //! ## Example
 //!
 //! ```ignore
-//! use rustango::test_factory::{Factory, Sequence};
+//! use rustango::testkit::factory::{Factory, Sequence};
 //!
 //! struct UserFactory {
 //!     usernames: Sequence<String>,
@@ -43,9 +43,9 @@
 //! assert_eq!(three[2].username, "user-2");
 //! ```
 //!
-//! [`Factory`]: crate::test_factory::Factory
-//! [`Factory::build_batch`]: crate::test_factory::Factory::build_batch
-//! [`Sequence`]: crate::test_factory::Sequence
+//! [`Factory`]: crate::testkit::factory::Factory
+//! [`Factory::build_batch`]: crate::testkit::factory::Factory::build_batch
+//! [`Sequence`]: crate::testkit::factory::Sequence
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -19,7 +19,7 @@ use rustango::media::{
 };
 use rustango::sql::{bulk_insert_pool, raw_execute_pool, Auto, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
-use rustango::test_assertions::QueryCounter;
+use rustango::testkit::assertions::QueryCounter;
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{by_dialect, tri_dialect_test};
 use tower::ServiceExt as _;

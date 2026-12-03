@@ -44,10 +44,10 @@ fn repo_root() -> PathBuf {
         .expect("resolve repo root")
 }
 
-/// Every helper `rustango::test_assertions` exports.
+/// Every helper `rustango::testkit::assertions` exports.
 fn exported_helpers(root: &Path) -> BTreeSet<String> {
-    let src = root.join("crates/rustango/src/test_assertions.rs");
-    let text = std::fs::read_to_string(src).expect("read test_assertions.rs");
+    let src = root.join("crates/rustango/src/testkit/assertions.rs");
+    let text = std::fs::read_to_string(src).expect("read testkit/assertions.rs");
 
     let names: BTreeSet<String> = text
         .lines()
@@ -62,7 +62,7 @@ fn exported_helpers(root: &Path) -> BTreeSet<String> {
 
     assert!(
         !names.is_empty(),
-        "parsed no `pub fn assert_*` out of test_assertions.rs — the module \
+        "parsed no `pub fn assert_*` out of testkit/assertions.rs — the module \
          moved or changed shape, so this guard is no longer reading what it \
          claims to"
     );
@@ -115,7 +115,7 @@ fn the_documented_assertion_helpers_are_the_ones_that_exist() {
 
         assert!(
             missing.is_empty() && invented.is_empty(),
-            "{page} does not list the helpers `test_assertions` exports.\n  \
+            "{page} does not list the helpers `testkit::assertions` exports.\n  \
              exported but undocumented: {missing:?}\n  \
              documented but nonexistent: {invented:?}\n\n\
              The page presents this as the available set, so a helper missing \

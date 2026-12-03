@@ -1,6 +1,6 @@
 //! Override [`Settings`] for the span of one test.
 //!
-//! [`with_overridden`](crate::test_settings::with_overridden) runs a
+//! [`with_overridden`](crate::testkit::settings::with_overridden) runs a
 //! future with a task-local overlay. Inside it, `Settings::load` and
 //! `Settings::load_from_env` return the overlay instead of reading
 //! `config/`, and [`current`] returns it. `Settings::load_from(dir, _)`
@@ -9,7 +9,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::test_settings::with_overridden;
+//! use rustango::testkit::settings::with_overridden;
 //! use rustango::config::Settings;
 //!
 //! #[tokio::test]
@@ -38,7 +38,7 @@
 //! one in.
 //!
 //! [`Settings`]: crate::config::Settings
-//! [`current`]: crate::test_settings::current
+//! [`current`]: crate::testkit::settings::current
 
 use std::sync::OnceLock;
 

@@ -34,7 +34,7 @@ pub mod model_shortcuts;
 pub(crate) mod mysql;
 mod pool;
 mod postgres;
-/// Per-task query counts, also at the old path `test_assertions::query_counter`.
+/// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
 mod range;
 mod reserved;

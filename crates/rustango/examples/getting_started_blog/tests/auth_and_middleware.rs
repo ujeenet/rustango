@@ -34,7 +34,7 @@ use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
 use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 async fn secure_app() -> axum::Router {
     let _ = dotenvy::dotenv();

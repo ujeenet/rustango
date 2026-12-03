@@ -8,7 +8,7 @@
 //! | no database            | plain `#[tokio::test]`                 | no DB access — fastest.                                 |
 //! | rolled-back writes     | [`with_rollback`]                      | reads / writes that should be rolled back at end.       |
 //! | committed writes       | [`with_truncate_after`]                | code under test commits (signals, on_commit hooks).     |
-//! | real socket            | [`crate::test_server::LiveServer`]     | needs a real listening socket (browser, websockets).    |
+//! | real socket            | [`crate::testkit::server::LiveServer`]     | needs a real listening socket (browser, websockets).    |
 //!
 //! The two DB helpers differ in what happens between tests:
 //!
@@ -23,7 +23,7 @@
 //! The common case:
 //!
 //! ```ignore
-//! use rustango::test_db::with_rollback;
+//! use rustango::testkit::db::with_rollback;
 //!
 //! #[tokio::test]
 //! async fn create_and_count() {
@@ -103,7 +103,7 @@ where
 #[macro_export]
 macro_rules! with_rollback {
     ($pool:expr, |$tx:ident| $body:block) => {{
-        $crate::test_db::with_rollback($pool, move |$tx| Box::pin(async move { $body }))
+        $crate::testkit::db::with_rollback($pool, move |$tx| Box::pin(async move { $body }))
     }};
 }
 
@@ -129,7 +129,7 @@ macro_rules! with_rollback {
 /// use `manage flush --yes`.
 ///
 /// ```ignore
-/// use rustango::test_db::with_truncate_after;
+/// use rustango::testkit::db::with_truncate_after;
 ///
 /// #[tokio::test]
 /// async fn create_article_fires_post_save_signal() {
@@ -216,7 +216,7 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
 #[macro_export]
 macro_rules! with_truncate_after {
     ($pool:expr, $tables:expr, $body:block) => {{
-        $crate::test_db::with_truncate_after($pool, $tables, move || async move { $body })
+        $crate::testkit::db::with_truncate_after($pool, $tables, move || async move { $body })
     }};
 }
 

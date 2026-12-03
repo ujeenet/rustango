@@ -2512,11 +2512,11 @@ mod tests {
             .await
             .unwrap();
         assert!(first.is_some());
-        let (again, queries) = crate::test_assertions::QueryCounter::scope(async {
+        let (again, queries) = crate::testkit::assertions::QueryCounter::scope(async {
             let id = resolve_ct_id_for_schema(&pool, CtParent::SCHEMA)
                 .await
                 .unwrap();
-            (id, crate::test_assertions::QueryCounter::current())
+            (id, crate::testkit::assertions::QueryCounter::current())
         })
         .await;
         assert_eq!((again, queries), (first, 0));

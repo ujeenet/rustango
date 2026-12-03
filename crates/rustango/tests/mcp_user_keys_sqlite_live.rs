@@ -682,7 +682,7 @@ async fn a_user_key_request_reads_each_row_once() {
     let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-    let agent = rustango::test_assertions::assert_num_queries(6, verify())
+    let agent = rustango::testkit::assertions::assert_num_queries(6, verify())
         .await
         .expect("verify")
         .expect("valid");
@@ -705,7 +705,7 @@ async fn a_superuser_key_request_skips_the_permission_lookups() {
     let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, pinned grants, skills with tools.
-    let agent = rustango::test_assertions::assert_num_queries(4, verify())
+    let agent = rustango::testkit::assertions::assert_num_queries(4, verify())
         .await
         .expect("verify")
         .expect("valid");

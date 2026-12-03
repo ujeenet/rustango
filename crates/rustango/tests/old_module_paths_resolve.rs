@@ -1,0 +1,26 @@
+//! Old root paths of moved modules still resolve downstream: a plain
+//! item, a glob, a path through a submodule and a trait impl. Compile
+//! check only; the aliases live in `src/moved_modules.rs`.
+#![allow(dead_code, unused_imports)]
+
+mod testkit {
+    use rustango::test_factory::*;
+    use rustango::test_filter::should_run;
+
+    struct Names(Sequence<String>);
+
+    impl rustango::test_factory::Factory for Names {
+        type Item = String;
+        fn build(&self) -> String {
+            self.0.next()
+        }
+    }
+
+    fn sub_path() -> rustango::test_assertions::query_counter::QueryCounter {
+        unimplemented!()
+    }
+
+    fn gated() -> bool {
+        should_run(&["fast"])
+    }
+}

@@ -515,10 +515,8 @@ pub mod sql;
 /// ambient context unless it is carried deliberately.
 pub mod task_context;
 
-/// Test-support helpers (schema builders from `Model::SCHEMA` + model
-/// factories). Dev-only: `#[cfg(test)]` for this crate's own tests,
-/// `feature = "testkit"` for external integration tests.
-#[cfg(any(test, feature = "testkit"))]
+/// Test support: schema builders and factories (`testkit` feature), the
+/// test client and server, assertions, tags, fixtures and DB isolation.
 pub mod testkit;
 
 /// Soft-delete query helpers — `active_filter` / `trashed_filter` /
@@ -739,18 +737,6 @@ pub use error::{RustangoError, RustangoResult};
 /// File storage backends — [`storage::Storage`] trait + LocalStorage + InMemoryStorage.
 #[cfg(feature = "storage")]
 pub mod storage;
-
-/// Test client — fire HTTP requests against an `axum::Router` in tests
-/// without binding a real socket. See [`test_client::TestClient`].
-#[cfg(any(feature = "admin", feature = "test-client"))]
-pub mod test_client;
-
-/// Live HTTP server for tests. Binds an `axum::Router` to a random
-/// localhost port on a background task. Use it
-/// when in-process [`test_client::TestClient`] routing is not enough, for
-/// example with Selenium, websockets, or code that reads the host header.
-#[cfg(any(feature = "admin", feature = "test-client"))]
-pub mod test_server;
 
 /// Typed environment variable readers — `required` / `with_default` /
 /// `optional` / `list` / `duration_secs` / `duration_millis`.
@@ -1356,40 +1342,6 @@ pub mod redirects;
 #[cfg(feature = "_axum")]
 pub mod flatpages;
 
-/// Test assertion helpers — `assert_contains` /
-/// `assert_redirects` / `assert_status` / `assert_messages` over axum
-/// responses, plus `query_counter` (re-exported from `sql`). The response
-/// assertions carry their own `_axum` gate.
-pub mod test_assertions;
-
-/// Tag-based test filtering — label a test and run a subset with
-/// `manage test --tag fast --exclude-tag slow`. Put `tags!("slow")` at the
-/// top of a `#[test]` body and it skips itself when
-/// `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` filter it out.
-pub mod test_filter;
-
-/// Shared test fixtures — the [`setup_test_data!`] /
-/// [`setup_test_data_async!`] macros build the fixture once per process
-/// (per file under `cargo test`, per test under nextest).
-pub mod test_data;
-
-/// Test factories — build model instances for tests without repeating
-/// struct literals. A [`test_factory::Sequence`] counter plus the
-/// [`test_factory::Factory`] trait with `build_batch`.
-pub mod test_factory;
-
-/// Test-only Settings overlay — installs a
-/// per-task [`config::Settings`] overlay, so tests change configuration
-/// without touching process-global state. `Settings::load` /
-/// `load_from_env` return the overlay while it is active.
-#[cfg(feature = "config")]
-pub mod test_settings;
-
-/// Test-time DB isolation.
-/// [`test_db::with_rollback`] runs an async closure in a transaction that
-/// always rolls back, so one test's writes never reach the next.
-pub mod test_db;
-
 /// `manage dbshell` — spawn `psql` / `mysql` / `sqlite3` for the current
 /// `DATABASE_URL`.
 pub mod dbshell;
@@ -1415,6 +1367,8 @@ pub mod manage;
 /// falling back to `info,sqlx=warn`. `RUSTANGO__LOGGING__FORMAT=json` logs JSON.
 #[cfg(feature = "runtime")]
 pub use rustango_macros::main;
+
+include!("moved_modules.rs");
 
 /// Everything `rustango-macros` emits, reached as `::rustango::__rt::…`, so
 /// the public tree can move without touching derives. Not public API.

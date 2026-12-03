@@ -2,12 +2,12 @@
 //!
 //! It binds an `axum::Router` to a random localhost port and serves
 //! it on a background task. Reach for it when
-//! [`crate::test_client::TestClient`] is not enough, for example
+//! [`crate::testkit::client::TestClient`] is not enough, for example
 //! with a headless browser, WebSocket upgrades, or code that reads
 //! the request scheme or host.
 //!
 //! ```ignore
-//! use rustango::test_server::LiveServer;
+//! use rustango::testkit::server::LiveServer;
 //!
 //! #[tokio::test]
 //! async fn home_returns_200_over_real_http() {

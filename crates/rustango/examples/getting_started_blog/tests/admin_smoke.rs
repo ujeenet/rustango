@@ -8,7 +8,7 @@
 use getting_started_blog::urls;
 use rustango::admin::AdminUser;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 async fn pool() -> Pool {
     let _ = dotenvy::dotenv();

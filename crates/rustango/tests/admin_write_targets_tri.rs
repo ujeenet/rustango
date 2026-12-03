@@ -322,7 +322,7 @@ async fn inline_refuses_hidden_fk_targets(pool: &Pool) {
 
 /// Inline FK checks read each target once, not twice per changed row.
 async fn inline_fk_checks_read_each_target_once(pool: &Pool) {
-    use rustango::test_assertions::QueryCounter;
+    use rustango::testkit::assertions::QueryCounter;
     let s = sprint(pool, "s").await;
     let mine = project(pool, "mine", 1, false).await;
     let next = project(pool, "next", 1, false).await;

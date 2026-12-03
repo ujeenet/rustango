@@ -4,7 +4,7 @@
 //! tags that work with plain `#[test]` and `#[tokio::test]`:
 //!
 //! ```ignore
-//! use rustango::test_filter::tags;
+//! use rustango::testkit::filter::tags;
 //!
 //! #[tokio::test]
 //! async fn expensive_integration() {
@@ -102,7 +102,7 @@ fn csv(s: &str) -> Vec<&str> {
 #[macro_export]
 macro_rules! tags {
     ($($tag:expr),+ $(,)?) => {
-        if !$crate::test_filter::should_run(&[$($tag),+]) {
+        if !$crate::testkit::filter::should_run(&[$($tag),+]) {
             return;
         }
     };

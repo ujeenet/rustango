@@ -14,9 +14,21 @@
 //! read from `crate::x`, `use crate::{a, b::c}`, `$crate::x`,
 //! `rustango::x` and `super::` chains that reach the crate root.
 //! Not seen: paths inside derive output and `lib.rs` itself.
+//!
+//! A module moved under a group in [`GROUPS`] is its own unit,
+//! `group::name` (`src/<group>/<name>`), so a group root never swallows
+//! leaves of a lower layer. Old root paths in `src/moved_modules.rs`
+//! resolve to their new unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+#[allow(dead_code)]
+#[path = "support/module_moves.rs"]
+mod module_moves;
+
+/// Root modules whose children are units of their own.
+const GROUPS: &[&str] = &["testkit"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -220,14 +232,17 @@ const LAYERS: &[(&str, Layer)] = &[
     ("rate_limit_cache", L4),
     // testkit::
     ("testkit", L4),
-    ("test_client", L4),
-    ("test_server", L4),
-    ("test_assertions", L4),
-    ("test_filter", L4),
-    ("test_data", L4),
-    ("test_factory", L4),
-    ("test_settings", L4),
-    ("test_db", L4),
+    ("testkit::support", L4),
+    ("testkit::matrix", L4),
+    ("testkit::tracing_capture", L4),
+    ("testkit::client", L4),
+    ("testkit::server", L4),
+    ("testkit::assertions", L4),
+    ("testkit::filter", L4),
+    ("testkit::data", L4),
+    ("testkit::factory", L4),
+    ("testkit::settings", L4),
+    ("testkit::db", L4),
 ];
 
 const ALLOWLIST: &str = "tests/fixtures/module_layers_allowlist.txt";
@@ -444,28 +459,87 @@ fn drop_test_items(s: &str) -> (String, Vec<String>) {
     )
 }
 
-/// Root module names this text refers to, with 1-based line numbers.
-/// `depth` is the file's module depth below the crate root.
-fn root_refs(
-    s: &str,
-    depth: usize,
-    roots: &BTreeSet<String>,
-    reexports: &BTreeMap<String, String>,
-) -> Vec<(String, usize)> {
+/// What a path can name: root modules, children of a group, old root
+/// paths of moved modules and root re-exports.
+#[derive(Default)]
+struct Tree {
+    roots: BTreeSet<String>,
+    children: BTreeSet<String>,
+    moved: BTreeMap<String, String>,
+    reexports: BTreeMap<String, String>,
+}
+
+impl Tree {
+    fn is_group(&self, name: &str) -> bool {
+        GROUPS.contains(&name) && self.roots.contains(name)
+    }
+
+    /// `group::name` if that is a unit, else the group itself.
+    fn child_or(&self, group: &str, name: &str) -> String {
+        let child = format!("{group}::{name}");
+        if self.children.contains(&child) {
+            child
+        } else {
+            group.to_owned()
+        }
+    }
+
+    /// Units named by a path whose first segment is `name`; `after` is
+    /// the offset in `b` just past it.
+    fn units(&self, b: &[u8], name: &str, after: usize, out: &mut Vec<String>) {
+        if self.is_group(name) {
+            let k = skip_ws(b, after);
+            if b[k..].starts_with(b"::") {
+                let k = skip_ws(b, k + 2);
+                if b.get(k) == Some(&b'{') {
+                    let heads = group_heads(&b[k + 1..]);
+                    if heads.is_empty() {
+                        out.push(name.to_owned());
+                    }
+                    for (h, _) in heads {
+                        out.push(self.child_or(name, h));
+                    }
+                    return;
+                }
+                if let Some(h) = read_ident(b, k) {
+                    out.push(self.child_or(name, h));
+                    return;
+                }
+            }
+            out.push(name.to_owned());
+        } else if self.roots.contains(name) {
+            out.push(name.to_owned());
+        } else if let Some(u) = self.moved.get(name).or_else(|| self.reexports.get(name)) {
+            out.push(u.clone());
+        }
+    }
+
+    /// Units named by the path starting at `j` (just after `crate::`).
+    fn path_units(&self, b: &[u8], j: usize, out: &mut Vec<String>) {
+        let j = skip_ws(b, j);
+        if b.get(j) == Some(&b'{') {
+            let inner = &b[j + 1..];
+            for (name, end) in group_heads(inner) {
+                self.units(inner, name, end, out);
+            }
+        } else if let Some(name) = read_ident(b, j) {
+            self.units(b, name, j + name.len(), out);
+        }
+    }
+}
+
+/// Units this text refers to, with 1-based line numbers. `depth` is the
+/// file's module depth below the crate root; `group` is set for a file
+/// inside a group child, so `super::` to the group reaches its siblings.
+fn root_refs(s: &str, depth: usize, group: Option<&str>, tree: &Tree) -> Vec<(String, usize)> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut brace = 0i32;
     // Brace depths at which inline `mod x {` blocks opened.
     let mut inline: Vec<i32> = Vec::new();
     let mut line = 1;
-    let push = |name: &str, line: usize, out: &mut Vec<(String, usize)>| {
-        if roots.contains(name) {
-            out.push((name.to_owned(), line));
-        } else if let Some(m) = reexports.get(name) {
-            out.push((m.clone(), line));
-        }
-    };
     let ident_at = |i: usize| i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+    let mut found = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let ch = b[i];
@@ -491,14 +565,8 @@ fn root_refs(
             }
         } else if let Some(after) = crate_prefix(b, i) {
             // `crate::x`, `$crate::x`, `rustango::x` or `crate::{a, b::c}`.
-            let j = skip_ws(b, after);
-            if b.get(j) == Some(&b'{') {
-                for name in group_heads(&b[j + 1..]) {
-                    push(name, line, &mut out);
-                }
-            } else if let Some(name) = read_ident(b, j) {
-                push(name, line, &mut out);
-            }
+            tree.path_units(b, after, &mut found);
+            out.extend(found.drain(..).map(|n| (n, line)));
             i = after;
             continue;
         } else if b[i..].starts_with(b"super") && !ident_at(i) && !(i >= 2 && &b[i - 2..i] == b"::")
@@ -513,15 +581,20 @@ fn root_refs(
                 hops += 1;
                 k = skip_ws(b, after + 2);
             }
-            if hops > 0 && hops == depth + inline.len() {
+            let total = depth + inline.len();
+            if hops > 0 && hops == total {
+                tree.path_units(b, k, &mut found);
+            } else if let (Some(g), true) = (group, hops > 0 && hops + 1 == total) {
+                // A sibling inside the same group.
                 if b.get(k) == Some(&b'{') {
-                    for name in group_heads(&b[k + 1..]) {
-                        push(name, line, &mut out);
+                    for (name, _) in group_heads(&b[k + 1..]) {
+                        found.push(tree.child_or(g, name));
                     }
                 } else if let Some(name) = read_ident(b, k) {
-                    push(name, line, &mut out);
+                    found.push(tree.child_or(g, name));
                 }
             }
+            out.extend(found.drain(..).map(|n| (n, line)));
             i = k.max(i + 1);
             continue;
         }
@@ -549,8 +622,9 @@ fn crate_prefix(b: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// First segment of every path in a `{a, b::c, d::{e}}` group.
-fn group_heads(b: &[u8]) -> Vec<&str> {
+/// First segment of every path in a `{a, b::c, d::{e}}` group, with the
+/// offset just past it.
+fn group_heads(b: &[u8]) -> Vec<(&str, usize)> {
     let mut out = Vec::new();
     let mut depth = 1;
     let mut at_start = true;
@@ -562,7 +636,7 @@ fn group_heads(b: &[u8]) -> Vec<&str> {
             b',' if depth == 1 => at_start = true,
             c if depth == 1 && at_start && (c.is_ascii_alphanumeric() || c == b'_') => {
                 let name = read_ident(b, i).expect("ident");
-                out.push(name);
+                out.push((name, i + name.len()));
                 at_start = false;
                 i += name.len();
                 continue;
@@ -575,20 +649,19 @@ fn group_heads(b: &[u8]) -> Vec<&str> {
     out
 }
 
-/// Root modules declared in `lib.rs`, and root re-exports mapped to the
-/// module they come from (`crate::Auto` is `sql`).
-fn roots_of(lib: &str) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let lib = strip(lib);
-    let b = lib.as_bytes();
-    let mut roots = BTreeSet::new();
+/// Top-level `mod x;` names and `pub use` bodies of one module file.
+fn decls(text: &str) -> (BTreeSet<String>, Vec<String>) {
+    let (text, _) = drop_test_items(&strip(text));
+    let b = text.as_bytes();
+    let mut mods = BTreeSet::new();
     let mut uses = Vec::new();
     let mut depth = 0;
-    for (i, ch) in lib.char_indices() {
+    for (i, ch) in text.char_indices() {
         match ch {
             '{' => depth += 1,
             '}' => depth -= 1,
             _ if depth == 0 && (i == 0 || b[i - 1] == b'\n' || b[i - 1] == b' ') => {
-                let rest = &lib[i..];
+                let rest = &text[i..];
                 let item = rest
                     .strip_prefix("pub(crate) ")
                     .or_else(|| rest.strip_prefix("pub "))
@@ -596,7 +669,7 @@ fn roots_of(lib: &str) -> (BTreeSet<String>, BTreeMap<String, String>) {
                 if let Some(r) = item.strip_prefix("mod ") {
                     if let Some(name) = read_ident(r.as_bytes(), 0) {
                         if r[name.len()..].trim_start().starts_with(';') {
-                            roots.insert(name.to_owned());
+                            mods.insert(name.to_owned());
                         }
                     }
                 } else if let Some(r) = item.strip_prefix("use ") {
@@ -608,23 +681,50 @@ fn roots_of(lib: &str) -> (BTreeSet<String>, BTreeMap<String, String>) {
             _ => {}
         }
     }
-    let mut reexports = BTreeMap::new();
+    (mods, uses)
+}
+
+/// Root modules, group children, moved aliases and root re-exports
+/// (`crate::Auto` is `sql`).
+fn tree(src: &Path) -> Tree {
+    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
+    let (roots, uses) = decls(&lib);
+    let mut tree = Tree {
+        roots,
+        ..Tree::default()
+    };
+    for g in GROUPS {
+        let text = std::fs::read_to_string(src.join(g).join("mod.rs"))
+            .unwrap_or_else(|_| panic!("group {g} has no src/{g}/mod.rs"));
+        for m in decls(&text).0 {
+            tree.children.insert(format!("{g}::{m}"));
+        }
+    }
+    if src.join("moved_modules.rs").exists() {
+        for m in module_moves::moves(src) {
+            tree.moved.insert(m.old.clone(), m.target());
+        }
+    }
     for u in uses {
         let u = u.strip_prefix("crate::").unwrap_or(&u);
         let Some((module, rest)) = u.split_once("::") else {
             continue;
         };
-        if !roots.contains(module) {
+        if !tree.roots.contains(module) {
             continue;
         }
+        let unit = match rest.split_once("::") {
+            Some((child, _)) if tree.is_group(module) => tree.child_or(module, child),
+            _ => module.to_owned(),
+        };
         let tail = rest.rsplit("::").next().unwrap_or(rest);
         for name in tail.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
             if !name.is_empty() {
-                reexports.insert(name.to_owned(), module.to_owned());
+                tree.reexports.insert(name.to_owned(), unit.clone());
             }
         }
     }
-    (roots, reexports)
+    tree
 }
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -641,63 +741,68 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Production edges `(from, to) -> sites` between root modules.
+/// Every unit, and production edges `(from, to) -> sites` between units.
 fn edges(src: &Path) -> (BTreeSet<String>, BTreeMap<(String, String), Vec<String>>) {
-    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
-    let (roots, reexports) = roots_of(&lib);
+    let tree = tree(src);
+    let mut files = Vec::new();
+    rs_files(src, &mut files);
+    files.sort();
+    let mut skipped: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut scanned = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(src).expect("under src").to_path_buf();
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let root = parts[0].trim_end_matches(".rs");
+        if !tree.roots.contains(root) {
+            continue;
+        }
+        let name = parts.last().expect("a file name").clone();
+        if name.ends_with("_tests.rs") {
+            continue;
+        }
+        let unit = if tree.is_group(root) && parts.len() > 1 && parts[1] != "mod.rs" {
+            tree.child_or(root, parts[1].trim_end_matches(".rs"))
+        } else {
+            root.to_owned()
+        };
+        let group = unit.contains("::").then_some(root);
+        let depth = if name == "mod.rs" {
+            parts.len() - 1
+        } else {
+            parts.len()
+        };
+        let text = std::fs::read_to_string(&f).expect("read source");
+        let (text, test_mods) = drop_test_items(&strip(&text));
+        let child_dir = if name == "mod.rs" {
+            f.parent().expect("parent").to_path_buf()
+        } else {
+            f.with_extension("")
+        };
+        for m in test_mods {
+            skipped.insert(child_dir.join(format!("{m}.rs")));
+            skipped.insert(child_dir.join(&m).join("mod.rs"));
+        }
+        let refs = root_refs(&text, depth, group, &tree);
+        scanned.push((f, unit, rel.display().to_string(), refs));
+    }
     let mut out: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for module in &roots {
-        let mut files = Vec::new();
-        let single = src.join(format!("{module}.rs"));
-        if single.exists() {
-            files.push(single);
+    for (f, unit, rel, refs) in scanned {
+        if skipped.contains(&f) {
+            continue;
         }
-        rs_files(&src.join(module), &mut files);
-        let mut skipped: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut scanned = Vec::new();
-        for f in files {
-            let name = f
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            if name.ends_with("_tests.rs") {
-                continue;
-            }
-            let rel = f.strip_prefix(src).expect("under src").to_path_buf();
-            let parts = rel.components().count();
-            let depth = if name == "mod.rs" { parts - 1 } else { parts };
-            let text = std::fs::read_to_string(&f).expect("read source");
-            let (text, test_mods) = drop_test_items(&strip(&text));
-            let child_dir = if name == "mod.rs" {
-                f.parent().expect("parent").to_path_buf()
-            } else {
-                f.with_extension("")
-            };
-            for m in test_mods {
-                skipped.insert(child_dir.join(format!("{m}.rs")));
-                skipped.insert(child_dir.join(&m).join("mod.rs"));
-            }
-            scanned.push((
-                f,
-                rel.display().to_string(),
-                root_refs(&text, depth, &roots, &reexports),
-            ));
-        }
-        for (f, rel, refs) in scanned {
-            if skipped.contains(&f) {
-                continue;
-            }
-            for (to, line) in refs {
-                if &to != module {
-                    out.entry((module.clone(), to))
-                        .or_default()
-                        .push(format!("{rel}:{line}"));
-                }
+        for (to, line) in refs {
+            if to != unit {
+                out.entry((unit.clone(), to))
+                    .or_default()
+                    .push(format!("{rel}:{line}"));
             }
         }
     }
-    (roots, out)
+    let units = tree.roots.union(&tree.children).cloned().collect();
+    (units, out)
 }
 
 /// `from -> to: reason` lines; `#` starts a comment line.
@@ -708,8 +813,9 @@ fn allowlist(text: &str) -> Result<BTreeMap<(String, String), String>, String> {
         if l.is_empty() || l.starts_with('#') {
             continue;
         }
+        // `": "`, so `group::name` on the left is not split.
         let (edge, reason) = l
-            .split_once(':')
+            .split_once(": ")
             .ok_or(format!("line {}: no `: reason`", n + 1))?;
         let (from, to) = edge
             .split_once("->")
@@ -728,7 +834,7 @@ fn allowlist(text: &str) -> Result<BTreeMap<(String, String), String>, String> {
 #[test]
 fn every_module_respects_layers() {
     let dir = crate_dir();
-    let (roots, edges) = edges(&dir.join("src"));
+    let (units, edges) = edges(&dir.join("src"));
     let layers: BTreeMap<&str, Layer> = LAYERS.iter().copied().collect();
     assert_eq!(
         layers.len(),
@@ -736,14 +842,14 @@ fn every_module_respects_layers() {
         "a module is listed twice in LAYERS"
     );
 
-    let unassigned: Vec<&String> = roots
+    let unassigned: Vec<&String> = units
         .iter()
         .filter(|r| !layers.contains_key(r.as_str()))
         .collect();
-    let stale_layers: Vec<&&str> = layers.keys().filter(|m| !roots.contains(**m)).collect();
+    let stale_layers: Vec<&&str> = layers.keys().filter(|m| !units.contains(**m)).collect();
     assert!(
         unassigned.is_empty() && stale_layers.is_empty(),
-        "LAYERS is out of date. Root modules with no layer: {unassigned:?}. \
+        "LAYERS is out of date. Modules with no layer: {unassigned:?}. \
          Entries for modules that no longer exist: {stale_layers:?}."
     );
 
@@ -801,22 +907,55 @@ fn every_module_respects_layers() {
 mod parser_tests {
     use super::*;
 
-    fn roots() -> BTreeSet<String> {
-        ["sql", "core", "tenancy", "admin"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+    fn tree() -> Tree {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        Tree {
+            roots: set(&["sql", "core", "tenancy", "admin", GROUPS[0]]),
+            children: [format!("{}::a", GROUPS[0]), format!("{}::b", GROUPS[0])]
+                .into_iter()
+                .collect(),
+            moved: [("old_a".to_owned(), format!("{}::a", GROUPS[0]))]
+                .into_iter()
+                .collect(),
+            reexports: BTreeMap::new(),
+        }
     }
 
-    fn refs(src: &str, depth: usize) -> Vec<String> {
+    fn refs_in(src: &str, depth: usize, group: Option<&str>) -> Vec<String> {
         let (text, _) = drop_test_items(&strip(src));
-        let mut r: Vec<String> = root_refs(&text, depth, &roots(), &BTreeMap::new())
+        let mut r: Vec<String> = root_refs(&text, depth, group, &tree())
             .into_iter()
             .map(|(n, _)| n)
             .collect();
         r.sort();
         r.dedup();
         r
+    }
+
+    fn refs(src: &str, depth: usize) -> Vec<String> {
+        refs_in(src, depth, None)
+    }
+
+    #[test]
+    fn group_children_are_units() {
+        let g = GROUPS[0];
+        let (a, b) = (format!("{g}::a"), format!("{g}::b"));
+        assert_eq!(refs(&format!("use crate::{g}::a::X;"), 1), [a.clone()]);
+        assert_eq!(refs(&format!("use crate::{g}::Item;"), 1), [g.to_owned()]);
+        assert_eq!(
+            refs(&format!("use crate::{g}::{{a, b::Y, Item}};"), 1),
+            [g.to_owned(), a.clone(), b.clone()]
+        );
+        assert_eq!(
+            refs(&format!("use crate::{{sql, {g}::b}};"), 1),
+            ["sql".to_owned(), b.clone()]
+        );
+        assert_eq!(refs("use crate::old_a::X;", 1), [a.clone()]);
+        // From `src/<g>/b.rs`: `super::a` is a sibling, `super::super::sql` the root.
+        assert_eq!(
+            refs_in("use super::a::X; use super::super::sql::P;", 2, Some(g)),
+            ["sql".to_owned(), a]
+        );
     }
 
     #[test]
@@ -877,6 +1016,7 @@ mod parser_tests {
     #[test]
     fn allowlist_needs_a_reason() {
         assert!(allowlist("sql -> tenancy: impls for DatabaseConn\n").is_ok());
+        assert!(allowlist("http::urls -> tenancy: a\n").is_ok());
         assert!(allowlist("sql -> tenancy:\n").is_err());
         assert!(allowlist("sql -> tenancy: a\nsql -> tenancy: b\n").is_err());
     }

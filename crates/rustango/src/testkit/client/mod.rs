@@ -4,7 +4,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::test_client::TestClient;
+//! use rustango::testkit::client::TestClient;
 //! use axum::{Router, routing::get};
 //!
 //! #[tokio::test]
@@ -731,7 +731,7 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
 /// ## Quick start
 ///
 /// ```ignore
-/// use rustango::test_client::RequestFactory;
+/// use rustango::testkit::client::RequestFactory;
 ///
 /// let factory = RequestFactory::new();
 ///
@@ -758,7 +758,7 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
 /// [`FactoryRequestBuilder::extension`]:
 ///
 /// ```ignore
-/// use rustango::test_client::RequestFactory;
+/// use rustango::testkit::client::RequestFactory;
 ///
 /// struct MockUser { id: i64 }
 ///

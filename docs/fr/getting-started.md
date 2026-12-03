@@ -1274,7 +1274,7 @@ Modifiez `tests/post_smoke.rs`. Les tests d'intégration vivent dans une crate s
 ```rust
 use myblog::urls;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 async fn app() -> axum::Router {

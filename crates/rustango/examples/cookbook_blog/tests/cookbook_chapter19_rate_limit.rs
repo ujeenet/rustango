@@ -14,7 +14,7 @@ use std::time::Duration;
 use axum::routing::get;
 use axum::Router;
 use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 // §19.146 — a global bucket: the first N requests pass, the next is 429.
 #[tokio::test]
