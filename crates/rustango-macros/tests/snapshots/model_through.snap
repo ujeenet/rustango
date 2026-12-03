@@ -1,15 +1,15 @@
-impl ::rustango::core::Model for Country {
-    const SCHEMA: &'static ::rustango::core::ModelSchema = &{
-        ::rustango::core::ModelSchema::from_parts(::rustango::core::ModelSchemaParts {
+impl ::rustango::__rt::core::Model for Country {
+    const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
+        ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Country",
             table: "snap_country",
             fields: {
-                const ITEMS: &[::rustango::core::FieldSchema] = &[
+                const ITEMS: &[::rustango::__rt::core::FieldSchema] = &[
                     {
-                        ::rustango::core::FieldSchema::from_parts(::rustango::core::FieldSchemaParts {
+                        ::rustango::__rt::core::FieldSchema::from_parts(::rustango::__rt::core::FieldSchemaParts {
                             name: "id",
                             column: "id",
-                            ty: ::rustango::core::FieldType::I64,
+                            ty: ::rustango::__rt::core::FieldType::I64,
                             nullable: false,
                             primary_key: true,
                             relation: ::core::option::Option::None,
@@ -45,30 +45,30 @@ impl ::rustango::core::Model for Country {
             permissions: true,
             audit_track: ::core::option::Option::None,
             m2m: {
-                const ITEMS: &[::rustango::core::M2MRelation] = &[];
+                const ITEMS: &[::rustango::__rt::core::M2MRelation] = &[];
                 ITEMS
             },
             indexes: {
-                const ITEMS: &[::rustango::core::IndexSchema] = &[];
+                const ITEMS: &[::rustango::__rt::core::IndexSchema] = &[];
                 ITEMS
             },
             check_constraints: {
-                const ITEMS: &[::rustango::core::CheckConstraint] = &[];
+                const ITEMS: &[::rustango::__rt::core::CheckConstraint] = &[];
                 ITEMS
             },
             exclusion_constraints: {
-                const ITEMS: &[::rustango::core::ExclusionConstraint] = &[];
+                const ITEMS: &[::rustango::__rt::core::ExclusionConstraint] = &[];
                 ITEMS
             },
             composite_relations: {
-                const ITEMS: &[::rustango::core::CompositeFkRelation] = &[];
+                const ITEMS: &[::rustango::__rt::core::CompositeFkRelation] = &[];
                 ITEMS
             },
             generic_relations: {
-                const ITEMS: &[::rustango::core::GenericRelation] = &[];
+                const ITEMS: &[::rustango::__rt::core::GenericRelation] = &[];
                 ITEMS
             },
-            scope: ::rustango::core::ModelScope::Tenant,
+            scope: ::rustango::__rt::core::ModelScope::Tenant,
             default_order: &[],
             is_view: false,
             verbose_name: ::core::option::Option::None,
@@ -85,7 +85,7 @@ impl ::rustango::core::Model for Country {
             extra_permissions: &[],
             default_permissions: &[],
             global_scopes: {
-                const ITEMS: &[::rustango::core::GlobalScope] = &[];
+                const ITEMS: &[::rustango::__rt::core::GlobalScope] = &[];
                 ITEMS
             },
             access: ::core::option::Option::None,
@@ -96,8 +96,8 @@ impl ::rustango::core::Model for Country {
 impl Country {
     /// Start a new `QuerySet` over this model.
     #[must_use]
-    pub fn objects() -> ::rustango::query::QuerySet<Country> {
-        ::rustango::query::QuerySet::new()
+    pub fn objects() -> ::rustango::__rt::query::QuerySet<Country> {
+        ::rustango::__rt::query::QuerySet::new()
     }
     /// Eloquent-shape alias of [`Self::objects`]. Returns
     /// a fresh `QuerySet<Self>` ready for `.filter()` /
@@ -112,8 +112,8 @@ impl Country {
     /// Both names point at the same underlying constructor;
     /// neither is preferred.
     #[must_use]
-    pub fn query() -> ::rustango::query::QuerySet<Country> {
-        ::rustango::query::QuerySet::new()
+    pub fn query() -> ::rustango::__rt::query::QuerySet<Country> {
+        ::rustango::__rt::query::QuerySet::new()
     }
     /// Insert this row on any backend, reading each `Auto` field
     /// back from the written row.
@@ -122,8 +122,8 @@ impl Country {
     /// Returns [`#root::sql::ExecError`] for SQL-writing or driver failures.
     pub async fn insert(
         &mut self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         self.__rustango_insert_exec(pool).await
     }
     /// [`Self::insert`] on any [`#root::sql::SqlExecutor`]. An audited
@@ -131,48 +131,54 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::insert`].
-    pub async fn insert_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`insert_on` cannot audit; use the `&Pool` method")?;
         self.__rustango_insert_exec(_executor).await
     }
     #[doc(hidden)]
-    pub async fn __rustango_insert_exec<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn __rustango_insert_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         let _query = self.__rustango_insert_query();
         if _query.returning.is_empty() {
-            return ::rustango::sql::__macro_internals::insert_owned_on(_executor, _query)
+            return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+                    _executor,
+                    _query,
+                )
                 .await;
         }
-        let _row = ::rustango::sql::__macro_internals::insert_returning_on(
+        let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
                 _executor,
                 _query,
             )
             .await?;
-        ::rustango::sql::apply_auto_pk(_row, self)
+        ::rustango::__rt::sql::apply_auto_pk(_row, self)
     }
     /// The INSERT for this row; fills Rust-side `Auto` values first.
     #[doc(hidden)]
-    pub fn __rustango_insert_query(&mut self) -> ::rustango::core::InsertQuery {
+    pub fn __rustango_insert_query(&mut self) -> ::rustango::__rt::core::InsertQuery {
         let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-        let mut _values: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
-        if let ::rustango::sql::Auto::Set(_v) = &self.id {
+        let mut _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
+        if let ::rustango::__rt::sql::Auto::Set(_v) = &self.id {
             _columns.push("id");
             _values
                 .push(
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(_v)),
                 );
         }
-        ::rustango::core::InsertQuery::new(
-                <Self as ::rustango::core::Model>::SCHEMA,
+        ::rustango::__rt::core::InsertQuery::new(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
                 _columns,
                 _values,
             )
@@ -189,8 +195,8 @@ impl Country {
     /// SQL-writing, mixed-Auto rejection, or driver failures.
     pub async fn bulk_insert(
         rows: &mut [Self],
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         Self::__rustango_bulk_insert_exec(rows, pool).await
     }
     /// [`Self::bulk_insert`] on any [`#root::sql::SqlExecutor`]. An
@@ -198,32 +204,35 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::bulk_insert`].
-    pub async fn bulk_insert_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn bulk_insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         rows: &mut [Self],
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`bulk_insert_on` cannot audit; use the `&Pool` method")?;
         Self::__rustango_bulk_insert_exec(rows, _executor).await
     }
     #[doc(hidden)]
-    pub async fn __rustango_bulk_insert_exec<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn __rustango_bulk_insert_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
         rows: &mut [Self],
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
         for _row in rows.iter_mut() {}
         let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
-        let _query = ::rustango::core::BulkInsertQuery::new(
-                <Self as ::rustango::core::Model>::SCHEMA,
+        let _query = ::rustango::__rt::core::BulkInsertQuery::new(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
                 _columns,
                 _all_rows,
             )
             .returning(::std::vec!["id"]);
-        let _returned = ::rustango::sql::__macro_internals::bulk_insert_owned_on(
+        let _returned = ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(
                 _executor,
                 _query,
             )
@@ -233,14 +242,14 @@ impl Country {
         }
         if _returned.len() != rows.len() {
             return ::core::result::Result::Err(
-                ::rustango::sql::ExecError::Sql(::rustango::sql::SqlError::BulkInsertReturningMismatch {
+                ::rustango::__rt::sql::ExecError::Sql(::rustango::__rt::sql::SqlError::BulkInsertReturningMismatch {
                     expected: rows.len(),
                     actual: _returned.len(),
                 }),
             );
         }
         for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
-            ::rustango::sql::apply_auto_pk(_row, _row_mut)?;
+            ::rustango::__rt::sql::apply_auto_pk(_row, _row_mut)?;
         }
         ::core::result::Result::Ok(())
     }
@@ -253,41 +262,41 @@ impl Country {
     ) -> ::core::result::Result<
         (
             ::std::vec::Vec<&'static str>,
-            ::std::vec::Vec<::std::vec::Vec<::rustango::core::SqlValue>>,
+            ::std::vec::Vec<::std::vec::Vec<::rustango::__rt::core::SqlValue>>,
         ),
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
         let _first_unset = match rows.first() {
             ::core::option::Option::Some(_r) => {
-                matches!(_r.id, ::rustango::sql::Auto::Unset)
+                matches!(_r.id, ::rustango::__rt::sql::Auto::Unset)
             }
             ::core::option::Option::None => true,
         };
         for _r in rows.iter().skip(1) {
-            if matches!(_r.id, ::rustango::sql::Auto::Unset) != _first_unset {
+            if matches!(_r.id, ::rustango::__rt::sql::Auto::Unset) != _first_unset {
                 return ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Sql(
-                        ::rustango::sql::SqlError::BulkAutoMixed,
+                    ::rustango::__rt::sql::ExecError::Sql(
+                        ::rustango::__rt::sql::SqlError::BulkAutoMixed,
                     ),
                 );
             }
         }
         let mut _all_rows: ::std::vec::Vec<
-            ::std::vec::Vec<::rustango::core::SqlValue>,
+            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
         > = ::std::vec::Vec::with_capacity(rows.len());
         let _columns: ::std::vec::Vec<&'static str> = if _first_unset {
             for _row in rows.iter() {
-                let mut _row_vals: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
+                let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
                 _all_rows.push(_row_vals);
             }
             ::std::vec![]
         } else {
             for _row in rows.iter() {
-                let mut _row_vals: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
+                let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
                 _row_vals
                     .push(
                         ::core::convert::Into::<
-                            ::rustango::core::SqlValue,
+                            ::rustango::__rt::core::SqlValue,
                         >::into(::core::clone::Clone::clone(&_row.id)),
                     );
                 _all_rows.push(_row_vals);
@@ -328,33 +337,33 @@ impl Country {
         rows: &[Self],
         target: &[&'static str],
         update_cols: &[&'static str],
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::sql::bulk_insert_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_insert_pool(pool, &_query).await
     }
     /// [`Self::bulk_upsert_pool`] on a [`#root::sql::SqlExecutor`]. An
     /// audited model is refused.
     ///
     /// # Errors
     /// As [`Self::bulk_upsert_pool`].
-    pub async fn bulk_upsert_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn bulk_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         rows: &[Self],
         target: &[&'static str],
         update_cols: &[&'static str],
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`bulk_upsert_on` cannot audit; use the `&Pool` method")?;
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
             .await
             .map(drop)
     }
@@ -364,15 +373,15 @@ impl Country {
         target: &[&'static str],
         update_cols: &[&'static str],
     ) -> ::core::result::Result<
-        ::rustango::core::BulkInsertQuery,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::core::BulkInsertQuery,
+        ::rustango::__rt::sql::ExecError,
     > {
         let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
         #[allow(unused_mut)]
         let mut _generated: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
         ::core::result::Result::Ok(
-            ::rustango::core::BulkInsertQuery::new(
-                    <Self as ::rustango::core::Model>::SCHEMA,
+            ::rustango::__rt::core::BulkInsertQuery::new(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 )
@@ -391,31 +400,34 @@ impl Country {
     /// As [`Self::bulk_upsert_pool`].
     pub async fn bulk_insert_or_ignore_pool(
         rows: &[Self],
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::sql::bulk_insert_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_insert_pool(pool, &_query).await
     }
     /// [`Self::bulk_insert_or_ignore_pool`] on a
     /// [`#root::sql::SqlExecutor`]. An audited model is refused.
     ///
     /// # Errors
     /// As [`Self::bulk_insert_or_ignore_pool`].
-    pub async fn bulk_insert_or_ignore_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn bulk_insert_or_ignore_on<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
         rows: &[Self],
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`bulk_insert_or_ignore_on` cannot audit; use the `&Pool` method")?;
         if rows.is_empty() {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
             .await
             .map(drop)
     }
@@ -423,13 +435,13 @@ impl Country {
     fn __rustango_bulk_ignore_query(
         rows: &[Self],
     ) -> ::core::result::Result<
-        ::rustango::core::BulkInsertQuery,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::core::BulkInsertQuery,
+        ::rustango::__rt::sql::ExecError,
     > {
         let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
         ::core::result::Result::Ok(
-            ::rustango::core::BulkInsertQuery::new(
-                    <Self as ::rustango::core::Model>::SCHEMA,
+            ::rustango::__rt::core::BulkInsertQuery::new(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 )
@@ -464,12 +476,12 @@ impl Country {
     pub async fn bulk_update(
         objs: &[Self],
         fields: &[&str],
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         if objs.is_empty() || fields.is_empty() {
             return ::core::result::Result::Ok(0);
         }
-        let _model_name = <Self as ::rustango::core::Model>::SCHEMA.name;
+        let _model_name = <Self as ::rustango::__rt::core::Model>::SCHEMA.name;
         let mut _update_columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::with_capacity(
             fields.len(),
         );
@@ -477,7 +489,7 @@ impl Country {
             let _col: &'static str = match _f {
                 "id" => {
                     return ::core::result::Result::Err(
-                        ::core::convert::Into::into(::rustango::core::QueryError::BulkUpdatePrimaryKey {
+                        ::core::convert::Into::into(::rustango::__rt::core::QueryError::BulkUpdatePrimaryKey {
                             model: _model_name,
                             field: ::std::string::ToString::to_string(_f),
                         }),
@@ -485,7 +497,7 @@ impl Country {
                 }
                 _ => {
                     return ::core::result::Result::Err(
-                        ::core::convert::Into::into(::rustango::core::QueryError::UnknownField {
+                        ::core::convert::Into::into(::rustango::__rt::core::QueryError::UnknownField {
                             model: _model_name,
                             field: ::std::string::ToString::to_string(_f),
                         }),
@@ -494,17 +506,17 @@ impl Country {
             };
             #[allow(unreachable_code)] _update_columns.push(_col);
         }
-        let mut _rows: ::std::vec::Vec<::std::vec::Vec<::rustango::core::SqlValue>> = ::std::vec::Vec::with_capacity(
-            objs.len(),
-        );
+        let mut _rows: ::std::vec::Vec<
+            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
+        > = ::std::vec::Vec::with_capacity(objs.len());
         for _o in objs.iter() {
-            let mut _row_vals: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::with_capacity(
+            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::with_capacity(
                 fields.len() + 1,
             );
             _row_vals
                 .push(
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(&_o.id)),
                 );
             for &_f in fields {
@@ -514,12 +526,12 @@ impl Country {
             }
             _rows.push(_row_vals);
         }
-        let _query = ::rustango::core::BulkUpdateQuery::new(
-            <Self as ::rustango::core::Model>::SCHEMA,
+        let _query = ::rustango::__rt::core::BulkUpdateQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
             _update_columns,
             _rows,
         );
-        ::rustango::sql::bulk_update_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_update_pool(pool, &_query).await
     }
     /// [`Self::save`] on any [`#root::sql::SqlExecutor`]: a held
     /// `PoolConn`, a `PoolTx`, a tenant connection or a Postgres sqlx
@@ -527,39 +539,39 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::save`].
-    pub async fn save_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn save_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`save_on` cannot audit; use the `&Pool` method")?;
         self.__rustango_save_exec(_executor).await
     }
     #[doc(hidden)]
-    pub async fn __rustango_save_exec<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn __rustango_save_exec<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        if matches!(self.id, ::rustango::sql::Auto::Unset) {
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        if matches!(self.id, ::rustango::__rt::sql::Auto::Unset) {
             return self.__rustango_insert_exec(_executor).await.map(|()| 1u64);
         }
-        let _query = ::rustango::core::UpdateQuery::new(
-            <Self as ::rustango::core::Model>::SCHEMA,
+        let _query = ::rustango::__rt::core::UpdateQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
             ::std::vec![],
-            ::rustango::core::WhereExpr::Predicate(
-                ::rustango::core::Filter::new(
+            ::rustango::__rt::core::WhereExpr::Predicate(
+                ::rustango::__rt::core::Filter::new(
                     "id",
-                    ::rustango::core::Op::Eq,
+                    ::rustango::__rt::core::Op::Eq,
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(&self.id)),
                 ),
             ),
         );
-        ::rustango::sql::__macro_internals::update_on(_executor, &_query)
+        ::rustango::__rt::sql::__macro_internals::update_on(_executor, &_query)
             .await
-            .and_then(::rustango::sql::__macro_internals::row_saved)
+            .and_then(::rustango::__rt::sql::__macro_internals::row_saved)
     }
     /// [`Self::save_if`] on any [`#root::sql::SqlExecutor`]. An
     /// audited model refuses it: use [`Self::save_if`].
@@ -568,22 +580,22 @@ impl Country {
     /// As [`Self::save_if`].
     pub async fn save_if_on<
         '_c,
-        _E: ::rustango::sql::SqlExecutor<'_c>,
-        C: ::rustango::core::Column<Model = Self>,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+        C: ::rustango::__rt::core::Column<Model = Self>,
     >(
         &mut self,
         _executor: _E,
         column: C,
         expected: impl ::core::convert::Into<C::Value>,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`save_if_on` cannot audit; use the `&Pool` method")?;
         self.__rustango_save_if_exec(
                 _executor,
                 column,
                 ::core::convert::Into::<
-                    ::rustango::core::SqlValue,
+                    ::rustango::__rt::core::SqlValue,
                 >::into(::core::convert::Into::<C::Value>::into(expected)),
             )
             .await
@@ -591,54 +603,55 @@ impl Country {
     #[doc(hidden)]
     pub async fn __rustango_save_if_exec<
         '_c,
-        _E: ::rustango::sql::SqlExecutor<'_c>,
-        C: ::rustango::core::Column<Model = Self>,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+        C: ::rustango::__rt::core::Column<Model = Self>,
     >(
         &mut self,
         _executor: _E,
         _column: C,
-        _expected: ::rustango::core::SqlValue,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        _expected: ::rustango::__rt::core::SqlValue,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         let _query = self.__rustango_save_if_query(_column, _expected)?;
-        ::rustango::sql::__macro_internals::update_on(_executor, &_query).await
+        ::rustango::__rt::sql::__macro_internals::update_on(_executor, &_query).await
     }
     /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
     #[doc(hidden)]
-    pub fn __rustango_save_if_query<C: ::rustango::core::Column<Model = Self>>(
+    pub fn __rustango_save_if_query<C: ::rustango::__rt::core::Column<Model = Self>>(
         &mut self,
         _column: C,
-        expected: ::rustango::core::SqlValue,
+        expected: ::rustango::__rt::core::SqlValue,
     ) -> ::core::result::Result<
-        ::rustango::core::UpdateQuery,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::core::UpdateQuery,
+        ::rustango::__rt::sql::ExecError,
     > {
-        if matches!(self.id, ::rustango::sql::Auto::Unset) {
+        if matches!(self.id, ::rustango::__rt::sql::Auto::Unset) {
             return ::core::result::Result::Err(
-                ::rustango::sql::sqlx::Error::RowNotFound.into(),
+                ::rustango::__rt::sql::sqlx::Error::RowNotFound.into(),
             );
         }
-        let column = <C as ::rustango::core::Column>::COLUMN;
-        let _guard = if matches!(expected, ::rustango::core::SqlValue::Null) {
-            ::rustango::core::Filter::new(
+        let column = <C as ::rustango::__rt::core::Column>::COLUMN;
+        let _guard = if matches!(expected, ::rustango::__rt::core::SqlValue::Null) {
+            ::rustango::__rt::core::Filter::new(
                 column,
-                ::rustango::core::Op::IsNull,
-                ::rustango::core::SqlValue::Bool(true),
+                ::rustango::__rt::core::Op::IsNull,
+                ::rustango::__rt::core::SqlValue::Bool(true),
             )
         } else {
-            ::rustango::core::Filter::new(
+            ::rustango::__rt::core::Filter::new(
                 column,
-                ::rustango::core::Op::SameInstant,
+                ::rustango::__rt::core::Op::SameInstant,
                 expected,
             )
         };
         ::core::result::Result::Ok(
-            ::rustango::core::UpdateQuery::new(
-                <Self as ::rustango::core::Model>::SCHEMA,
+            ::rustango::__rt::core::UpdateQuery::new(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
                 ::std::vec![],
-                ::rustango::core::WhereExpr::and_predicates(
+                ::rustango::__rt::core::WhereExpr::and_predicates(
                     ::std::vec![
-                        ::rustango::core::Filter::new("id", ::rustango::core::Op::Eq,
-                        ::core::convert::Into:: < ::rustango::core::SqlValue >
+                        ::rustango::__rt::core::Filter::new("id",
+                        ::rustango::__rt::core::Op::Eq, ::core::convert::Into:: <
+                        ::rustango::__rt::core::SqlValue >
                         ::into(::core::clone::Clone::clone(& self.id)),), _guard,
                     ],
                 ),
@@ -656,8 +669,8 @@ impl Country {
     /// As [`Self::insert`].
     pub async fn upsert(
         &mut self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         self.__rustango_upsert_exec(pool).await
     }
     /// [`Self::upsert`] on any [`#root::sql::SqlExecutor`]. An
@@ -665,55 +678,61 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::upsert`].
-    pub async fn upsert_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`upsert_on` cannot audit; use the `&Pool` method")?;
         self.__rustango_upsert_exec(_executor).await
     }
     #[doc(hidden)]
-    pub async fn __rustango_upsert_exec<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn __rustango_upsert_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
         &mut self,
         _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         let _query = self.__rustango_upsert_query();
         if _query.returning.is_empty() {
-            return ::rustango::sql::__macro_internals::insert_owned_on(_executor, _query)
+            return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+                    _executor,
+                    _query,
+                )
                 .await;
         }
-        let _row = ::rustango::sql::__macro_internals::insert_returning_on(
+        let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
                 _executor,
                 _query,
             )
             .await?;
-        ::rustango::sql::apply_auto_pk(_row, self)
+        ::rustango::__rt::sql::apply_auto_pk(_row, self)
     }
     /// The upsert statement; stamps `auto_now` like `save`.
     #[doc(hidden)]
-    pub fn __rustango_upsert_query(&mut self) -> ::rustango::core::InsertQuery {
+    pub fn __rustango_upsert_query(&mut self) -> ::rustango::__rt::core::InsertQuery {
         let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-        let mut _values: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
+        let mut _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
         #[allow(unused_mut)]
         let mut _generated: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-        if let ::rustango::sql::Auto::Set(_v) = &self.id {
+        if let ::rustango::__rt::sql::Auto::Set(_v) = &self.id {
             _columns.push("id");
             _values
                 .push(
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(_v)),
                 );
         }
-        ::rustango::core::InsertQuery::new(
-                <Self as ::rustango::core::Model>::SCHEMA,
+        ::rustango::__rt::core::InsertQuery::new(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
                 _columns,
                 _values,
             )
             .returning(::std::vec!["id"])
-            .on_conflict(::rustango::core::ConflictClause::DoNothing)
+            .on_conflict(::rustango::__rt::core::ConflictClause::DoNothing)
             .generated(_generated)
     }
     /// [`Self::delete`] on any [`#root::sql::SqlExecutor`]. An audited
@@ -721,28 +740,31 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::delete`].
-    pub async fn delete_on<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn delete_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         &self,
         _executor: _E,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        ::rustango::sql::__macro_internals::refuse_audited::<
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`delete_on` cannot audit; use the `&Pool` method")?;
         self.__rustango_delete_exec(_executor).await
     }
     #[doc(hidden)]
-    pub async fn __rustango_delete_exec<'_c, _E: ::rustango::sql::SqlExecutor<'_c>>(
+    pub async fn __rustango_delete_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
         &self,
         _executor: _E,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _query = ::rustango::core::DeleteQuery::by_pk(
-            <Self as ::rustango::core::Model>::SCHEMA,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::core::DeleteQuery::by_pk(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
             "id",
             ::core::convert::Into::<
-                ::rustango::core::SqlValue,
+                ::rustango::__rt::core::SqlValue,
             >::into(::core::clone::Clone::clone(&self.id)),
         );
-        ::rustango::sql::__macro_internals::delete_on(_executor, &_query).await
+        ::rustango::__rt::sql::__macro_internals::delete_on(_executor, &_query).await
     }
     /// Delete the row identified by this instance's primary key
     /// against either backend. Equivalent to [`Self::delete`] but
@@ -753,8 +775,8 @@ impl Country {
     /// As [`Self::delete`].
     pub async fn delete(
         &self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         self.__rustango_delete_exec(pool).await
     }
     /// Eloquent `Model::insertOrIgnore()` — INSERT this
@@ -775,25 +797,25 @@ impl Country {
     /// As [`Self::insert`].
     pub async fn insert_or_ignore(
         &mut self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
         let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-        let mut _values: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
-        if let ::rustango::sql::Auto::Set(_v) = &self.id {
+        let mut _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
+        if let ::rustango::__rt::sql::Auto::Set(_v) = &self.id {
             _columns.push("id");
             _values
                 .push(
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(_v)),
                 );
         }
-        let _query = ::rustango::core::InsertQuery::new(
-            <Self as ::rustango::core::Model>::SCHEMA,
+        let _query = ::rustango::__rt::core::InsertQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
             _columns,
             _values,
         );
-        let _result = ::rustango::sql::insert_or_ignore(pool, &_query).await;
+        let _result = ::rustango::__rt::sql::insert_or_ignore(pool, &_query).await;
         if !matches!(_result, ::core::result::Result::Ok(true)) {}
         _result
     }
@@ -806,8 +828,8 @@ impl Country {
     /// As [`Self::save`].
     pub async fn save(
         &mut self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         self.__rustango_save_exec(pool).await
     }
     /// [`Self::save`], but only while `column` still holds
@@ -818,17 +840,17 @@ impl Country {
     ///
     /// # Errors
     /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
-    pub async fn save_if<C: ::rustango::core::Column<Model = Self>>(
+    pub async fn save_if<C: ::rustango::__rt::core::Column<Model = Self>>(
         &mut self,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
         column: C,
         expected: impl ::core::convert::Into<C::Value>,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         self.__rustango_save_if_exec(
                 pool,
                 column,
                 ::core::convert::Into::<
-                    ::rustango::core::SqlValue,
+                    ::rustango::__rt::core::SqlValue,
                 >::into(::core::convert::Into::<C::Value>::into(expected)),
             )
             .await
@@ -862,17 +884,17 @@ impl Country {
     pub async fn save_partial(
         &mut self,
         fields: &[&str],
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         if fields.is_empty() {
-            ::rustango::__tracing::warn!(
+            ::rustango::__rt::tracing::warn!(
                 target : "rustango::save_partial", model = < Self as
-                ::rustango::core::Model > ::SCHEMA.name,
+                ::rustango::__rt::core::Model > ::SCHEMA.name,
                 "save_partial called with empty field list — no-op"
             );
             return ::core::result::Result::Ok(0);
         }
-        let _schema = <Self as ::rustango::core::Model>::SCHEMA;
+        let _schema = <Self as ::rustango::__rt::core::Model>::SCHEMA;
         let mut _wanted_cols: ::std::collections::HashSet<&'static str> = ::std::collections::HashSet::with_capacity(
             fields.len(),
         );
@@ -883,7 +905,7 @@ impl Country {
                 }
                 ::core::option::Option::None => {
                     return ::core::result::Result::Err(
-                        ::rustango::sql::ExecError::Query(::rustango::core::QueryError::UnknownField {
+                        ::rustango::__rt::sql::ExecError::Query(::rustango::__rt::core::QueryError::UnknownField {
                             model: _schema.name,
                             field: (*f).to_owned(),
                         }),
@@ -891,36 +913,36 @@ impl Country {
                 }
             }
         }
-        if matches!(self.id, ::rustango::sql::Auto::Unset) {
+        if matches!(self.id, ::rustango::__rt::sql::Auto::Unset) {
             return ::core::result::Result::Err(
-                ::rustango::sql::sqlx::Error::RowNotFound.into(),
+                ::rustango::__rt::sql::sqlx::Error::RowNotFound.into(),
             );
         }
-        let mut _filtered: ::std::vec::Vec<::rustango::core::Assignment> = ::std::vec::Vec::with_capacity(
+        let mut _filtered: ::std::vec::Vec<::rustango::__rt::core::Assignment> = ::std::vec::Vec::with_capacity(
             _wanted_cols.len(),
         );
         if _filtered.is_empty() {
-            ::rustango::__tracing::warn!(
+            ::rustango::__rt::tracing::warn!(
                 target : "rustango::save_partial", model = _schema.name,
                 "save_partial: every named field maps to a non-assignable column — no-op"
             );
             return ::core::result::Result::Ok(0);
         }
-        let _query = ::rustango::core::UpdateQuery::new(
+        let _query = ::rustango::__rt::core::UpdateQuery::new(
             _schema,
             _filtered,
-            ::rustango::core::WhereExpr::Predicate(
-                ::rustango::core::Filter::new(
+            ::rustango::__rt::core::WhereExpr::Predicate(
+                ::rustango::__rt::core::Filter::new(
                     "id",
-                    ::rustango::core::Op::Eq,
+                    ::rustango::__rt::core::Op::Eq,
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(&self.id)),
                 ),
             ),
         );
-        let _saved = { ::rustango::sql::update_pool(pool, &_query).await };
-        _saved.and_then(::rustango::sql::__macro_internals::row_saved)
+        let _saved = { ::rustango::__rt::sql::update_pool(pool, &_query).await };
+        _saved.and_then(::rustango::__rt::sql::__macro_internals::row_saved)
     }
     /// Typed-column counterpart of [`Self::save_partial`] —
     /// issue #67. `fields` is a tuple of [`Column`]
@@ -941,11 +963,11 @@ impl Country {
     ///
     /// # Errors
     /// As [`Self::save_partial`].
-    pub async fn save_partial_typed<L: ::rustango::core::TypedFieldList<Self>>(
+    pub async fn save_partial_typed<L: ::rustango::__rt::core::TypedFieldList<Self>>(
         &mut self,
         fields: L,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         let _names = fields.rust_field_names();
         let _refs: ::std::vec::Vec<&str> = _names.iter().copied().collect();
         self.save_partial(&_refs, pool).await
@@ -970,8 +992,8 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn refresh_from_db(
         &mut self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         match self.fresh(pool).await? {
             ::core::option::Option::Some(_fresh) => {
                 *self = _fresh;
@@ -979,8 +1001,8 @@ impl Country {
             }
             ::core::option::Option::None => {
                 ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Driver(
-                        ::rustango::sql::sqlx::Error::RowNotFound,
+                    ::rustango::__rt::sql::ExecError::Driver(
+                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
                     ),
                 )
             }
@@ -1009,8 +1031,8 @@ impl Country {
         &self,
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         Self::__increment_one(self, col, by, pool).await
     }
     /// Sibling of [`Self::increment`] — atomically
@@ -1025,8 +1047,8 @@ impl Country {
         &self,
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         Self::__increment_one(self, col, -by, pool).await
     }
     /// Bulk-increment: add `by` to `col` on every row of the
@@ -1041,8 +1063,8 @@ impl Country {
     pub async fn increment_each(
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         Self::__increment_all(col, by, pool).await
     }
     /// Sibling of [`Self::increment_each`] — bulk-decrement.
@@ -1052,8 +1074,8 @@ impl Country {
     pub async fn decrement_each(
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         Self::__increment_all(col, -by, pool).await
     }
     /// Internal: forward to
@@ -1066,12 +1088,12 @@ impl Country {
         this: &Self,
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _pk_val: ::rustango::core::SqlValue = ::core::convert::Into::into(
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
             ::core::clone::Clone::clone(&this.id),
         );
-        ::rustango::sql::model_shortcuts::increment_one_pool::<
+        ::rustango::__rt::sql::model_shortcuts::increment_one_pool::<
             Self,
         >(::core::stringify!(id), _pk_val, col, by, pool)
             .await
@@ -1082,20 +1104,20 @@ impl Country {
     pub async fn __increment_all(
         col: &str,
         by: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _query = ::rustango::sql::model_shortcuts::increment_all_query::<
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::sql::model_shortcuts::increment_all_query::<
             Self,
         >(col, by)?;
-        ::rustango::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(pool, &_query).await
     }
     /// Internal: forward to
     /// [`#root::sql::model_shortcuts::resolve_col`].
     #[doc(hidden)]
     pub fn __resolve_col(
         col: &str,
-    ) -> ::core::result::Result<&'static str, ::rustango::sql::ExecError> {
-        ::rustango::sql::model_shortcuts::resolve_col::<Self>(col)
+    ) -> ::core::result::Result<&'static str, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::model_shortcuts::resolve_col::<Self>(col)
     }
     /// Internal: forward to
     /// [`#root::sql::model_shortcuts::add_signed_expr`].
@@ -1104,8 +1126,8 @@ impl Country {
     pub fn __add_signed_expr(
         col_static: &'static str,
         signed_by: i64,
-    ) -> ::rustango::core::Expr {
-        ::rustango::sql::model_shortcuts::add_signed_expr(col_static, signed_by)
+    ) -> ::rustango::__rt::core::Expr {
+        ::rustango::__rt::sql::model_shortcuts::add_signed_expr(col_static, signed_by)
     }
     /// Re-SELECT this row by its primary key and return a
     /// **new** instance with the freshly-fetched fields.
@@ -1128,16 +1150,18 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn fresh(
         &self,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        use ::rustango::sql::FetcherPool as _;
-        let _pk_val: ::rustango::core::SqlValue = ::core::convert::Into::into(
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
             ::core::clone::Clone::clone(&self.id),
         );
-        let _rows: ::std::vec::Vec<Self> = ::rustango::query::QuerySet::<Self>::default()
+        let _rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
+            Self,
+        >::default()
             .without_global_scopes()
             .filter(::core::stringify!(id), _pk_val)
             .limit(1)
@@ -1159,7 +1183,7 @@ impl Country {
     #[must_use]
     pub fn replicate(&self) -> Self {
         Self {
-            id: ::rustango::sql::Auto::Unset,
+            id: ::rustango::__rt::sql::Auto::Unset,
         }
     }
     /// First row of this model. Eloquent `Model::first()`.
@@ -1169,12 +1193,12 @@ impl Country {
     /// # Errors
     /// As `QuerySet::first`.
     pub async fn first(
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        ::rustango::query::QuerySet::<Self>::default().first(pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().first(pool).await
     }
     /// Last row of this model by primary-key DESC.
     /// Eloquent `Model::query()->latest('id')->first()`
@@ -1189,12 +1213,12 @@ impl Country {
     /// # Errors
     /// As `QuerySet::last`.
     pub async fn last(
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        ::rustango::query::QuerySet::<Self>::default().last(pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().last(pool).await
     }
     /// Throwing counterpart of [`Self::first`] —
     /// errors with `RowNotFound` when the table is empty.
@@ -1206,14 +1230,14 @@ impl Country {
     ///
     /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
     pub async fn first_or_fail(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::sql::ExecError> {
-        match ::rustango::query::QuerySet::<Self>::default().first(pool).await? {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
+        match ::rustango::__rt::query::QuerySet::<Self>::default().first(pool).await? {
             ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
             ::core::option::Option::None => {
                 ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Driver(
-                        ::rustango::sql::sqlx::Error::RowNotFound,
+                    ::rustango::__rt::sql::ExecError::Driver(
+                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
                     ),
                 )
             }
@@ -1232,12 +1256,12 @@ impl Country {
     /// As `ValuesFlatQuerySet::fetch`.
     pub async fn pluck<U>(
         col: &'static str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<U>, ::rustango::__rt::sql::ExecError>
     where
-        U: ::rustango::sql::FlatScalar,
+        U: ::rustango::__rt::sql::FlatScalar,
     {
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .values_list_flat(col)
             .fetch::<U>(pool)
             .await
@@ -1269,17 +1293,18 @@ impl Country {
     /// rows across batches.
     pub async fn chunk<F, Fut>(
         n: i64,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
         mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
         Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::sql::ExecError>,
+            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
         >,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::core::Model>::SCHEMA.primary_key() {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
+        {
             ::core::option::Option::Some(f) => f.name,
             ::core::option::Option::None => {
                 return ::core::result::Result::Ok(());
@@ -1287,7 +1312,7 @@ impl Country {
         };
         let mut offset: i64 = 0;
         loop {
-            let rows: ::std::vec::Vec<Self> = ::rustango::query::QuerySet::<
+            let rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
                 Self,
             >::default()
                 .order_by(&[(pk_col, false)])
@@ -1319,26 +1344,27 @@ impl Country {
     /// unchanged. Empty table → callback invoked zero times.
     pub async fn chunk_by_id<F, Fut>(
         n: i64,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
         mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
         Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::sql::ExecError>,
+            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
         >,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::core::Model>::SCHEMA.primary_key() {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
+        {
             ::core::option::Option::Some(f) => f.name,
             ::core::option::Option::None => {
                 return ::core::result::Result::Ok(());
             }
         };
         let key = ::std::format!("{}__gt", pk_col);
-        let mut last_seen: ::core::option::Option<::rustango::core::SqlValue> = ::core::option::Option::None;
+        let mut last_seen: ::core::option::Option<::rustango::__rt::core::SqlValue> = ::core::option::Option::None;
         loop {
-            let mut qs = ::rustango::query::QuerySet::<Self>::default();
+            let mut qs = ::rustango::__rt::query::QuerySet::<Self>::default();
             if let ::core::option::Option::Some(v) = last_seen.take() {
                 qs = qs.filter(key.as_str(), v);
             }
@@ -1379,26 +1405,27 @@ impl Country {
     /// iteration; the error bubbles up unchanged.
     pub async fn each<F, Fut>(
         batch: i64,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
         mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnMut(Self) -> Fut,
         Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::sql::ExecError>,
+            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
         >,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::core::Model>::SCHEMA.primary_key() {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
+        {
             ::core::option::Option::Some(f) => f.name,
             ::core::option::Option::None => {
                 return ::core::result::Result::Ok(());
             }
         };
         let key = ::std::format!("{}__gt", pk_col);
-        let mut last_seen: ::core::option::Option<::rustango::core::SqlValue> = ::core::option::Option::None;
+        let mut last_seen: ::core::option::Option<::rustango::__rt::core::SqlValue> = ::core::option::Option::None;
         loop {
-            let mut qs = ::rustango::query::QuerySet::<Self>::default();
+            let mut qs = ::rustango::__rt::query::QuerySet::<Self>::default();
             if let ::core::option::Option::Some(v) = last_seen.take() {
                 qs = qs.filter(key.as_str(), v);
             }
@@ -1438,9 +1465,13 @@ impl Country {
     ///
     /// [`truncate`]: rustango::sql::truncate
     pub async fn truncate(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        ::rustango::sql::truncate(pool, <Self as ::rustango::core::Model>::SCHEMA).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::truncate(
+                pool,
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            )
+            .await
     }
     /// [`truncate`](Self::truncate), also emptying every table
     /// that references this one, transitively and whatever its
@@ -1451,11 +1482,11 @@ impl Country {
     ///
     /// [`truncate_cascade`]: rustango::sql::truncate_cascade
     pub async fn truncate_cascade(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        ::rustango::sql::truncate_cascade(
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::truncate_cascade(
                 pool,
-                <Self as ::rustango::core::Model>::SCHEMA,
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
             )
             .await
     }
@@ -1475,39 +1506,41 @@ impl Country {
     /// As `delete_pool`.
     pub async fn destroy<V>(
         pks: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>
     where
-        V: ::core::convert::Into<::rustango::core::SqlValue>,
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
-        let _values: ::std::vec::Vec<::rustango::core::SqlValue> = pks
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
         if _values.is_empty() {
             return ::core::result::Result::Ok(0);
         }
-        let _pk = <Self as ::rustango::core::Model>::SCHEMA
+        let _pk = <Self as ::rustango::__rt::core::Model>::SCHEMA
             .primary_key()
             .ok_or_else(|| {
-                ::rustango::sql::ExecError::Sql(
-                    ::rustango::sql::SqlError::MissingPrimaryKey,
+                ::rustango::__rt::sql::ExecError::Sql(
+                    ::rustango::__rt::sql::SqlError::MissingPrimaryKey,
                 )
             })?;
         let mut _queries = ::std::vec::Vec::new();
-        for _keys in ::rustango::sql::__rustango_in_batches::<Self>(pool, _values)? {
+        for _keys in ::rustango::__rt::sql::__rustango_in_batches::<
+            Self,
+        >(pool, _values)? {
             _queries
                 .push(
-                    ::rustango::query::QuerySet::<Self>::default()
+                    ::rustango::__rt::query::QuerySet::<Self>::default()
                         .filter_op(
                             _pk.name,
-                            ::rustango::core::Op::In,
-                            ::rustango::core::SqlValue::List(_keys),
+                            ::rustango::__rt::core::Op::In,
+                            ::rustango::__rt::core::SqlValue::List(_keys),
                         )
                         .compile_delete()?,
                 );
         }
-        ::rustango::sql::__rustango_delete_all_or_none(pool, _queries).await
+        ::rustango::__rt::sql::__rustango_delete_all_or_none(pool, _queries).await
     }
     /// Fetch every row where `<col> = <val>`. Eloquent
     /// `Model::where($col, $val)->get()` parity.
@@ -1528,11 +1561,17 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default().filter(col, val).fetch(pool).await
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(col, val)
+            .fetch(pool)
+            .await
     }
     /// Fetch every row where `<col> IN (vals)`. Eloquent
     /// `Model::whereIn($col, $vals)->get()` parity. Empty
@@ -1550,13 +1589,13 @@ impl Country {
     pub async fn where_in<V>(
         col: &str,
         vals: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
     where
-        V: ::core::convert::Into<::rustango::core::SqlValue>,
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::core::SqlValue> = vals
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = vals
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
@@ -1564,20 +1603,22 @@ impl Country {
             return ::core::result::Result::Ok(::std::vec::Vec::new());
         }
         let _key = ::std::format!("{}__in", col);
-        let _batches = ::rustango::sql::__rustango_in_batches::<Self>(pool, _values)?;
+        let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
+            Self,
+        >(pool, _values)?;
         let _split = _batches.len() > 1;
         let mut _rows = ::std::vec::Vec::new();
         for _keys in _batches {
             _rows
                 .extend(
-                    ::rustango::query::QuerySet::<Self>::default()
-                        .filter(&_key, ::rustango::core::SqlValue::List(_keys))
+                    ::rustango::__rt::query::QuerySet::<Self>::default()
+                        .filter(&_key, ::rustango::__rt::core::SqlValue::List(_keys))
                         .fetch(pool)
                         .await?,
                 );
         }
         if _split {
-            _rows = ::rustango::sql::__rustango_dedupe_by_pk(_rows);
+            _rows = ::rustango::__rt::sql::__rustango_dedupe_by_pk(_rows);
         }
         ::core::result::Result::Ok(_rows)
     }
@@ -1594,23 +1635,27 @@ impl Country {
     pub async fn where_not_in<V>(
         col: &str,
         vals: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
     where
-        V: ::core::convert::Into<::rustango::core::SqlValue>,
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::core::SqlValue> = vals
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = vals
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
         if _values.is_empty() {
-            return ::rustango::query::QuerySet::<Self>::default().fetch(pool).await;
+            return ::rustango::__rt::query::QuerySet::<Self>::default()
+                .fetch(pool)
+                .await;
         }
         let _key = ::std::format!("{}__not_in", col);
-        let _values = ::rustango::sql::__rustango_one_in_list::<Self>(pool, _values)?;
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::List(_values))
+        let _values = ::rustango::__rt::sql::__rustango_one_in_list::<
+            Self,
+        >(pool, _values)?;
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::List(_values))
             .fetch(pool)
             .await
     }
@@ -1623,12 +1668,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_null(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__isnull", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::Bool(true))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::Bool(true))
             .fetch(pool)
             .await
     }
@@ -1641,12 +1689,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_not_null(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__isnull", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::Bool(false))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::Bool(false))
             .fetch(pool)
             .await
     }
@@ -1664,10 +1715,13 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn random_n(
         n: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default()
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .order_random()
             .limit(n)
             .fetch(pool)
@@ -1682,10 +1736,10 @@ impl Country {
     ///
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn random(
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
         ::core::result::Result::Ok(Self::random_n(1, pool).await?.into_iter().next())
     }
@@ -1699,10 +1753,13 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn oldest(
         field: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default()
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .order_by(&[(field, false)])
             .fetch(pool)
             .await
@@ -1717,10 +1774,13 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn newest(
         field: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default()
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .order_by(&[(field, true)])
             .fetch(pool)
             .await
@@ -1737,12 +1797,15 @@ impl Country {
     pub async fn where_year(
         col: &str,
         year: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__year", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::I64(year))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(year))
             .fetch(pool)
             .await
     }
@@ -1757,12 +1820,15 @@ impl Country {
     pub async fn where_month(
         col: &str,
         month: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__month", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::I64(month))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(month))
             .fetch(pool)
             .await
     }
@@ -1777,12 +1843,15 @@ impl Country {
     pub async fn where_day(
         col: &str,
         day: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__day", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::I64(day))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(day))
             .fetch(pool)
             .await
     }
@@ -1797,12 +1866,15 @@ impl Country {
     pub async fn where_hour(
         col: &str,
         hour: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__hour", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::I64(hour))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(hour))
             .fetch(pool)
             .await
     }
@@ -1817,12 +1889,15 @@ impl Country {
     pub async fn where_minute(
         col: &str,
         minute: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__minute", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::I64(minute))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(minute))
             .fetch(pool)
             .await
     }
@@ -1838,12 +1913,15 @@ impl Country {
     pub async fn where_like(
         col: &str,
         pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__like", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(pattern.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
             .fetch(pool)
             .await
     }
@@ -1858,12 +1936,15 @@ impl Country {
     pub async fn where_ilike(
         col: &str,
         pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__ilike", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(pattern.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
             .fetch(pool)
             .await
     }
@@ -1878,12 +1959,15 @@ impl Country {
     pub async fn where_starts_with(
         col: &str,
         prefix: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__startswith", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(prefix.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(prefix.into()))
             .fetch(pool)
             .await
     }
@@ -1898,12 +1982,15 @@ impl Country {
     pub async fn where_ends_with(
         col: &str,
         suffix: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__endswith", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(suffix.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(suffix.into()))
             .fetch(pool)
             .await
     }
@@ -1918,12 +2005,15 @@ impl Country {
     pub async fn where_contains(
         col: &str,
         substr: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__contains", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(substr.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(substr.into()))
             .fetch(pool)
             .await
     }
@@ -1936,12 +2026,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_gt(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__gt", col);
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, val)
             .fetch(pool)
             .await
@@ -1955,12 +2048,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_gte(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__gte", col);
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, val)
             .fetch(pool)
             .await
@@ -1974,12 +2070,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_lt(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__lt", col);
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, val)
             .fetch(pool)
             .await
@@ -1993,12 +2092,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_lte(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__lte", col);
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, val)
             .fetch(pool)
             .await
@@ -2012,12 +2114,15 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_ne(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__ne", col);
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, val)
             .fetch(pool)
             .await
@@ -2037,9 +2142,12 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_any(
         cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
         Self::__where_multi(cols, val, false, pool).await
     }
     /// Fetch every row matching `<col> = val` for ALL listed
@@ -2050,9 +2158,12 @@ impl Country {
     /// As [`Self::where_any`].
     pub async fn where_all(
         cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
         Self::__where_multi(cols, val, true, pool).await
     }
     /// Internal: build a Q expression composing `cols` via
@@ -2061,11 +2172,16 @@ impl Country {
     #[doc(hidden)]
     pub async fn __where_multi(
         cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
         all: bool,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        ::rustango::sql::model_shortcuts::where_multi_pool::<Self>(cols, val, all, pool)
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        ::rustango::__rt::sql::model_shortcuts::where_multi_pool::<
+            Self,
+        >(cols, val, all, pool)
             .await
     }
     /// Fetch up to `n` rows. Eloquent `Model::take($n)->get()`
@@ -2079,10 +2195,13 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn take(
         n: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default().limit(n).fetch(pool).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default().limit(n).fetch(pool).await
     }
     /// Fetch the page-th window of `per_page` rows
     /// (1-indexed). Eloquent
@@ -2098,11 +2217,14 @@ impl Country {
     pub async fn for_page(
         page: i64,
         per_page: i64,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        let _offset = ::rustango::list_params::page_offset(page, per_page);
-        ::rustango::query::QuerySet::<Self>::default()
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _offset = ::rustango::__rt::list_params::page_offset(page, per_page);
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .limit(per_page)
             .offset(_offset)
             .fetch(pool)
@@ -2126,14 +2248,14 @@ impl Country {
     pub async fn paginate(
         page: i64,
         per_page: i64,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         (::std::vec::Vec<Self>, i64),
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
         let total = {
-            use ::rustango::sql::CounterPool as _;
-            ::rustango::query::QuerySet::<Self>::default().count(pool).await?
+            use ::rustango::__rt::sql::CounterPool as _;
+            ::rustango::__rt::query::QuerySet::<Self>::default().count(pool).await?
         };
         let rows = Self::for_page(page, per_page, pool).await?;
         ::core::result::Result::Ok((rows, total))
@@ -2153,17 +2275,17 @@ impl Country {
     /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
     pub async fn update_where(
         where_col: &str,
-        where_val: impl ::core::convert::Into<::rustango::core::SqlValue>,
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
         set_col: &str,
-        set_val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _query = ::rustango::query::QuerySet::<Self>::default()
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(where_col, where_val)
             .update()
             .set(set_col, set_val)
             .compile()?;
-        ::rustango::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(pool, &_query).await
     }
     /// Bulk-delete — remove every row matching
     /// `where_col = where_val`. Returns affected row count.
@@ -2174,13 +2296,13 @@ impl Country {
     /// As [`#root::sql::delete_pool`].
     pub async fn delete_where(
         where_col: &str,
-        where_val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _query = ::rustango::query::QuerySet::<Self>::default()
-            .filter_op(where_col, ::rustango::core::Op::Eq, where_val)
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
             .compile_delete()?;
-        ::rustango::sql::delete_pool(pool, &_query).await
+        ::rustango::__rt::sql::delete_pool(pool, &_query).await
     }
     /// Bulk-update — set `set_col = set_val` on EVERY row of
     /// this model's table. **No WHERE clause** — use with
@@ -2196,14 +2318,14 @@ impl Country {
     /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
     pub async fn update_all(
         set_col: &str,
-        set_val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _query = ::rustango::query::QuerySet::<Self>::default()
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
             .update()
             .set(set_col, set_val)
             .compile()?;
-        ::rustango::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(pool, &_query).await
     }
     /// Fetch every row where `<col> NOT LIKE <pattern>`.
     /// Eloquent `Model::whereNotLike` parity. Pattern is
@@ -2216,12 +2338,15 @@ impl Country {
     pub async fn where_not_like(
         col: &str,
         pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__not_like", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(pattern.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
             .fetch(pool)
             .await
     }
@@ -2236,12 +2361,15 @@ impl Country {
     pub async fn where_not_ilike(
         col: &str,
         pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__not_ilike", col);
-        ::rustango::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::core::SqlValue::String(pattern.into()))
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
             .fetch(pool)
             .await
     }
@@ -2255,18 +2383,21 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_not_between(
         col: &str,
-        lo: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        hi: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        lo: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        hi: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__not_between", col);
-        let _vals = ::rustango::core::SqlValue::List(
+        let _vals = ::rustango::__rt::core::SqlValue::List(
             ::std::vec![
                 ::core::convert::Into::into(lo), ::core::convert::Into::into(hi),
             ],
         );
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, _vals)
             .fetch(pool)
             .await
@@ -2275,7 +2406,7 @@ impl Country {
     /// `$model->getTable()` parity.
     #[must_use]
     pub fn table_name() -> &'static str {
-        <Self as ::rustango::core::Model>::SCHEMA.table
+        <Self as ::rustango::__rt::core::Model>::SCHEMA.table
     }
     /// Returns the SQL column name of this model's primary
     /// key, or `None` when the model has no
@@ -2283,7 +2414,7 @@ impl Country {
     /// `$model->getKeyName()` parity.
     #[must_use]
     pub fn primary_key_column() -> ::core::option::Option<&'static str> {
-        <Self as ::rustango::core::Model>::SCHEMA.primary_key().map(|f| f.column)
+        <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key().map(|f| f.column)
     }
     /// Fetch every row where `<col> BETWEEN lo AND hi`
     /// (inclusive on both ends — same as SQL). Eloquent
@@ -2295,18 +2426,21 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn where_between(
         col: &str,
-        lo: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        hi: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        lo: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        hi: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         let _key = ::std::format!("{}__between", col);
-        let _vals = ::rustango::core::SqlValue::List(
+        let _vals = ::rustango::__rt::core::SqlValue::List(
             ::std::vec![
                 ::core::convert::Into::into(lo), ::core::convert::Into::into(hi),
             ],
         );
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, _vals)
             .fetch(pool)
             .await
@@ -2327,13 +2461,16 @@ impl Country {
     /// As `QuerySet::first`.
     pub async fn first_where(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        ::rustango::query::QuerySet::<Self>::default().filter(col, val).first(pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(col, val)
+            .first(pool)
+            .await
     }
     /// Pluck a single scalar from the first row.
     /// Eloquent `Model::query()->value($col)` parity.
@@ -2346,13 +2483,16 @@ impl Country {
     /// As `ValuesFlatQuerySet::first`.
     pub async fn value<U>(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::core::option::Option<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<U>,
+        ::rustango::__rt::sql::ExecError,
+    >
     where
-        U: ::rustango::sql::FlatScalar,
+        U: ::rustango::__rt::sql::FlatScalar,
     {
         let _col_static: &'static str = Self::__resolve_col(col)?;
-        ::rustango::query::QuerySet::<Self>::default()
+        ::rustango::__rt::query::QuerySet::<Self>::default()
             .values_list_flat(_col_static)
             .first::<U>(pool)
             .await
@@ -2372,12 +2512,12 @@ impl Country {
     /// As `QuerySet::latest`.
     pub async fn latest(
         field: &str,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        ::rustango::query::QuerySet::<Self>::default().latest(field, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().latest(field, pool).await
     }
     /// Sibling of [`Self::latest`]: fetches the row with the
     /// smallest non-NULL `field` value.
@@ -2386,12 +2526,12 @@ impl Country {
     /// As [`Self::latest`].
     pub async fn earliest(
         field: &str,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        ::rustango::query::QuerySet::<Self>::default().earliest(field, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().earliest(field, pool).await
     }
     /// Count rows of this model — `SELECT COUNT(*) FROM
     /// <table>`. Eloquent `Model::count()` parity.
@@ -2405,10 +2545,10 @@ impl Country {
     ///
     /// [`CounterPool::count`]: rustango::sql::CounterPool::count
     pub async fn count(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<i64, ::rustango::sql::ExecError> {
-        use ::rustango::sql::CounterPool as _;
-        ::rustango::query::QuerySet::<Self>::default().count(pool).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<i64, ::rustango::__rt::sql::ExecError> {
+        use ::rustango::__rt::sql::CounterPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default().count(pool).await
     }
     /// `true` when the table contains at least one row.
     /// Eloquent `Model::query()->exists()` parity. Thin wrapper
@@ -2419,10 +2559,10 @@ impl Country {
     ///
     /// [`ExistsPool::exists`]: rustango::sql::ExistsPool::exists
     pub async fn exists(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::sql::ExecError> {
-        use ::rustango::sql::ExistsPool as _;
-        ::rustango::query::QuerySet::<Self>::default().exists(pool).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
+        use ::rustango::__rt::sql::ExistsPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default().exists(pool).await
     }
     /// Inverse of [`Self::exists`] — returns `true` when
     /// the table has zero rows. Eloquent
@@ -2431,8 +2571,8 @@ impl Country {
     /// # Errors
     /// As [`Self::exists`].
     pub async fn doesnt_exist(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
         Self::exists(pool).await.map(|e| !e)
     }
     /// Eloquent `Model::query()->whereKey($pk)->exists()` —
@@ -2450,12 +2590,12 @@ impl Country {
     /// As [`#root::sql::ExistsPool::contains_pk`].
     pub async fn contains_pk(
         pk: impl ::core::convert::Into<
-            ::rustango::core::SqlValue,
+            ::rustango::__rt::core::SqlValue,
         > + ::core::marker::Send,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::sql::ExecError> {
-        use ::rustango::sql::ExistsPool as _;
-        ::rustango::query::QuerySet::<Self>::default().contains_pk(pool, pk).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
+        use ::rustango::__rt::sql::ExistsPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default().contains_pk(pool, pk).await
     }
     /// `SUM(col)` over every row. Eloquent `Model::sum($col)`.
     /// Skipped on models that already declare a field named
@@ -2465,12 +2605,15 @@ impl Country {
     /// As [`#root::sql::fetch_aggregate_pool`].
     pub async fn sum<U>(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::core::option::Option<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<U>,
+        ::rustango::__rt::sql::ExecError,
+    >
     where
-        ::core::option::Option<U>: ::rustango::sql::FlatScalar,
+        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
     {
-        ::rustango::query::QuerySet::<Self>::default().sum::<U>(col, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().sum::<U>(col, pool).await
     }
     /// `AVG(col)`. Eloquent `Model::avg($col)`. Skipped on
     /// models that already declare a field named `avg`.
@@ -2479,12 +2622,15 @@ impl Country {
     /// As [`#root::sql::fetch_aggregate_pool`].
     pub async fn avg<U>(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::core::option::Option<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<U>,
+        ::rustango::__rt::sql::ExecError,
+    >
     where
-        ::core::option::Option<U>: ::rustango::sql::FlatScalar,
+        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
     {
-        ::rustango::query::QuerySet::<Self>::default().avg::<U>(col, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().avg::<U>(col, pool).await
     }
     /// `MIN(col)`. Eloquent `Model::min($col)`. Skipped on
     /// models that already declare a field named `min`.
@@ -2493,12 +2639,15 @@ impl Country {
     /// As [`#root::sql::fetch_aggregate_pool`].
     pub async fn min<U>(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::core::option::Option<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<U>,
+        ::rustango::__rt::sql::ExecError,
+    >
     where
-        ::core::option::Option<U>: ::rustango::sql::FlatScalar,
+        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
     {
-        ::rustango::query::QuerySet::<Self>::default().min::<U>(col, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().min::<U>(col, pool).await
     }
     /// `MAX(col)`. Eloquent `Model::max($col)`. Skipped on
     /// models that already declare a field named `max`.
@@ -2507,12 +2656,15 @@ impl Country {
     /// As [`#root::sql::fetch_aggregate_pool`].
     pub async fn max<U>(
         col: &str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::core::option::Option<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<U>,
+        ::rustango::__rt::sql::ExecError,
+    >
     where
-        ::core::option::Option<U>: ::rustango::sql::FlatScalar,
+        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
     {
-        ::rustango::query::QuerySet::<Self>::default().max::<U>(col, pool).await
+        ::rustango::__rt::query::QuerySet::<Self>::default().max::<U>(col, pool).await
     }
     /// Fetch every row of this model from `pool`. Eloquent
     /// `Model::all()` parity — a thin wrapper over
@@ -2530,10 +2682,13 @@ impl Country {
     ///
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn all(
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
-        ::rustango::query::QuerySet::<Self>::default().fetch(pool).await
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        ::rustango::__rt::query::QuerySet::<Self>::default().fetch(pool).await
     }
     /// Look up every row whose primary key is in `pks`.
     /// Returns the matching rows in **inventory** order — NOT
@@ -2559,13 +2714,13 @@ impl Country {
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn find_many<V>(
         pks: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
     where
-        V: ::core::convert::Into<::rustango::core::SqlValue>,
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
-        use ::rustango::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::core::SqlValue> = pks
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
@@ -2573,20 +2728,22 @@ impl Country {
             return ::core::result::Result::Ok(::std::vec::Vec::new());
         }
         let _key = ::std::format!("{}__in", ::core::stringify!(id));
-        let _batches = ::rustango::sql::__rustango_in_batches::<Self>(pool, _values)?;
+        let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
+            Self,
+        >(pool, _values)?;
         let _split = _batches.len() > 1;
         let mut _rows = ::std::vec::Vec::new();
         for _keys in _batches {
             _rows
                 .extend(
-                    ::rustango::query::QuerySet::<Self>::default()
-                        .filter(&_key, ::rustango::core::SqlValue::List(_keys))
+                    ::rustango::__rt::query::QuerySet::<Self>::default()
+                        .filter(&_key, ::rustango::__rt::core::SqlValue::List(_keys))
                         .fetch(pool)
                         .await?,
                 );
         }
         if _split {
-            _rows = ::rustango::sql::__rustango_dedupe_by_pk(_rows);
+            _rows = ::rustango::__rt::sql::__rustango_dedupe_by_pk(_rows);
         }
         ::core::result::Result::Ok(_rows)
     }
@@ -2605,14 +2762,14 @@ impl Country {
     ///
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn find(
-        pk: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Self>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
-        use ::rustango::sql::FetcherPool as _;
-        let mut _rows: ::std::vec::Vec<Self> = ::rustango::query::QuerySet::<
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let mut _rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
             Self,
         >::default()
             .where_key(pk)
@@ -2638,15 +2795,15 @@ impl Country {
     /// [`ExecError::Driver`]: rustango::sql::ExecError::Driver
     /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
     pub async fn find_or_fail(
-        pk: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::sql::ExecError> {
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
         match Self::find(pk, pool).await? {
             ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
             ::core::option::Option::None => {
                 ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Driver(
-                        ::rustango::sql::sqlx::Error::RowNotFound,
+                    ::rustango::__rt::sql::ExecError::Driver(
+                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
                     ),
                 )
             }
@@ -2673,21 +2830,21 @@ impl Country {
     /// requested PK matches no row.
     pub async fn find_many_or_fail<V>(
         pks: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
     where
-        V: ::core::convert::Into<::rustango::core::SqlValue>,
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
-        let _values: ::std::vec::Vec<::rustango::core::SqlValue> = pks
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
         if _values.is_empty() {
             return ::core::result::Result::Ok(::std::vec::Vec::new());
         }
-        use ::rustango::sql::ExistsPool as _;
+        use ::rustango::__rt::sql::ExistsPool as _;
         let mut _seen: ::std::collections::HashSet<::std::string::String> = ::std::collections::HashSet::new();
-        let mut _keys: ::std::vec::Vec<::rustango::core::SqlValue> = ::std::vec::Vec::new();
+        let mut _keys: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
         for v in &_values {
             if _seen.insert(v.to_display_string()) {
                 _keys.push(::core::clone::Clone::clone(v));
@@ -2702,14 +2859,14 @@ impl Country {
             if _found.contains(&_key.to_display_string()) {
                 continue;
             }
-            let _hit = ::rustango::query::QuerySet::<Self>::default()
+            let _hit = ::rustango::__rt::query::QuerySet::<Self>::default()
                 .where_key(_key)
                 .exists(pool)
                 .await?;
             if !_hit {
                 return ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Driver(
-                        ::rustango::sql::sqlx::Error::RowNotFound,
+                    ::rustango::__rt::sql::ExecError::Driver(
+                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
                     ),
                 );
             }
@@ -2731,10 +2888,10 @@ impl Country {
     /// # Errors
     /// As [`Self::find`].
     pub async fn find_or<F>(
-        pk: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
         fallback: F,
-    ) -> ::core::result::Result<Self, ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnOnce() -> Self,
     {
@@ -2754,10 +2911,10 @@ impl Country {
     /// # Errors
     /// As [`Self::find`].
     pub async fn find_or_new<F>(
-        pk: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
         fallback: F,
-    ) -> ::core::result::Result<(Self, bool), ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnOnce() -> Self,
     {
@@ -2794,10 +2951,10 @@ impl Country {
     /// # Errors
     /// As [`Self::find`] and [`Self::save`].
     pub async fn find_or_insert<F>(
-        pk: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
         fallback: F,
-    ) -> ::core::result::Result<(Self, bool), ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnOnce() -> Self,
     {
@@ -2815,14 +2972,14 @@ impl Country {
     /// # Errors
     /// As [`Self::first`].
     pub async fn first_or<F>(
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
         fallback: F,
-    ) -> ::core::result::Result<Self, ::rustango::sql::ExecError>
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError>
     where
         F: ::core::ops::FnOnce() -> Self,
     {
         ::core::result::Result::Ok(
-            ::rustango::query::QuerySet::<Self>::default()
+            ::rustango::__rt::query::QuerySet::<Self>::default()
                 .first(pool)
                 .await?
                 .unwrap_or_else(fallback),
@@ -2839,23 +2996,23 @@ impl Country {
     /// `RowNotFound` / `MultipleRowsReturned` cases above.
     pub async fn sole(
         col: &str,
-        val: impl ::core::convert::Into<::rustango::core::SqlValue>,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::sql::ExecError> {
+        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
         let mut _rows = Self::where_(col, val, pool).await?;
         match _rows.len() {
             0 => {
                 ::core::result::Result::Err(
-                    ::rustango::sql::ExecError::Driver(
-                        ::rustango::sql::sqlx::Error::RowNotFound,
+                    ::rustango::__rt::sql::ExecError::Driver(
+                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
                     ),
                 )
             }
             1 => ::core::result::Result::Ok(_rows.remove(0)),
             n => {
-                ::core::result::Result::Err(::rustango::sql::ExecError::MultipleRowsReturned {
+                ::core::result::Result::Err(::rustango::__rt::sql::ExecError::MultipleRowsReturned {
                     op: "sole",
-                    table: <Self as ::rustango::core::Model>::SCHEMA.name,
+                    table: <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
                     count: n,
                 })
             }
@@ -2868,8 +3025,8 @@ impl Country {
     /// As [`Self::delete`].
     pub async fn delete_tx(
         &self,
-        tx: &mut ::rustango::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         let _n = self.__rustango_delete_exec(&mut *tx).await?;
         if _n > 0 {}
         ::core::result::Result::Ok(_n)
@@ -2882,8 +3039,8 @@ impl Country {
     #[allow(unreachable_code)]
     pub async fn insert_tx(
         &mut self,
-        tx: &mut ::rustango::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         self.__rustango_insert_exec(&mut *tx).await?;
         ::core::result::Result::Ok(())
     }
@@ -2894,9 +3051,9 @@ impl Country {
     /// As [`Self::save`].
     pub async fn save_tx(
         &mut self,
-        tx: &mut ::rustango::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<u64, ::rustango::sql::ExecError> {
-        let _was_unset = matches!(self.id, ::rustango::sql::Auto::Unset);
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _was_unset = matches!(self.id, ::rustango::__rt::sql::Auto::Unset);
         let _n = self.__rustango_save_exec(&mut *tx).await?;
         if _n > 0 {
             if _was_unset {} else {}
@@ -2927,7 +3084,7 @@ impl Country {
     /// generic `Into<SqlValue>`-bound API without knowing the
     /// concrete PK type (`i64` vs `Uuid` vs `String`).
     #[must_use]
-    pub fn get_key(&self) -> ::rustango::core::SqlValue {
+    pub fn get_key(&self) -> ::rustango::__rt::core::SqlValue {
         ::core::convert::Into::into(::core::clone::Clone::clone(&self.id))
     }
     /// Hidden runtime accessor for the primary-key value as a
@@ -2935,9 +3092,9 @@ impl Country {
     /// (`<parent>::<child>_set`) emitted from sibling models'
     /// FK fields. Not part of the public API.
     #[doc(hidden)]
-    pub fn __rustango_pk_value(&self) -> ::rustango::core::SqlValue {
+    pub fn __rustango_pk_value(&self) -> ::rustango::__rt::core::SqlValue {
         ::core::convert::Into::<
-            ::rustango::core::SqlValue,
+            ::rustango::__rt::core::SqlValue,
         >::into(::core::clone::Clone::clone(&self.id))
     }
     /// Decode a row's aliased target columns (produced by
@@ -2948,13 +3105,13 @@ impl Country {
     #[doc(hidden)]
     #[cfg(feature = "postgres")]
     pub fn __rustango_from_aliased_row(
-        row: &::rustango::sql::sqlx::postgres::PgRow,
+        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
         prefix: &str,
-    ) -> ::core::result::Result<Self, ::rustango::sql::sqlx::Error> {
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
         ::core::result::Result::Ok(Self {
-            id: ::rustango::sql::sqlx::Row::try_get(
+            id: ::rustango::__rt::sql::sqlx::Row::try_get(
                 row,
-                ::rustango::core::joins::joined_label(prefix, "id").as_str(),
+                ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),
             )?,
         })
     }
@@ -2962,23 +3119,23 @@ impl Country {
     #[allow(non_upper_case_globals)]
     pub const id: __rustango_cols_Country::id_col = __rustango_cols_Country::id_col;
 }
-::rustango::__impl_my_aliased_row_decoder!(
-    Country, | row, prefix | { id : ::rustango::sql::sqlx::Row::try_get(row,
-    ::rustango::core::joins::joined_label(prefix, "id").as_str(),) ? }
+::rustango::__rt::__impl_my_aliased_row_decoder!(
+    Country, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ? }
 );
-::rustango::__impl_sqlite_aliased_row_decoder!(
-    Country, | row, prefix | { id : ::rustango::sql::sqlx::Row::try_get(row,
-    ::rustango::core::joins::joined_label(prefix, "id").as_str(),) ? }
+::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
+    Country, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ? }
 );
 #[cfg(feature = "postgres")]
-impl ::rustango::sql::LoadRelated for Country {
+impl ::rustango::__rt::sql::LoadRelated for Country {
     #[allow(unused_variables)]
     fn __rustango_load_related(
         &mut self,
-        row: &::rustango::sql::sqlx::postgres::PgRow,
+        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
         field_name: &str,
         alias: &str,
-    ) -> ::core::result::Result<bool, ::rustango::sql::sqlx::Error> {
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::sqlx::Error> {
         let (__base, __rest): (&str, ::core::option::Option<&str>) = match field_name
             .split_once("__")
         {
@@ -2997,27 +3154,27 @@ impl ::rustango::sql::LoadRelated for Country {
         }
     }
 }
-::rustango::__impl_my_load_related!(
+::rustango::__rt::__impl_my_load_related!(
     Country, | __self, row, field_name, alias, __rest, __next_alias | {}
 );
-::rustango::__impl_sqlite_load_related!(
+::rustango::__rt::__impl_sqlite_load_related!(
     Country, | __self, row, field_name, alias, __rest, __next_alias | {}
 );
-impl ::rustango::sql::HasPkValue for Country {
-    fn __rustango_pk_value_impl(&self) -> ::rustango::core::SqlValue {
+impl ::rustango::__rt::sql::HasPkValue for Country {
+    fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {
         ::core::convert::Into::<
-            ::rustango::core::SqlValue,
+            ::rustango::__rt::core::SqlValue,
         >::into(::core::clone::Clone::clone(&self.id))
     }
     fn __rustango_column_value(
         &self,
         column: &str,
-    ) -> ::core::option::Option<::rustango::core::SqlValue> {
+    ) -> ::core::option::Option<::rustango::__rt::core::SqlValue> {
         match column {
             "id" => {
                 ::core::option::Option::Some(
                     ::core::convert::Into::<
-                        ::rustango::core::SqlValue,
+                        ::rustango::__rt::core::SqlValue,
                     >::into(::core::clone::Clone::clone(&self.id)),
                 )
             }
@@ -3025,7 +3182,7 @@ impl ::rustango::sql::HasPkValue for Country {
         }
     }
 }
-impl ::rustango::sql::FkPkAccess for Country {
+impl ::rustango::__rt::sql::FkPkAccess for Country {
     #[allow(unused_variables)]
     fn __rustango_fk_pk(&self, field_name: &str) -> ::core::option::Option<i64> {
         match field_name {
@@ -3036,60 +3193,62 @@ impl ::rustango::sql::FkPkAccess for Country {
     fn __rustango_fk_pk_value(
         &self,
         field_name: &str,
-    ) -> ::core::option::Option<::rustango::core::SqlValue> {
+    ) -> ::core::option::Option<::rustango::__rt::core::SqlValue> {
         match field_name {
             _ => ::core::option::Option::None,
         }
     }
 }
-impl ::rustango::sql::AssignAutoPkPool for Country {
+impl ::rustango::__rt::sql::AssignAutoPkPool for Country {
     fn __rustango_assign_from_pg_row(
         &mut self,
-        _returning_row: &::rustango::sql::PgReturningRow,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        self.id = ::rustango::sql::try_get_returning(_returning_row, "id")?;
+        _returning_row: &::rustango::__rt::sql::PgReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.id = ::rustango::__rt::sql::try_get_returning(_returning_row, "id")?;
         ::core::result::Result::Ok(())
     }
     fn __rustango_assign_from_mysql_id(
         &mut self,
         _id: i64,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        let _converted = <i64 as ::rustango::sql::MysqlAutoIdSet>::rustango_from_mysql_auto_id(
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        let _converted = <i64 as ::rustango::__rt::sql::MysqlAutoIdSet>::rustango_from_mysql_auto_id(
             _id,
         )?;
-        self.id = ::rustango::sql::Auto::Set(_converted);
+        self.id = ::rustango::__rt::sql::Auto::Set(_converted);
         ::core::result::Result::Ok(())
     }
     fn __rustango_assign_from_mysql_row(
         &mut self,
-        _returning_row: &::rustango::sql::MyReturningRow,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
+        _returning_row: &::rustango::__rt::sql::MyReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         ::core::result::Result::Ok(())
     }
     fn __rustango_assign_from_sqlite_row(
         &mut self,
-        _returning_row: &::rustango::sql::SqliteReturningRow,
-    ) -> ::core::result::Result<(), ::rustango::sql::ExecError> {
-        self.id = ::rustango::sql::try_get_returning_sqlite(_returning_row, "id")?;
+        _returning_row: &::rustango::__rt::sql::SqliteReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.id = ::rustango::__rt::sql::try_get_returning_sqlite(_returning_row, "id")?;
         ::core::result::Result::Ok(())
     }
 }
 #[cfg(feature = "postgres")]
-impl<'r> ::rustango::sql::sqlx::FromRow<'r, ::rustango::sql::sqlx::postgres::PgRow>
+impl<
+    'r,
+> ::rustango::__rt::sql::sqlx::FromRow<'r, ::rustango::__rt::sql::sqlx::postgres::PgRow>
 for Country {
     fn from_row(
-        row: &'r ::rustango::sql::sqlx::postgres::PgRow,
-    ) -> ::core::result::Result<Self, ::rustango::sql::sqlx::Error> {
+        row: &'r ::rustango::__rt::sql::sqlx::postgres::PgRow,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
         ::core::result::Result::Ok(Self {
-            id: ::rustango::sql::sqlx::Row::try_get(row, "id")?,
+            id: ::rustango::__rt::sql::sqlx::Row::try_get(row, "id")?,
         })
     }
 }
-::rustango::__impl_my_from_row!(
-    Country, | row | { id : ::rustango::sql::sqlx::Row::try_get(row, "id") ? }
+::rustango::__rt::__impl_my_from_row!(
+    Country, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ? }
 );
-::rustango::__impl_sqlite_from_row!(
-    Country, | row | { id : ::rustango::sql::sqlx::Row::try_get(row, "id") ? }
+::rustango::__rt::__impl_sqlite_from_row!(
+    Country, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]
@@ -3098,19 +3257,19 @@ pub mod __rustango_cols_Country {
     use super::*;
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct id_col;
-    impl ::rustango::core::Column for id_col {
+    impl ::rustango::__rt::core::Column for id_col {
         type Model = super::Country;
         type Value = Auto<i64>;
         const NAME: &'static str = "id";
         const COLUMN: &'static str = "id";
-        const FIELD_TYPE: ::rustango::core::FieldType = ::rustango::core::FieldType::I64;
+        const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
 }
 impl Country {
     ///Eloquent `hasManyThrough` accessor — returns a `QuerySet<Post>` whose rows reach this `Country` instance through the intermediate `User` table. Generated SQL shape: `… WHERE author_id IN (SELECT id FROM <User> WHERE country_id = self.pk)`. Chainable like any other QuerySet — compose `.filter()` / `.order_by()` / `.limit()` etc. on top.
-    pub fn posts_through(&self) -> ::rustango::query::QuerySet<Post> {
-        use ::rustango::core::{Filter, Model as _, Op, SelectQuery, WhereExpr};
-        let intermediate_schema = <User as ::rustango::core::Model>::SCHEMA;
+    pub fn posts_through(&self) -> ::rustango::__rt::query::QuerySet<Post> {
+        use ::rustango::__rt::core::{Filter, Model as _, Op, SelectQuery, WhereExpr};
+        let intermediate_schema = <User as ::rustango::__rt::core::Model>::SCHEMA;
         let sub = SelectQuery::new(intermediate_schema)
             .where_clause(
                 WhereExpr::Predicate(
@@ -3118,7 +3277,7 @@ impl Country {
                 ),
             )
             .projection(::std::vec!["id"]);
-        ::rustango::query::QuerySet::<Post>::new()
+        ::rustango::__rt::query::QuerySet::<Post>::new()
             .where_raw(WhereExpr::InSubquery {
                 column: "author_id",
                 negated: false,
@@ -3128,9 +3287,9 @@ impl Country {
     ///Eloquent `$model->posts->count()` analog for the through-relation — returns the number of `Post` rows reachable through `User`. Equivalent to `self.posts_through().count(pool)` but spelled as a bare instance method for parity with the `reverse_has` `<name>_count` shape.
     pub async fn posts_through_count(
         &self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<i64, ::rustango::sql::ExecError> {
-        use ::rustango::sql::CounterPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<i64, ::rustango::__rt::sql::ExecError> {
+        use ::rustango::__rt::sql::CounterPool as _;
         self.posts_through().count(pool).await
     }
     /// Eloquent `$model->relation->get()` for the
@@ -3142,9 +3301,12 @@ impl Country {
     /// suffix on the most common call-site shape.
     pub async fn posts_through_fetch(
         &self,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Post>, ::rustango::sql::ExecError> {
-        use ::rustango::sql::FetcherPool as _;
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::std::vec::Vec<Post>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
         self.posts_through().fetch(pool).await
     }
     /// Eloquent `hasOneThrough` analog — bare-name shortcut
@@ -3155,10 +3317,10 @@ impl Country {
     /// etc.).
     pub async fn posts_through_first(
         &self,
-        pool: &::rustango::sql::Pool,
+        pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
         ::core::option::Option<Post>,
-        ::rustango::sql::ExecError,
+        ::rustango::__rt::sql::ExecError,
     > {
         self.posts_through().first(pool).await
     }
@@ -3168,21 +3330,21 @@ impl Country {
     pub async fn posts_through_pluck<U>(
         &self,
         col: &'static str,
-        pool: &::rustango::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<U>, ::rustango::sql::ExecError>
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<::std::vec::Vec<U>, ::rustango::__rt::sql::ExecError>
     where
-        U: ::rustango::sql::FlatScalar,
+        U: ::rustango::__rt::sql::FlatScalar,
     {
         self.posts_through().values_list_flat(col).fetch::<U>(pool).await
     }
 }
-::rustango::core::inventory::submit! {
-    ::rustango::core::ModelEntry::new(< Country as ::rustango::core::Model > ::SCHEMA,
-    ::core::module_path!(),).with_audited(< Country as ::rustango::core::Model >
-    ::__rustango_audited_update, < Country as ::rustango::core::Model >
-    ::__rustango_audited_delete,).with_audited_create(< Country as
-    ::rustango::core::Model > ::__rustango_audited_create).with_audited_update_record(<
-    Country as ::rustango::core::Model > ::__rustango_audited_update_record,)
-    .with_audited_cascade(< Country as ::rustango::core::Model >
-    ::__rustango_audited_cascade)
+::rustango::__rt::core::inventory::submit! {
+    ::rustango::__rt::core::ModelEntry::new(< Country as ::rustango::__rt::core::Model >
+    ::SCHEMA, ::core::module_path!(),).with_audited(< Country as
+    ::rustango::__rt::core::Model > ::__rustango_audited_update, < Country as
+    ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
+    Country as ::rustango::__rt::core::Model > ::__rustango_audited_create)
+    .with_audited_update_record(< Country as ::rustango::__rt::core::Model >
+    ::__rustango_audited_update_record,).with_audited_cascade(< Country as
+    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
 }

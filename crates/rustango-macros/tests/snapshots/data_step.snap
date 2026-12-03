@@ -10,20 +10,21 @@ impl MoveAddressV1 {
 }
 const _: () = {
     fn __rustango_up<'a, 'b>(
-        ctx: &'a mut ::rustango::migrate::v2::StepCtx<'b>,
-        batch: ::rustango::migrate::v2::Batch,
-    ) -> ::rustango::migrate::v2::StepFuture<'a> {
+        ctx: &'a mut ::rustango::__rt::migrate::v2::StepCtx<'b>,
+        batch: ::rustango::__rt::migrate::v2::Batch,
+    ) -> ::rustango::__rt::migrate::v2::StepFuture<'a> {
         ::std::boxed::Box::pin(MoveAddressV1::up(ctx, batch))
     }
-    ::rustango::inventory::submit! {
-        ::rustango::migrate::v2::DataStep { app : "accounts", id : "move_address_v1",
-        type_name : ::core::concat!(::core::module_path!(), "::", "MoveAddressV1"), up :
-        __rustango_up, down : { fn __rustango_down < 'a, 'b > (ctx : & 'a mut
-        ::rustango::migrate::v2::StepCtx < 'b >, batch : ::rustango::migrate::v2::Batch,)
-        -> ::rustango::migrate::v2::StepFuture < 'a > {
+    ::rustango::__rt::inventory::submit! {
+        ::rustango::__rt::migrate::v2::DataStep { app : "accounts", id :
+        "move_address_v1", type_name : ::core::concat!(::core::module_path!(), "::",
+        "MoveAddressV1"), up : __rustango_up, down : { fn __rustango_down < 'a, 'b > (ctx
+        : & 'a mut ::rustango::__rt::migrate::v2::StepCtx < 'b >, batch :
+        ::rustango::__rt::migrate::v2::Batch,) ->
+        ::rustango::__rt::migrate::v2::StepFuture < 'a > {
         ::std::boxed::Box::pin(MoveAddressV1::down(ctx, batch)) }
-        ::core::option::Option::Some(__rustango_down as ::rustango::migrate::v2::StepFn)
-        }, code :
+        ::core::option::Option::Some(__rustango_down as
+        ::rustango::__rt::migrate::v2::StepFn) }, code :
         "impl MoveAddressV1 { async fn up (ctx : & mut StepCtx < '_ > , batch : Batch) -> StepResult { Ok (batch . done ()) } async fn down (ctx : & mut StepCtx < '_ > , batch : Batch) -> StepResult { Ok (batch . done ()) } }",
         }
     }

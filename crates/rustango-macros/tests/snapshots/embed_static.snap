@@ -1,5 +1,5 @@
 fn __snapshot() {
-    let _ = ::rustango::static_files::EmbeddedDir::__new(
+    let _ = ::rustango::__rt::static_files::EmbeddedDir::__new(
         &[
             (
                 "css/site.css",

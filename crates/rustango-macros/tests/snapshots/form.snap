@@ -1,8 +1,8 @@
-impl ::rustango::forms::Form for SignupForm {
+impl ::rustango::__rt::forms::Form for SignupForm {
     fn parse(
         data: &::std::collections::HashMap<::std::string::String, ::std::string::String>,
-    ) -> ::core::result::Result<Self, ::rustango::forms::FormErrors> {
-        let mut __errors = ::rustango::forms::FormErrors::default();
+    ) -> ::core::result::Result<Self, ::rustango::__rt::forms::FormErrors> {
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         let mut name = {
             let __raw: ::core::option::Option<&::std::string::String> = data.get("name");
             let __v: ::std::string::String = match __raw {
@@ -146,7 +146,7 @@ impl ::rustango::forms::Form for SignupForm {
             let __v: bool = match __raw {
                 ::core::option::Option::None => false,
                 ::core::option::Option::Some(__s) => {
-                    match ::rustango::forms::checkbox(__s) {
+                    match ::rustango::__rt::forms::checkbox(__s) {
                         ::core::option::Option::Some(__b) => __b,
                         ::core::option::Option::None => {
                             __errors.add("active", "Enter true or false.");

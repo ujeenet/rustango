@@ -9,10 +9,10 @@ impl PostReadViewSet {
     /// exist on a project built without the `postgres` feature.
     pub fn router(
         prefix: &str,
-        pool: impl ::core::convert::Into<::rustango::sql::Pool>,
-    ) -> ::rustango::__axum::Router {
-        ::rustango::viewset::ViewSet::for_model(
-                <Post as ::rustango::core::Model>::SCHEMA,
+        pool: impl ::core::convert::Into<::rustango::__rt::sql::Pool>,
+    ) -> ::rustango::__rt::axum::Router {
+        ::rustango::__rt::viewset::ViewSet::for_model(
+                <Post as ::rustango::__rt::core::Model>::SCHEMA,
                 &["id", "title"],
             )
             .read_only()

@@ -84,3 +84,107 @@ fn nothing_outside_the_macro_imports_macro_internals() {
         offenders.join("\n  ")
     );
 }
+
+/// Macro output reaches the crate only through the hidden `__rt` module,
+/// so the public tree can move without breaking derives.
+#[test]
+fn macros_emit_only_root_rt_paths() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango-macros/src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(
+        !files.is_empty(),
+        "no macro sources under {}",
+        src.display()
+    );
+    let mut offenders = Vec::new();
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        // A root bound to another name would slip past the scan below.
+        for (n, line) in text.lines().enumerate() {
+            if let Some((lhs, _)) = line.split_once("rustango_root()") {
+                if let Some(bound) = lhs.trim().strip_prefix("let ") {
+                    if !bound.trim_end_matches([' ', '=']).starts_with("root") {
+                        offenders.push(format!("{name}:{}: root bound as `{bound}`", n + 1));
+                    }
+                }
+            }
+        }
+        // Comments (and emitted doc text) are prose, not paths.
+        for (n, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(i) = rest.find("#root") {
+                let tail = &rest[i + "#root".len()..];
+                let ident_end = tail
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(tail.len());
+                let after = &tail[ident_end..];
+                if after.starts_with("::") && !after.starts_with("::__rt::") {
+                    offenders.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                }
+                rest = tail;
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "macro code must emit `#root::__rt::…`, not other `#root::` paths:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// `__rt` is the only hidden module at the crate root, and nothing outside
+/// the macros names it.
+#[test]
+fn nothing_outside_the_macros_names_rt() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = fs::read_to_string(crate_root.join("src/lib.rs")).unwrap();
+    let stray: Vec<&str> = lib
+        .lines()
+        .filter(|l| {
+            (l.starts_with("pub mod __") && !l.starts_with("pub mod __rt "))
+                || (l.starts_with("pub use ") && l.contains(" as __"))
+        })
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "hidden macro support goes in `__rt`, not at the root: {stray:?}"
+    );
+
+    let mut files = Vec::new();
+    rust_files(&crate_root.join("src"), &mut files);
+    rust_files(&crate_root.join("tests"), &mut files);
+    rust_files(&crate_root.join("examples"), &mut files);
+    let mut offenders = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(crate_root).unwrap_or(&path);
+        // lib.rs defines it; this file names it; the dotenv test drives the
+        // `#[rustango::main]` helper directly.
+        if [
+            "src/lib.rs",
+            "tests/macro_internals_stays_internal.rs",
+            "tests/main_macro_loads_dotenv.rs",
+        ]
+        .iter()
+        .any(|allowed| rel == Path::new(allowed))
+        {
+            continue;
+        }
+        let Ok(src) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if src.contains("__rt::") {
+            offenders.push(rel.display().to_string());
+        }
+    }
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "`rustango::__rt` is the macros' private path; use the public module instead:\n  {}",
+        offenders.join("\n  ")
+    );
+}

@@ -1,4 +1,4 @@
-impl ::rustango::serializer::ModelSerializer for WirePost {
+impl ::rustango::__rt::serializer::ModelSerializer for WirePost {
     type Model = Post;
     fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
         ::std::vec![]
@@ -26,14 +26,14 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
         &["postId", "headline", "summary", "computed"]
     }
     fn from_writable_json(
-        __body: &::rustango::__serde_json::Value,
-    ) -> ::core::result::Result<Self, ::rustango::forms::FormErrors> {
-        let mut __errors = ::rustango::forms::FormErrors::default();
+        __body: &::rustango::__rt::serde_json::Value,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::forms::FormErrors> {
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         let __obj = __body.as_object();
         let __out = Self {
             post_id: match __obj.and_then(|__o| __o.get("postId")) {
                 ::core::option::Option::Some(__v) => {
-                    match ::rustango::__serde_json::from_value::<
+                    match ::rustango::__rt::serde_json::from_value::<
                         i64,
                     >(::core::clone::Clone::clone(__v)) {
                         ::core::result::Result::Ok(__x) => __x,
@@ -47,7 +47,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             },
             title: match __obj.and_then(|__o| __o.get("headline")) {
                 ::core::option::Option::Some(__v) => {
-                    match ::rustango::__serde_json::from_value::<
+                    match ::rustango::__rt::serde_json::from_value::<
                         String,
                     >(::core::clone::Clone::clone(__v)) {
                         ::core::result::Result::Ok(__x) => __x,
@@ -62,7 +62,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             hidden: ::core::default::Default::default(),
             summary: match __obj.and_then(|__o| __o.get("summary")) {
                 ::core::option::Option::Some(__v) => {
-                    match ::rustango::__serde_json::from_value::<
+                    match ::rustango::__rt::serde_json::from_value::<
                         Option<String>,
                     >(::core::clone::Clone::clone(__v)) {
                         ::core::result::Result::Ok(__x) => __x,
@@ -76,7 +76,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             },
             internal: match __obj.and_then(|__o| __o.get("internal")) {
                 ::core::option::Option::Some(__v) => {
-                    match ::rustango::__serde_json::from_value::<
+                    match ::rustango::__rt::serde_json::from_value::<
                         String,
                     >(::core::clone::Clone::clone(__v)) {
                         ::core::result::Result::Ok(__x) => __x,
@@ -98,18 +98,18 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
     }
     fn validate_patch(
         __stored: &Self::Model,
-        __body: &::rustango::__serde_json::Value,
-    ) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
-        let mut __errors = ::rustango::forms::FormErrors::default();
+        __body: &::rustango::__rt::serde_json::Value,
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         let __obj = __body.as_object();
         #[allow(unused_mut)]
-        let mut __merged = <Self as ::rustango::serializer::ModelSerializer>::from_model(
+        let mut __merged = <Self as ::rustango::__rt::serializer::ModelSerializer>::from_model(
             __stored,
         );
         if let ::core::option::Option::Some(__v) = __obj
             .and_then(|__o| __o.get("postId"))
         {
-            match ::rustango::__serde_json::from_value::<
+            match ::rustango::__rt::serde_json::from_value::<
                 i64,
             >(::core::clone::Clone::clone(__v)) {
                 ::core::result::Result::Ok(__x) => __merged.post_id = __x,
@@ -121,7 +121,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
         if let ::core::option::Option::Some(__v) = __obj
             .and_then(|__o| __o.get("headline"))
         {
-            match ::rustango::__serde_json::from_value::<
+            match ::rustango::__rt::serde_json::from_value::<
                 String,
             >(::core::clone::Clone::clone(__v)) {
                 ::core::result::Result::Ok(__x) => __merged.title = __x,
@@ -133,7 +133,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
         if let ::core::option::Option::Some(__v) = __obj
             .and_then(|__o| __o.get("summary"))
         {
-            match ::rustango::__serde_json::from_value::<
+            match ::rustango::__rt::serde_json::from_value::<
                 Option<String>,
             >(::core::clone::Clone::clone(__v)) {
                 ::core::result::Result::Ok(__x) => __merged.summary = __x,
@@ -145,7 +145,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
         if let ::core::option::Option::Some(__v) = __obj
             .and_then(|__o| __o.get("internal"))
         {
-            match ::rustango::__serde_json::from_value::<
+            match ::rustango::__rt::serde_json::from_value::<
                 String,
             >(::core::clone::Clone::clone(__v)) {
                 ::core::result::Result::Ok(__x) => __merged.internal = __x,
@@ -159,11 +159,13 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
         }
         __merged.__rustango_validate_patch(__obj)
     }
-    fn validate(&self) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+    fn validate(
+        &self,
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
         let __sent = |_: &str| true;
-        let mut __errors = ::rustango::forms::FormErrors::default();
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         if __sent("postId") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("post_id");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("post_id");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -172,9 +174,9 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.post_id)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.post_id)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "postId",
                 &__v,
                 __max_length,
@@ -184,7 +186,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "postId",
                 &__v,
                 __sf,
@@ -192,7 +194,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             );
         }
         if __sent("headline") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("title");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("title");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -201,9 +203,9 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.title)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.title)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "headline",
                 &__v,
                 __max_length,
@@ -213,7 +215,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "headline",
                 &__v,
                 __sf,
@@ -221,7 +223,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             );
         }
         if __sent("summary") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("summary");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("summary");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -230,9 +232,9 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.summary)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.summary)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "summary",
                 &__v,
                 __max_length,
@@ -242,7 +244,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "summary",
                 &__v,
                 __sf,
@@ -250,7 +252,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             );
         }
         if __sent("internal") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("internal");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("internal");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -259,9 +261,9 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.internal)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.internal)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "internal",
                 &__v,
                 __max_length,
@@ -271,7 +273,7 @@ impl ::rustango::serializer::ModelSerializer for WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "internal",
                 &__v,
                 __sf,
@@ -290,16 +292,16 @@ impl WirePost {
     fn __rustango_validate_patch(
         &self,
         __obj: ::core::option::Option<
-            &::rustango::__serde_json::Map<
+            &::rustango::__rt::serde_json::Map<
                 ::std::string::String,
-                ::rustango::__serde_json::Value,
+                ::rustango::__rt::serde_json::Value,
             >,
         >,
-    ) -> ::core::result::Result<(), ::rustango::forms::FormErrors> {
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
         let __sent = |__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n));
-        let mut __errors = ::rustango::forms::FormErrors::default();
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         if __sent("postId") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("post_id");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("post_id");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -308,9 +310,9 @@ impl WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.post_id)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.post_id)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "postId",
                 &__v,
                 __max_length,
@@ -320,7 +322,7 @@ impl WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "postId",
                 &__v,
                 __sf,
@@ -328,7 +330,7 @@ impl WirePost {
             );
         }
         if __sent("headline") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("title");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("title");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -337,9 +339,9 @@ impl WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.title)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.title)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "headline",
                 &__v,
                 __max_length,
@@ -349,7 +351,7 @@ impl WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "headline",
                 &__v,
                 __sf,
@@ -357,7 +359,7 @@ impl WirePost {
             );
         }
         if __sent("summary") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("summary");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("summary");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -366,9 +368,9 @@ impl WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.summary)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.summary)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "summary",
                 &__v,
                 __max_length,
@@ -378,7 +380,7 @@ impl WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "summary",
                 &__v,
                 __sf,
@@ -386,7 +388,7 @@ impl WirePost {
             );
         }
         if __sent("internal") {
-            let __sf = <Post as ::rustango::core::Model>::SCHEMA.field("internal");
+            let __sf = <Post as ::rustango::__rt::core::Model>::SCHEMA.field("internal");
             let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
             let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
@@ -395,9 +397,9 @@ impl WirePost {
             let __max: ::core::option::Option<i64> = ::core::option::Option::None
                 .or_else(|| __sf.and_then(|__f| __f.max));
             let __choices = __sf.and_then(|__f| __f.choices);
-            let __v = ::rustango::__serde_json::to_value(&self.internal)
-                .unwrap_or(::rustango::__serde_json::Value::Null);
-            ::rustango::forms::validators::check_value(
+            let __v = ::rustango::__rt::serde_json::to_value(&self.internal)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
                 "internal",
                 &__v,
                 __max_length,
@@ -407,7 +409,7 @@ impl WirePost {
                 __choices,
                 &mut __errors,
             );
-            ::rustango::forms::validators::check_model_rules(
+            ::rustango::__rt::forms::validators::check_model_rules(
                 "internal",
                 &__v,
                 __sf,
@@ -421,12 +423,12 @@ impl WirePost {
         }
     }
 }
-impl ::rustango::__serde::Serialize for WirePost {
+impl ::rustango::__rt::serde::Serialize for WirePost {
     fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
     where
-        S: ::rustango::__serde::Serializer,
+        S: ::rustango::__rt::serde::Serializer,
     {
-        use ::rustango::__serde::ser::SerializeStruct;
+        use ::rustango::__rt::serde::ser::SerializeStruct;
         let mut __state = serializer
             .serialize_struct(
                 "WirePost",
