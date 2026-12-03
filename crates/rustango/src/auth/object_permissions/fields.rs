@@ -1,8 +1,5 @@
-//! The admin's superuser-only field locks. The per-row hooks moved to
-//! [`crate::auth::object_permissions`]; their old paths stay re-exported here.
-
-pub(crate) use crate::auth::object_permissions::has_hook;
-pub use crate::auth::object_permissions::{is_allowed, ObjectPermissionFn};
+//! Superuser-only field locks: fields only a superuser may write through
+//! the admin and the generated forms.
 
 /// An admin form write a superuser-only field lock applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,9 +85,9 @@ macro_rules! register_admin_superuser_fields {
             }
         };
         $crate::inventory::submit! {
-            $crate::admin::object_permissions::AdminSuperuserFields {
+            $crate::auth::object_permissions::AdminSuperuserFields {
                 table: <$model as $crate::core::Model>::SCHEMA.table,
-                action: $crate::admin::object_permissions::AdminWrite::$action,
+                action: $crate::auth::object_permissions::AdminWrite::$action,
                 fields: &[$(stringify!($field)),+],
             }
         }
@@ -120,6 +117,7 @@ pub(crate) use lock_user_credentials;
 #[cfg(all(test, feature = "tenancy", any(feature = "mcp", feature = "admin-sso")))]
 mod tests {
     use super::*;
+    use crate::auth::object_permissions::has_hook;
 
     #[cfg(all(feature = "tenancy", feature = "mcp"))]
     #[test]

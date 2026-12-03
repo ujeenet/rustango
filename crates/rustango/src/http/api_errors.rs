@@ -99,7 +99,10 @@ impl ApiError {
     #[must_use]
     pub fn logged(status: StatusCode, context: &str, message: impl std::fmt::Display) -> Self {
         if status.is_server_error() {
-            Self::from_status(status, crate::error::body::server_error_body(context, &message))
+            Self::from_status(
+                status,
+                crate::error::body::server_error_body(context, &message),
+            )
         } else {
             Self::from_status(status, message.to_string())
         }

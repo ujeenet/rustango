@@ -135,6 +135,9 @@ const LAYERS: &[(&str, Layer)] = &[
     ("core::task_context", L1),
     // tenant context types the cache, sessions and auth key on
     ("core::tenant", L1),
+    // task-locals that core::task_context snapshots
+    ("testkit::settings", L1),
+    ("middleware::tenant_log", L1),
     // services
     ("cache", L2),
     ("cache::fragment", L2),
@@ -223,7 +226,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::compression", L3),
     ("middleware::etag", L3),
     ("middleware::access_log", L3),
-    ("middleware::tenant_log", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
     ("cache::page", L3),
@@ -270,7 +272,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("testkit::filter", L4),
     ("testkit::data", L4),
     ("testkit::factory", L4),
-    ("testkit::settings", L4),
     ("testkit::db", L4),
 ];
 

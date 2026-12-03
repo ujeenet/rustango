@@ -555,7 +555,7 @@ pub(crate) fn build_fk_joins(
 ) -> Vec<Join> {
     fk_display_targets(state, model)
         .into_iter()
-        .filter(|t| !super::object_permissions::has_hook(t.target.table, "view"))
+        .filter(|t| !crate::auth::object_permissions::has_hook(t.target.table, "view"))
         .map(|t| {
             // `field.name` is a valid SQL identifier and unique within
             // the model (it's a Rust struct field), so it makes a
@@ -772,9 +772,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
     let locked = state.locked_fields(
         model,
         if pk_locked {
-            super::object_permissions::AdminWrite::Change
+            crate::auth::object_permissions::AdminWrite::Change
         } else {
-            super::object_permissions::AdminWrite::Add
+            crate::auth::object_permissions::AdminWrite::Add
         },
     );
 

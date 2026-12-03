@@ -927,7 +927,10 @@ mod observability_mount_tests {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let rid = resp.headers()["x-request-id"].to_str().unwrap().to_owned();
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], crate::error::body::OPAQUE_SERVER_ERROR.as_bytes());
+        assert_eq!(
+            &body[..],
+            crate::error::body::OPAQUE_SERVER_ERROR.as_bytes()
+        );
         let out = buf.contents();
         assert!(
             out.contains("handler panicked") && out.contains("boom-1541") && out.contains(&rid),

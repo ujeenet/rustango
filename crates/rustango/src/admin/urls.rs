@@ -977,14 +977,14 @@ impl AppState {
     pub(crate) fn locked_fields(
         &self,
         model: &'static crate::core::ModelSchema,
-        action: super::object_permissions::AdminWrite,
-    ) -> super::object_permissions::LockedFields {
+        action: crate::auth::object_permissions::AdminWrite,
+    ) -> crate::auth::object_permissions::LockedFields {
         let superuser_only = if super::session::acting_superuser(self.config.user_perms.is_some()) {
             Vec::new()
         } else {
-            super::object_permissions::superuser_fields(model.table, action)
+            crate::auth::object_permissions::superuser_fields(model.table, action)
         };
-        super::object_permissions::LockedFields {
+        crate::auth::object_permissions::LockedFields {
             readonly: super::helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
         }

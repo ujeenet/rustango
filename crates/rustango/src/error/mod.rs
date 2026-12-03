@@ -505,7 +505,11 @@ mod into_response {
         } else {
             "internal_error"
         };
-        ApiError::new(status, code, super::body::server_error_body("RustangoError", err))
+        ApiError::new(
+            status,
+            code,
+            super::body::server_error_body("RustangoError", err),
+        )
     }
 
     /// Pick an HTTP status and JSON body for an error: 422 for
@@ -658,8 +662,8 @@ mod into_response {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::body::*;
+    use super::*;
     use std::error::Error as _;
 
     /// No error repeats its `source()`'s text, so a chain prints each cause once.

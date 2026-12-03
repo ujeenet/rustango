@@ -6,14 +6,12 @@ auth::decorators -> tenancy: a failed permission read is a TenancyError
 auth::flows -> admin: AdminUser model lives in admin
 auth::flows -> auth::sso: password-login policy lives in sso::lifecycle
 cache -> auth::session_store: cache scope builds a SessionStore
-cli_args -> tenancy: TenancyError in a CLI parse result
 config -> sql: PoolTuning and redact live in sql
 config -> testkit::settings: settings overlay lives in testkit
 text::dateformat -> i18n: timezone::localtime lives in i18n
 env -> sql: connect_diagnosis::redact lives in sql
 http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTenantContext
 http::error_pages -> tenancy: error pages render tenant branding
-forms -> admin: superuser-only field locks live in admin::object_permissions
 i18n -> admin: i18n admin editor uses admin session/CSRF
 auth::login_throttle -> middleware::rate_limit_cache: CacheRateLimitLayer is app-layer middleware
 migrate -> auth::account_lockout: migrate/manage check (CLI, moves to manage::migrate in P7)
@@ -35,12 +33,8 @@ orm::signals -> tenancy: admin signals note org_host routing writes
 sql -> api::openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 core::task_context -> i18n: snapshots the i18n timezone task-local
-core::task_context -> middleware::tenant_log: snapshots the tenant log label task-local
-core::task_context -> testkit::settings: snapshots the settings overlay task-local
-templates::views -> admin: superuser-only field locks live in admin::object_permissions
 templates::views -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
 core::validators -> email: email validator uses email::parseaddr
-api::viewset -> admin: superuser-only field locks live in admin::object_permissions
 api::viewset -> tenancy::extractors: TenantRejection lives in the app layer
 api::viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
 core::tenant -> tenancy: RequestTenant::resolve falls back to the mounted tenant context's resolver

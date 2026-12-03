@@ -227,7 +227,7 @@ async fn may_change_orders(
 ) -> Result<(), (StatusCode, String)> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
     let uid = rustango::auth::permissions::UserId::new(user.id);
-    let allowed = rustango::tenancy::permissions::has_perm_pool(uid, &codename, t.pool())
+    let allowed = rustango::auth::permissions::has_perm_pool(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;
     if allowed {
@@ -289,7 +289,7 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
     use rustango::sql::{Auto, FetcherPool as _};
     use rustango::auth::sso::SsoProvider;
-    use rustango::tenancy::auth::User;
+    use rustango::auth::User;
     probes::gate()?;
     let pool = t.pool();
     let err = |e: &dyn std::fmt::Display| rustango::server_error(e);
@@ -360,7 +360,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
                 "rustango_sso_links.view",
             ] {
                 let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::tenancy::permissions::set_user_perm_pool(uid, code, true, pool)
+                rustango::auth::permissions::set_user_perm_pool(uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
             }

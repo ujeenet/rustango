@@ -176,7 +176,7 @@ inventory::submit! {
 
 // One role must not grant superuser or take another account (#2521).
 // Ungated: `tenancy` implies `admin`, so a tenancy build always locks these.
-crate::admin::object_permissions::lock_user_credentials!(User, "rustango_users");
+crate::auth::object_permissions::lock_user_credentials!(User, "rustango_users");
 #[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Add, [email]);
 #[cfg(feature = "sso")]
@@ -567,7 +567,7 @@ mod tests {
     /// A tenancy build locks the tenant user's superuser grant and password.
     #[test]
     fn tenancy_registers_user_field_locks() {
-        use crate::admin::object_permissions::{superuser_fields, AdminWrite};
+        use crate::auth::object_permissions::{superuser_fields, AdminWrite};
         let add = superuser_fields("rustango_users", AdminWrite::Add);
         assert!(add.contains(&"is_superuser"), "{add:?}");
         let change = superuser_fields("rustango_users", AdminWrite::Change);

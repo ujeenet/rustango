@@ -342,6 +342,7 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::tenancy::permissions` | `rustango::auth::permissions` |
 | `rustango::tenancy::principal` | `rustango::auth::principal` |
 | `rustango::tenancy::{User, Principal, OptionalPrincipal, PrincipalKind, AuthenticatedUser, CurrentUser}` | `rustango::auth::…` |
+| `rustango::admin::object_permissions::{AdminWrite, AdminSuperuserFields}` | `rustango::auth::object_permissions::…` |
 
 ---
 

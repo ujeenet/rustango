@@ -45,11 +45,17 @@
 
 mod actor;
 pub(crate) mod cascade;
+mod fields;
 mod scope;
 
 #[cfg(feature = "tenancy")]
 pub(crate) use actor::credential_tenant;
 pub use actor::{is_superuser, Actor};
+pub(crate) use fields::lock_user_credentials;
+#[cfg(feature = "template_views")]
+pub(crate) use fields::locked_for;
+pub(crate) use fields::{superuser_fields, LockedFields};
+pub use fields::{AdminSuperuserFields, AdminWrite};
 pub use scope::{for_table as queryset_scopes_for, QuerySetScope, QuerySetScopeFn};
 pub(crate) use scope::{row_pk, view_hook_rows, warn_scan_cap, ViewHookRows};
 

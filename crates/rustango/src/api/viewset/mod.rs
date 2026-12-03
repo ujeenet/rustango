@@ -2083,7 +2083,7 @@ fn superuser_only_fields(
     }
     #[cfg(feature = "admin")]
     {
-        use crate::admin::object_permissions::{superuser_fields, AdminWrite};
+        use crate::auth::object_permissions::{superuser_fields, AdminWrite};
         let action = match write {
             crate::core::WriteKind::Insert => AdminWrite::Add,
             crate::core::WriteKind::Update => AdminWrite::Change,

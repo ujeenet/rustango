@@ -1146,7 +1146,7 @@ async fn visible_child_rows(
     let mut rows = select_rows_as_json(pool, &query, &fields).await?;
     let fetched = rows.len();
     rows.retain(|row| {
-        crate::admin::object_permissions::is_allowed(child.table, "view", parts, Some(row))
+        crate::auth::object_permissions::is_allowed(child.table, "view", parts, Some(row))
     });
     Ok((rows, fetched))
 }
@@ -1205,7 +1205,7 @@ fn inline_locks(
     pins: &[&str],
     state: Option<&AppState>,
 ) -> Vec<&'static str> {
-    use super::object_permissions::{superuser_fields, AdminWrite};
+    use crate::auth::object_permissions::{superuser_fields, AdminWrite};
     let mut out: Vec<&'static str> = child
         .scalar_fields()
         .filter(|f| pins.contains(&f.column))
@@ -1260,7 +1260,7 @@ impl InlineTarget {
         let pins = scope.columns();
         // An inline row may be added or changed: lock for both.
         let locked = inline_locks(child, inline_readonly, &pins, Some(state));
-        let add = state.locked_fields(child, super::object_permissions::AdminWrite::Add);
+        let add = state.locked_fields(child, crate::auth::object_permissions::AdminWrite::Add);
         let secrets = display
             .iter()
             .filter(|f| is_secret_field(&cfg, f))
@@ -1339,7 +1339,7 @@ impl InlineTarget {
             ..SelectQuery::new(self.child)
         };
         for row in select_rows_as_json(pool, &query, &fields).await? {
-            let visible = crate::admin::object_permissions::is_allowed(
+            let visible = crate::auth::object_permissions::is_allowed(
                 self.child.table,
                 "view",
                 parts,
@@ -1854,7 +1854,7 @@ async fn plan_target(
                 if !state.can_add(table) {
                     return Err(read_only().into());
                 }
-                if !crate::admin::object_permissions::is_allowed(table, "add", parts, None) {
+                if !crate::auth::object_permissions::is_allowed(table, "add", parts, None) {
                     return Err(refused("add").into());
                 }
                 let mut values = target.values(&row, false).map_err(|e| bad_row(idx, e))?;
@@ -1936,7 +1936,7 @@ async fn plan_target(
                 let Some(before) = own.get(target.child, &pk, &raw_pk)? else {
                     continue;
                 };
-                if !crate::admin::object_permissions::is_allowed(
+                if !crate::auth::object_permissions::is_allowed(
                     table,
                     "delete",
                     parts,
@@ -1986,8 +1986,7 @@ async fn plan_target(
             if state.is_read_only(table) {
                 return Err(read_only().into());
             }
-            if !crate::admin::object_permissions::is_allowed(table, "change", parts, Some(&before))
-            {
+            if !crate::auth::object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
             }
             links.push(PendingLink {

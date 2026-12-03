@@ -3127,7 +3127,7 @@ fn canonical_form(
 fn locked_fields(table: &str, kind: crate::core::WriteKind, parts: &Parts) -> Vec<&'static str> {
     #[cfg(feature = "admin")]
     {
-        use crate::admin::object_permissions::{locked_for, AdminWrite};
+        use crate::auth::object_permissions::{locked_for, AdminWrite};
         let action = match kind {
             crate::core::WriteKind::Insert => AdminWrite::Add,
             crate::core::WriteKind::Update => AdminWrite::Change,

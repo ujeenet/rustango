@@ -488,7 +488,7 @@ mod tests {
     /// Only a superuser adds, changes, deletes or views a rule: rules name roles and claims.
     #[test]
     fn landing_rules_are_superuser_only_in_the_admin() {
-        use crate::admin::object_permissions::is_allowed;
+        use crate::auth::object_permissions::is_allowed;
         let parts = |scoped: bool| {
             let mut p = axum::http::Request::builder()
                 .body(())

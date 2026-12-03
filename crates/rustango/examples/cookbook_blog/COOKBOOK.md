@@ -1729,12 +1729,12 @@ RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS=900   # 15 min
 
 **When**: Operators want to inspect or edit role memberships, role-level codename grants, and per-user overrides without reaching for SQL or the `assign_role` / `grant_role_perm` / `set_user_perm` Rust APIs.
 
-**API**: [`tenancy::permissions`](../../src/tenancy/permissions.rs) — Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`tenancy::auth`](../../src/tenancy/auth.rs).
+**API**: [`auth::permissions`](../../src/auth/permissions.rs) — Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`auth::user`](../../src/auth/user.rs).
 
 Plus a **Roles & permissions panel** rendered on the user detail page (`/{admin_url}/rustango_users/{id}`):
 
 - Lists each assigned role with a link to its detail page.
-- Lists the user's effective codenames — union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/tenancy/permissions.rs) check uses, so what you see is what `has_perm` enforces.
+- Lists the user's effective codenames — union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/auth/permissions.rs) check uses, so what you see is what `has_perm` enforces.
 - Quick links to the four manage-able junction tables for inline editing of memberships, role-level grants, and per-user overrides.
 - Hides itself silently when the permission tables haven't been seeded — same posture as the audit-trail panel.
 
@@ -1747,7 +1747,7 @@ cargo run -- create-user acme alice --password Hunter2-alice-pw
 # Edit role-level grants at /admin/rustango_role_permissions
 ```
 
-**Verified by**: `tests/admin_user_roles_panel_live.rs::user_detail_page_renders_roles_and_effective_perms` (provisions a user with one role granting two codenames, one direct grant, one explicit denial; asserts the panel renders the role + effective grants and that the denial suppresses the role-granted codename); plus `tenancy::permissions::admin_config_tests` (asserts every junction model carries `admin(...)` and stays in `ModelScope::Tenant`).
+**Verified by**: `tests/admin_user_roles_panel_live.rs::user_detail_page_renders_roles_and_effective_perms` (provisions a user with one role granting two codenames, one direct grant, one explicit denial; asserts the panel renders the role + effective grants and that the denial suppresses the role-granted codename); plus `auth::permissions::admin_config_tests` (asserts every junction model carries `admin(...)` and stays in `ModelScope::Tenant`).
 
 **Out of scope**: inline assign/revoke buttons on the user detail panel (currently read-only — manage via junction tables); `rustango_permissions` catalog as an admin page (it has no Rust `Model` today; adding one would diff against existing tenants' bootstrap snapshots — needs a schema-aware migration).
 

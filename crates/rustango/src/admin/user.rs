@@ -121,7 +121,7 @@ inventory::submit! {
     }
 }
 
-super::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");
+crate::auth::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");
 #[cfg(feature = "admin-sso")]
 crate::register_admin_superuser_fields!(AdminUser, Add, [email]);
 #[cfg(feature = "admin-sso")]
