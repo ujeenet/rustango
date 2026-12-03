@@ -203,6 +203,7 @@ async fn index_count(pool: &Pool, index: String) -> i64 {
         rustango::sql::DialectKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(i64,)> = raw_query_pool(sql, vec![SqlValue::String(index)], pool)
         .await

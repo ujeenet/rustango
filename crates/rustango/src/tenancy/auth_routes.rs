@@ -584,6 +584,7 @@ impl std::fmt::Debug for LoginInput {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct UserBrief {
     pub user_id: i64,
     pub username: String,
@@ -591,6 +592,7 @@ pub struct UserBrief {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct LoginOutput {
     pub access: String,
     pub refresh: String,
@@ -749,6 +751,7 @@ pub struct RefreshInput {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct RefreshOutput {
     pub access: String,
     pub refresh: String,

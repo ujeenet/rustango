@@ -164,6 +164,8 @@ untouched.
 
 - `rustango::sql::LoadRelatedMy`, `LoadRelatedSqlite` and `MysqlAutoIdSet` are no longer public; derives still implement them. `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*` markers are hidden from the docs and may change: in generic code bound on `QuerySet<T>: FetcherPool<T>` (or the other extension traits) instead.
 
+- Every public enum is now `#[non_exhaustive]`, as are output-only structs (reports, outcomes, events, observer contexts such as `PruneReport`, `TenantMigrationReport`, `PostSaveContext`, `ConnectDiagnosis`, `JobDeadLetter`). The ones left closed are the value wrappers `Auto` and `ForeignKey`, and enums fixed by a spec (`SameSite`, `ChangeFreq`, `Weight`, `ParameterIn`, `NullsOrder`, `CursorDirection`). Add a `_ =>` arm to a `match` on one of the enums (`Pool`, `DialectKind`, `TenantPool`, `Operation`, `MigrationEvent`, and the rest), and write `..` in a pattern that destructures one of the structs. You can no longer build these structs with a literal outside the crate.
+
 Removed (each was `#[deprecated]`):
 
 - Derived `<child>_set_pool`, `save_pool`, `delete_pool`, `insert_pool`: drop the `_pool` suffix (`save`, `delete`, `insert`, `<child>_set`).

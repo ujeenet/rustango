@@ -57,6 +57,7 @@ impl From<crate::sql::ExecError> for OperatorError {
 
 /// What [`set_active`] did.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     Changed,
     /// Already in the requested state — reported, not an error, so a retried

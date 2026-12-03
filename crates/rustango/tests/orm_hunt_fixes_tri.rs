@@ -679,6 +679,7 @@ async fn one_conn(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 

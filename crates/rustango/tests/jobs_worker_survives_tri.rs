@@ -1543,6 +1543,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
         rustango::sql::DialectKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rustango_jobs_queue_idx'"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(probe, Vec::new(), pool)
         .await

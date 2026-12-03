@@ -401,6 +401,7 @@ pub struct BulkAction {
 /// case surfaces a clear runtime error rather than corrupting the
 /// connection.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum BulkActionHandler {
     Pool(BulkActionFn),
     /// Runs in the write's transaction, on either router's pool.

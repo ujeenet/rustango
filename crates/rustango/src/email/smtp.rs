@@ -31,6 +31,7 @@ use super::{Email, MailError, Mailer};
 
 /// TLS posture for the SMTP connection. Defaults to [`TlsMode::StartTls`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TlsMode {
     /// Plain TCP, no encryption. Only safe on localhost / internal
     /// networks. Servers conventionally listen on port 25.

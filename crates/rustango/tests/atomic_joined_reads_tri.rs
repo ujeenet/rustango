@@ -51,6 +51,7 @@ async fn one_conn(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -363,7 +364,8 @@ async fn non_transactional_statements_are_refused(pool: &Pool) {
             "CREATE INDEX CONCURRENTLY ajr_label_idx ON ajr_note (label)"
         }
         rustango::sql::DialectKind::Sqlite => "VACUUM",
-        rustango::sql::DialectKind::Mysql => return, // MySQL: every DDL is refused, see above.
+        rustango::sql::DialectKind::Mysql => return, // MySQL: every DDL is refused, see above.,
+        _ => unreachable!("unhandled variant"),
     };
     let p = one_conn(pool).await;
     let q = p.clone();

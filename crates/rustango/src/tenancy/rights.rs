@@ -77,6 +77,7 @@ pub struct RightCheck {
 /// The rights one storage mode needs, each yes, no or unknown, and what
 /// to do about the missing ones. Holds no password.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RightsReport {
     required: RequiredRights,
     backend: &'static str,

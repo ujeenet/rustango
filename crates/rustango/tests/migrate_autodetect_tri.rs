@@ -1539,6 +1539,7 @@ async fn hand_named_and_composite_fks_survive(pool: &Pool) {
                     &[b, "hand_fk", "author_id", a, "id"],
                 ),
             ],
+            _ => unreachable!("unhandled variant"),
         };
         for sql in rename {
             raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
@@ -2280,6 +2281,7 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
         }
         rustango::sql::DialectKind::Postgres => assert!(!has_x, "rolled back: {err:?}"),
         rustango::sql::DialectKind::Mysql => {}
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -2931,6 +2933,7 @@ async fn column_comment(pool: &Pool, t: &str, column: &str) -> Option<String> {
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND COLUMN_NAME = '{column}'"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
@@ -2980,6 +2983,7 @@ async fn table_comment(pool: &Pool, t: &str) -> Option<String> {
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}'"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
@@ -3433,6 +3437,7 @@ async fn fk_names(pool: &Pool, t: &str) -> Option<Vec<(String, String)>> {
              AND TABLE_NAME = '{t}' AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY 1"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     Some(
         rustango::sql::raw_query_pool(&sql, Vec::new(), pool)

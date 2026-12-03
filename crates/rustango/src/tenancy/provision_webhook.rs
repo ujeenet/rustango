@@ -73,6 +73,7 @@ use super::provision_store::{self as store, RunState};
 
 /// Where a new tenant's database URL comes from.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum UrlPolicy {
     /// Derive it, substituting `{slug}` in the template.
     ///
@@ -241,6 +242,7 @@ impl std::fmt::Debug for ProvisionPayload {
 
 /// What the caller gets back.
 #[derive(Debug, serde::Serialize)]
+#[non_exhaustive]
 pub struct Accepted {
     pub run_id: i64,
     pub slug: String,

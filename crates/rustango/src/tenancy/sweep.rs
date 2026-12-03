@@ -57,6 +57,7 @@ use super::pools::TenantPools;
 
 /// What happened for one tenant.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TenantOutcome<T, E> {
     /// The tenant's slug.
     pub slug: String,

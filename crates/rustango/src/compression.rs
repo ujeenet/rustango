@@ -53,6 +53,7 @@ use flate2::Compression;
 use crate::body_limit::collect_capped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Encoding {
     Gzip,
     Deflate,

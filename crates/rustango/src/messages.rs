@@ -57,6 +57,7 @@ use sha2::Sha256;
 
 /// Message severity, in five levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Level {
     Debug,
     Info,

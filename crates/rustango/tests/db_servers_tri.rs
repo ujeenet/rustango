@@ -52,6 +52,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -101,6 +102,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         rustango::testkit::migrate_framework(&registry)
@@ -359,6 +361,7 @@ async fn a_probe_reports_the_admin_rights(pool: &Pool) {
         }
         BackendKind::MySql => assert!(report.server_version.is_some(), "{report:?}"),
         BackendKind::Sqlite => assert!(report.can_provision(), "{:?}", report.blocker()),
+        _ => unreachable!("unhandled variant"),
     }
 }
 

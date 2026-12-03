@@ -120,12 +120,14 @@ mod scenarios {
                             Outcome::Ran => "ran",
                             Outcome::RanPartial { .. } => "partial",
                             Outcome::Faked => "faked",
+                            _ => unreachable!("unhandled variant"),
                         };
                         format!("done:{name}:{index}/{total}:{o}")
                     }
                     MigrationEvent::Failed {
                         name, index, total, ..
                     } => format!("fail:{name}:{index}/{total}"),
+                    _ => unreachable!("unhandled variant"),
                 })
                 .collect()
         }

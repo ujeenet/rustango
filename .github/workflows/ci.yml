@@ -407,7 +407,7 @@ jobs:
             --test one_redirect_sanitizer \
             --test one_html_escaper \
             --test pool_construction \
-            --test public_errors_are_non_exhaustive \
+            --test public_enums_are_non_exhaustive \
             --test sqlite_datetime_ddl_is_consistent \
             --test system_migration_scopes \
             --test tracing_targets \

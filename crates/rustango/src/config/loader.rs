@@ -87,6 +87,7 @@ impl ConfigError {
 /// A TOML syntax error without the source text: `toml`'s own error
 /// quotes the offending line, which can hold a secret (#2108).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TomlSyntaxError {
     message: String,
     line_col: Option<(usize, usize)>,

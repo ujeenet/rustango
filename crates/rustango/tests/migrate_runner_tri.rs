@@ -2373,6 +2373,7 @@ fn url_of(pool: &Pool, file: &std::path::Path) -> String {
         rustango::sql::DialectKind::Postgres => Backend::Postgres.url().expect("DATABASE_URL"),
         rustango::sql::DialectKind::Mysql => Backend::MySql.url().expect("MYSQL_TEST_URL"),
         rustango::sql::DialectKind::Sqlite => format!("sqlite://{}?mode=rwc", file.display()),
+        _ => unreachable!("unhandled variant"),
     }
 }
 

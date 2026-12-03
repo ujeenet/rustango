@@ -53,6 +53,7 @@ async fn tenant_db(pool: &Pool) -> (BackendKind, String, Option<Box<dyn std::any
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(_) => (BackendKind::Sqlite, "sqlite::memory:".into(), None),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -156,6 +157,7 @@ async fn create_refuses_a_host_claimed_meanwhile(pool: &Pool) {
             Pool::Mysql(p) => create_tenant(&TenantPools::new(p), "", dir, &s, opts).await,
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(p) => create_tenant(&TenantPools::new(p), "", dir, &s, opts).await,
+            _ => unreachable!("unhandled variant"),
         }
     };
     let r = racing_an_extra_host(pool, owner, &host, create).await;
@@ -270,6 +272,7 @@ fn port_offset(pool: &Pool) -> u32 {
         rustango::sql::DialectKind::Postgres => 10_000,
         rustango::sql::DialectKind::Mysql => 20_000,
         rustango::sql::DialectKind::Sqlite => 30_000,
+        _ => unreachable!("unhandled variant"),
     }
 }
 

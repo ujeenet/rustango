@@ -101,6 +101,7 @@ impl PoolError {
 /// A wrapper around any sqlx pool rustango supports. Cloning is
 /// cheap: sqlx already keeps the pool behind an `Arc`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Pool {
     #[cfg(feature = "postgres")]
     Postgres(sqlx::PgPool),

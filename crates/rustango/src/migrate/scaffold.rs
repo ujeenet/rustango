@@ -48,6 +48,7 @@ pub struct StartAppOptions {
 /// Outcome of [`startapp`]: which files were written and which were
 /// skipped because they already existed.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct StartAppReport {
     /// Paths, relative to `project_root`, that were newly written.
     pub written: Vec<String>,

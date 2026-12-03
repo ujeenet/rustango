@@ -203,6 +203,7 @@ async fn database_mode_tenant_admin(backend: Backend) {
             assert!(r.expect("tenants").all_ok());
             pools.scoped_pool_dyn(&org).await.unwrap()
         }
+        _ => unreachable!("unhandled variant"),
     };
     assert_passkeys_on_tenant_only(&tenant, &registry).await;
     let router = tenant_admin(tenant);

@@ -189,6 +189,7 @@ impl LoginScope {
 /// waiting to check it. The response is the same whether or not the
 /// account exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoginRefused {
     /// Too many attempts: `429` with `Retry-After`.
     Throttled { retry_after_secs: u64 },

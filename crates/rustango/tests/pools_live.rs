@@ -101,6 +101,7 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     match tp {
         TenantPool::Schema { schema, .. } => assert_eq!(schema, "acme_tp_t1"),
         TenantPool::Database { .. } => panic!("expected Schema variant"),
+        _ => unreachable!("unhandled variant"),
     }
 
     drop_schema(&pool, "acme_tp_t1").await;

@@ -62,11 +62,13 @@ impl Recorder {
                         StepStatus::Ok => "ok",
                         StepStatus::Skipped(_) => "skipped",
                         StepStatus::Failed(_) => "failed",
+                        _ => unreachable!("unhandled variant"),
                     };
                     Some(format!("{step:?}:{s}"))
                 }
                 ProvisionEvent::Registered { .. } => Some("registered".to_owned()),
                 ProvisionEvent::Migration(_) => None,
+                _ => unreachable!("unhandled variant"),
             })
             .collect()
     }

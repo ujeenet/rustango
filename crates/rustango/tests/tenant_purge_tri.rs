@@ -34,6 +34,7 @@ async fn purge_on(pool: &Pool, slug: &str) -> Result<Report, TenancyError> {
         Pool::Mysql(p) => decommission(&TenantPools::new(p.clone()), slug, action).await,
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => decommission(&TenantPools::new(p.clone()), slug, action).await,
+        _ => unreachable!("unhandled variant"),
     }
 }
 

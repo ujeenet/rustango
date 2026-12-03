@@ -984,6 +984,7 @@ impl Schema {
 /// [`SecurityScheme::oauth2_authorization_code`].
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum SecurityScheme {
     #[serde(rename = "http")]
     Http {

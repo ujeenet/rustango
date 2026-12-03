@@ -66,6 +66,7 @@ pub struct ReceiverId(u64);
 
 /// Which change caused the signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum M2mAction {
     /// One destination added, through `M2MManager::add_pool`.
     Add,

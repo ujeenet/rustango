@@ -236,6 +236,7 @@ impl ViewSetThrottle {
 
 /// Pagination strategy for ViewSet list endpoints.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum PaginationStyle {
     /// 1-based page numbering — `?page=1&page_size=20`. Returns
     /// `count`, `page` and `last_page`. Runs `COUNT(*)` per request.

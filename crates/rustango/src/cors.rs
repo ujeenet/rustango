@@ -67,6 +67,7 @@ const FRAMEWORK_RESPONSE_HEADERS: [&str; 5] = [
 
 /// Origin matching policy.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum AllowOrigin {
     /// Accept any origin. Sends `Access-Control-Allow-Origin: *`.
     Any,

@@ -903,6 +903,7 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
         rustango::sql::DialectKind::Sqlite => {
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(Option<String>,)> =
         rustango::sql::raw_query_pool(sql, vec![SqlValue::String(NAME.into())], pool)

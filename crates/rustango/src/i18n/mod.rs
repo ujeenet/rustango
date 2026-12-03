@@ -296,6 +296,7 @@ pub fn known_locales() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// usable content locale even when `known == false` — content translation
 /// is code-agnostic; only chrome/plural/RTL degrade.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LocaleInfo {
     /// The queried code, lowercased.
     pub code: String,

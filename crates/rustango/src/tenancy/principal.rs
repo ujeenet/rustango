@@ -29,6 +29,7 @@ use super::middleware::AuthenticatedUser;
 /// matters: an agent token acts *for* a user but is not that user sitting at a
 /// browser, and an audit trail that cannot tell them apart is worth less.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PrincipalKind {
     /// A signed-in user — session cookie or a Bearer access token.
     User,

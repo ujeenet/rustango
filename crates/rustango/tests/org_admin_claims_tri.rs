@@ -47,6 +47,7 @@ async fn port(pool: &Pool, i: u32) -> i32 {
         rustango::sql::DialectKind::Postgres => 0,
         rustango::sql::DialectKind::Mysql => 1,
         rustango::sql::DialectKind::Sqlite => 2,
+        _ => unreachable!("unhandled variant"),
     };
     let mut p = i32::try_from(1_000 + backend * 6_000 + run * 10 + i).unwrap();
     while Org::objects()

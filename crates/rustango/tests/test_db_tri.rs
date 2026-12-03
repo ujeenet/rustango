@@ -149,6 +149,7 @@ async fn truncate_unlisted_child_follows_the_dialect(pool: &Pool) {
             assert_eq!(counts(pool).await, (1, 1), "rolled back");
             return;
         }
+        _ => unreachable!("unhandled variant"),
     }
     let mut p = Parent {
         id: Auto::default(),

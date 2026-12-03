@@ -254,6 +254,7 @@ pub struct DbServerSpec {
 
 /// What [`update`] does with the saved password.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PasswordChange {
     Keep,
     Set(LoginPassword),

@@ -69,6 +69,7 @@ impl Preflight {
 
 /// What a successful pre-flight found.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Reachable {
     /// Where we reached, password removed.
     pub endpoint: String,

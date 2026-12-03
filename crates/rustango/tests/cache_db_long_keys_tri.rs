@@ -133,6 +133,7 @@ async fn home_schema(pool: &Pool) -> String {
                     .expect("current database");
             rows[0].0.clone()
         }
+        _ => unreachable!("unhandled variant"),
     }
 }
 

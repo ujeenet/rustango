@@ -624,7 +624,7 @@ async fn grouped_aggregate_order_by_ungrouped_join_column(pool: &Pool) {
                     .expect("sql_mode");
             mode[0].0.contains("ONLY_FULL_GROUP_BY")
         }
-        rustango::sql::DialectKind::Postgres => true,
+        _ => true,
     };
     if strict {
         // Rejected for the grouping, not for a column the rows lack.

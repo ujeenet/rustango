@@ -67,6 +67,7 @@ use axum::http::request::Parts;
 /// * [`InlineKind::Stacked`]: one `<fieldset>` per child, each field
 ///   on its own line. Good for long or multi-line rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InlineKind {
     /// Table-row layout: one row per child.
     Tabular,
