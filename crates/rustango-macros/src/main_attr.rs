@@ -5,6 +5,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::spanned::Spanned;
 
+#[allow(clippy::needless_pass_by_value)] // mirrors the proc-macro entry signature
 pub(crate) fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
     let mut input: syn::ItemFn = syn::parse2(item)?;
     if input.sig.asyncness.is_none() {

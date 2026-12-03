@@ -31,7 +31,7 @@ pub(crate) struct CollectedFields {
     pub(crate) from_row_inits: Vec<TokenStream2>,
     /// Aliased counterparts of `from_row_inits` — read columns via
     /// `format!("{prefix}__{col}")` aliases so a Model can be
-    /// decoded from a JOINed row's projected target columns.
+    /// decoded from a `JOINed` row's projected target columns.
     pub(crate) from_aliased_row_inits: Vec<TokenStream2>,
     /// MySQL twins of `from_row_inits` / `from_aliased_row_inits`.
     pub(crate) from_row_inits_my: Vec<TokenStream2>,
@@ -54,7 +54,7 @@ pub(crate) struct CollectedFields {
     /// field. Run after `insert_returning` to populate the model.
     pub(crate) auto_assigns: Vec<TokenStream2>,
     /// `(ident, column_literal, is_uuid)` for every Auto field. Used by
-    /// the bulk_insert codegen to rebuild assigns against `_row_mut`
+    /// the `bulk_insert` codegen to rebuild assigns against `_row_mut`
     /// instead of `self`.
     pub(crate) auto_field_idents: Vec<(syn::Ident, String, bool)>,
     /// #1028 — `(ident, column)` for each `generated_as` field. Drives
@@ -92,7 +92,7 @@ pub(crate) struct CollectedFields {
     /// upsert marks it `generated` for the MySQL key guard.
     pub(crate) uuid_v7_fields: Vec<(syn::Ident, String)>,
     /// `let _i_unset_<n> = matches!(rows[0].<auto_field>, Auto::Unset);`
-    /// + the loop that asserts every row matches. One pair per Auto
+    /// and the loop that asserts every row matches. One pair per Auto
     /// field. Empty when `has_auto == false`.
     pub(crate) bulk_auto_uniformity: Vec<TokenStream2>,
     /// Identifier of the first Auto field, used as the witness for
@@ -123,7 +123,7 @@ pub(crate) struct CollectedFields {
     /// SQL column name of the `#[rustango(soft_delete)]` field, if
     /// the model has one. Drives emission of the `soft_delete_on` /
     /// `restore_on` inherent methods. At most one such column per
-    /// model is allowed; collect_fields rejects duplicates.
+    /// model is allowed; `collect_fields` rejects duplicates.
     pub(crate) soft_delete_column: Option<String>,
     /// Rust field ident of the `#[rustango(soft_delete)]` field —
     /// companion to `soft_delete_column` for emitting predicates
@@ -136,7 +136,7 @@ pub(crate) struct FkRelation {
     /// Inner type of `ForeignKey<T, K>` — the parent model. The reverse
     /// helper is emitted as `impl <ParentType> { … }`.
     pub(crate) parent_type: Type,
-    /// Rust field ident of the FK. Its name is the key for select_related,
+    /// Rust field ident of the FK. Its name is the key for `select_related`,
     /// prefetch and filters; the SQL column may differ (#1936).
     pub(crate) field_ident: syn::Ident,
     /// `K`'s underlying scalar kind — drives the `match SqlValue { … }`
@@ -145,7 +145,7 @@ pub(crate) struct FkRelation {
     /// user wrote `ForeignKey<T, String>`, `ForeignKey<T, Uuid>`, etc.
     pub(crate) pk_kind: DetectedKind,
     /// `true` when the field is `Option<ForeignKey<T, K>>` (nullable
-    /// FK column). Drives the `Some(...)` wrapping in load_related
+    /// FK column). Drives the `Some(...)` wrapping in `load_related`
     /// assignment and `.as_ref().map(...)` in the FK PK accessor so
     /// the codegen matches the field's declared shape.
     pub(crate) nullable: bool,
@@ -514,6 +514,7 @@ pub(crate) fn collect_fields(
     Ok(out)
 }
 
+#[allow(clippy::struct_excessive_bools)] // one flag per field property
 pub(crate) struct FieldInfo<'a> {
     ident: &'a syn::Ident,
     column: String,
@@ -531,7 +532,7 @@ pub(crate) struct FieldInfo<'a> {
     from_row_init: TokenStream2,
     /// Variant of [`Self::from_row_init`] that reads the column via
     /// `format!("{prefix}__{col}")` so a model can be decoded out of
-    /// the aliased columns of a JOINed row. Drives slice 9.0d's
+    /// the aliased columns of a `JOINed` row. Drives slice 9.0d's
     /// `Self::__rustango_from_aliased_row(row, prefix)` per-Model
     /// helper that `select_related` calls when stitching loaded FKs.
     from_aliased_row_init: TokenStream2,
@@ -546,14 +547,14 @@ pub(crate) struct FieldInfo<'a> {
     /// to point the generated method at the right child model.
     fk_inner: Option<Type>,
     /// `K`'s scalar kind for a `ForeignKey<T, K>` field. Mirrors
-    /// `kind` (since ForeignKey detection sets `kind` to K's
+    /// `kind` (since `ForeignKey` detection sets `kind` to K's
     /// underlying type) but stored separately for clarity at the
     /// `FkRelation` construction site, which only sees the FK's
     /// surface fields.
     fk_pk_kind: DetectedKind,
     /// `true` when the field is `Option<ForeignKey<T, K>>` rather than
-    /// the bare `ForeignKey<T, K>`. Routes the load_related and
-    /// fk_pk_access emitters to wrap assignments / accessors in
+    /// the bare `ForeignKey<T, K>`. Routes the `load_related` and
+    /// `fk_pk_access` emitters to wrap assignments / accessors in
     /// `Some(...)` / `as_ref().map(...)` respectively, so a nullable
     /// FK column compiles end-to-end. The DDL writer reads this off
     /// the field schema (`nullable` flag); the macro just needs to

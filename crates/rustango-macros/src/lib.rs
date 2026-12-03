@@ -6,6 +6,9 @@
 //! * an inherent `objects()` returning a `QuerySet<Self>`,
 //! * a `sqlx::FromRow` impl so query results decode into the struct.
 
+// Token choices read as `match opt { Some(..) => quote!(..), None => quote!(..) }`.
+#![allow(clippy::single_match_else, clippy::map_unwrap_or)]
+
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -36,12 +39,11 @@ use syn::{parse_macro_input, DeriveInput};
 pub(crate) fn rustango_root() -> TokenStream2 {
     use proc_macro_crate::{crate_name, FoundCrate};
     match crate_name("rustango") {
-        Ok(FoundCrate::Itself) => quote!(::rustango),
         Ok(FoundCrate::Name(name)) => {
             let ident = proc_macro2::Ident::new(&name, proc_macro2::Span::call_site());
             quote!(::#ident)
         }
-        Err(_) => quote!(::rustango),
+        Ok(FoundCrate::Itself) | Err(_) => quote!(::rustango),
     }
 }
 
@@ -86,7 +88,7 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
 }
 
 /// Derive a `router(prefix, pool) -> axum::Router` associated method on a
-/// marker struct, wiring the full CRUD ViewSet in one annotation.
+/// marker struct, wiring the full CRUD `ViewSet` in one annotation.
 ///
 /// ```ignore
 /// #[derive(ViewSet)]

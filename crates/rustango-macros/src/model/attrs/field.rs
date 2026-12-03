@@ -7,6 +7,7 @@ use crate::util::parse::{
 };
 use syn::LitStr;
 
+#[allow(clippy::struct_excessive_bools)] // one flag per attribute key
 pub(crate) struct FieldAttrs {
     pub(crate) column: Option<String>,
     pub(crate) primary_key: bool,

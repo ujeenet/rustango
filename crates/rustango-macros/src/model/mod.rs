@@ -193,7 +193,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    check_known_columns(&container.indexes, &container.get_latest_by, &collected)?;
+    check_known_columns(
+        &container.indexes,
+        container.get_latest_by.as_ref(),
+        &collected,
+    )?;
 
     // Build the audit_track list for ModelSchema: None when no audit attr,
     // Some(empty) when audit present without track, Some(names) when explicit.
@@ -325,7 +329,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             .filter(|c| {
                 track_set
                     .as_ref()
-                    .map_or(true, |s| s.contains(c.name.as_str()))
+                    .is_none_or(|s| s.contains(c.name.as_str()))
             })
             .collect()
     });
@@ -477,7 +481,7 @@ pub(crate) fn check_temporary(
 /// compile error; an expression index such as `lower(email)` is not checked.
 pub(crate) fn check_known_columns(
     indexes: &[IndexAttr],
-    get_latest_by: &Option<(String, bool, proc_macro2::Span)>,
+    get_latest_by: Option<&(String, bool, proc_macro2::Span)>,
     collected: &CollectedFields,
 ) -> syn::Result<()> {
     let is_column = |c: &str| collected.column_entries.iter().any(|e| e.column == c);

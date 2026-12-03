@@ -162,7 +162,7 @@ pub(crate) fn load_related_impl_tokens(
 }
 
 /// MySQL counterpart of [`load_related_impl_tokens`] — v0.23.0-batch8.
-/// Emits a call to the cfg-gated `__impl_my_load_related!` macro_rules,
+/// Emits a call to the cfg-gated `__impl_my_load_related!` `macro_rules`,
 /// which expands to a `LoadRelatedMy` impl when rustango is built with
 /// the `mysql` feature, and to nothing otherwise. The decoded parent
 /// is read via `__rustango_from_aliased_my_row` (the MySQL aliased
@@ -667,7 +667,7 @@ pub(crate) fn generic_m2m_accessor_tokens(
 ///   <child_fk_column> = OuterRef("<self_pk_column>"))`. Eloquent
 ///   `whereHas` parity (without the closure-style sub-predicate
 ///   refinement — that's a follow-up; users can layer additional
-///   predicates by constructing the SelectQuery themselves and
+///   predicates by constructing the `SelectQuery` themselves and
 ///   calling `where_raw(exists(query))` from `crate::core::subquery`).
 /// - `<name>_not_exists_expr()` → same but `NOT EXISTS`. Eloquent
 ///   `whereDoesntHave` parity.
@@ -879,6 +879,7 @@ pub(crate) fn reverse_has_accessor_tokens(
 ///
 /// Tri-dialect: `IN (subquery)` is portable across PG / MySQL /
 /// SQLite — no LATERAL or backend-specific syntax involved.
+#[allow(clippy::similar_names)] // `intermediate_*` / `far_*` pairs
 pub(crate) fn through_accessor_tokens(
     struct_name: &syn::Ident,
     through_relations: &[ThroughAttr],

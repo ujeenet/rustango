@@ -146,8 +146,7 @@ pub(crate) fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
             return Err(syn::Error::new(
                 field_span,
                 format!(
-                    "Q!(): unknown lookup suffix `__{}`. Supported: __exact / __iexact / __ne / __gt / __gte / __lt / __lte / __contains / __icontains / __startswith / __istartswith / __endswith / __iendswith / __in / __not_in / __isnull / __between / __regex / __iregex",
-                    suffix
+                    "Q!(): unknown lookup suffix `__{suffix}`. Supported: __exact / __iexact / __ne / __gt / __gte / __lt / __lte / __contains / __icontains / __startswith / __istartswith / __endswith / __iendswith / __in / __not_in / __isnull / __between / __regex / __iregex"
                 ),
             ));
         }

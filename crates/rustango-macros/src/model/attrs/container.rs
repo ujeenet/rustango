@@ -7,6 +7,7 @@ use crate::model::attrs::ordering::{
 use crate::util::parse::{parse_flag, unknown_key_error, validate_table_name};
 use syn::{spanned::Spanned, DeriveInput, LitStr};
 
+#[allow(clippy::struct_excessive_bools)] // one flag per attribute key
 pub(crate) struct ContainerAttrs {
     pub(crate) table: Option<String>,
     pub(crate) display: Option<(String, proc_macro2::Span)>,
@@ -58,11 +59,11 @@ pub(crate) struct ContainerAttrs {
     pub(crate) excludes: Vec<ExcludeAttr>,
     /// Composite (multi-column) FKs declared via
     /// `#[rustango(fk_composite(name = "…", to = "…", on = (…), from = (…)))]`.
-    /// Sub-slice F.2 of the v0.15.0 ContentType plan.
+    /// Sub-slice F.2 of the v0.15.0 `ContentType` plan.
     pub(crate) composite_fks: Vec<CompositeFkAttr>,
     /// Generic ("any model") FKs declared via
     /// `#[rustango(generic_fk(name = "…", ct_column = "…", pk_column = "…"))]`.
-    /// Sub-slice F.4 of the v0.15.0 ContentType plan.
+    /// Sub-slice F.4 of the v0.15.0 `ContentType` plan.
     pub(crate) generic_fks: Vec<GenericFkAttr>,
     /// Where this model lives in a tenancy deployment, declared via
     /// `#[rustango(scope = "registry")]` or `#[rustango(scope = "tenant")]`.
@@ -73,7 +74,7 @@ pub(crate) struct ContainerAttrs {
     /// `#[rustango(access = "open" | "admin_only" | "never")]`: which
     /// generic surfaces may serve the table. Unset emits `None`.
     pub(crate) access: Option<String>,
-    /// Extra QuerySet accessor names from
+    /// Extra `QuerySet` accessor names from
     /// `#[rustango(manager_fn = "active")]`. Issue #289 / T2.6.
     /// Each value adds a `pub fn <name>() -> QuerySet<Self>` next to
     /// the default `Self::objects()`. Multiple attributes allowed.
@@ -403,7 +404,7 @@ pub(crate) struct ExcludeAttr {
 /// Parsed form of one `#[rustango(fk_composite(name = "audit_target",
 /// to = "rustango_audit_log", on = ("entity_table", "entity_pk"),
 /// from = ("table_name", "row_pk")))]` declaration. Sub-slice F.2 of
-/// the v0.15.0 ContentType plan — multi-column foreign keys live on
+/// the v0.15.0 `ContentType` plan — multi-column foreign keys live on
 /// the model, not the field.
 pub(crate) struct CompositeFkAttr {
     /// Logical relation name (free-form Rust identifier).
@@ -418,7 +419,7 @@ pub(crate) struct CompositeFkAttr {
 
 /// Parsed form of one `#[rustango(generic_fk(name = "target",
 /// ct_column = "content_type_id", pk_column = "object_pk"))]`
-/// declaration. Sub-slice F.4 of the v0.15.0 ContentType plan —
+/// declaration. Sub-slice F.4 of the v0.15.0 `ContentType` plan —
 /// generic ("any model") FKs live on the model, not the field.
 pub(crate) struct GenericFkAttr {
     /// Logical relation name (free-form Rust identifier).
@@ -450,7 +451,7 @@ pub(crate) struct M2MAttr {
 
 /// Parsed form of one `#[rustango(generic_m2m(...))]` declaration —
 /// polymorphic many-to-many (Eloquent `morphToMany`, issue #818). The
-/// junction carries a ContentType discriminator so unrelated models
+/// junction carries a `ContentType` discriminator so unrelated models
 /// share one pivot + related set.
 pub(crate) struct GenericM2MAttr {
     /// Accessor suffix: `tags` → generates `tags_m2m()`.
@@ -488,6 +489,7 @@ pub(crate) struct AuditAttrs {
 /// comma-separated strings; we validate each ident against the model's
 /// declared fields at compile time.
 #[derive(Default)]
+#[allow(clippy::type_complexity)] // `(title, fields)` lists with their span
 pub(crate) struct AdminAttrs {
     pub(crate) list_display: Option<(Vec<String>, proc_macro2::Span)>,
     pub(crate) search_fields: Option<(Vec<String>, proc_macro2::Span)>,
@@ -606,6 +608,7 @@ pub(crate) fn model_attrs(attrs: &[syn::Attribute]) -> syn::Result<Vec<&syn::Att
     Ok(out)
 }
 
+#[allow(clippy::similar_names, clippy::items_after_statements)] // `intermediate_*` / `far_*` pairs
 pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
     let mut out = ContainerAttrs {
         table: None,
@@ -855,7 +858,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                     ));
                 }
                 let ident = syn::Ident::new(&name, s.span());
-                if out.manager_fns.iter().any(|prev| *prev == ident) {
+                if out.manager_fns.contains(&ident) {
                     return Err(meta.error(format!(
                         "duplicate `manager_fn = \"{name}\"`"
                     )));
@@ -2010,7 +2013,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                     let rest_lc = rest.to_ascii_lowercase();
                     let op = rest_lc
                         .strip_prefix("with")
-                        .map(|r| r.trim_start())
+                        .map(str::trim_start)
                         .filter(|r| !r.is_empty())
                         .map(|_| {
                             // Pull the original-case op from `rest` after the
@@ -2115,7 +2118,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         syn::parenthesized!(content in value);
                         let lits: syn::punctuated::Punctuated<syn::LitStr, syn::Token![,]> =
                             content.parse_terminated(
-                                |p| p.parse::<syn::LitStr>(),
+                                syn::parse::ParseBuffer::parse::<syn::LitStr>,
                                 syn::Token![,],
                             )?;
                         let cols: Vec<String> = lits.iter().map(syn::LitStr::value).collect();

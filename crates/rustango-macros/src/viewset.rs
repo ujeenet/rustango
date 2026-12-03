@@ -13,7 +13,7 @@ pub(crate) struct ViewSetAttrs {
     fields: Vec<String>,
     filter_fields: Vec<String>,
     search_fields: Vec<String>,
-    /// (field_name, desc)
+    /// (`field_name`, desc)
     ordering: Vec<(String, bool)>,
     page_size: Option<usize>,
     read_only: bool,
@@ -61,19 +61,19 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let attrs = parse_viewset_attrs(input)?;
     let model_path = &attrs.model;
 
-    let field_lits = attrs.fields.iter().map(|f| f.as_str());
+    let field_lits = attrs.fields.iter().map(String::as_str);
 
     let filter_fields_call = if attrs.filter_fields.is_empty() {
         quote!()
     } else {
-        let lits = attrs.filter_fields.iter().map(|f| f.as_str());
+        let lits = attrs.filter_fields.iter().map(String::as_str);
         quote!(.filter_fields(&[ #(#lits),* ]))
     };
 
     let search_fields_call = if attrs.search_fields.is_empty() {
         quote!()
     } else {
-        let lits = attrs.search_fields.iter().map(|f| f.as_str());
+        let lits = attrs.search_fields.iter().map(String::as_str);
         quote!(.search_fields(&[ #(#lits),* ]))
     };
 
@@ -125,11 +125,11 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
     {
         quote!()
     } else {
-        let list_lits = perms.list.iter().map(|s| s.as_str());
-        let retrieve_lits = perms.retrieve.iter().map(|s| s.as_str());
-        let create_lits = perms.create.iter().map(|s| s.as_str());
-        let update_lits = perms.update.iter().map(|s| s.as_str());
-        let destroy_lits = perms.destroy.iter().map(|s| s.as_str());
+        let list_lits = perms.list.iter().map(String::as_str);
+        let retrieve_lits = perms.retrieve.iter().map(String::as_str);
+        let create_lits = perms.create.iter().map(String::as_str);
+        let update_lits = perms.update.iter().map(String::as_str);
+        let destroy_lits = perms.destroy.iter().map(String::as_str);
         quote! {
             .permissions(#root::__rt::viewset::ViewSetPerms {
                 list:     ::std::vec![ #(#list_lits.to_owned()),* ],

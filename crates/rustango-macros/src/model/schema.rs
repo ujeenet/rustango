@@ -27,6 +27,7 @@ pub(crate) fn capped_index_name(name: String) -> String {
     format!("{}_{hash:08x}", &name[..cut])
 }
 
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)] // one per `ModelSchema` slot
 pub(crate) fn model_impl_tokens(
     struct_name: &syn::Ident,
     model_name: &str,
@@ -85,7 +86,7 @@ pub(crate) fn model_impl_tokens(
     let audit_track_tokens = match audit_track {
         None => quote!(::core::option::Option::None),
         Some(names) => {
-            let lits = names.iter().map(|n| n.as_str());
+            let lits = names.iter().map(String::as_str);
             quote!(::core::option::Option::Some(&[ #(#lits),* ]))
         }
     };
@@ -93,7 +94,7 @@ pub(crate) fn model_impl_tokens(
     // Default `tenant` so single-tenant projects (no `scope` attr
     // anywhere) keep the v0.24.x behavior. Container-attr parser
     // already validated the value is "registry" or "tenant".
-    let scope_tokens = match scope.map(|s| s.to_ascii_lowercase()).as_deref() {
+    let scope_tokens = match scope.map(str::to_ascii_lowercase).as_deref() {
         Some("registry") => quote!(#root::__rt::core::ModelScope::Registry),
         _ => quote!(#root::__rt::core::ModelScope::Tenant),
     };
@@ -421,35 +422,35 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let list_display_lits = list_display.iter().map(|s| s.as_str());
+    let list_display_lits = list_display.iter().map(String::as_str);
 
     let search_fields = admin
         .search_fields
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let search_fields_lits = search_fields.iter().map(|s| s.as_str());
+    let search_fields_lits = search_fields.iter().map(String::as_str);
 
     let readonly_fields = admin
         .readonly_fields
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let readonly_fields_lits = readonly_fields.iter().map(|s| s.as_str());
+    let readonly_fields_lits = readonly_fields.iter().map(String::as_str);
 
     let list_filter = admin
         .list_filter
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let list_filter_lits = list_filter.iter().map(|s| s.as_str());
+    let list_filter_lits = list_filter.iter().map(String::as_str);
 
     let actions = admin
         .actions
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let actions_lits = actions.iter().map(|s| s.as_str());
+    let actions_lits = actions.iter().map(String::as_str);
 
     let fieldsets = admin
         .fieldsets
@@ -470,7 +471,7 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let list_display_links_lits = list_display_links.iter().map(|s| s.as_str());
+    let list_display_links_lits = list_display_links.iter().map(String::as_str);
 
     let search_help_text = admin.search_help_text.as_deref().unwrap_or("");
     let actions_on_top = admin.actions_on_top.unwrap_or(true);
@@ -496,14 +497,14 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let raw_id_fields_lits = raw_id_fields.iter().map(|s| s.as_str());
+    let raw_id_fields_lits = raw_id_fields.iter().map(String::as_str);
 
     let autocomplete_fields = admin
         .autocomplete_fields
         .as_ref()
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
-    let autocomplete_fields_lits = autocomplete_fields.iter().map(|s| s.as_str());
+    let autocomplete_fields_lits = autocomplete_fields.iter().map(String::as_str);
 
     // #352 — list_select_related accepts "all" | "none" | "field, field, …".
     let list_select_related_tokens = match admin.list_select_related.as_deref() {

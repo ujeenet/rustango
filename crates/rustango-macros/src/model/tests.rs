@@ -12,10 +12,10 @@ use syn::DeriveInput;
 mod field_attr_tests {
     use super::*;
 
-    fn error_for(field: syn::Field) -> Option<String> {
-        let attrs = parse_field_attrs(&field).unwrap();
-        let kind = detect_field(&field, &attrs).unwrap().kind;
-        check_bound_compatibility(&field, &attrs, kind)
+    fn error_for(field: &syn::Field) -> Option<String> {
+        let attrs = parse_field_attrs(field).unwrap();
+        let kind = detect_field(field, &attrs).unwrap().kind;
+        check_bound_compatibility(field, &attrs, kind)
             .err()
             .map(|e| e.to_string())
     }
@@ -39,7 +39,7 @@ mod field_attr_tests {
         let attrs = parse_field_attrs(&fields[1]).unwrap();
         let det = detect_field(&fields[1], &attrs).unwrap();
         assert!(det.kind == DetectedKind::String && det.nullable);
-        let errs: Vec<_> = fields.into_iter().map(error_for).collect();
+        let errs: Vec<_> = fields.iter().map(error_for).collect();
         assert_eq!(errs[0], None);
         assert_eq!(errs[1], None);
         assert!(
@@ -75,7 +75,7 @@ mod field_attr_tests {
             #[rustango(geometry(srid = 4326))] c: String,
             #[rustango(citext)] d: String,
         });
-        let errs: Vec<_> = f.named.into_iter().map(error_for).collect();
+        let errs: Vec<_> = f.named.iter().map(error_for).collect();
         assert!(errs[0].as_deref().unwrap().contains("citext"), "{errs:?}");
         assert!(errs[1].as_deref().unwrap().contains("vector"), "{errs:?}");
         assert!(errs[2].as_deref().unwrap().contains("geometry"), "{errs:?}");
@@ -138,7 +138,7 @@ mod field_attr_tests {
                 #[rustango(on_delete = "set_null")] parent: ForeignKey<Parent>,
             }
         };
-        let err = expand(&input).err().expect("refused");
+        let err = expand(&input).expect_err("refused");
         assert!(err.to_string().contains("set_null"), "{err}");
         let input: DeriveInput = syn::parse_quote! {
             #[rustango(table = "c")]
@@ -161,7 +161,7 @@ mod field_attr_tests {
                 #[rustango(o2o = "q", on_delete = "set_null")] other_id: Option<i64>,
             }
         };
-        let err = expand(&input).err().expect("refused");
+        let err = expand(&input).expect_err("refused");
         assert!(err.to_string().contains("set_null"), "{err}");
         let input: DeriveInput = syn::parse_quote! {
             #[rustango(table = "c")]
@@ -230,7 +230,7 @@ mod field_attr_tests {
                 recipient: ForeignKey<User>,
             }
         };
-        let err = expand(&input).err().expect("refused");
+        let err = expand(&input).expect_err("refused");
         assert!(err.to_string().contains("related_name"), "{err}");
     }
 
@@ -258,7 +258,7 @@ mod field_attr_tests {
         let field = f.named.into_iter().next().unwrap();
         match parse_field_attrs(&field) {
             Err(e) => Some(e.to_string()),
-            Ok(_) => error_for(field),
+            Ok(_) => error_for(&field),
         }
     }
 
@@ -380,7 +380,7 @@ mod model_attr_name_tests {
         parse_container_attrs(&input).err().map(|e| e.to_string())
     }
 
-    fn field_error(field: proc_macro2::TokenStream) -> Option<String> {
+    fn field_error(field: &proc_macro2::TokenStream) -> Option<String> {
         let f: syn::FieldsNamed = syn::parse2(quote!({ #field })).unwrap();
         let field = f.named.into_iter().next().unwrap();
         parse_field_attrs(&field).err().map(|e| e.to_string())
@@ -414,7 +414,7 @@ mod model_attr_name_tests {
             err.contains("`#[rustango(...)]` and `#[rgo(...)]`"),
             "{err}"
         );
-        let err = field_error(quote! { #[rgo(primary_key)] #[rustango(column = "c")] a: i64 })
+        let err = field_error(&quote! { #[rgo(primary_key)] #[rustango(column = "c")] a: i64 })
             .expect("a mix on a field must fail");
         assert!(
             err.contains("`#[rgo(...)]` and `#[rustango(...)]`"),
@@ -426,7 +426,7 @@ mod model_attr_name_tests {
             None
         );
         assert_eq!(
-            field_error(quote! { #[rustango(primary_key)] #[rustango(column = "c")] a: i64 }),
+            field_error(&quote! { #[rustango(primary_key)] #[rustango(column = "c")] a: i64 }),
             None
         );
     }

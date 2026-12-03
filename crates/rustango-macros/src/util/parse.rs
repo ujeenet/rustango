@@ -1,6 +1,7 @@
 //! Small parsing and identifier helpers shared by the derives.
 
 use quote::quote;
+use std::fmt::Write as _;
 
 /// A field's name without the `r#` of a raw ident: `r#type` is `type` (#1937).
 pub(crate) fn ident_name(ident: &syn::Ident) -> String {
@@ -51,9 +52,9 @@ pub(crate) fn unknown_key_error(
         .min_by_key(|(d, _)| *d)
         .map(|(_, k)| k)
     {
-        msg.push_str(&format!("; did you mean `{near}`?"));
+        let _ = write!(msg, "; did you mean `{near}`?");
     }
-    msg.push_str(&format!(" Supported: {}", keys.join(", ")));
+    let _ = write!(msg, " Supported: {}", keys.join(", "));
     meta.error(msg)
 }
 

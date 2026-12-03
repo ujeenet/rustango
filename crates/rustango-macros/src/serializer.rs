@@ -19,6 +19,7 @@ pub(crate) struct SerializerContainerAttrs {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // one flag per attribute key
 pub(crate) struct SerializerFieldAttrs {
     read_only: bool,
     write_only: bool,
@@ -45,7 +46,7 @@ pub(crate) struct SerializerFieldAttrs {
     nested: bool,
     /// `#[serializer(nested, strict)]` — opt back into the v0.18.1
     /// strict behavior: panic when the FK isn't loaded. Useful in
-    /// test code where forgetting select_related must trip a hard
+    /// test code where forgetting `select_related` must trip a hard
     /// failure rather than render a blank nested object.
     nested_strict: bool,
     /// `#[serializer(many = TagSerializer)]` — declare the field as
@@ -397,6 +398,7 @@ pub(crate) fn parse_serializer_field_attrs(
     Ok(out)
 }
 
+#[allow(clippy::items_after_statements, clippy::similar_names)] // the local `FieldInfo` sits by its first use
 pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let root = rustango_root();
     let struct_name = &input.ident;
@@ -559,6 +561,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     // → min/max).
     let opt_usize = |v: Option<u64>| match v {
         Some(n) => {
+            #[allow(clippy::cast_possible_truncation)] // a length bound, emitted as usize
             let n = n as usize;
             quote!(::core::option::Option::Some(#n))
         }

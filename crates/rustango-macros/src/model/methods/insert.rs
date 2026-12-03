@@ -173,12 +173,10 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
     // + auto-PK readback + audit emit). Snapshot-style audit (the
     // PendingEntry's `changes` carries post-write field values).
     if audited_fields.is_some() {
-        if let Some(_) = primary_key {
+        if primary_key.is_some() {
             // Rust-filled Auto PKs (`default_uuid_v7`) leave the list empty (#1934).
-            let returning_cols: Vec<proc_macro2::TokenStream> = if !fields.returning_cols.is_empty()
+            let returning_cols: Vec<proc_macro2::TokenStream> = if fields.returning_cols.is_empty()
             {
-                fields.returning_cols.clone()
-            } else {
                 // Non-Auto-PK: still need RETURNING something for the
                 // audit helper's contract (it errors on empty
                 // returning). Return the PK column so the audit row
@@ -191,6 +189,8 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
                         vec![quote!(#lit)]
                     })
                     .unwrap_or_default()
+            } else {
+                fields.returning_cols.clone()
             };
             // A failed COMMIT rolls the row back: put the read-back values back too.
             let assigned: Vec<syn::Ident> = fields
