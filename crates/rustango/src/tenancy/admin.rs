@@ -427,7 +427,7 @@ where
         Ok(None) => return (StatusCode::NOT_FOUND, "tenant not found").into_response(),
         Err(e) => {
             // Logged, not sent: the resolver error can name the registry host.
-            let body = crate::error::server_error_body("tenancy::admin::resolve", &e);
+            let body = crate::error::body::server_error_body("tenancy::admin::resolve", &e);
             return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
         }
     };
@@ -465,7 +465,7 @@ where
         }
         Err(e) => {
             // Before the session check, and the text can name the tenant DB host.
-            let body = crate::error::server_error_body("tenancy::admin::pool", &e);
+            let body = crate::error::body::server_error_body("tenancy::admin::pool", &e);
             return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
         }
     };

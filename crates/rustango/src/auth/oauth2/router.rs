@@ -397,7 +397,7 @@ async fn finish(state: &RouterState, login: AuthSuccess, attempt: Attempt) -> Re
 fn hook_error(msg: &str) -> (StatusCode, String) {
     (
         StatusCode::BAD_GATEWAY,
-        crate::error::server_error_body("oauth2::on_success", &msg),
+        crate::error::body::server_error_body("oauth2::on_success", &msg),
     )
 }
 
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn a_hook_error_is_logged_not_sent() {
         let _g = crate::error::test_env::lock();
-        crate::error::test_env::with(crate::error::DISCLOSE_ENV, None, || {
+        crate::error::test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
             let err = AuthError::from("duplicate key violates rustango_users_email_key");
             let (status, body) = hook_error(&err.0);
             assert_eq!(status, StatusCode::BAD_GATEWAY);

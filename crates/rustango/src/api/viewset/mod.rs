@@ -2270,7 +2270,7 @@ impl WriteSet {
         out.retain(|(c, _)| !self.pinned.iter().any(|(f, _)| f.column == *c));
         out.extend(self.pinned.iter().map(|(f, v)| (f.column, v.clone())));
         #[cfg(feature = "admin")]
-        crate::admin::object_permissions::default_locked_flags(
+        crate::auth::object_permissions::default_locked_flags(
             self.schema,
             &self.superuser_only,
             &mut out,
@@ -3930,7 +3930,7 @@ async fn insert_and_fetch_one(
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::client_error_body("viewset::create::read_back", &e, false),
+                crate::error::body::client_error_body("viewset::create::read_back", &e, false),
             )
         })
 }
@@ -4151,7 +4151,7 @@ async fn insert_admitted(
     pk_field: &'static crate::core::FieldSchema,
 ) -> Result<SqlValue, (StatusCode, String)> {
     let server = |e: &crate::sql::ExecError| {
-        let body = crate::error::client_error_body("viewset::create", e, false);
+        let body = crate::error::body::client_error_body("viewset::create", e, false);
         (StatusCode::INTERNAL_SERVER_ERROR, body)
     };
     // MySQL breaks two claims of one free value with a deadlock: retry once.
@@ -4210,7 +4210,7 @@ fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, Strin
         );
     }
     let client_caused = matches!(e, crate::sql::ExecError::Driver(sqlx::Error::Database(_)));
-    let body = crate::error::client_error_body(context, e, client_caused);
+    let body = crate::error::body::client_error_body(context, e, client_caused);
     let status = if e.is_unique_violation() {
         StatusCode::CONFLICT
     } else if client_caused {

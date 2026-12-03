@@ -311,7 +311,7 @@ pub(crate) async fn brand_asset_response(
         // Unauthenticated route; a storage error can name the bucket or path.
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body(context, &e),
+            crate::error::body::server_error_body(context, &e),
         )
             .into_response(),
     }

@@ -153,7 +153,7 @@ impl PageError {
     pub fn server(cause: impl std::fmt::Display) -> Self {
         Self {
             status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            message: crate::error::server_error_body("errors::PageError", &cause),
+            message: crate::error::body::server_error_body("errors::PageError", &cause),
         }
     }
 

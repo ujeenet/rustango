@@ -1868,7 +1868,7 @@ async fn plan_target(
                         crate::forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
                     values.push((pk.column, value));
                 }
-                super::object_permissions::default_locked_flags(
+                crate::auth::object_permissions::default_locked_flags(
                     target.child,
                     &target.add_locked,
                     &mut values,

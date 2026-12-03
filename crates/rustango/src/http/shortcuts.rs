@@ -82,7 +82,7 @@ impl IntoResponse for ShortcutError {
             Self::NotFound { message } => (StatusCode::NOT_FOUND, message).into_response(),
             Self::Database(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::server_error_body("shortcuts::get_object", &e),
+                crate::error::body::server_error_body("shortcuts::get_object", &e),
             )
                 .into_response(),
         }
@@ -171,7 +171,7 @@ pub fn render(tera: &tera::Tera, name: &str, ctx: &tera::Context) -> Response {
         Ok(body) => axum::response::Html(body).into_response(),
         Err(e) => {
             let e = format!("template `{name}` failed: {e:?}");
-            let body = crate::error::server_error_body("shortcuts::render", &e);
+            let body = crate::error::body::server_error_body("shortcuts::render", &e);
             (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
         }
     }
@@ -1105,7 +1105,7 @@ mod tests {
         let (db, tpl) = {
             let _g = crate::error::test_env::lock();
             let mut out = None;
-            crate::error::test_env::with(crate::error::DISCLOSE_ENV, None, || {
+            crate::error::test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
                 let exec = ExecError::Sql(crate::sql::SqlError::EmptyInList);
                 out = Some((
                     ShortcutError::Database(exec).into_response(),

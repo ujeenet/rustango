@@ -569,7 +569,7 @@ fn unsaved_response(e: crate::sql::UnsavedRow) -> Response<Body> {
 
 /// A logged `500` whose body withholds the cause.
 fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
-    let body = crate::error::server_error_body(context, e);
+    let body = crate::error::body::server_error_body(context, e);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -591,7 +591,7 @@ pub(crate) fn withheld_in(
     what: &str,
     e: &dyn std::fmt::Display,
 ) -> String {
-    let body = span.in_scope(|| crate::error::server_error_body(context, e));
+    let body = span.in_scope(|| crate::error::body::server_error_body(context, e));
     format!("{what} ({body})")
 }
 

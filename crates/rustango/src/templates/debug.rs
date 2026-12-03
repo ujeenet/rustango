@@ -62,7 +62,7 @@
 /// same one and this module is gated on `_tera`.
 #[must_use]
 pub fn enabled() -> bool {
-    crate::error::debug_details_enabled()
+    crate::error::body::debug_details_enabled()
 }
 
 /// Build an HTML page describing a template render failure: the

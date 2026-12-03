@@ -220,7 +220,7 @@ async fn bulk_post(
     if let Err(e) = insert_all(&pool, invites).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body("add invites", &e),
+            crate::error::body::server_error_body("add invites", &e),
         )
             .into_response();
     }

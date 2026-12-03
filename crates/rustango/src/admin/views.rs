@@ -2198,7 +2198,7 @@ pub(crate) async fn create_submit(
         }
     };
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
-    super::object_permissions::default_locked_flags(model, &locked.superuser_only, &mut collected);
+    crate::auth::object_permissions::default_locked_flags(model, &locked.superuser_only, &mut collected);
     if let Err(e) = super::derived_fields::apply(model.table, &mut collected, None).await {
         return Ok(refused(e.as_str().to_owned()).await);
     }

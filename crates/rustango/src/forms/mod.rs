@@ -1082,7 +1082,7 @@ impl ModelForm {
         #[cfg(feature = "admin")]
         if self.pk_value.is_none() && !self.locked.is_empty() {
             let mut pairs: Vec<_> = columns.into_iter().zip(values).collect();
-            crate::admin::object_permissions::default_locked_flags(
+            crate::auth::object_permissions::default_locked_flags(
                 self.schema,
                 &self.locked,
                 &mut pairs,

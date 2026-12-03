@@ -270,7 +270,7 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     let plain = content_type.starts_with("text/plain");
     let text = content_type.is_empty() || plain || content_type.starts_with("text/html");
     let has_message = res.extensions().get::<Message>().is_some();
-    let disclose = crate::error::disclose_server_errors();
+    let disclose = crate::error::body::disclose_server_errors();
     let shows_message = status.is_client_error() || disclose;
 
     let Some(kept) = kept else {

@@ -261,10 +261,10 @@ fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Respo
         request_id, method = %method, path, error = %e,
         "request transaction failed; its writes were rolled back"
     );
-    let body = if crate::error::disclose_server_errors() {
+    let body = if crate::error::body::disclose_server_errors() {
         e.to_string()
     } else {
-        crate::error::OPAQUE_SERVER_ERROR.to_owned()
+        crate::error::body::OPAQUE_SERVER_ERROR.to_owned()
     };
     let mut resp = Response::new(Body::from(body));
     *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;

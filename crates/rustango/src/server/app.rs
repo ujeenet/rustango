@@ -284,7 +284,7 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], crate::error::OPAQUE_SERVER_ERROR.as_bytes());
+        assert_eq!(&body[..], crate::error::body::OPAQUE_SERVER_ERROR.as_bytes());
     }
 
     /// #2168 — a user layer added after `catch_panics` sees the panic 500.

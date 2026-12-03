@@ -41,7 +41,7 @@ const GROUPS: &[&str] = &[
 ];
 
 /// Units moved in from inside another module, so they have no root alias.
-const MOVED_CHILDREN: &[&str] = &["core::tenant"];
+const MOVED_CHILDREN: &[&str] = &["core::tenant", "error::body"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -99,6 +99,16 @@ const LAYERS: &[(&str, Layer)] = &[
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
     ("core::clock", L0),
+    // leaves ranked by their deps, not their group
+    ("server::shutdown", L0),
+    ("http::cookies", L0),
+    ("http::vary", L0),
+    ("http::urls", L0),
+    ("http::outbound", L0),
+    ("http::webhook", L0),
+    ("auth::login_field", L0),
+    // opaque error bodies; reads env vars only
+    ("error::body", L0),
     // ORM heart
     ("core", L1),
     ("sql", L1),
@@ -132,7 +142,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("cache::distributed_lock", L2),
     ("email", L2),
     ("email::jobs", L2),
-    ("email::mailable", L2),
     ("notifications", L2),
     ("events", L2),
     ("jobs", L2),
@@ -172,7 +181,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::user", L3),
     ("auth::object_permissions", L3),
     ("auth::account_lockout", L3),
-    ("auth::login_field", L3),
     ("auth::login_throttle", L3),
     ("auth::oauth2", L3),
     ("auth::signed_cookie", L3),
@@ -183,23 +191,18 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::api_errors", L3),
     ("http::problem_details", L3),
     ("http::content_negotiation", L3),
-    ("http::cookies", L3),
     ("http::methods", L3),
     ("http::query_string", L3),
     ("http::params", L3),
     ("http::shortcuts", L3),
     ("http::redirects", L3),
-    ("http::urls", L3),
     ("http::csv_response", L3),
     ("http::messages", L3),
     ("http::sse", L3),
     ("http::ws", L3),
-    ("http::webhook", L3),
     ("http::http_client", L3),
-    ("http::outbound", L3),
     ("http::static_files", L3),
     ("http::health", L3),
-    ("http::vary", L3),
     // middleware::
     ("middleware", L3),
     ("middleware::cors", L3),
@@ -236,6 +239,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("templates::syndication", L3),
     ("templates::flatpages", L3),
     ("email::templates", L3),
+    // renders through email::templates
+    ("email::mailable", L3),
     // app layer
     ("admin", L4),
     ("tenancy", L4),
@@ -243,7 +248,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::sso", L4),
     ("mcp", L4),
     ("server", L4),
-    ("server::shutdown", L4),
     ("server::welcome", L4),
     ("manage", L4),
     ("manage_interactive", L4),
@@ -499,6 +503,9 @@ impl Tree {
     fn is_group(&self, name: &str) -> bool {
         self.roots.contains(name)
             && (GROUPS.contains(&name)
+                || MOVED_CHILDREN
+                    .iter()
+                    .any(|c| c.split("::").next() == Some(name))
                 || self
                     .moved
                     .values()
