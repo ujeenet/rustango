@@ -3,7 +3,7 @@
 //! actually fires from every instrumented `_pool` and `_tx` entry
 //! point in [`rustango::sql`].
 //!
-//! The unit tests (`test_assertions::query_counter::tests`) cover the
+//! The unit tests (`sql::query_counter::tests`) cover the
 //! counter mechanics; this file proves the integration with real SQL
 //! execution paths.
 //!

@@ -779,7 +779,7 @@ async fn insert_or_ignore_alone(pool: &Pool, query: &InsertQuery) -> Result<bool
         // so read the insert id the conflict clause sets instead.
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(&stmt.sql);
             let q = bind_my(q, stmt.params, &crate::sql::temp::NO_TEMPS)?;
@@ -812,7 +812,7 @@ pub(crate) async fn insert_or_ignore_tx(
         let gate = atomic::gate(tx)?;
         if let TxConn::Mysql(t) = &mut tx.conn {
             // A skip reports one affected row too: read the insert id instead.
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(&stmt.sql);
             let q = bind_my(q, stmt.params, &tx.temps)?;
@@ -864,7 +864,7 @@ async fn raw_insert_id_alone(
         // No RETURNING: the id comes from the INSERT's own reply.
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(sql);
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
@@ -895,7 +895,7 @@ async fn raw_insert_id_tx(
     {
         let gate = atomic::gate(tx)?;
         if let TxConn::Mysql(t) = &mut tx.conn {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 sqlx::query(sql);
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
@@ -952,7 +952,7 @@ async fn insert_returning_alone(
     pool: &Pool,
     query: Cow<'_, InsertQuery>,
 ) -> Result<InsertReturningPool, ExecError> {
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     query.validate()?;
     if query.returning.is_empty() {
         return Err(ExecError::EmptyReturning);
@@ -1683,7 +1683,7 @@ pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), sqlx::Erro
 /// The driver's [`sqlx::Error`].
 pub(crate) async fn execute_unprepared_pool(pool: &Pool, sql: &str) -> Result<(), ExecError> {
     use sqlx::Executor as _;
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     on_pool!(
         pool,
         atomic::Stmt::Plain,
@@ -1745,7 +1745,7 @@ pub fn row_saved(n: u64) -> Result<u64, ExecError> {
 async fn execute_pool(pool: &Pool, sql: &str, binds: BindParams) -> Result<u64, ExecError> {
     refuse_in_migration_step()?;
     // Counts toward `assert_num_queries`; a no-op outside tests.
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
@@ -1780,7 +1780,7 @@ async fn execute_tx(tx: &mut PoolTx<'_>, sql: &str, binds: BindParams) -> Result
     let gate = atomic::gate(tx)?;
     gate.check(
         async {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
@@ -1839,7 +1839,7 @@ pub(crate) async fn insert_returning_cow_tx(
     let gate = atomic::gate(tx)?;
     gate.check(
         async {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             query.validate()?;
             if query.returning.is_empty() {
                 return Err(ExecError::EmptyReturning);
@@ -1924,7 +1924,7 @@ pub(crate) async fn bulk_insert_rows_tx(
         // Gated like `execute_tx`: after a rollback this would commit in autocommit.
         let gate = atomic::gate(tx)?;
         let ran: Result<Vec<InsertReturningPool>, ExecError> = async {
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => Ok(bind_pg(sqlx::query(&stmt.sql), stmt.params, &tx.temps)?
@@ -2193,7 +2193,7 @@ where
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send,
 {
     let guard = exec.guard()?;
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     guard.check(exec.fetch_rows(sql, params, decode).await)
 }
 
@@ -2333,7 +2333,7 @@ async fn query_checked<T>(sql: &str, params: BindParams, pool: &Pool) -> Result<
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     pool_rows(pool, atomic::Stmt::Plain, sql, params, from_row::<T>).await
 }
 
@@ -2366,7 +2366,7 @@ where
     gate.check(
         async {
             // Counts toward `assert_num_queries`; a no-op outside tests.
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
