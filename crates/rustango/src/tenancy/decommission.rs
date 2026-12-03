@@ -55,7 +55,7 @@ pub fn clear_on_purge(cache: crate::cache::BoxedCache) {
 /// reach them anyway; this frees the space. Best-effort: what stays is noted
 /// in the report.
 async fn forget_slug(org: &Org, report: &mut Report) {
-    crate::contenttypes::clear_cache();
+    crate::orm::contenttypes::clear_cache();
     let Some(tenant) = super::TenantSlug::of(org) else {
         return;
     };

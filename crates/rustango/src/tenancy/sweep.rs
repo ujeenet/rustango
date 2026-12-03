@@ -1,7 +1,7 @@
 //! Per-tenant fan-out for background sweeps.
 //!
 //! The framework's cleanup helpers — [`crate::media::MediaManager::purge_orphans`],
-//! [`crate::audit::cleanup_older_than_pool`], [`crate::prunable::prune_all`]
+//! [`crate::orm::audit::cleanup_older_than_pool`], [`crate::orm::prunable::prune_all`]
 //! — each take one pool. Under tenancy their tables are per-tenant, so
 //! running one against a single pool cleans one tenant and leaves the
 //! rest growing. [`crate::scheduler::Scheduler::every`] takes a closure
@@ -15,7 +15,7 @@
 //! // only capture `Copy` values, and `&PruneOptions` is one.
 //! let opts = &opts;
 //! let sweep = for_each_tenant(&pools, move |_org, pool| async move {
-//!     rustango::prunable::prune_all(&pool, opts).await
+//!     rustango::orm::prunable::prune_all(&pool, opts).await
 //! })
 //! .await?;
 //!
@@ -169,7 +169,8 @@ where
 {
     let pool = pools.scoped_pool_dyn(org).await?;
     // Bound to this pool: a write through any other pool records `system`.
-    let scope = crate::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));
+    let scope =
+        crate::orm::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));
     Ok(scope.await)
 }
 

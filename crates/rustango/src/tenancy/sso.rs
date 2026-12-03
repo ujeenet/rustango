@@ -23,10 +23,10 @@ use crate::admin::sso::{
     open_flow, seal_flow, FlowPurpose, FlowScope, ProviderButton, SsoError, SSO_FLOW_COOKIE,
 };
 use crate::admin::sso_provider::SsoProvider;
-use crate::query::QuerySet;
-use crate::signals::auth::{
+use crate::orm::signals::auth::{
     meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
 };
+use crate::query::QuerySet;
 use crate::sql::Pool;
 use crate::sso::build_provider_for;
 use crate::sso::link::{signal_refused, LinkSource, ProviderKey};
@@ -121,7 +121,7 @@ pub struct SharedSsoProvider {
         help_text = "Client secret from the same app registration. Stored encrypted with `RUSTANGO_SECRET_KEY`."
     )]
     #[rustango(verbose_name = "Client secret")]
-    pub client_secret: crate::casts::Cast<crate::casts::EncryptedString>,
+    pub client_secret: crate::orm::casts::Cast<crate::orm::casts::EncryptedString>,
     #[rustango(default = "true")]
     #[rustango(help_text = "Show this provider's button on the sign-in page.")]
     #[rustango(verbose_name = "Enabled")]

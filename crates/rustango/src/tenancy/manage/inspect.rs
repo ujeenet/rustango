@@ -5,7 +5,7 @@
 //! deactivated this tenant?" — needed a browser pointed at production, or
 //! a SQL client on the registry.
 //!
-//! No new queries: `provision_store` and `crate::audit` already answer
+//! No new queries: `provision_store` and `crate::orm::audit` already answer
 //! these for the console pages, and these verbs render the same rows.
 
 use std::io::Write;
@@ -226,7 +226,7 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let mut limit = DEFAULT_LIMIT;
-    let mut filter = crate::audit::AuditFilter {
+    let mut filter = crate::orm::audit::AuditFilter {
         entity_table: None,
         entity_pk: None,
         operation: None,
@@ -252,10 +252,10 @@ where
     // The registry's log, matching the console page: tenant-side rows are
     // the tenant's own history and have their own viewer.
     let registry = pools.registry_pool();
-    let total = crate::audit::count(&registry, &filter)
+    let total = crate::orm::audit::count(&registry, &filter)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let rows = crate::audit::list(&registry, &filter, limit, 0)
+    let rows = crate::orm::audit::list(&registry, &filter, limit, 0)
         .await
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
 

@@ -79,7 +79,7 @@ fn render_json_path_cell(
 fn render_gfk_cell(
     row: &serde_json::Value,
     gr: &crate::core::GenericRelation,
-    ct_map: &HashMap<i64, crate::contenttypes::ContentType>,
+    ct_map: &HashMap<i64, crate::orm::contenttypes::ContentType>,
     admin_prefix: &str,
 ) -> String {
     let ct_id = row
@@ -115,7 +115,7 @@ async fn gfk_ct_map(
     state: &AppState,
     rows: &[serde_json::Value],
     relations: impl Iterator<Item = &'static crate::core::GenericRelation>,
-) -> HashMap<i64, crate::contenttypes::ContentType> {
+) -> HashMap<i64, crate::orm::contenttypes::ContentType> {
     use crate::sql::FetcherPool as _;
     let mut needed: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     for gr in relations {
@@ -129,11 +129,12 @@ async fn gfk_ct_map(
     }
     // One round trip; ids are bounded by the page size.
     let ids = needed.into_iter().map(SqlValue::I64).collect();
-    let cts: Vec<crate::contenttypes::ContentType> = crate::contenttypes::ContentType::objects()
-        .filter_op("id", Op::In, SqlValue::List(ids))
-        .fetch(&state.pool)
-        .await
-        .unwrap_or_default();
+    let cts: Vec<crate::orm::contenttypes::ContentType> =
+        crate::orm::contenttypes::ContentType::objects()
+            .filter_op("id", Op::In, SqlValue::List(ids))
+            .fetch(&state.pool)
+            .await
+            .unwrap_or_default();
     cts.into_iter()
         .filter(|ct| lookup_model(state, &ct.table).is_some())
         .filter_map(|ct| Some((*ct.id.get()?, ct)))
@@ -205,7 +206,7 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
     // Same permission gate and row scope as the `/__audit` feed.
     let recent = match state.audit_reader() {
         Some(reader) => reader
-            .list(&crate::audit::AuditFilter::default(), 10, 0)
+            .list(&crate::orm::audit::AuditFilter::default(), 10, 0)
             .await
             .unwrap_or_default(),
         None => Vec::new(),
@@ -2116,11 +2117,11 @@ pub(crate) async fn create_form(
 async fn preload_gfk_cts(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-) -> Vec<crate::contenttypes::ContentType> {
+) -> Vec<crate::orm::contenttypes::ContentType> {
     if model.generic_relations.is_empty() {
         return Vec::new();
     }
-    crate::contenttypes::ContentType::all_ordered(&state.pool)
+    crate::orm::contenttypes::ContentType::all_ordered(&state.pool)
         .await
         .unwrap_or_default()
 }
@@ -2238,7 +2239,7 @@ pub(crate) async fn create_submit(
         .position(|c| *c == pk_field.column)
         .map(|i| query.values[i].to_display_string())
         .unwrap_or_default();
-    crate::signals::admin::send_admin_pre_save(crate::signals::admin::AdminSaveContext {
+    crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,
         pk: typed_pk,
         change: false,
@@ -2246,7 +2247,7 @@ pub(crate) async fn create_submit(
     })
     .await;
     // An `audit(...)` model's entry commits with the INSERT, as on edit (#2101).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
@@ -2255,7 +2256,7 @@ pub(crate) async fn create_submit(
             Ok(tx) => tx,
             Err(e) => return Ok(refused(write_error(model, &e)).await),
         };
-        let written = crate::audit::insert_one_with_entry_tx(
+        let written = crate::orm::audit::insert_one_with_entry_tx(
             &mut tx,
             &query,
             pk_field,
@@ -2264,7 +2265,7 @@ pub(crate) async fn create_submit(
                 super::audit::admin_audit_entry(
                     model,
                     &pk,
-                    crate::audit::AuditOp::Create,
+                    crate::orm::audit::AuditOp::Create,
                     &audit_form,
                 )
             },
@@ -2324,12 +2325,14 @@ pub(crate) async fn create_submit(
     let pk_value = pk.to_display_string();
     // `save_model` hook. It fires only on admin writes, not on every
     // ORM insert, so it is a seam for admin-only side effects.
-    crate::signals::admin::send_admin_post_save(crate::signals::admin::AdminSaveContext {
-        table: model.table,
-        pk: pk_value.clone(),
-        change: false,
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_save(
+        crate::orm::signals::admin::AdminSaveContext {
+            table: model.table,
+            pk: pk_value.clone(),
+            change: false,
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
     Ok(Redirect::to(&target).into_response())
@@ -2352,7 +2355,7 @@ fn claim_refusal(
 /// table, constraint and SQL (#2345); that goes to the log under an id.
 fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecError) -> String {
     use crate::sql::Refusal;
-    if super::errors::missing_table(e).is_some_and(|t| t == crate::audit::AUDIT_TABLE) {
+    if super::errors::missing_table(e).is_some_and(|t| t == crate::orm::audit::AUDIT_TABLE) {
         return "audit table missing — run `manage migrate`".to_owned();
     }
     // Checked before any SQL ran (max_length, min/max, validators): no driver text.
@@ -2784,7 +2787,7 @@ pub(crate) async fn update_submit(
             value: pk_value.clone(),
         }),
     };
-    crate::signals::admin::send_admin_pre_save(crate::signals::admin::AdminSaveContext {
+    crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,
         pk: pk_text.clone(),
         change: true,
@@ -2799,7 +2802,7 @@ pub(crate) async fn update_submit(
     // `with_source(User { id })` gives a "who changed what" trail. An
     // `audit(...)` model's entry commits with the UPDATE (#2060); others
     // keep the best-effort emit after it.
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     // Parent and inline writes share one transaction: a refused inline
     // row rolls the parent back too (#2339).
     // An extra host is checked after its UPDATE: retried once, as on create.
@@ -2858,7 +2861,7 @@ pub(crate) async fn update_submit(
                 return Err(e.into());
             }
         };
-        let written = crate::audit::update_one_with_row_diff_tx(
+        let written = crate::orm::audit::update_one_with_row_diff_tx(
             &mut tx,
             &query,
             before_select.clone(),
@@ -2868,8 +2871,8 @@ pub(crate) async fn update_submit(
         )
         .await;
         let deferred = match written {
-            Ok(crate::audit::RowDiffWrite::Written { deferred }) => deferred,
-            Ok(crate::audit::RowDiffWrite::Gone) => {
+            Ok(crate::orm::audit::RowDiffWrite::Written { deferred }) => deferred,
+            Ok(crate::orm::audit::RowDiffWrite::Gone) => {
                 rollback_quietly(tx, model.table).await;
                 return Err(AdminError::RowNotFound { table, pk: pk_raw });
             }
@@ -2956,12 +2959,14 @@ pub(crate) async fn update_submit(
     super::audit::emit_many_best_effort(&state, &applied.audit, "inline").await;
     // The `post_save` hook fires after the commit and the audit
     // emit. `change = true` marks this as an edit, not a create.
-    crate::signals::admin::send_admin_post_save(crate::signals::admin::AdminSaveContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        change: true,
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_save(
+        crate::orm::signals::admin::AdminSaveContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            change: true,
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     for row in applied.signals {
         row.send(false, &state).await;
@@ -3087,20 +3092,22 @@ pub(crate) async fn delete_submit(
     }
 
     let audit_op = if model.soft_delete_column.is_some() {
-        crate::audit::AuditOp::SoftDelete
+        crate::orm::audit::AuditOp::SoftDelete
     } else {
-        crate::audit::AuditOp::Delete
+        crate::orm::audit::AuditOp::Delete
     };
 
-    crate::signals::admin::send_admin_pre_delete(crate::signals::admin::AdminDeleteContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_pre_delete(
+        crate::orm::signals::admin::AdminDeleteContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
     // An `audit(...)` model's entry commits with the write, as on edit (#2390).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     #[cfg(feature = "sso")]
     let links = user_links(&state, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
@@ -3146,7 +3153,7 @@ pub(crate) async fn delete_submit(
     let written = if let Some(col) = model.soft_delete_column {
         let now = Some(chrono::Utc::now());
         let mut stamp =
-            crate::soft_delete::__mark_query(model, col, pk_field.column, pk_value, now);
+            crate::orm::soft_delete::__mark_query(model, col, pk_field.column, pk_value, now);
         stamp.where_clause = scope.constrain(stamp.where_clause);
         crate::sql::update_tx(&mut tx, &stamp).await
     } else {
@@ -3184,23 +3191,25 @@ pub(crate) async fn delete_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, pk_raw));
     }
-    if emit == crate::audit::DiffEmit::InTx {
-        if let Err(e) = crate::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
+    if emit == crate::orm::audit::DiffEmit::InTx {
+        if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
     tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::audit::DiffEmit::Deferred {
+    if emit == crate::orm::audit::DiffEmit::Deferred {
         super::audit::emit_best_effort(&state, &entry).await;
     }
     // The `delete_model` hook fires after the delete and the audit
     // emit, in both soft and hard delete mode.
-    crate::signals::admin::send_admin_post_delete(crate::signals::admin::AdminDeleteContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_delete(
+        crate::orm::signals::admin::AdminDeleteContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     Ok(Redirect::to(&list_url).into_response())
 }
@@ -3454,9 +3463,9 @@ pub(crate) async fn action_submit(
 
     let is_delete = matches!(write, BulkWrite::Delete);
     let audit_op = match (is_delete, model.soft_delete_column) {
-        (true, Some(_)) => crate::audit::AuditOp::SoftDelete,
-        (true, None) => crate::audit::AuditOp::Delete,
-        (false, _) => crate::audit::AuditOp::Update,
+        (true, Some(_)) => crate::orm::audit::AuditOp::SoftDelete,
+        (true, None) => crate::orm::audit::AuditOp::Delete,
+        (false, _) => crate::orm::audit::AuditOp::Update,
     };
 
     // Per-row admin signals: delete for `delete_selected`, an edit for every other action.
@@ -3488,7 +3497,7 @@ pub(crate) async fn action_submit(
         BulkWrite::Restore(col) => Some(BuiltinWrite::Mark(*col, None)),
     };
     // An `audit(...)` model's entries commit with the write (#2390).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     #[cfg(feature = "sso")]
     let links = match builtin {
         Some(BuiltinWrite::HardDelete) => user_links(&state, model).await?,
@@ -3540,14 +3549,14 @@ pub(crate) async fn action_submit(
             rollback_quietly(tx, model.table).await;
             return Err(e);
         }
-        if emit == crate::audit::DiffEmit::InTx {
-            if let Err(e) = crate::audit::emit_in_tx(&mut tx, &entries).await {
+        if emit == crate::orm::audit::DiffEmit::InTx {
+            if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
                 rollback_quietly(tx, model.table).await;
                 return Err(e.into());
             }
         }
         tx.commit().await.map_err(crate::sql::ExecError::from)?;
-        if emit == crate::audit::DiffEmit::Deferred {
+        if emit == crate::orm::audit::DiffEmit::Deferred {
             super::audit::emit_many_best_effort(&state, &entries, &action).await;
         }
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -3597,14 +3606,14 @@ pub(crate) async fn action_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, String::new()));
     }
-    if emit == crate::audit::DiffEmit::InTx {
-        if let Err(e) = crate::audit::emit_in_tx(&mut tx, &entries).await {
+    if emit == crate::orm::audit::DiffEmit::InTx {
+        if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
     tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::audit::DiffEmit::Deferred {
+    if emit == crate::orm::audit::DiffEmit::Deferred {
         super::audit::emit_many_best_effort(&state, &entries, &action).await;
     }
     send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -3709,7 +3718,7 @@ async fn send_row_signals(
     is_delete: bool,
     pre: bool,
 ) {
-    use crate::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
+    use crate::orm::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
     let tenant = || state.config.tenant.clone();
     for pk in pks {
         let pk = pk.clone();

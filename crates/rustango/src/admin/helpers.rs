@@ -741,7 +741,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     pk_locked: bool,
     error_msg: Option<&str>,
     inline_panels: Vec<super::inlines::InlineFormPanel>,
-    gfk_picker_cts: &[crate::contenttypes::ContentType],
+    gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
 ) -> String {
     // v0.31.1 (#5): respect `state.config.admin_prefix` instead of
     // hardcoding `/__admin`. Apps on the v0.29+ friendly default

@@ -333,7 +333,7 @@ pub(super) async fn code_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
 ) -> Response<Body> {
     use crate::login_throttle::LoginScope;
-    use crate::signals::auth::{
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
     let next = sanitize_next(form.next.as_deref());

@@ -30,7 +30,7 @@ impl RowScope {
             crate::object_permissions::Hooks::All
                 .scope_filters(model.table, parts)
                 .into_iter()
-                .chain(crate::soft_delete::liveness_predicate(model, trashed))
+                .chain(crate::orm::soft_delete::liveness_predicate(model, trashed))
                 .collect(),
         )
     }

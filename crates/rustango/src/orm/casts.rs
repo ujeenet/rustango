@@ -1,12 +1,12 @@
 //! Transform a field on its way to and from the database.
 //!
-//! A field typed [`Cast<C>`](crate::casts::Cast) holds the value you work with in Rust,
+//! A field typed [`Cast<C>`](crate::orm::casts::Cast) holds the value you work with in Rust,
 //! but stores it through the [`CastValue`] impl `C`: `to_db` when
 //! writing, `from_db` when reading. The column is plain `TEXT`, so
 //! casts work on every backend and need no migration.
 //!
 //! ```ignore
-//! use rustango::casts::{Cast, EncryptedString};
+//! use rustango::orm::casts::{Cast, EncryptedString};
 //!
 //! #[derive(Model)]
 //! #[rustango(table = "patient")]
@@ -26,8 +26,8 @@
 //! `to_db` writes the value out as a `String`, `from_db` reads it
 //! back and may fail. [`EncryptedString`] is a worked example.
 //!
-//! [`CastValue`]: crate::casts::CastValue
-//! [`EncryptedString`]: crate::casts::EncryptedString
+//! [`CastValue`]: crate::orm::casts::CastValue
+//! [`EncryptedString`]: crate::orm::casts::EncryptedString
 
 use std::fmt;
 use std::marker::PhantomData;

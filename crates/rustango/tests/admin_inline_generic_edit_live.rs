@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::admin::inlines::InlineKind;
-use rustango::contenttypes;
+use rustango::orm::contenttypes;
 use rustango::register_admin_inline_generic;
 use rustango::sql::sqlx;
 use rustango::sql::Auto;

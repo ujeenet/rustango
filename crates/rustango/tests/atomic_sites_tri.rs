@@ -11,7 +11,7 @@
 
 use rustango::cache::{Cache as _, DatabaseCache};
 use rustango::core::Column as _;
-use rustango::fixtures::{load_all_pool, Fixture};
+use rustango::orm::fixtures::{load_all_pool, Fixture};
 use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool, SqlError};
 use rustango::tenancy::Operator;
 use rustango::{tri_dialect_test, Model};

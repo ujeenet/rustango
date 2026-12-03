@@ -70,7 +70,7 @@ async fn create_table(pool: &Pool) {
     .await
     .expect("create table");
     // Admin edits commit with their audit row (#2060).
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }

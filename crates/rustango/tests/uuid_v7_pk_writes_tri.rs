@@ -78,7 +78,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
     rustango::testkit::matrix::fresh_table::<Item>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }
@@ -116,7 +116,7 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
         name: "b".into(),
     };
     m.save(pool).await.expect("audited save_pool");
-    let entries = rustango::audit::fetch_for_entity_pool(pool, "v71934_note", &id.to_string())
+    let entries = rustango::orm::audit::fetch_for_entity_pool(pool, "v71934_note", &id.to_string())
         .await
         .expect("audit rows");
     assert_eq!(entries.len(), 1, "one audit row for the insert");

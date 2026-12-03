@@ -800,7 +800,7 @@ async fn sso_callback_in(
 
     let key = resolved.key(LinkSource::Tenant);
     let meta = || {
-        crate::signals::auth::meta_from_parts(
+        crate::orm::signals::auth::meta_from_parts(
             &parts.extensions,
             &parts.headers,
             Some(parts.uri.path()),
@@ -853,14 +853,16 @@ async fn sso_callback_in(
     let ttl = policy.session_ttl(config.session_ttl, member.is_superuser);
     let cookie = mount.mint_cookie(&secret, &member, &tenant, ttl);
     let landing = safe_landing(flow.next.as_deref(), &mount.url(&config.landing_url));
-    crate::signals::auth::send_user_logged_in(crate::signals::auth::UserLoggedInContext {
-        source: MEMBER_SIGNAL_SOURCE,
-        user_id: member_id,
-        username: member.username.clone(),
-        is_superuser: member.is_superuser,
-        request: meta(),
-        tenant: Some(t.org.slug.clone()),
-    })
+    crate::orm::signals::auth::send_user_logged_in(
+        crate::orm::signals::auth::UserLoggedInContext {
+            source: MEMBER_SIGNAL_SOURCE,
+            user_id: member_id,
+            username: member.username.clone(),
+            is_superuser: member.is_superuser,
+            request: meta(),
+            tenant: Some(t.org.slug.clone()),
+        },
+    )
     .await;
     clear_flow(redirect_with_cookie(&landing, &cookie))
 }

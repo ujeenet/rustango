@@ -182,7 +182,7 @@ répété pour réparer une série de lignes en une seule commande.
 
 ## Signaux de migration
 
-Les receivers `rustango::signals::migrate::connect_pre_migrate` et
+Les receivers `rustango::orm::signals::migrate::connect_pre_migrate` et
 `connect_post_migrate` s'exécutent avant et après un passage de `migrate`. Leur
 contexte porte le `pool` du passage et son slug `tenant` (`None` pour le registre ou un passage
 sur une seule base). Un passage par tenant envoie le signal une fois par

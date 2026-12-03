@@ -9,7 +9,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::prunable::Prunable;
+//! use rustango::orm::prunable::Prunable;
 //! use rustango::query::QuerySet;
 //! use rustango::Model;
 //!
@@ -43,17 +43,17 @@
 //! Or programmatically from a background job:
 //!
 //! ```ignore
-//! let reports = rustango::prunable::prune_all(
+//! let reports = rustango::orm::prunable::prune_all(
 //!     &pool,
-//!     &rustango::prunable::PruneOptions::default(),
+//!     &rustango::orm::prunable::PruneOptions::default(),
 //! ).await?;
 //! for r in reports {
 //!     tracing::info!(table = %r.table, rows = r.rows, "pruned");
 //! }
 //! ```
 //!
-//! [`Prunable`]: crate::prunable::Prunable
-//! [`prune_all`]: crate::prunable::prune_all
+//! [`Prunable`]: crate::orm::prunable::Prunable
+//! [`prune_all`]: crate::orm::prunable::prune_all
 //! [`register_prunable!`]: crate::register_prunable
 
 use std::collections::HashSet;
@@ -133,10 +133,10 @@ where
 macro_rules! register_prunable {
     ($t:ty) => {
         $crate::inventory::submit! {
-            $crate::prunable::PrunableEntry {
+            $crate::orm::prunable::PrunableEntry {
                 name: <$t as $crate::core::Model>::SCHEMA.table,
-                count: $crate::prunable::__count_thunk::<$t>,
-                prune: $crate::prunable::__prune_thunk::<$t>,
+                count: $crate::orm::prunable::__count_thunk::<$t>,
+                prune: $crate::orm::prunable::__prune_thunk::<$t>,
             }
         }
     };

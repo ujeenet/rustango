@@ -132,10 +132,12 @@ impl AdminSession {
     /// Who authored a write, by id only: a username could pose as an
     /// operator. `as_token()` gives `user:<id>` or `operator:<id>:impersonating`.
     #[must_use]
-    pub fn actor(&self) -> crate::audit::AuditSource {
+    pub fn actor(&self) -> crate::orm::audit::AuditSource {
         match self.impersonated_by {
-            Some(id) => crate::audit::AuditSource::Custom(format!("operator:{id}:impersonating")),
-            None => crate::audit::AuditSource::User {
+            Some(id) => {
+                crate::orm::audit::AuditSource::Custom(format!("operator:{id}:impersonating"))
+            }
+            None => crate::orm::audit::AuditSource::User {
                 id: self.user_id.to_string(),
             },
         }

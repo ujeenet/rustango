@@ -6,7 +6,7 @@ use std::io::Write;
 use sqlx::Database;
 
 use crate::core::ModelScope;
-use crate::prunable::PruneOptions;
+use crate::orm::prunable::PruneOptions;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 
@@ -59,7 +59,7 @@ where
     };
     // The tables `scope` owns that the flags select; `None` when none are left.
     let opts_for = |scope: ModelScope| -> Option<PruneOptions> {
-        let only: Vec<String> = crate::prunable::names_in_scope(scope)
+        let only: Vec<String> = crate::orm::prunable::names_in_scope(scope)
             .into_iter()
             .filter(|n| parsed.only.is_empty() || parsed.only.iter().any(|o| o == n))
             .filter(|n| !parsed.except.iter().any(|e| e == n))

@@ -418,7 +418,7 @@ async fn auth_signals<F: std::future::Future<Output = ()>>(
     id: i64,
     run: impl FnOnce() -> F,
 ) -> Vec<String> {
-    use rustango::signals::auth as sig;
+    use rustango::orm::signals::auth as sig;
     let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let (s1, s2, s3) = (seen.clone(), seen.clone(), seen.clone());
     let (n1, n2) = (name.to_owned(), name.to_owned());

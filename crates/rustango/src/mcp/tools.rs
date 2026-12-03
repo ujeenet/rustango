@@ -331,14 +331,14 @@ fn audit_arguments(args: &Value) -> Value {
 /// call. Arguments are redacted, so a tool that takes a `password`
 /// or a `token` cannot leak it into the audit table.
 async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table: "rustango_agents",
         entity_pk: agent_id.to_string(),
-        operation: crate::audit::AuditOp::Action,
-        source: crate::audit::AuditSource::Custom(format!("mcp:agent:{agent_id}")),
+        operation: crate::orm::audit::AuditOp::Action,
+        source: crate::orm::audit::AuditSource::Custom(format!("mcp:agent:{agent_id}")),
         changes: json!({ "tool": tool, "arguments": audit_arguments(args) }),
     };
-    if let Err(e) = crate::audit::emit_security(pool, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {
         tracing::warn!(target: "rustango::mcp::tools", error = %e, tool, "mcp tools/call audit not recorded");
     }
 }

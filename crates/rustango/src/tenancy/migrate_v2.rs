@@ -1215,7 +1215,7 @@ where
     match c.target {
         Chain::Database => {
             let name = c.database.clone().unwrap_or_default();
-            match crate::databases::get(&name) {
+            match crate::orm::databases::get(&name) {
                 Some(pool) => {
                     if behind_on(pool).await? {
                         behind.push(format!("database `{name}`"));

@@ -806,8 +806,8 @@ impl std::fmt::Display for LinkRefusal {
 pub(crate) async fn signal_refused(
     source: &'static str,
     profile: &NormalizedUser,
-    reason: crate::signals::auth::AuthFailureReason,
-    request: crate::signals::auth::AuthRequestMeta,
+    reason: crate::orm::signals::auth::AuthFailureReason,
+    request: crate::orm::signals::auth::AuthRequestMeta,
     tenant: Option<String>,
 ) {
     let attempted = super::verified_email(profile)
@@ -815,13 +815,15 @@ pub(crate) async fn signal_refused(
         .map(str::to_owned)
         .or_else(|| Some(profile.provider_user_id.clone()))
         .filter(|s| !s.is_empty());
-    crate::signals::auth::send_user_login_failed(crate::signals::auth::UserLoginFailedContext {
-        source,
-        attempted_username: attempted,
-        reason,
-        request,
-        tenant,
-    })
+    crate::orm::signals::auth::send_user_login_failed(
+        crate::orm::signals::auth::UserLoginFailedContext {
+            source,
+            attempted_username: attempted,
+            reason,
+            request,
+            tenant,
+        },
+    )
     .await;
 }
 

@@ -606,8 +606,10 @@ async fn column_values(
 
 #[cfg(all(test, feature = "tenancy"))]
 mod tx_source_tests {
-    use crate::audit::{fetch_for_entity_pool, with_tenant_source, writing_to_tenant, AuditSource};
     use crate::core::Model as _;
+    use crate::orm::audit::{
+        fetch_for_entity_pool, with_tenant_source, writing_to_tenant, AuditSource,
+    };
     #[cfg(feature = "postgres")]
     use crate::sql::CounterPool as _;
     use crate::sql::Pool;
@@ -640,8 +642,8 @@ mod tx_source_tests {
         crate::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
         crate::testkit::matrix::fresh_table::<Shelf>(pool).await;
         crate::testkit::matrix::fresh_table::<Book>(pool).await;
-        crate::audit::ensure_table_pool(pool).await.unwrap();
-        crate::audit::AuditLog::delete_where("entity_table", Book::SCHEMA.table, pool)
+        crate::orm::audit::ensure_table_pool(pool).await.unwrap();
+        crate::orm::audit::AuditLog::delete_where("entity_table", Book::SCHEMA.table, pool)
             .await
             .unwrap();
         Shelf { id: 1 }.insert(pool).await.unwrap();

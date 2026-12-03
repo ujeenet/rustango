@@ -1608,7 +1608,7 @@ mod tests {
     ///
     #[tokio::test]
     async fn a_job_sees_the_context_of_whoever_enqueued_it() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
 
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1650,7 +1650,7 @@ mod tests {
     /// system — it does not invent an actor.
     #[tokio::test]
     async fn a_job_enqueued_outside_any_scope_is_system() {
-        use crate::audit::current_source;
+        use crate::orm::audit::current_source;
 
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1797,7 +1797,7 @@ mod tests {
     /// #1229 — the dead-letter callback runs as the job's enqueuer.
     #[tokio::test]
     async fn dead_letter_callback_sees_the_enqueuer() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
         let q = InMemoryJobQueue::with_workers(1);
         q.register::<AlwaysFail>().await;
         let seen: Arc<Mutex<Option<String>>> = Arc::default();

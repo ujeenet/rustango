@@ -259,7 +259,7 @@ async fn login_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginInput>,
 ) -> Response {
     use crate::login_throttle::{LoginRefused, LoginScope};
-    use crate::signals::auth::{
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
     };
@@ -476,7 +476,7 @@ async fn login_submit(
                     attempt.prompted().await;
                 } else {
                     attempt.failed().await;
-                    let source = crate::audit::AuditSource::User { id: id.to_string() };
+                    let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
                     totp_audit_as(&state, id, source, "totp_failed").await;
                 }
                 send_user_login_failed(UserLoginFailedContext {
@@ -1006,17 +1006,17 @@ async fn totp_audit(state: &AppState, session: &AdminSession, action: &str) {
 async fn totp_audit_as(
     state: &AppState,
     user_id: i64,
-    source: crate::audit::AuditSource,
+    source: crate::orm::audit::AuditSource,
     action: &str,
 ) {
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table: AdminUser::SCHEMA.table,
         entity_pk: user_id.to_string(),
-        operation: crate::audit::AuditOp::Action,
+        operation: crate::orm::audit::AuditOp::Action,
         source,
         changes: serde_json::json!({ "action": action }),
     };
-    if let Err(e) = crate::audit::emit_security(&state.pool, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
         tracing::warn!(target: "rustango::admin", error = %e, action, "totp audit entry");
     }
 }
@@ -1103,7 +1103,7 @@ async fn logout_submit(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
 
     let decoded = state.config.session_secret.as_ref().and_then(|secret| {
@@ -1230,7 +1230,7 @@ pub(crate) async fn require_session(
         // stack, can read the session without every handler passing it
         // down as an argument.
         let run = super::session::CURRENT_SESSION.scope(session, next.run(request));
-        return crate::audit::with_source(source, run).await;
+        return crate::orm::audit::with_source(source, run).await;
     }
 
     // No valid session: bounce to the login form with a 303 See Other,

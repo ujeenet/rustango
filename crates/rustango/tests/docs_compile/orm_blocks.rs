@@ -556,12 +556,12 @@ mod b_a8613729 {
     }
 }
 
-// use rustango::signals::{connect_post_save, PostSaveContext};
-mod b_b5279c2e {
+// use rustango::orm::signals::{connect_post_save, PostSaveContext};
+mod b_bdc636b4 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            use rustango::signals::{connect_post_save, PostSaveContext};
+            use rustango::orm::signals::{connect_post_save, PostSaveContext};
 
             connect_post_save::<Post, _, _>(|post, ctx| async move {
                 if ctx.created {

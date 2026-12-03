@@ -19,7 +19,7 @@
 //! only at login time — so a leaked DB dump never exposes it, and each tenant
 //! keeps its own secret without any per-tenant env var.
 
-use crate::casts::{Cast, EncryptedString};
+use crate::orm::casts::{Cast, EncryptedString};
 use crate::sql::Auto;
 
 /// A single SSO/OpenID provider offered on the login page.
@@ -705,7 +705,7 @@ pub(crate) async fn lookup_row<T: Model>(
     slug: &str,
     redirect_uri: String,
 ) -> Result<Lookup, SsoError> {
-    use crate::casts::CastValue as _;
+    use crate::orm::casts::CastValue as _;
     let rows = load_rows(QuerySet::<T>::new().filter("slug", slug.to_owned()), pool)
         .await
         .map_err(|e| SsoError::Config(format!("db: {e}")))?;

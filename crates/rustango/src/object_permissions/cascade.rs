@@ -8,12 +8,12 @@ use super::{Hooks, Verdict};
 use crate::core::{CountQuery, ModelSchema, SelectQuery, WhereExpr};
 use crate::sql::{ExecError, PoolTx};
 
-pub(crate) use crate::audit::cascade::Cascaded;
+pub(crate) use crate::orm::audit::cascade::Cascaded;
 
 /// The tables a hard delete of `model` rows may reach, with what it does
 /// there: a caller checks its own `perm()` on each before the delete.
 pub(crate) fn cascade_tables(model: &ModelSchema) -> Vec<(&'static str, Cascaded)> {
-    crate::audit::cascade::cascade_tables(model.table)
+    crate::orm::audit::cascade::cascade_tables(model.table)
 }
 
 /// The first table a hard delete of `rows` would reach that the request may
@@ -28,7 +28,7 @@ pub(crate) async fn cascade_refusal(
     rows: WhereExpr,
     denied: &[(&'static str, Cascaded)],
 ) -> Result<Option<(&'static str, Cascaded)>, ExecError> {
-    for (child, reached, how) in crate::audit::cascade::cascaded_rows(tx, model, rows).await? {
+    for (child, reached, how) in crate::orm::audit::cascade::cascaded_rows(tx, model, rows).await? {
         let total =
             crate::sql::count_rows_on(&mut *tx, &CountQuery::new(child, reached.clone())).await?;
         if total == 0 {

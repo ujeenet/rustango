@@ -1501,7 +1501,7 @@ async fn login_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginSubmit>,
 ) -> Response<Body> {
     use crate::login_throttle::{LoginRefused, LoginScope};
-    use crate::signals::auth::{
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
     let meta = meta_from_parts(&extensions, &headers, Some("/login"));
@@ -1582,9 +1582,9 @@ async fn start_session(
     state: &ConsoleState,
     op: &auth::Operator,
     next: &str,
-    meta: crate::signals::auth::AuthRequestMeta,
+    meta: crate::orm::signals::auth::AuthRequestMeta,
 ) -> Response<Body> {
-    use crate::signals::auth::{send_user_logged_in, UserLoggedInContext};
+    use crate::orm::signals::auth::{send_user_logged_in, UserLoggedInContext};
     let oid = match operator_id(op) {
         Ok(id) => id,
         Err(resp) => return resp,
@@ -1613,7 +1613,7 @@ async fn logout(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Response<Body> {
-    use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     // Best-effort: decode the session cookie so the signal carries
     // operator_id. Receivers tolerate `None`.
     let oid = decode_operator_session(&headers, &state.session_secret);
@@ -2354,14 +2354,14 @@ async fn record_registry_audit(
         "operator action",
     );
 
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table,
         entity_pk: entity_pk.to_owned(),
-        operation: crate::audit::AuditOp::Action,
-        source: crate::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
+        operation: crate::orm::audit::AuditOp::Action,
+        source: crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
         changes: serde_json::Value::Object(changes),
     };
-    if let Err(e) = crate::audit::emit_one(registry, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         // The action happened but was not recorded. Loud on purpose: a
         // trail with a silent hole in it is worse than a short one.
         tracing::error!(
@@ -3276,7 +3276,7 @@ mod unsaved_operator_tests {
 
     async fn audit_rows(pool: &crate::sql::Pool) -> usize {
         use crate::sql::FetcherPool as _;
-        crate::audit::AuditLog::objects()
+        crate::orm::audit::AuditLog::objects()
             .fetch(pool)
             .await
             .unwrap()
@@ -3287,7 +3287,7 @@ mod unsaved_operator_tests {
     #[tokio::test]
     async fn an_unsaved_operator_writes_no_audit_row() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::audit::AuditLog>(&pool)
+        crate::testkit::create_tables_for::<crate::orm::audit::AuditLog>(&pool)
             .await
             .unwrap();
         let r = record_registry_audit(

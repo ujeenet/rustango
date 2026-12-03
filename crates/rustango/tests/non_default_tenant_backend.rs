@@ -404,7 +404,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
         kind: "oidc".into(),
         issuer_url: Some(issuer.clone()),
         client_id: "cid".into(),
-        client_secret: rustango::casts::Cast::new("csecret".into()),
+        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
         enabled: true,
         sort_order: 0,
         scopes: None,

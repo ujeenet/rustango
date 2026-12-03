@@ -85,12 +85,12 @@ async fn legacy_audit_table(pool: &Pool) {
     .await;
 }
 
-fn entry(pk: &str) -> rustango::audit::PendingEntry {
-    rustango::audit::PendingEntry {
+fn entry(pk: &str) -> rustango::orm::audit::PendingEntry {
+    rustango::orm::audit::PendingEntry {
         entity_table: "post",
         entity_pk: pk.to_owned(),
-        operation: rustango::audit::AuditOp::Update,
-        source: rustango::audit::AuditSource::Custom("guard".into()),
+        operation: rustango::orm::audit::AuditOp::Update,
+        source: rustango::orm::audit::AuditSource::Custom("guard".into()),
         changes: serde_json::json!({"title": {"after": "x"}}),
     }
 }
@@ -100,7 +100,7 @@ async fn audit_emit_one_binds_occurred_at() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_audit_table(&pool).await;
 
-    rustango::audit::emit_one(&pool, &entry("1"))
+    rustango::orm::audit::emit_one(&pool, &entry("1"))
         .await
         .expect("emit");
 
@@ -117,7 +117,7 @@ async fn audit_emit_many_binds_occurred_at() {
     legacy_audit_table(&pool).await;
 
     let entries: Vec<_> = (1..=3).map(|i| entry(&i.to_string())).collect();
-    rustango::audit::emit_many(&pool, &entries)
+    rustango::orm::audit::emit_many(&pool, &entries)
         .await
         .expect("emit batch");
 
@@ -167,11 +167,11 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
     .await
     .expect("seed the swept row");
 
-    rustango::audit::emit_one(&pool, &entry("1"))
+    rustango::orm::audit::emit_one(&pool, &entry("1"))
         .await
         .expect("emit");
 
-    rustango::audit::cleanup_keep_last_n_pool(&pool, 1)
+    rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 1)
         .await
         .expect("retention");
 

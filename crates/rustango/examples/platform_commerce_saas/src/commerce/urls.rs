@@ -311,7 +311,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
             kind: "oidc".into(),
             issuer_url: Some(issuer.clone()),
             client_id: "soak-client".into(),
-            client_secret: rustango::casts::Cast::new("soak-client-secret".into()),
+            client_secret: rustango::orm::casts::Cast::new("soak-client-secret".into()),
             enabled: true,
             sort_order: 0,
             scopes: None,

@@ -123,3 +123,16 @@ mod api {
         }
     }
 }
+
+mod orm {
+    use rustango::audit::*;
+    use rustango::contenttypes::ContentType;
+
+    fn item(c: ContentType) -> ContentType {
+        c
+    }
+
+    fn sub_path() -> Option<rustango::contenttypes::ContentType> {
+        None
+    }
+}

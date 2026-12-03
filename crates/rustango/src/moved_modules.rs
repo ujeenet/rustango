@@ -172,4 +172,18 @@ moved_modules! {
     pagination => api::pagination;
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     viewset => api::viewset;
+    // orm
+    audit => orm::audit;
+    contenttypes => orm::contenttypes;
+    soft_delete => orm::soft_delete;
+    composite_pk => orm::composite_pk;
+    inheritance => orm::inheritance;
+    manager => orm::manager;
+    #[cfg(feature = "casts")]
+    casts => orm::casts;
+    prunable => orm::prunable;
+    fixtures => orm::fixtures;
+    databases => orm::databases;
+    #[cfg(feature = "signals")]
+    signals => orm::signals;
 }

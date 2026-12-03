@@ -4,7 +4,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
-use rustango::audit::AuditLog;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -44,7 +44,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Card>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     AuditLog::delete_where("entity_table", "sif_card", pool)

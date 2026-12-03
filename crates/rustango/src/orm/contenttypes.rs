@@ -33,11 +33,11 @@
 //! is the natural key for human-facing wiring; numeric `id` is the
 //! foreign key everywhere else.
 //!
-//! [`ensure_seeded()`]: crate::contenttypes::ensure_seeded
-//! [`ContentType::for_model`]: crate::contenttypes::ContentType::for_model
-//! [`ContentType::all_ordered`]: crate::contenttypes::ContentType::all_ordered
-//! [`ContentType::by_id`]: crate::contenttypes::ContentType::by_id
-//! [`ContentType::by_natural_key`]: crate::contenttypes::ContentType::by_natural_key
+//! [`ensure_seeded()`]: crate::orm::contenttypes::ensure_seeded
+//! [`ContentType::for_model`]: crate::orm::contenttypes::ContentType::for_model
+//! [`ContentType::all_ordered`]: crate::orm::contenttypes::ContentType::all_ordered
+//! [`ContentType::by_id`]: crate::orm::contenttypes::ContentType::by_id
+//! [`ContentType::by_natural_key`]: crate::orm::contenttypes::ContentType::by_natural_key
 
 use crate::core::{inventory, Model as _, ModelEntry, SqlValue};
 use crate::sql::{Auto, ExecError, FetcherPool as _};
@@ -175,7 +175,7 @@ impl ContentType {
     /// per-pair OR-chain without touching the public API.
     ///
     /// ```ignore
-    /// use rustango::contenttypes::ContentType;
+    /// use rustango::orm::contenttypes::ContentType;
     ///
     /// // String literals work directly — no `.to_string()` needed.
     /// let cts = ContentType::get_for_models(
@@ -835,7 +835,7 @@ pub async fn fetch_reverse_generic(
 ///
 /// # Errors
 /// - `Parent`'s ContentType not seeded (run
-///   [`ensure_seeded`](crate::contenttypes::ensure_seeded) first).
+///   [`ensure_seeded`](crate::orm::contenttypes::ensure_seeded) first).
 /// - Driver / SELECT failures from [`fetch_reverse_generic`].
 pub async fn reverse_generic_for<Parent: crate::core::Model>(
     pool: &crate::sql::Pool,
@@ -973,7 +973,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 /// the [`crate::sql::Pool`] enum — Postgres / MySQL / SQLite variants
 /// are picked at runtime from `pool.dialect().name()`.
 ///
-/// Mirrors the [`crate::audit::ensure_table_pool`] pattern; this is
+/// Mirrors the [`crate::orm::audit::ensure_table_pool`] pattern; this is
 /// the abstraction the framework's registry-bootstrap path should
 /// prefer over the PG-only [`ensure_table`].
 ///

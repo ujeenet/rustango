@@ -9,7 +9,7 @@
 //!
 //! ```ignore
 //! use axum::Router;
-//! use rustango::signals::request::{
+//! use rustango::orm::signals::request::{
 //!     connect_request_started, connect_request_finished,
 //!     RequestSignalsLayer,
 //! };

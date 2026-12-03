@@ -156,7 +156,7 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 /// write one audit row carrying the real PK (#1675).
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .map_err(internal)?;
     let mut row = Promotion {
@@ -172,7 +172,7 @@ pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     let deleted = row.soft_delete(pool).await.map_err(internal)?;
     let restored = row.restore(pool).await.map_err(internal)?;
     let entries =
-        rustango::audit::fetch_for_entity_pool(pool, Promotion::SCHEMA.table, &pk.to_string())
+        rustango::orm::audit::fetch_for_entity_pool(pool, Promotion::SCHEMA.table, &pk.to_string())
             .await
             .map_err(internal)?;
     let ops: Vec<Value> = entries

@@ -416,7 +416,7 @@ async fn set_number(pool: &Pool, slug: &str, column: &'static str, value: i64) {
 
 /// The rules of the `sso_refused` audit rows for `provider:subject`.
 async fn refused_rules(pool: &Pool, provider: &str, subject: &str) -> Vec<String> {
-    rustango::audit::fetch_for_entity_pool(
+    rustango::orm::audit::fetch_for_entity_pool(
         pool,
         "rustango_sso_links",
         &format!("{provider}:{subject}"),
@@ -437,7 +437,7 @@ fn provider_row(issuer: &str, slug: &str, allow_email_link: bool) -> SsoProvider
         kind: "oidc".into(),
         issuer_url: Some(issuer.to_owned()),
         client_id: "cid".into(),
-        client_secret: rustango::casts::Cast::new("csecret".into()),
+        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
         enabled: true,
         sort_order: 0,
         scopes: None,
@@ -1666,7 +1666,7 @@ async fn real_tenant_migrations_create_the_link_table() {
 async fn idp_tenant_pinning_trusts_only_a_verified_id_token() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -1706,7 +1706,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
     use rustango::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(env.pool())
@@ -1767,7 +1767,7 @@ async fn member_domain_rule_refuses_before_provisioning() {
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
@@ -1842,7 +1842,7 @@ async fn tenant_console_signs_up_an_invitee_only() {
     use rustango::sso::policy::SsoInvite;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
@@ -2714,7 +2714,7 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
 #[tokio::test]
 async fn sso_sign_ins_fire_the_auth_signals() {
     use rustango::extractors::TenantContext;
-    use rustango::signals::auth as sig;
+    use rustango::orm::signals::auth as sig;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     let _g = SUITE.lock().await;
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -2992,7 +2992,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
 
 /// Audit sources recorded on the registry for `(table, pk)`.
 async fn audit_sources(env: &Env, table: &str, pk: &str) -> Vec<String> {
-    rustango::audit::fetch_for_entity_pool(&env._pools.registry_pool(), table, pk)
+    rustango::orm::audit::fetch_for_entity_pool(&env._pools.registry_pool(), table, pk)
         .await
         .unwrap()
         .into_iter()
@@ -3248,7 +3248,7 @@ async fn a_disabled_tenant_provider_never_falls_through_to_the_shared_one() {
 async fn sso_refusals_are_throttled_apart_from_passwords() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     env.password_user("ann", false).await;
@@ -3738,7 +3738,7 @@ async fn sso_login_page_pieces_keep_the_prefix() {
 async fn a_flow_completes_once_and_needs_its_nonce() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -4086,7 +4086,7 @@ async fn a_shared_override_row_tightens_the_tenant_console() {
     use rustango::sso::policy::SsoSharedOverride;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table_pool(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;

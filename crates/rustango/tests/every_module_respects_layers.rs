@@ -36,6 +36,7 @@ const GROUPS: &[&str] = &[
     "http",
     "templates",
     "api",
+    "orm",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,6 +56,7 @@ use Layer::*;
 
 /// One layer per root module of `src/lib.rs`, grouped by the 1.0 tree.
 const LAYERS: &[(&str, Layer)] = &[
+    ("orm", L1),
     ("api", L3),
     ("templates", L3),
     // text
@@ -100,17 +102,17 @@ const LAYERS: &[(&str, Layer)] = &[
     ("cli_args", L1),
     ("cli_verbs", L1),
     // orm::
-    ("audit", L1),
-    ("contenttypes", L1),
-    ("soft_delete", L1),
-    ("composite_pk", L1),
-    ("inheritance", L1),
-    ("manager", L1),
-    ("casts", L1),
-    ("prunable", L1),
-    ("fixtures", L1),
-    ("databases", L1),
-    ("signals", L1),
+    ("orm::audit", L1),
+    ("orm::contenttypes", L1),
+    ("orm::soft_delete", L1),
+    ("orm::composite_pk", L1),
+    ("orm::inheritance", L1),
+    ("orm::manager", L1),
+    ("orm::casts", L1),
+    ("orm::prunable", L1),
+    ("orm::fixtures", L1),
+    ("orm::databases", L1),
+    ("orm::signals", L1),
     ("validators", L1),
     // macros emit `list_params`
     ("list_params", L1),

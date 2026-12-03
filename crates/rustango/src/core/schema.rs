@@ -319,7 +319,7 @@ impl DecimalSpec {
 /// `Cast<C>` or `Option<Cast<C>>`: an alias would hide the cast, and is refused.
 ///
 /// ```compile_fail
-/// use rustango::casts::{Cast, EncryptedString};
+/// use rustango::orm::casts::{Cast, EncryptedString};
 /// type Secret = Cast<EncryptedString>;
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "doc_secret")]
@@ -643,7 +643,7 @@ impl OnDeleteAction {
 ///
 /// Use it for audit-log targets, comments on anything,
 /// activity-stream entries and generic tags. See
-/// [`crate::contenttypes::GenericForeignKey`] for the runtime value
+/// [`crate::orm::contenttypes::GenericForeignKey`] for the runtime value
 /// type and `prefetch_generic` for batched loading.
 ///
 /// Declare it with
@@ -1065,7 +1065,7 @@ pub struct ModelSchema {
     /// because the other struct owns the table.
     ///
     /// The admin still treats every model as table-owning. For the
-    /// same shape, use the [`crate::inheritance`] extension-trait pattern.
+    /// same shape, use the [`crate::orm::inheritance`] extension-trait pattern.
     pub proxy: bool,
     /// `get_latest_by`: the field
     /// `QuerySet::latest_default()` and `earliest_default()` sort on
@@ -1869,32 +1869,32 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// Audited runner for `QuerySet::update().execute_pool`; the macro
     /// sets it on audited models (#1747).
     #[doc(hidden)]
-    fn __rustango_audited_update() -> Option<crate::audit::AuditedUpdate> {
+    fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {
         None
     }
 
     /// Audited runner for a `DeleteQuery` built from a queryset, such as
     /// `Prunable` (#1782).
     #[doc(hidden)]
-    fn __rustango_audited_delete() -> Option<crate::audit::AuditedDelete> {
+    fn __rustango_audited_delete() -> Option<crate::orm::audit::AuditedDelete> {
         None
     }
 
     /// Audited `create` recorder for a schema-driven insert (#1816).
     #[doc(hidden)]
-    fn __rustango_audited_create() -> Option<crate::audit::AuditedCreate> {
+    fn __rustango_audited_create() -> Option<crate::orm::audit::AuditedCreate> {
         None
     }
 
     /// Audited `update` recorder for a one-row update in a transaction (#2010).
     #[doc(hidden)]
-    fn __rustango_audited_update_record() -> Option<crate::audit::AuditedUpdateRecord> {
+    fn __rustango_audited_update_record() -> Option<crate::orm::audit::AuditedUpdateRecord> {
         None
     }
 
     /// Audited reader for rows an FK cascade is about to delete.
     #[doc(hidden)]
-    fn __rustango_audited_cascade() -> Option<crate::audit::AuditedCascade> {
+    fn __rustango_audited_cascade() -> Option<crate::orm::audit::AuditedCascade> {
         None
     }
 }
@@ -1910,11 +1910,11 @@ pub struct ModelEntry {
     /// `"my_app::blog::models"`. [`Self::resolved_app_label`] infers
     /// the app label from it when none is set.
     pub module_path: &'static str,
-    audited_update: fn() -> Option<crate::audit::AuditedUpdate>,
-    audited_delete: fn() -> Option<crate::audit::AuditedDelete>,
-    audited_create: fn() -> Option<crate::audit::AuditedCreate>,
-    audited_update_record: fn() -> Option<crate::audit::AuditedUpdateRecord>,
-    audited_cascade: fn() -> Option<crate::audit::AuditedCascade>,
+    audited_update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
+    audited_delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
+    audited_create: fn() -> Option<crate::orm::audit::AuditedCreate>,
+    audited_update_record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
+    audited_cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
 }
 
 impl ModelEntry {
@@ -1936,8 +1936,8 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited(
         mut self,
-        update: fn() -> Option<crate::audit::AuditedUpdate>,
-        delete: fn() -> Option<crate::audit::AuditedDelete>,
+        update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
+        delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
     ) -> Self {
         self.audited_update = update;
         self.audited_delete = delete;
@@ -1948,7 +1948,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_create(
         mut self,
-        create: fn() -> Option<crate::audit::AuditedCreate>,
+        create: fn() -> Option<crate::orm::audit::AuditedCreate>,
     ) -> Self {
         self.audited_create = create;
         self
@@ -1958,7 +1958,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_update_record(
         mut self,
-        record: fn() -> Option<crate::audit::AuditedUpdateRecord>,
+        record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
     ) -> Self {
         self.audited_update_record = record;
         self
@@ -1968,7 +1968,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_cascade(
         mut self,
-        cascade: fn() -> Option<crate::audit::AuditedCascade>,
+        cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
     ) -> Self {
         self.audited_cascade = cascade;
         self
@@ -2013,31 +2013,31 @@ impl ModelEntry {
 
     /// Audited `UPDATE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update(&self) -> Option<crate::audit::AuditedUpdate> {
+    pub fn audited_update(&self) -> Option<crate::orm::audit::AuditedUpdate> {
         (self.audited_update)()
     }
 
     /// Audited `DELETE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_delete(&self) -> Option<crate::audit::AuditedDelete> {
+    pub fn audited_delete(&self) -> Option<crate::orm::audit::AuditedDelete> {
         (self.audited_delete)()
     }
 
     /// Audited one-row `update` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update_record(&self) -> Option<crate::audit::AuditedUpdateRecord> {
+    pub fn audited_update_record(&self) -> Option<crate::orm::audit::AuditedUpdateRecord> {
         (self.audited_update_record)()
     }
 
     /// Audited cascade reader, `None` for a model without audit.
     #[must_use]
-    pub fn audited_cascade(&self) -> Option<crate::audit::AuditedCascade> {
+    pub fn audited_cascade(&self) -> Option<crate::orm::audit::AuditedCascade> {
         (self.audited_cascade)()
     }
 
     /// Audited `create` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_create(&self) -> Option<crate::audit::AuditedCreate> {
+    pub fn audited_create(&self) -> Option<crate::orm::audit::AuditedCreate> {
         (self.audited_create)()
     }
 

@@ -176,7 +176,7 @@ async fn create_tables_survives_staggered_racers(backend: &Pool) {
 
 async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
     let (pool, _guard) = private(backend).await;
-    rustango::contenttypes::ensure_table(&pool)
+    rustango::orm::contenttypes::ensure_table(&pool)
         .await
         .expect("table");
     let reset = [format!(
@@ -188,7 +188,7 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
         &pool,
         &reset,
         |p, _| async move {
-            rustango::contenttypes::ensure_seeded(&p)
+            rustango::orm::contenttypes::ensure_seeded(&p)
                 .await
                 .map_err(|e| e.to_string())
         },

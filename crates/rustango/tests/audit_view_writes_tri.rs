@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::audit::{self, AuditLog};
 use rustango::core::{Model as _, SqlValue};
+use rustango::orm::audit::{self, AuditLog};
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -226,7 +226,7 @@ async fn template_create_and_model_form_are_audited(pool: &Pool) {
 }
 
 async fn soft_delete_restore_and_purge_are_audited(pool: &Pool) {
-    use rustango::soft_delete;
+    use rustango::orm::soft_delete;
     let pks = seed(pool).await;
     let pk = || SqlValue::I64(pks[0]);
     assert_eq!(
@@ -355,7 +355,7 @@ mod serialized {
 /// marked since the read write no audit row (#1907, #1929).
 mod admin_views {
     use super::*;
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(
@@ -450,9 +450,9 @@ mod admin_views {
                 let id: i64 = ctx_pk.parse().unwrap();
                 let pk = SqlValue::I64(id);
                 let n = if restore {
-                    rustango::soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    rustango::orm::soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
                 } else {
-                    rustango::soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    rustango::orm::soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
                 };
                 assert_eq!(n.unwrap(), 1);
                 let raced = stamp(&pool, id).await;

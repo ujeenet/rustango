@@ -1732,7 +1732,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
         kind: "oidc".into(),
         issuer_url: Some("https://idp.example".into()),
         client_id: "cid".into(),
-        client_secret: rustango::casts::Cast::new("s3cret".into()),
+        client_secret: rustango::orm::casts::Cast::new("s3cret".into()),
         enabled: true,
         sort_order: 0,
         scopes: None,

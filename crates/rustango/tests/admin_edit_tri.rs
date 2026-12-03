@@ -320,14 +320,14 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
         };
         l.insert(pool).await.expect("line");
     }
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
-    rustango::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
+    rustango::orm::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
         .await
         .expect("clear audit rows");
     for i in 0..21 {
-        let mut e = rustango::audit::AuditLog {
+        let mut e = rustango::orm::audit::AuditLog {
             id: Auto::default(),
             entity_table: "aed_sorder".into(),
             entity_pk: o.to_string(),
@@ -409,7 +409,7 @@ fn signal_lock() -> &'static tokio::sync::Mutex<()> {
 
 /// Inline child writes send one admin signal per row, pre and post.
 async fn inline_child_writes_send_admin_signals(pool: &Pool) {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     use std::sync::{Arc, Mutex};
     let mut o = SOrder {
         id: Auto::default(),
@@ -773,7 +773,7 @@ async fn untouched_unknown_choice_is_kept(pool: &Pool) {
 /// A plain field sent as shown still overwrites a change made after the
 /// form loaded: only lossy prefills are left out of the UPDATE.
 async fn stale_form_still_wins(pool: &Pool) {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     let mut d = Doc {
         id: Auto::default(),
         name: "a".into(),

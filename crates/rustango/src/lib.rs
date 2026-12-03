@@ -495,18 +495,13 @@ macro_rules! __text_column_impls_sqlite {
     ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
 }
 
-pub mod audit;
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
 pub(crate) mod cli_verbs;
-/// ContentType framework — a runtime handle for "any registered model".
-/// Used by permissions, generic foreign keys, soft-FK prefetch and
-/// audit-history admin panels.
-pub mod contenttypes;
 pub mod core;
-/// Named multi-database registry + `QuerySet::using(alias)`.
-pub mod databases;
 pub mod migrate;
+/// ORM extras — audit, content types, soft delete, casts, fixtures, signals.
+pub mod orm;
 pub mod query;
 pub mod sql;
 /// Context that follows work off the request thread — see
@@ -518,11 +513,6 @@ pub mod task_context;
 /// Test support: schema builders and factories (`testkit` feature), the
 /// test client and server, assertions, tags, fixtures and DB isolation.
 pub mod testkit;
-
-/// Soft-delete query helpers — `active_filter` / `trashed_filter` /
-/// `compose_with_active` / `soft_delete` / `restore` / `purge` for any
-/// model carrying `#[rustango(soft_delete)]`. See [`soft_delete`].
-pub mod soft_delete;
 
 #[cfg(feature = "admin")]
 pub mod admin;
@@ -558,20 +548,11 @@ pub mod cache_fragment;
 #[cfg(feature = "cache-page")]
 pub mod cache_page;
 
-/// Model lifecycle signals — [`signals::connect_post_save`] etc.
-/// Receivers register globally per model type and run sequentially.
-#[cfg(feature = "signals")]
-pub mod signals;
-
 /// Domain event bus — typed pub-sub for application events, separate from
 /// the ORM. Use it for cross-component fan-out (`OrderPlaced` → mail +
 /// billing + audit). For per-model lifecycle hooks use [`signals`] instead.
 /// See [`events::EventBus`].
 pub mod events;
-
-/// Model pruning — declarative bulk removal of stale rows. See
-/// [`prunable::Prunable`] + [`register_prunable!`].
-pub mod prunable;
 
 /// Email backends — [`email::Mailer`] trait + console/in-memory/null backends.
 #[cfg(feature = "email")]
@@ -596,11 +577,6 @@ pub mod email_jobs;
 /// See [`mailable::Mailable`].
 #[cfg(all(feature = "email", feature = "admin"))]
 pub mod mailable;
-
-/// Attribute casts — `Cast<C>` field wrapper + `CastValue` trait, with the
-/// `EncryptedString` AEAD-at-rest built-in.
-#[cfg(feature = "casts")]
-pub mod casts;
 
 /// REST APIs — viewsets, serializers, OpenAPI, JSON:API, versioning, pagination.
 pub mod api;
@@ -708,10 +684,6 @@ pub mod i18n;
 /// See [`scheduler::Scheduler`].
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
-
-/// Test fixture loader — seed a database from JSON files.
-/// See [`fixtures::Fixture`].
-pub mod fixtures;
 
 /// TOTP — RFC 6238 time-based one-time passwords for 2FA.
 /// See [`totp::generate`] / [`totp::verify`] / [`totp::otpauth_url`].
@@ -851,21 +823,8 @@ pub mod list_params;
 /// See [`validators`].
 pub mod validators;
 
-/// Custom Manager / QuerySet-extension pattern — give a model its own
-/// named queries (`Post::published()`) with a Rust extension trait.
-/// See [`manager`] for worked examples.
-pub mod manager;
-
-/// Model-inheritance patterns — how to share fields between models:
-/// abstract bases, multi-table and proxy shapes. See [`inheritance`].
-pub mod inheritance;
-
 /// The wall clock in unix seconds; a broken clock fails expiry checks closed.
 pub mod clock;
-
-/// Composite-primary-key patterns — a multi-column key expressed as an
-/// `Auto<i64>` surrogate plus `unique_together`. See [`composite_pk`].
-pub mod composite_pk;
 
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
@@ -965,7 +924,9 @@ pub mod __rt {
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
         __text_column_impls,
     };
-    pub use crate::{audit, contenttypes, core, list_params, logging, migrate, query, soft_delete};
+    pub use crate::{
+        core, list_params, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
+    };
     /// `crate::sql` plus the traits only derived code names:
     ///
     /// ```

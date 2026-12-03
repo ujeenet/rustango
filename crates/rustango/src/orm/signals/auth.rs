@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::auth::{
+//! use rustango::orm::signals::auth::{
 //!     connect_user_logged_in, connect_user_login_failed,
 //!     UserLoggedInContext, UserLoginFailedContext,
 //! };

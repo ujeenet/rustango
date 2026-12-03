@@ -20,7 +20,7 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::audit::{
+use rustango::orm::audit::{
     self, cleanup_keep_last_n_pool, cleanup_older_than_pool, emit_many, emit_one,
     ensure_table_pool, fetch_for_entity_pool, AuditOp, AuditSource, PendingEntry,
 };
@@ -418,7 +418,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
     let sq = pool.as_sqlite().expect("sqlite pool");
 
     // The renderer's own SQL, so this cannot drift from what runs.
-    let sql = rustango::audit::__test_cleanup_older_than_sql(pool.dialect());
+    let sql = rustango::orm::audit::__test_cleanup_older_than_sql(pool.dialect());
     let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
         .bind("2026-01-01T00:00:00.000000+00:00")
         .bind("2026-01-01 00:00:00")

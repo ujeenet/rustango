@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use rustango::config::Settings;
-use rustango::signals::setting::{
+use rustango::orm::signals::setting::{
     clear_all, connect_setting_changed, receiver_count, SettingChangedContext,
 };
 use rustango::testkit::settings::with_overridden;
@@ -107,7 +107,9 @@ async fn disconnect_stops_future_fires() {
     with_overridden(Settings::default(), async {}).await;
     assert_eq!(*counter.lock().await, 2, "enter+exit while connected");
 
-    assert!(rustango::signals::setting::disconnect_setting_changed(id));
+    assert!(rustango::orm::signals::setting::disconnect_setting_changed(
+        id
+    ));
 
     with_overridden(Settings::default(), async {}).await;
     assert_eq!(

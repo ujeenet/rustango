@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use rustango::core::{Filter, Model as _, Op, QueryError, SqlValue, WhereExpr, F};
-use rustango::databases::{self, DatabaseRouter};
+use rustango::orm::databases::{self, DatabaseRouter};
 use rustango::sql::{Auto, DialectKind, ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
@@ -218,7 +218,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Rec>(pool).await;
     fresh_table::<Cat>(pool).await;
     fresh_table::<Entry>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }
@@ -504,7 +504,7 @@ async fn relation_subqueries_apply_the_childs_global_scopes(pool: &Pool) {
 }
 
 async fn generic_relations_apply_scopes_and_the_models_own_content_type(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType};
+    use rustango::orm::contenttypes::{self, ContentType};
     // The proxy's row first, so a lookup by table finds it before `Post`'s.
     contenttypes::ensure_table(pool).await.expect("ct table");
     ContentType {

@@ -2,8 +2,8 @@
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
 
-use rustango::casts::{Cast, EncryptedString};
 use rustango::oauth2::NormalizedUser;
+use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
 use rustango::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,

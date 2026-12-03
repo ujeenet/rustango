@@ -381,14 +381,14 @@ async fn deactivate(
         if n == 0 {
             return Ok::<_, String>(false);
         }
-        let entry = crate::audit::PendingEntry {
+        let entry = crate::orm::audit::PendingEntry {
             entity_table: "rustango_users",
             entity_pk: user_id.to_string(),
-            operation: crate::audit::AuditOp::Action,
-            source: crate::audit::AuditSource::Custom("sso".into()),
+            operation: crate::orm::audit::AuditOp::Action,
+            source: crate::orm::audit::AuditSource::Custom("sso".into()),
             changes: serde_json::json!({"event": "sso_deactivated_idle", "active": false}),
         };
-        if let Err(e) = crate::audit::emit_security(&pool, &entry).await {
+        if let Err(e) = crate::orm::audit::emit_security(&pool, &entry).await {
             tracing::error!(target: "rustango::sso", user_id, error = %e, "an idle deactivation was NOT written to the audit log");
         }
         Ok(true)

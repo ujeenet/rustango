@@ -629,7 +629,7 @@ async fn fresh_install_login_works_without_the_enroll_page() {
 
 /// `totp_failed` audit rows for `user_id`.
 async fn failed_rows(pool: &Pool, user_id: i64) -> usize {
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("entity_pk", user_id.to_string())
         .fetch(pool)
         .await
@@ -643,7 +643,9 @@ async fn failed_rows(pool: &Pool, user_id: i64) -> usize {
 #[tokio::test]
 async fn wrong_codes_at_login_and_enroll_are_audited() {
     let (pool, _alice) = seed().await;
-    rustango::audit::ensure_table_pool(&pool).await.unwrap();
+    rustango::orm::audit::ensure_table_pool(&pool)
+        .await
+        .unwrap();
     let (id, _secret) = enrolled_user(&pool, "frank1715").await;
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;

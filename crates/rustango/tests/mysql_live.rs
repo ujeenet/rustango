@@ -102,7 +102,7 @@ async fn fresh_schema(pool: &Pool) {
     rustango::migrate::apply_all_pool(pool)
         .await
         .expect("apply_all_pool");
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("ensure_table_pool");
 }

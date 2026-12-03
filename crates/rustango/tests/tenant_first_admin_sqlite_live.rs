@@ -131,7 +131,7 @@ impl Env {
                 out.push_str(&format!("{} {} {}\n", e.step, e.status, e.message));
             }
         }
-        for e in rustango::audit::list(&registry, &Default::default(), 500, 0)
+        for e in rustango::orm::audit::list(&registry, &Default::default(), 500, 0)
             .await
             .unwrap()
         {

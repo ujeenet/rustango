@@ -619,7 +619,7 @@ where
             };
         }
         if path == routes.logout_url && method == axum::http::Method::POST {
-            use crate::signals::auth::{
+            use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
             };
             // Best-effort: decode the session cookie so the signal
@@ -831,7 +831,8 @@ where
         if let Some(who) = &actor {
             // Bound to this tenant, so work this request hands off does
             // not stamp it on other tenants' rows.
-            crate::audit::with_tenant_source(who.audit_source(), org.slug.clone(), dispatch).await
+            crate::orm::audit::with_tenant_source(who.audit_source(), org.slug.clone(), dispatch)
+                .await
         } else {
             dispatch.await
         }
@@ -891,7 +892,7 @@ impl SessionActor {
     }
 
     /// The `source` audited writes record; the same as `updated_by`.
-    fn audit_source(&self) -> crate::audit::AuditSource {
+    fn audit_source(&self) -> crate::orm::audit::AuditSource {
         self.admin_session().actor()
     }
 
@@ -1230,7 +1231,7 @@ async fn login_submit(
     body: Body,
 ) -> Response {
     use crate::login_throttle::LoginRefused;
-    use crate::signals::auth::{
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
     };

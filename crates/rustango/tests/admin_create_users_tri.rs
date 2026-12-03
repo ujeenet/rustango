@@ -5,8 +5,8 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::casts::{CastValue as _, EncryptedString};
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
+use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user_pool;
 use rustango::tenancy::User;
@@ -256,7 +256,7 @@ async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
     assert!(user_named(pool, &name).await.password_changed_at.is_some());
 
     // The audit log records the change, never the hash.
-    let log = rustango::audit::fetch_for_entity_pool(pool, "rustango_users", &pk.to_string())
+    let log = rustango::orm::audit::fetch_for_entity_pool(pool, "rustango_users", &pk.to_string())
         .await
         .unwrap();
     let text: Vec<String> = log.iter().map(|e| e.changes.to_string()).collect();

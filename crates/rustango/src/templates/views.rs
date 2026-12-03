@@ -114,7 +114,7 @@ fn row_scope(model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
     #[cfg(not(feature = "admin"))]
     {
         let _ = parts;
-        crate::soft_delete::visible_scope(model)
+        crate::orm::soft_delete::visible_scope(model)
     }
 }
 
@@ -1939,7 +1939,7 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
     // A soft-delete model stamps its column instead, as the admin does.
     let stamp = schema.soft_delete_column.map(|col| {
         let now = Some(chrono::Utc::now());
-        crate::soft_delete::__mark_query(schema, col, pk_field.column, key, now).visible(parts)
+        crate::orm::soft_delete::__mark_query(schema, col, pk_field.column, key, now).visible(parts)
     });
     if stamp.is_none() {
         if let Err(resp) = refuse_cascade(&mut tx, parts, schema, row_where.clone()).await {
@@ -1947,7 +1947,8 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
             return resp;
         }
     }
-    let deleted = crate::audit::remove_rows_tx(&mut tx, schema, (row_where, by_pk), stamp.as_ref());
+    let deleted =
+        crate::orm::audit::remove_rows_tx(&mut tx, schema, (row_where, by_pk), stamp.as_ref());
     let deleted = match deleted.await {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n),
         other => {
@@ -2744,7 +2745,7 @@ async fn create_insert(
     // An audited create needs the new PK for its audit row (#1821).
     let audited_pk = schema
         .primary_key()
-        .filter(|_| crate::audit::audits_creates(schema));
+        .filter(|_| crate::orm::audit::audits_creates(schema));
     let returning: Vec<&'static str> = schema
         .primary_key()
         .filter(|_| !fields.is_empty() || audited_pk.is_some() || check.is_some())
@@ -2769,7 +2770,7 @@ async fn create_insert(
             Err(e) => Err(e),
         }
     } else if let Some(pk) = audited_pk {
-        crate::audit::insert_returning(pool, &insert_q, pk)
+        crate::orm::audit::insert_returning(pool, &insert_q, pk)
             .await
             .map(|(_, row)| Some(row))
     } else if insert_q.returning.is_empty() {
@@ -2823,7 +2824,7 @@ async fn insert_checked(
     check: &WrittenCheck,
 ) -> Result<Option<crate::sql::InsertReturningPool>, crate::sql::ExecError> {
     let mut tx = crate::sql::write_tx(pool).await?;
-    let written = match crate::audit::insert_returning_tx(&mut tx, query, pk_field).await {
+    let written = match crate::orm::audit::insert_returning_tx(&mut tx, query, pk_field).await {
         Ok((pk, row)) => check
             .admits(&mut tx, parts, (query.model, pk_field, pk))
             .await
@@ -2906,7 +2907,7 @@ async fn update_row(
     let rechecks = crate::object_permissions::Hooks::All.update_rechecks(schema.table);
     #[cfg(not(feature = "admin"))]
     let rechecks = false;
-    let update = crate::audit::TxUpdate::for_model(schema, rechecks)
+    let update = crate::orm::audit::TxUpdate::for_model(schema, rechecks)
         .map_err(|e| WriteFailed::Error(template_error(&format!("update row: {e}"))))?;
     let this_row = WhereExpr::Predicate(Filter::new(pk_field.column, Op::Eq, key.clone()));
     let mut stamped: Vec<(&'static str, SqlValue)> = columns
@@ -2927,7 +2928,7 @@ async fn update_row(
     // Audited only on a pool, with nothing to re-check: one unlocked write.
     let Some(update) = update else {
         hidden_fk((pool, None, parts), schema, (&columns, &values), stored).await?;
-        let written = crate::audit::update(pool, &update_q).await.map(Some);
+        let written = crate::orm::audit::update(pool, &update_q).await.map(Some);
         return update_outcome(written, (pool, schema), (columns, &values), &this_row).await;
     };
     let row = SelectQuery::by_pk(schema, pk_field.column, key.clone()).visible(parts);
@@ -4367,8 +4368,12 @@ async fn run_delete_selected_pool(
             return Err(resp);
         }
     }
-    let removed =
-        crate::audit::remove_rows_tx(&mut tx, schema, (rows.where_clause, by_pk), stamp.as_ref());
+    let removed = crate::orm::audit::remove_rows_tx(
+        &mut tx,
+        schema,
+        (rows.where_clause, by_pk),
+        stamp.as_ref(),
+    );
     match removed.await {
         Ok(_) => tx.commit().await.map_err(|e| delete_failed(&e)),
         Err(e) => {

@@ -665,7 +665,7 @@ impl<T: Model + Send> UpdaterPool<T> for UpdateBuilder<T> {
         let query = self.compile()?;
         // Audited models audit each updated row (#1747).
         if let Some(run) = T::__rustango_audited_update() {
-            return run(pool, &query, crate::audit::AuditOp::Update).await;
+            return run(pool, &query, crate::orm::audit::AuditOp::Update).await;
         }
         update_pool(pool, &query).await
     }
@@ -1397,7 +1397,7 @@ pub(crate) async fn run_delete_plan_tx(
     plan: crate::sql::DeletePlan,
 ) -> Result<u64, ExecError> {
     match plan.cascade {
-        Some(query) => crate::audit::cascade::delete_with_audit(tx, &query).await,
+        Some(query) => crate::orm::audit::cascade::delete_with_audit(tx, &query).await,
         None => run_delete_statements_tx(tx, plan).await,
     }
 }
@@ -2040,14 +2040,14 @@ pub(crate) async fn truncate_tx(
         TruncateMode::Plain => Vec::new(),
         TruncateMode::Cascade => referencing_tables(tx, table).await?,
     };
-    let before = crate::audit::cascade::truncate_counts(tx, table, mode).await?;
+    let before = crate::orm::audit::cascade::truncate_counts(tx, table, mode).await?;
     let mut affected = 0;
     for sql in tx.dialect().truncate_sql(table, mode, &referencing) {
         affected = execute_tx(tx, &sql, BindParams::default())
             .await
             .map_err(|e| truncate_refusal(table, mode, e))?;
     }
-    crate::audit::cascade::emit_truncated(tx, table, before).await?;
+    crate::orm::audit::cascade::emit_truncated(tx, table, before).await?;
     // A plain truncate is one `DELETE`; `TRUNCATE` reports no count.
     Ok(if mode == TruncateMode::Plain {
         affected

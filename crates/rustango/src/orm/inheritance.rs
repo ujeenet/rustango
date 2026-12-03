@@ -72,7 +72,7 @@
 //! ### 3. Proxy models → extension trait
 //!
 //! A proxy is one table with several sets of helper methods. In Rust
-//! that is an extension trait on `QuerySet<T>`. See [`crate::manager`]
+//! that is an extension trait on `QuerySet<T>`. See [`crate::orm::manager`]
 //! for the full pattern.
 //!
 //! ```ignore

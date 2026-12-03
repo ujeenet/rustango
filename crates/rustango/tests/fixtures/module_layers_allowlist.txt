@@ -65,8 +65,8 @@ permissions -> tenancy: permissions facade over tenancy::permissions
 middleware::rate_limit -> tenancy: TenantSlug keys rate limits (public-homes split)
 sessions -> tenancy: TenantSlug/RequestTenant key sessions (public-homes split)
 http::shortcuts -> error: server_error_body lives in error
-signals -> middleware::real_ip: auth signals record client_ip
-signals -> tenancy: admin signals note org_host routing writes
+orm::signals -> middleware::real_ip: auth signals record client_ip
+orm::signals -> tenancy: admin signals note org_host routing writes
 sql -> api::openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 task_context -> i18n: snapshots the i18n timezone task-local

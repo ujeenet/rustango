@@ -311,7 +311,7 @@ pub enum RustangoError {
     Job(crate::jobs::JobError),
 
     /// Fixture loader error.
-    Fixture(crate::fixtures::FixtureError),
+    Fixture(crate::orm::fixtures::FixtureError),
 
     /// Translation loader error.
     I18n(crate::i18n::I18nError),
@@ -533,8 +533,8 @@ impl From<crate::jobs::JobError> for RustangoError {
     }
 }
 
-impl From<crate::fixtures::FixtureError> for RustangoError {
-    fn from(e: crate::fixtures::FixtureError) -> Self {
+impl From<crate::orm::fixtures::FixtureError> for RustangoError {
+    fn from(e: crate::orm::fixtures::FixtureError) -> Self {
         Self::Fixture(e)
     }
 }

@@ -88,7 +88,9 @@ async fn aborted_call_is_still_audited() {
             .await
             .expect("sqlite"),
     );
-    rustango::audit::ensure_table_pool(&pool).await.unwrap();
+    rustango::orm::audit::ensure_table_pool(&pool)
+        .await
+        .unwrap();
     let mut ctx = ctx_with_tools(&["hang"]).await;
     ctx.pool = pool.clone();
     let call = call_tool(
@@ -97,8 +99,11 @@ async fn aborted_call_is_still_audited() {
     );
     let aborted = tokio::time::timeout(std::time::Duration::from_millis(300), call).await;
     assert!(aborted.is_err(), "the tool should still be running");
-    let filter = rustango::audit::AuditFilter::default();
-    assert_eq!(rustango::audit::count(&pool, &filter).await.unwrap(), 1);
+    let filter = rustango::orm::audit::AuditFilter::default();
+    assert_eq!(
+        rustango::orm::audit::count(&pool, &filter).await.unwrap(),
+        1
+    );
 }
 
 async fn ctx_with_tools(tools: &[&str]) -> McpContext {

@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::fixtures::Fixture;
+//! use rustango::orm::fixtures::Fixture;
 //!
 //! // fixtures/users.json:
 //! // [

@@ -25,7 +25,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     // Operator ids restart when another suite recreates the operators
@@ -172,7 +172,7 @@ fn wrong_code(secret: &TotpSecret, now: u64) -> String {
 
 async fn audit_count(pool: &Pool, op: &Operator, verb: &str) -> usize {
     let id = op.id.get().copied().unwrap();
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("source", format!("operator:{id}:{verb}"))
         .fetch(pool)
         .await

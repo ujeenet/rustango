@@ -14,7 +14,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
-use rustango::audit::AuditLog;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -39,7 +39,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     #[cfg(feature = "totp")]

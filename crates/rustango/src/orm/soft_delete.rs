@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::soft_delete;
+//! use rustango::orm::soft_delete;
 //!
 //! // Read path — wrap your existing where-clause to hide trashed rows:
 //! let where_active = soft_delete::compose_with_active(Post::SCHEMA, my_where);
@@ -28,8 +28,8 @@
 //! [`soft_delete`] returns an error there rather than doing nothing
 //! quietly, so rows that should be hidden cannot slip through.
 //!
-//! [`active_filter`]: crate::soft_delete::active_filter
-//! [`compose_with_active`]: crate::soft_delete::compose_with_active
+//! [`active_filter`]: crate::orm::soft_delete::active_filter
+//! [`compose_with_active`]: crate::orm::soft_delete::compose_with_active
 
 use crate::core::{
     Assignment, DeleteQuery, Filter, ModelSchema, Op, SqlValue, UpdateQuery, WhereExpr,
@@ -153,10 +153,10 @@ pub async fn soft_delete(
     let col = model
         .soft_delete_column
         .ok_or(SoftDeleteError::NotSoftDeleteEnabled(model.name))?;
-    let n = crate::audit::update_as(
+    let n = crate::orm::audit::update_as(
         pool,
         &__mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now())),
-        crate::audit::AuditOp::SoftDelete,
+        crate::orm::audit::AuditOp::SoftDelete,
     )
     .await?;
     Ok(n)
@@ -206,10 +206,10 @@ pub async fn restore(
     let col = model
         .soft_delete_column
         .ok_or(SoftDeleteError::NotSoftDeleteEnabled(model.name))?;
-    let n = crate::audit::update_as(
+    let n = crate::orm::audit::update_as(
         pool,
         &__mark_query(model, col, pk_column, pk_value, None),
-        crate::audit::AuditOp::Restore,
+        crate::orm::audit::AuditOp::Restore,
     )
     .await?;
     Ok(n)
@@ -226,7 +226,7 @@ pub async fn purge(
     pk_column: &'static str,
     pk_value: SqlValue,
 ) -> Result<u64, ExecError> {
-    crate::audit::delete(
+    crate::orm::audit::delete(
         pool,
         &DeleteQuery {
             model,

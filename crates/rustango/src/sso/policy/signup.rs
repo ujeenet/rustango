@@ -1169,18 +1169,18 @@ mod store {
         {
             return;
         }
-        let entry = crate::audit::PendingEntry {
+        let entry = crate::orm::audit::PendingEntry {
             entity_table: table,
             entity_pk: pk,
-            operation: crate::audit::AuditOp::Action,
-            source: crate::audit::AuditSource::Custom("sso".into()),
+            operation: crate::orm::audit::AuditOp::Action,
+            source: crate::orm::audit::AuditSource::Custom("sso".into()),
             changes: serde_json::json!({
                 "event": "sso_role_unknown",
                 "provider": provider,
                 "roles": names,
             }),
         };
-        if let Err(e) = crate::audit::emit_security(pool, &entry).await {
+        if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {
             tracing::error!(target: "rustango::sso", error = %e, "an unknown SSO role was NOT written to the audit log");
         }
     }

@@ -99,7 +99,7 @@ impl Scheduler {
     ///
     /// **Each tick runs with the audit source and timezone active at
     /// this call** (#1229), so wrap registration in
-    /// [`crate::audit::with_source`] to attribute a task, e.g.
+    /// [`crate::orm::audit::with_source`] to attribute a task, e.g.
     /// `AuditSource::Custom("cron:sweep".into())`. Outside any scope that
     /// is `System` and UTC. There is no session or tenant: a scheduled sweep
     /// over per-tenant tables must fan out explicitly with
@@ -283,7 +283,7 @@ mod tests {
     /// `System` a bare spawn would give it; outside a scope it stays `System`.
     #[tokio::test]
     async fn tick_runs_with_the_context_active_at_registration() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let s = Scheduler::new();
         let (a, b) = (seen.clone(), seen.clone());

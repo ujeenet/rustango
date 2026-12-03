@@ -16,7 +16,7 @@ use super::{CastError, CastValue};
 ///
 /// Always a credential: `#[rustango(secret = false)]` on it does not compile.
 /// ```
-/// # use rustango::casts::{Cast, EncryptedString};
+/// # use rustango::orm::casts::{Cast, EncryptedString};
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "doc_sealed")]
 /// pub struct Doc {
@@ -28,7 +28,7 @@ use super::{CastError, CastValue};
 /// # fn main() {}
 /// ```
 /// ```compile_fail
-/// # use rustango::casts::{Cast, EncryptedString};
+/// # use rustango::orm::casts::{Cast, EncryptedString};
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "doc_sealed")]
 /// pub struct Doc {

@@ -624,7 +624,7 @@ async fn login_in(
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
     use crate::login_throttle::LoginRefused;
-    use crate::signals::auth::{
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
     };
@@ -895,7 +895,7 @@ async fn logout_in(
     body: Option<Json<LogoutInput>>,
 ) -> Result<StatusCode, Response> {
     let jwt = auth.lifecycle();
-    use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     let tenant = bound_tenant(&auth, &t)?;
     let ours = |c: &crate::tenancy::jwt_lifecycle::JwtClaims| {
         c.user_id_in(UserTokenScope::Tenant(&tenant)).is_ok()

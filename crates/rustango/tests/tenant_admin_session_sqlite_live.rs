@@ -31,7 +31,7 @@ type Seen = (String, Option<AdminSession>, Actor);
 static SEEN: std::sync::Mutex<Vec<Seen>> = std::sync::Mutex::new(Vec::new());
 
 fn record_actor(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
-    let source = rustango::audit::current_source().as_token();
+    let source = rustango::orm::audit::current_source().as_token();
     let session = parts.extensions.get::<AdminSession>().cloned();
     SEEN.lock()
         .unwrap()

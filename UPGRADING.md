@@ -287,6 +287,17 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::api_version` | `rustango::api::api_version` |
 | `rustango::pagination` | `rustango::api::pagination` |
 | `rustango::viewset` | `rustango::api::viewset` |
+| `rustango::audit` | `rustango::orm::audit` |
+| `rustango::contenttypes` | `rustango::orm::contenttypes` |
+| `rustango::soft_delete` | `rustango::orm::soft_delete` |
+| `rustango::composite_pk` | `rustango::orm::composite_pk` |
+| `rustango::inheritance` | `rustango::orm::inheritance` |
+| `rustango::manager` | `rustango::orm::manager` |
+| `rustango::casts` | `rustango::orm::casts` |
+| `rustango::prunable` | `rustango::orm::prunable` |
+| `rustango::fixtures` | `rustango::orm::fixtures` |
+| `rustango::databases` | `rustango::orm::databases` |
+| `rustango::signals` | `rustango::orm::signals` |
 
 ---
 

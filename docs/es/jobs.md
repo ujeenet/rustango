@@ -769,7 +769,7 @@ use rustango::tenancy::for_each_tenant;
 
 let opts = &opts;
 let sweep = for_each_tenant(&pools, move |_org, pool| async move {
-    rustango::prunable::prune_all(&pool, opts).await
+    rustango::orm::prunable::prune_all(&pool, opts).await
 })
 .await?;
 

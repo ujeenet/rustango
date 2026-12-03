@@ -61,7 +61,7 @@ pub async fn with_overridden<F>(overlay: Settings, future: F) -> F::Output
 where
     F: std::future::Future,
 {
-    use crate::signals::setting::{send_setting_changed, SettingChangedContext};
+    use crate::orm::signals::setting::{send_setting_changed, SettingChangedContext};
     // Let receivers flush cached config before the overlay applies.
     send_setting_changed(SettingChangedContext { enter: true }).await;
     let result = OVERLAY.scope(overlay, future).await;

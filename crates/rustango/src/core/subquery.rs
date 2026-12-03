@@ -324,7 +324,7 @@ pub fn m2m_has_aggregate(
 
 /// Content-type discriminator for a generic-FK relation. The registry
 /// names (`rustango_content_types` / `id` / `table`) match
-/// [`crate::contenttypes::ContentType`]. They are inlined instead of
+/// [`crate::orm::contenttypes::ContentType`]. They are inlined instead of
 /// read from `ContentType::SCHEMA` so `core` does not depend on the
 /// contenttypes app module.
 fn ct_filter(rel: &GenericReverseRelation, parent: &'static ModelSchema) -> CtFilter {

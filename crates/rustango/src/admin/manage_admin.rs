@@ -440,8 +440,8 @@ async fn store_password(
 
 /// One `source = cli` audit row on the admin user's own entry.
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
-    use crate::audit::{AuditOp, AuditSource, PendingEntry};
-    crate::audit::ensure_table_pool(pool).await?;
+    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+    crate::orm::audit::ensure_table_pool(pool).await?;
     let entry = PendingEntry {
         entity_table: AdminUser::SCHEMA.table,
         entity_pk: admin_id(user)?.to_string(),
@@ -449,6 +449,6 @@ async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<()
         source: AuditSource::Custom("cli".into()),
         changes: serde_json::json!({ "action": action }),
     };
-    crate::audit::emit_one(pool, &entry).await?;
+    crate::orm::audit::emit_one(pool, &entry).await?;
     Ok(())
 }

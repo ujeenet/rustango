@@ -1,7 +1,7 @@
 //! Save and delete signals that fire only for writes made through
 //! the bundled admin.
 //!
-//! The signals in [`crate::signals`] are sent by hand, from any code.
+//! The signals in [`crate::orm::signals`] are sent by hand, from any code.
 //! These ones are sent for you, but only from the bundled admin's create, update, delete
 //! and bulk-action handlers and inline child rows (one signal per row), so admin-only side effects — audit attribution,
 //! owner stamping, notifications — need no `if request.is_admin()`
@@ -10,7 +10,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::admin::{
+//! use rustango::orm::signals::admin::{
 //!     connect_admin_post_save, connect_admin_post_delete,
 //!     AdminSaveContext, AdminDeleteContext,
 //! };

@@ -3,8 +3,8 @@
 //! plain `TEXT` column (`FieldType::String`) — the `CastValue` impl does
 //! the logical↔stored transform at bind/decode time, so no special DDL.
 
-use rustango::casts::{Cast, EncryptedString};
 use rustango::core::{FieldType, Model as _};
+use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Dialect, Postgres, Sqlite};
 use rustango::Model;
 

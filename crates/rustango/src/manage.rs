@@ -2797,7 +2797,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "signals"))]
     #[tokio::test]
     async fn auto_migrate_fires_pre_and_post_migrate() {
-        use crate::signals::migrate as sig;
+        use crate::orm::signals::migrate as sig;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("migrations");
         std::fs::create_dir_all(&dir).unwrap();

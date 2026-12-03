@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::casts::{Cast, CastValue as _, EncryptedString};
 use rustango::core::{Model as _, SqlValue};
+use rustango::orm::casts::{Cast, CastValue as _, EncryptedString};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -60,7 +60,7 @@ async fn setup(pool: &Pool) {
     drop_table(pool, "sw_vault").await;
     fresh_table::<SafeBox>(pool).await;
     fresh_table::<Vault>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }

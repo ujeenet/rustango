@@ -965,7 +965,7 @@ mod sqlite_only {
     /// the audit source it was queued under.
     #[tokio::test]
     async fn on_commit_keeps_the_audit_source() {
-        use rustango::audit::{current_source, with_source, AuditSource};
+        use rustango::orm::audit::{current_source, with_source, AuditSource};
         let dir = tempfile::tempdir().unwrap();
         let pool = journal_pool(&file(&dir), Duration::from_secs(5)).await;
         let seen = Arc::new(std::sync::Mutex::new(None));

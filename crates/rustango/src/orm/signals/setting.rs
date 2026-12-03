@@ -10,7 +10,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::setting::{connect_setting_changed, SettingChangedContext};
+//! use rustango::orm::signals::setting::{connect_setting_changed, SettingChangedContext};
 //!
 //! connect_setting_changed(|ctx| Box::pin(async move {
 //!     if ctx.enter {

@@ -8,8 +8,8 @@
 //!
 //! ```ignore
 //! // At startup (the `DATABASES` equivalent):
-//! rustango::databases::register("default", primary_pool);
-//! rustango::databases::register("replica", replica_pool);
+//! rustango::orm::databases::register("default", primary_pool);
+//! rustango::orm::databases::register("replica", replica_pool);
 //!
 //! // Route a read to the replica:
 //! let posts = Post::objects()
@@ -22,7 +22,7 @@
 //! `.using` offers read terminals only. That is on purpose: a write
 //! must never go to a read replica by accident, so writes keep using
 //! the explicit `fetch(&pool)` family. For automatic per-model
-//! routing, see [`DatabaseRouter`](crate::databases::DatabaseRouter).
+//! routing, see [`DatabaseRouter`](crate::orm::databases::DatabaseRouter).
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -85,7 +85,7 @@ pub fn pool(alias: &str) -> Pool {
     get(alias).unwrap_or_else(|| {
         panic!(
             "no database registered under alias `{alias}` — \
-             call `rustango::databases::register(\"{alias}\", pool)` at startup \
+             call `rustango::orm::databases::register(\"{alias}\", pool)` at startup \
              (registered: {:?})",
             aliases()
         )
@@ -125,13 +125,13 @@ pub fn clear() {
 ///
 /// ```ignore
 /// struct ReadReplicaRouter;
-/// impl rustango::databases::DatabaseRouter for ReadReplicaRouter {
+/// impl rustango::orm::databases::DatabaseRouter for ReadReplicaRouter {
 ///     // Send every read to the replica; writes fall through to "default".
 ///     fn db_for_read(&self, _model: &rustango::core::ModelSchema) -> Option<String> {
 ///         Some("replica".into())
 ///     }
 /// }
-/// rustango::databases::register_router(ReadReplicaRouter);
+/// rustango::orm::databases::register_router(ReadReplicaRouter);
 /// ```
 pub trait DatabaseRouter: Send + Sync + 'static {
     /// Alias to read `model` from, or `None` to defer.

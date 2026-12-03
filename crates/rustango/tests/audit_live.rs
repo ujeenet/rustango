@@ -11,7 +11,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::audit::{self, AuditOp, AuditSource, PendingEntry};
+use rustango::orm::audit::{self, AuditOp, AuditSource, PendingEntry};
 use rustango::sql::sqlx;
 use rustango::Model;
 use serde_json::json;

@@ -1065,9 +1065,9 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     assert_eq!(json["status"], if sqlite { "ok" } else { "bad" }, "{probe}");
     seen.push(probe);
 
-    let entries = rustango::audit::list(
+    let entries = rustango::orm::audit::list(
         &env.registry,
-        &rustango::audit::AuditFilter {
+        &rustango::orm::audit::AuditFilter {
             entity_table: Some("rustango_db_servers".into()),
             ..Default::default()
         },
@@ -1105,7 +1105,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
 #[cfg(feature = "admin-sso")]
 #[tokio::test]
 async fn reseal_covers_sso_client_secrets() {
-    use rustango::casts::{CastValue as _, EncryptedString};
+    use rustango::orm::casts::{CastValue as _, EncryptedString};
     let _g = env_lock().lock().await;
     let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     let env = Env::new(&pool).await;

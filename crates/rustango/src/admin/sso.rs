@@ -27,7 +27,7 @@ use axum::{
 use super::session::{self, AdminSession, SESSION_COOKIE};
 use super::urls::AppState;
 use super::user::AdminUser;
-use crate::signals::auth::{
+use crate::orm::signals::auth::{
     meta_from_parts, send_user_logged_in, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
 };
 use crate::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
@@ -515,12 +515,12 @@ mod second_factor {
             } else {
                 attempt.failed().await;
             }
-            use crate::signals::auth::{send_user_login_failed, AuthFailureReason};
-            send_user_login_failed(crate::signals::auth::UserLoginFailedContext {
+            use crate::orm::signals::auth::{send_user_login_failed, AuthFailureReason};
+            send_user_login_failed(crate::orm::signals::auth::UserLoginFailedContext {
                 source: SIGNAL_SOURCE,
                 attempted_username: Some(user.username.clone()),
                 reason: AuthFailureReason::InvalidCredentials,
-                request: crate::signals::auth::meta_from_parts(
+                request: crate::orm::signals::auth::meta_from_parts(
                     &extensions,
                     &headers,
                     Some("/login/sso-totp"),

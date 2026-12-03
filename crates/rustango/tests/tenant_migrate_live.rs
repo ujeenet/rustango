@@ -302,7 +302,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     #[cfg(feature = "signals")]
     let receiver = {
         let seen = seen.clone();
-        rustango::signals::migrate::connect_post_migrate(move |target| {
+        rustango::orm::signals::migrate::connect_post_migrate(move |target| {
             let seen = seen.clone();
             async move {
                 let pg = target.pool.as_postgres().expect("pg").clone();
@@ -320,7 +320,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
 
     #[cfg(feature = "signals")]
     {
-        rustango::signals::migrate::disconnect_post_migrate(receiver);
+        rustango::orm::signals::migrate::disconnect_post_migrate(receiver);
         let mut got = seen.lock().await.clone();
         got.sort();
         let mut want = vec![

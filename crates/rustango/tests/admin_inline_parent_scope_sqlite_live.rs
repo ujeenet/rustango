@@ -64,7 +64,7 @@ async fn fresh_pool() -> Pool {
             .expect("setup");
     }
     // Admin edits commit with their audit row (#2060).
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     pool

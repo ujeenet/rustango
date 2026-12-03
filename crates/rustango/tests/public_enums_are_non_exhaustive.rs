@@ -18,7 +18,7 @@ const CLOSED: &[(&str, &str)] = &[
         "value wrapper the derive and users match on",
     ),
     (
-        "src/casts/encrypted.rs:EncryptedString",
+        "src/orm/casts/encrypted.rs:EncryptedString",
         "uninhabited marker type",
     ),
     (

@@ -43,7 +43,7 @@
 //! it ran deferred needs its own column rather than a prefix on the
 //! token, which would break the exact-match filters that read it: #1385.
 
-use crate::audit::{AuditSource, CapturedSource};
+use crate::orm::audit::{AuditSource, CapturedSource};
 
 /// A snapshot of the ambient context worth carrying into deferred work.
 ///
@@ -135,7 +135,7 @@ impl TaskContext {
 pub(crate) struct Inherited {
     source: Option<AuditSource>,
     source_tenant: Option<Option<String>>,
-    write_tenant: Option<crate::audit::WriteScope>,
+    write_tenant: Option<crate::orm::audit::WriteScope>,
     offset: Option<chrono::FixedOffset>,
     #[cfg(feature = "signals")]
     quiet: Option<bool>,
@@ -176,12 +176,12 @@ impl Inherited {
     /// Snapshot the running task's framework task-locals.
     pub(crate) fn capture() -> Self {
         Self {
-            source: grab(&crate::audit::AUDIT_SOURCE),
-            source_tenant: grab(&crate::audit::SOURCE_TENANT),
-            write_tenant: grab(&crate::audit::WRITE_TENANT),
+            source: grab(&crate::orm::audit::AUDIT_SOURCE),
+            source_tenant: grab(&crate::orm::audit::SOURCE_TENANT),
+            write_tenant: grab(&crate::orm::audit::WRITE_TENANT),
             offset: crate::i18n::timezone::active_override(),
             #[cfg(feature = "signals")]
-            quiet: grab(&crate::signals::SUPPRESS_SIGNALS),
+            quiet: grab(&crate::orm::signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]
             tenant_label: grab(&crate::middleware::tenant_log::TENANT),
             #[cfg(feature = "config")]
@@ -191,12 +191,12 @@ impl Inherited {
 
     /// Run `fut` with the snapshot installed.
     pub(crate) async fn scope<F: std::future::Future>(self, fut: F) -> F::Output {
-        let fut = scoped(&crate::audit::AUDIT_SOURCE, self.source, fut);
-        let fut = scoped(&crate::audit::SOURCE_TENANT, self.source_tenant, fut);
-        let fut = scoped(&crate::audit::WRITE_TENANT, self.write_tenant, fut);
+        let fut = scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, fut);
+        let fut = scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, fut);
+        let fut = scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, fut);
         let fut = scoped(&crate::i18n::timezone::ACTIVE_TZ, self.offset, fut);
         #[cfg(feature = "signals")]
-        let fut = scoped(&crate::signals::SUPPRESS_SIGNALS, self.quiet, fut);
+        let fut = scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, fut);
         #[cfg(feature = "_http_layers")]
         let fut = scoped(
             &crate::middleware::tenant_log::TENANT,
@@ -210,12 +210,12 @@ impl Inherited {
 
     /// [`Self::scope`] for a sync `f`.
     pub(crate) fn sync_scope<R>(self, f: impl FnOnce() -> R) -> R {
-        let f = move || sync_scoped(&crate::audit::AUDIT_SOURCE, self.source, f);
-        let f = move || sync_scoped(&crate::audit::SOURCE_TENANT, self.source_tenant, f);
-        let f = move || sync_scoped(&crate::audit::WRITE_TENANT, self.write_tenant, f);
+        let f = move || sync_scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, f);
+        let f = move || sync_scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, f);
+        let f = move || sync_scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, f);
         let f = move || sync_scoped(&crate::i18n::timezone::ACTIVE_TZ, self.offset, f);
         #[cfg(feature = "signals")]
-        let f = move || sync_scoped(&crate::signals::SUPPRESS_SIGNALS, self.quiet, f);
+        let f = move || sync_scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, f);
         #[cfg(feature = "_http_layers")]
         let f = move || sync_scoped(&crate::middleware::tenant_log::TENANT, self.tenant_label, f);
         #[cfg(feature = "config")]
@@ -270,7 +270,7 @@ impl From<StoredSource> for AuditSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::{current_source, with_source, AuditSource};
+    use crate::orm::audit::{current_source, with_source, AuditSource};
 
     /// Work nobody triggered captures nothing, and installs nothing: no
     /// invented actor, and no explicit UTC override.
@@ -308,7 +308,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_tenant_bound_source_stays_in_its_tenant() {
-        use crate::audit::{with_tenant_source, writing_to_tenant};
+        use crate::orm::audit::{with_tenant_source, writing_to_tenant};
         let ctx = with_tenant_source(AuditSource::User { id: "42".into() }, "a".into(), async {
             assert_eq!(current_source().as_token(), "user:42", "the request itself");
             TaskContext::capture()
@@ -339,7 +339,7 @@ mod tests {
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
     #[tokio::test]
     async fn stored_context_round_trips() {
-        use crate::audit::{with_tenant_source, writing_to_tenant};
+        use crate::orm::audit::{with_tenant_source, writing_to_tenant};
         let offset = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
         let ctx = with_tenant_source(AuditSource::User { id: "42".into() }, "a".into(), async {
             crate::i18n::timezone::with_offset(offset, async { TaskContext::capture() }).await

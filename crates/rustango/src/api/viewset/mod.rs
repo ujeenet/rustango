@@ -1560,13 +1560,13 @@ impl AcquiredConn {
         q: &InsertQuery,
         pk_field: &crate::core::FieldSchema,
     ) -> Result<SqlValue, crate::sql::ExecError> {
-        crate::audit::insert(&self.pool, q, pk_field).await
+        crate::orm::audit::insert(&self.pool, q, pk_field).await
     }
 }
 
 impl AcquiredConn {
     async fn update(&mut self, q: &UpdateQuery) -> Result<u64, crate::sql::ExecError> {
-        crate::audit::update(&self.pool, q).await
+        crate::orm::audit::update(&self.pool, q).await
     }
 }
 
@@ -4144,7 +4144,7 @@ async fn insert_admitted(
             .begin(&acq.pool, &SqlValue::Null)
             .await
             .map_err(|e| e.into_failure("viewset::create"))?;
-        let pk = match crate::audit::insert_tx_on(&mut tx, query, pk_field).await {
+        let pk = match crate::orm::audit::insert_tx_on(&mut tx, query, pk_field).await {
             Ok(pk) => pk,
             Err(e) => {
                 let _ = tx.rollback().await;
@@ -4375,7 +4375,7 @@ async fn create_many(
                 on_conflict: None,
                 generated: vec![],
             };
-            match crate::audit::insert_tx_on(&mut tx, &query, pk_field).await {
+            match crate::orm::audit::insert_tx_on(&mut tx, &query, pk_field).await {
                 Ok(pk) => match add_hooks
                     .admit(&mut tx, query.model, pk_field, pk.clone())
                     .await
@@ -4542,7 +4542,7 @@ async fn update_inner(
     // only on a pool is read and updated unlocked, rather than lose its
     // audit entry, and only when it has no row to re-check.
     let rechecks = state.vs.hooks.update_rechecks(state.vs.schema.table);
-    let mut locked = match crate::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
+    let mut locked = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
         Ok(Some(u)) => match crate::sql::write_tx(&acq.pool).await {
             Ok(tx) => Some((u, tx)),
             Err(e) => return json_server_error("viewset::update::begin", &e),
@@ -4777,7 +4777,7 @@ async fn handle_destroy(
     let row = narrow(by_pk.clone(), scope.clone());
     // A soft-delete model stamps its column, as the admin does (#1998).
     let stamp = schema.soft_delete_column.map(|col| {
-        let mut query = crate::soft_delete::__mark_query(
+        let mut query = crate::orm::soft_delete::__mark_query(
             schema,
             col,
             pk_field.column,
@@ -4805,7 +4805,8 @@ async fn handle_destroy(
             Err(e) => return json_server_error("viewset::destroy::cascade", &e),
         }
     }
-    let deleted = crate::audit::remove_rows_tx(&mut tx, schema, (row, by_pk), stamp.as_ref()).await;
+    let deleted =
+        crate::orm::audit::remove_rows_tx(&mut tx, schema, (row, by_pk), stamp.as_ref()).await;
     let deleted = match deleted {
         Ok(n) if n > 0 => tx.commit().await.map(|()| n).map_err(Into::into),
         other => other,
@@ -5577,7 +5578,7 @@ mod scan_cap_tests {
     /// An API list scans fewer rows than the admin by default; the clamp holds.
     #[test]
     fn the_default_scan_cap_suits_api_traffic() {
-        let vs = || ViewSet::for_model(crate::contenttypes::ContentType::SCHEMA, &["id"]);
+        let vs = || ViewSet::for_model(crate::orm::contenttypes::ContentType::SCHEMA, &["id"]);
         assert_eq!(vs().view_hook_scan_cap, 2_000);
         assert_eq!(vs().view_hook_scan_cap(0).view_hook_scan_cap, 1);
         assert_eq!(
@@ -6267,7 +6268,7 @@ mod credential_owner_tests {
 
 #[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
 mod bulk_create_source_tests {
-    use crate::audit::{self, with_tenant_source, writing_to_tenant, AuditSource};
+    use crate::orm::audit::{self, with_tenant_source, writing_to_tenant, AuditSource};
     use crate::sql::Auto;
     use axum::http::{header, Method, Request, StatusCode};
     use tower::ServiceExt as _;

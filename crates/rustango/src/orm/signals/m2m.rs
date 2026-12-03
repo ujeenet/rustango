@@ -4,7 +4,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::m2m::{connect_m2m_changed, M2mChangedContext, M2mAction};
+//! use rustango::orm::signals::m2m::{connect_m2m_changed, M2mChangedContext, M2mAction};
 //!
 //! connect_m2m_changed(|ctx| Box::pin(async move {
 //!     match ctx.action {

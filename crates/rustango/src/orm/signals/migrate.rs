@@ -10,7 +10,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::migrate::{
+//! use rustango::orm::signals::migrate::{
 //!     connect_pre_migrate, connect_post_migrate,
 //!     PreMigrateContext, PostMigrateContext,
 //! };

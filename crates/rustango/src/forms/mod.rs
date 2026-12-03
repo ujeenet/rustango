@@ -443,7 +443,7 @@ pub(crate) fn parse_body_value(
 fn seal_input(field: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
     match value {
         SqlValue::String(plain) if field.cast == Some(crate::core::FieldCast::Sealed) => {
-            crate::casts::encrypt(plain.as_bytes())
+            crate::orm::casts::encrypt(plain.as_bytes())
                 .map(SqlValue::String)
                 .map_err(|e| FormError::Seal {
                     field: field.name.to_owned(),
@@ -1217,7 +1217,7 @@ impl PreparedSave {
                     value: pk_val.clone(),
                 }),
             };
-            crate::audit::update(pool, &query).await?;
+            crate::orm::audit::update(pool, &query).await?;
             return Ok(pk_val);
         }
 
@@ -1239,7 +1239,7 @@ impl PreparedSave {
             generated: vec![],
         };
         // Audited models write their `create` row in the insert's transaction (#1821).
-        Ok(crate::audit::insert(pool, &query, self.pk_field).await?)
+        Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
     }
 }
 

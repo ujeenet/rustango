@@ -622,7 +622,7 @@ async fn resolve_ct_id_for_schema(
     let app = entry.resolved_app_label().unwrap_or("project");
     let name = schema.name.to_ascii_lowercase();
     // Cached per database, like every other content-type lookup.
-    let ct = crate::contenttypes::ContentType::get_by_natural_key(pool, app, &name).await?;
+    let ct = crate::orm::contenttypes::ContentType::get_by_natural_key(pool, app, &name).await?;
     Ok(ct.and_then(|c| c.id.get().copied()))
 }
 
@@ -1517,7 +1517,7 @@ pub(crate) enum ChildSignal {
 impl ChildSignal {
     /// `admin_pre_*` when `pre`, else `admin_post_*`.
     pub(crate) async fn send(self, pre: bool, state: &AppState) {
-        use crate::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
+        use crate::orm::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
         let tenant = state.config.tenant.clone();
         match self {
             Self::Save { table, pk, change } => {
@@ -1631,10 +1631,10 @@ impl InlineRemove {
         crate::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied).await
     }
 
-    fn op(&self) -> crate::audit::AuditOp {
+    fn op(&self) -> crate::orm::audit::AuditOp {
         match self {
-            Self::Hard { .. } => crate::audit::AuditOp::Delete,
-            Self::Soft(_) => crate::audit::AuditOp::SoftDelete,
+            Self::Hard { .. } => crate::orm::audit::AuditOp::Delete,
+            Self::Soft(_) => crate::orm::audit::AuditOp::SoftDelete,
         }
     }
 
@@ -2038,7 +2038,8 @@ async fn plan_target(
     // `max_num` caps the rows a POST that adds any may leave (#1717):
     // every live row of the parent, not only those the hooks show.
     if let Some(max) = target.max_num.filter(|_| !out.inserts.is_empty()) {
-        let live = crate::soft_delete::compose_with_active(target.child, target.scope.all_where());
+        let live =
+            crate::orm::soft_delete::compose_with_active(target.child, target.scope.all_where());
         let count = crate::core::CountQuery {
             model: target.child,
             where_clause: live.clone(),
@@ -2098,7 +2099,7 @@ pub(crate) async fn apply_plan_tx(
     plan: InlinePlan,
 ) -> Result<InlineApplied, InlineApplyError> {
     use super::views::Written;
-    use crate::audit::{AuditOp, DiffEmit, RowDiffWrite};
+    use crate::orm::audit::{AuditOp, DiffEmit, RowDiffWrite};
     let mut after_commit = Vec::new();
     // The rows written, for `admin_post_*` after the commit.
     let mut written_rows = Vec::new();
@@ -2135,7 +2136,7 @@ pub(crate) async fn apply_plan_tx(
             }),
             ..SelectQuery::new(child)
         };
-        let mut entries: Vec<crate::audit::PendingEntry> = Vec::new();
+        let mut entries: Vec<crate::orm::audit::PendingEntry> = Vec::new();
         for write in target.existing {
             match write {
                 InlineWrite::Update {
@@ -2153,7 +2154,7 @@ pub(crate) async fn apply_plan_tx(
                     {
                         continue;
                     }
-                    let written = crate::audit::update_one_with_row_diff_tx(
+                    let written = crate::orm::audit::update_one_with_row_diff_tx(
                         tx,
                         &query,
                         locked(&query.where_clause),
@@ -2229,7 +2230,7 @@ pub(crate) async fn apply_plan_tx(
             }
         }
         for insert in &target.inserts {
-            let (pk, entry) = crate::audit::insert_one_with_entry_tx(
+            let (pk, entry) = crate::orm::audit::insert_one_with_entry_tx(
                 tx,
                 &insert.query,
                 target.pk,
@@ -2256,7 +2257,7 @@ pub(crate) async fn apply_plan_tx(
         // else best-effort after the commit.
         match DiffEmit::for_model(child) {
             DiffEmit::InTx if !entries.is_empty() => {
-                crate::audit::emit_in_tx(tx, &entries)
+                crate::orm::audit::emit_in_tx(tx, &entries)
                     .await
                     .map_err(refused)?;
             }
@@ -2274,7 +2275,7 @@ pub(crate) async fn apply_plan_tx(
 /// the best-effort audit entries of children without `audit(...)`.
 pub(crate) struct InlineApplied {
     pub(crate) signals: Vec<ChildSignal>,
-    pub(crate) audit: Vec<crate::audit::PendingEntry>,
+    pub(crate) audit: Vec<crate::orm::audit::PendingEntry>,
 }
 
 /// An extra host written inline is checked as on its own page.
@@ -2507,7 +2508,9 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        crate::contenttypes::ensure_seeded(&pool).await.unwrap();
+        crate::orm::contenttypes::ensure_seeded(&pool)
+            .await
+            .unwrap();
         let first = resolve_ct_id_for_schema(&pool, CtParent::SCHEMA)
             .await
             .unwrap();

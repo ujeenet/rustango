@@ -186,7 +186,7 @@ mod tests {
     /// A PK list longer than the bind budget withholds totals, never a 500.
     #[test]
     fn a_list_past_the_bind_budget_withholds_totals() {
-        let pk = crate::contenttypes::ContentType::SCHEMA
+        let pk = crate::orm::contenttypes::ContentType::SCHEMA
             .primary_key()
             .unwrap();
         let t = "op_unit_fold";

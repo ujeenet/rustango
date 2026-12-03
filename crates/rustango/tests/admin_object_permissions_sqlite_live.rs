@@ -176,7 +176,7 @@ async fn bulk_pool(deleted: bool) -> Pool {
     )
     .await
     .expect("create");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     let at = if deleted {
@@ -223,7 +223,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1&_selected=2";
     assert_eq!(run_action(&pool, form).await, StatusCode::FORBIDDEN);
     assert_eq!(live_ids(&pool).await, vec![1, 2], "nothing deleted");
-    let audit = rustango::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
     assert!(
         audit.unwrap().is_empty(),
         "a refused action writes no audit row"
@@ -232,7 +232,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1";
     assert_eq!(run_action(&pool, form).await, StatusCode::SEE_OTHER);
     assert_eq!(live_ids(&pool).await, vec![2]);
-    let audit = rustango::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
     assert_eq!(audit.unwrap().len(), 1, "the allowed delete is audited");
 }
 
@@ -493,7 +493,7 @@ async fn run_purge(perms: Option<&[&str]>, form: &'static str) -> StatusCode {
     rustango::sql::raw_execute_pool(&pool, "INSERT INTO op_purge (id) VALUES (1)", Vec::new())
         .await
         .expect("seed");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     let mut b = rustango::admin::Builder::new(pool)

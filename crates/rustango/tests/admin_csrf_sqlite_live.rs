@@ -567,7 +567,7 @@ async fn the_translation_editor_saves_with_its_rendered_token() {
 /// #1694 — logout reads the session cookie, so the signal names the user.
 #[tokio::test]
 async fn logout_signal_names_the_signed_in_user() {
-    use rustango::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
+    use rustango::orm::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
     use std::sync::{Arc, Mutex};
     let (app, cookie, token) = signed_in().await;
     let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();

@@ -380,7 +380,7 @@ async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), Tenan
     // consult it to resolve `entity_table` strings back to a stable
     // per-model identifier. Bi-dialect via
     // `contenttypes::ensure_seeded` (v0.34 slice 1).
-    if let Err(e) = crate::contenttypes::ensure_seeded(registry).await {
+    if let Err(e) = crate::orm::contenttypes::ensure_seeded(registry).await {
         tracing::warn!(
             target: "rustango::tenancy",
             error = %e,
@@ -859,7 +859,7 @@ where
     if let Err(e) = super::permissions::auto_create_permissions_pool(&inner_pool).await {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
     }
-    if let Err(e) = crate::contenttypes::ensure_seeded(&inner_pool).await {
+    if let Err(e) = crate::orm::contenttypes::ensure_seeded(&inner_pool).await {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
     }
     // #1464 — see the registry seam. SQLite tenancy is
@@ -1077,7 +1077,7 @@ async fn run_for_one_tenant(
             if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for schema-mode tenant");
             }
-            if let Err(e) = crate::contenttypes::ensure_seeded(&dbpool).await {
+            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for schema-mode tenant");
             }
             // #1464 — schema mode is PG-only, so the sweep is a no-op
@@ -1118,7 +1118,7 @@ async fn run_for_one_tenant(
             if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
             }
-            if let Err(e) = crate::contenttypes::ensure_seeded(&dbpool).await {
+            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
             }
             // #1464 — database mode on a non-PG backend is exactly the

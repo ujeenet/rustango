@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use rustango::core::SqlValue;
-use rustango::signals::m2m::{
+use rustango::orm::signals::m2m::{
     clear_all, connect_m2m_changed, receiver_count, M2mAction, M2mChangedContext,
 };
 use rustango::sql::{sqlx, M2MManager, Pool};
@@ -88,7 +88,7 @@ async fn without_signals_suppresses_m2m_changed() {
         }
     });
     let pool = pool_with_junction().await;
-    rustango::signals::without_signals(mgr(1).add(7, &pool))
+    rustango::orm::signals::without_signals(mgr(1).add(7, &pool))
         .await
         .unwrap();
     assert!(captured.lock().await.is_empty(), "m2m_changed fired");

@@ -198,7 +198,7 @@ impl SharedSsoForm {
         row.issuer_url = issuer_url;
         row.client_id = client_id.to_owned();
         if !self.client_secret.is_empty() {
-            row.client_secret = crate::casts::Cast::new(self.client_secret.clone());
+            row.client_secret = crate::orm::casts::Cast::new(self.client_secret.clone());
         }
         row.scopes = opt(&self.scopes);
         row.sort_order = sort_order;
@@ -314,13 +314,13 @@ const LIST_COLUMNS: &[&str] = &[
 /// One list row for the template; `unreadable` when the secret does not open
 /// under the current (or previous) key. The secret itself is never shown.
 fn list_row(row: Vec<crate::core::SqlValue>, callbacks: &Callbacks) -> serde_json::Value {
-    use crate::casts::CastValue as _;
+    use crate::orm::casts::CastValue as _;
     let mut out = serde_json::Map::new();
     for (col, v) in LIST_COLUMNS.iter().zip(row) {
         if *col == "client_secret" {
             let opens = match &v {
                 crate::core::SqlValue::String(s) => {
-                    crate::casts::EncryptedString::from_db(s).is_ok()
+                    crate::orm::casts::EncryptedString::from_db(s).is_ok()
                 }
                 _ => false,
             };
@@ -401,7 +401,7 @@ fn new_row(slug: String) -> SharedSsoProvider {
         kind: String::new(),
         issuer_url: None,
         client_id: String::new(),
-        client_secret: crate::casts::Cast::new(String::new()),
+        client_secret: crate::orm::casts::Cast::new(String::new()),
         enabled: true,
         sort_order: 0,
         scopes: None,

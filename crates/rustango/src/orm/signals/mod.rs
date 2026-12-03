@@ -7,7 +7,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signals::{connect_post_save, send_post_save, PostSaveContext};
+//! use rustango::orm::signals::{connect_post_save, send_post_save, PostSaveContext};
 //!
 //! // Register a receiver at startup:
 //! connect_post_save::<Post>(|post, ctx| Box::pin(async move {
@@ -49,8 +49,8 @@
 //!   chain and reaches whoever called `send_*`. For isolation, run
 //!   the body in `tokio::spawn`.
 //!
-//! [`request`]: crate::signals::request
-//! [`request::RequestSignalsLayer`]: crate::signals::request::RequestSignalsLayer
+//! [`request`]: crate::orm::signals::request
+//! [`request::RequestSignalsLayer`]: crate::orm::signals::request::RequestSignalsLayer
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -337,7 +337,7 @@ pub(crate) fn signals_suppressed() -> bool {
 /// Calls nest; the outer state comes back on exit.
 ///
 /// ```ignore
-/// use rustango::signals::{send_post_save, without_signals, PostSaveContext};
+/// use rustango::orm::signals::{send_post_save, without_signals, PostSaveContext};
 ///
 /// without_signals(async {
 ///     for row in batch {
@@ -405,7 +405,7 @@ pub struct ObserverHandle {
 /// ```
 /// # #[derive(rustango::Model, Clone)] #[rustango(table = "obs_post")] pub struct Post { #[rustango(primary_key)] id: i64 }
 /// use std::sync::Arc;
-/// use rustango::signals::{Observer, PostSaveContext, ReceiverFuture};
+/// use rustango::orm::signals::{Observer, PostSaveContext, ReceiverFuture};
 ///
 /// struct AuditLog;
 /// impl Observer<Post> for AuditLog {
@@ -416,9 +416,9 @@ pub struct ObserverHandle {
 ///     }
 /// }
 /// # fn main() {
-/// let handle = rustango::signals::observe::<Post, _>(AuditLog);
+/// let handle = rustango::orm::signals::observe::<Post, _>(AuditLog);
 /// // ...
-/// rustango::signals::disconnect_observer::<Post>(&handle);
+/// rustango::orm::signals::disconnect_observer::<Post>(&handle);
 /// # }
 /// ```
 pub trait Observer<T: Model + Clone + 'static>: Send + Sync + 'static {

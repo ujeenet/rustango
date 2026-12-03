@@ -648,7 +648,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let url = std::env::var("DATABASE_URL").unwrap();
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
-    rustango::audit::ensure_table_pool(&pool.clone().into())
+    rustango::orm::audit::ensure_table_pool(&pool.clone().into())
         .await
         .unwrap();
 
@@ -749,7 +749,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 
     // Audit entry must be attributed to alice.
-    let entries = rustango::audit::fetch_for_entity_pool(
+    let entries = rustango::orm::audit::fetch_for_entity_pool(
         &pool.clone().into(),
         "tenauth_widget",
         &widget_pk.to_string(),

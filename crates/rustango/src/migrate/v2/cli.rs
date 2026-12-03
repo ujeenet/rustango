@@ -98,10 +98,10 @@ fn database(args: &[String]) -> Result<Option<(String, Pool)>, MigrateError> {
     let Some(db) = value(args, "--database")? else {
         return Ok(None);
     };
-    let pool = crate::databases::get(db).ok_or_else(|| {
+    let pool = crate::orm::databases::get(db).ok_or_else(|| {
         usage(format!(
             "database `{db}` is not configured: register it with \
-             `rustango::databases::register(\"{db}\", pool)`"
+             `rustango::orm::databases::register(\"{db}\", pool)`"
         ))
     })?;
     Ok(Some((db.to_owned(), pool)))
