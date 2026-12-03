@@ -138,6 +138,7 @@ async fn sse_in(
     let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
+    jwt.bind_registry(t.registry());
     let authed = super::auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);
     let (agent, exp) = match authed.await {
         Ok(v) => v,
@@ -459,7 +460,7 @@ mod tests {
     }
 
     fn jwt() -> JwtLifecycle {
-        JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec())
+        JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec())
     }
 
     const NO_CAP: StreamCaps = StreamCaps {

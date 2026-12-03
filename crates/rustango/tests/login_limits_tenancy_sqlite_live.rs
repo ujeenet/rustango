@@ -100,6 +100,8 @@ struct Env {
     served: Router,
     /// `/whoami` behind Basic + API key, and the JWT `/api/auth/*`.
     api: Router,
+    /// A second default-config `JwtAuth` under `/r/api/auth`: another replica.
+    replica: Router,
     registry: Pool,
     tenant: Pool,
     secret: SessionSecret,
@@ -199,6 +201,23 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     };
     jwt_cfg(&mut cfg);
     let jwt = rustango::tenancy::auth_routes::JwtAuth::new(cfg);
+    let replica_ctx = ctx.clone();
+    let replica =
+        rustango::tenancy::auth_routes::JwtAuth::new(rustango::tenancy::auth_routes::Config {
+            prefix: "/r/api/auth".to_owned(),
+            session_secret: Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()),
+            ..rustango::tenancy::auth_routes::Config::default()
+        })
+        .router_for::<sqlx::Sqlite>()
+        .layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: axum::middleware::Next| {
+                let ctx = replica_ctx.clone();
+                async move {
+                    req.extensions_mut().insert(ctx);
+                    next.run(req).await
+                }
+            },
+        ));
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
     let api = Router::new()
         .route("/whoami", get(whoami))
@@ -227,6 +246,7 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
         admin,
         served,
         api,
+        replica,
         registry,
         tenant,
         secret,
@@ -1076,6 +1096,74 @@ async fn logout_does_not_end_another_tenants_family() {
         StatusCode::OK,
         "acme's logout ended globex's family"
     );
+}
+
+/// With no store configured, revocations live in the registry: a logout on
+/// one replica ends the token on another, and of two replicas refreshing
+/// one token at once exactly one wins.
+#[tokio::test]
+async fn the_default_store_is_shared_across_replicas() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let name = unique("rp");
+    env.user(&name).await;
+    let me = |app: &Router, uri: &str, token: &str| {
+        let req = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { send(&app, &next_ip(), req).await.status() }
+    };
+    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let access = login["access"].as_str().unwrap().to_owned();
+    assert_eq!(
+        me(&env.replica, "/r/api/auth/me", &access).await,
+        StatusCode::OK,
+        "control"
+    );
+
+    let logout = Request::builder()
+        .method("POST")
+        .uri("/api/auth/logout")
+        .header(header::AUTHORIZATION, format!("Bearer {access}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&env.api, &next_ip(), logout).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        me(&env.replica, "/r/api/auth/me", &access).await,
+        StatusCode::UNAUTHORIZED,
+        "revoked on the replica"
+    );
+    assert_eq!(
+        me(&env.api, "/api/auth/me", &access).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let refresh = login["refresh"].as_str().unwrap().to_owned();
+    let post = |app: &Router, uri: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "refresh": refresh }).to_string(),
+            ))
+            .unwrap();
+        let app = app.clone();
+        async move { send(&app, &next_ip(), req).await.status() }
+    };
+    let (a, b) = tokio::join!(
+        post(&env.api, "/api/auth/refresh"),
+        post(&env.replica, "/r/api/auth/refresh")
+    );
+    let won = [a, b].iter().filter(|s| **s == StatusCode::OK).count();
+    assert_eq!(won, 1, "one refresh wins: {a} {b}");
 }
 
 async fn json_body(r: axum::response::Response) -> serde_json::Value {

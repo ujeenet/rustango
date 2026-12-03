@@ -21,6 +21,11 @@ pub struct UsedJti {
     pub exp: i64,
 }
 
+/// The framework's default spent-token store: [`DbJtiStore`] on `registry`.
+pub(crate) fn default_store(registry: Pool) -> std::sync::Arc<dyn JtiStore> {
+    std::sync::Arc::new(DbJtiStore::new(registry))
+}
+
 /// Longest id the column holds; a longer one is refused, not truncated.
 const MAX_JTI_LEN: usize = 128;
 

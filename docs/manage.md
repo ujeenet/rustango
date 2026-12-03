@@ -1632,8 +1632,9 @@ replicas, each pod keeps its own copy:
   `login_throttle::configure_shared` and `account_lockout::configure_shared`
   ([security](security.md)).
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
-- **JWT revocation.** The default `InMemoryJtiStore` does not tell other
-  replicas about a revoked token. Install a shared store with `with_jti_store`.
+- **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
+  revoked tokens in the registry. An `InMemoryJtiStore` you install does not
+  tell other replicas.
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
   edit after they call `refresh_overrides_pool` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.

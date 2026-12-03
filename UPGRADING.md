@@ -159,6 +159,8 @@ untouched.
 - Engine v1 on MySQL (any retype or resize) and Postgres (a retype to a type that no longer compares) drops the FKs on and to the column, composite ones and ones no model declares included, and adds them back at the end as they were. One that cannot follow the new type, such as a column of a table no model owns, fails the migration: Postgres rolls back; MySQL logs the statements that restore the rest. Retype such a column in the same migration (`RunSQL`).
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
 - `ForeignKey::get` on a model that several FKs target through different `on` columns now returns `ExecError::AmbiguousForeignKeyTarget` (it used the PK). Load such rows with a query on the `on` column. `ExecError` has a new variant.
+- JWT revocations now go to `DbJtiStore` (table `rustango_used_jti`, created by `migrate-registry`) on the registry of the request's tenant context, for `auth_routes::JwtAuth`, `JwtLifecycle` and the MCP routers. A `JwtLifecycle` used outside those routers refuses every token until you call `.with_jti_store(...)`: `Arc::new(DbJtiStore::new(registry))`, or `Arc::new(InMemoryJtiStore::new())` for one process.
+- `JtiBlacklist::shared()` is gone: build `JtiBlacklist::with_store(Arc::new(DbJtiStore::new(registry)))`.
 
 Removed (each was `#[deprecated]`):
 

@@ -152,6 +152,10 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
     let registry = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
+    // Revocations default to the registry.
+    rustango::testkit::create_tables_for::<rustango::tenancy::UsedJti>(&registry.clone().into())
+        .await
+        .expect("used jti table");
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
         pools: Arc::new(TenantPools::new(registry)),
         resolver: ChainResolver::new().push(FixedResolver(org(slug, name))),

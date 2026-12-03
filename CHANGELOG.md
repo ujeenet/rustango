@@ -15,9 +15,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
 - A pool statement outside any block no longer clones the pool to look for one.
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
+- JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
 
 ### Removed
 
+- `JtiBlacklist::shared()`, the in-memory handoff singleton: use `JtiBlacklist::with_store`.
 - Every `#[deprecated]` item: the derived `_pool` aliases (`save_pool`, `delete_pool`, `insert_pool`, `<child>_set_pool`), `audit::emit_one_pool` / `emit_many_pool`, `ViewSet::router_pool`, `MediaManager::new_pool` / `pool_dyn` / `list_collections`, `AccessLogLayer::trust_proxy_headers`, `session::load_session_secret_for_tier`, `member_auth::find_or_provision_member` and `MemberSignIn`, `tenancy::authenticate_user`, `admin::session::is_superuser`, `AdminQuerySetHook`, `AdminObjectPermission`, `totp_store::confirmed_secret`, and `provision_store::append_event` / `finish_run`. See UPGRADING for each replacement.
 
 ### Fixed

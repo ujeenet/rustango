@@ -11,8 +11,10 @@
 //! until its `exp`. Use a shared, durable store once you run more
 //! than one instance.
 //!
-//! - [`InMemoryJtiStore`] — process-local map, the default for every
-//!   shipped consumer. Good for one instance, dev and tests.
+//! - `tenancy::DbJtiStore` — a registry table, the default for the
+//!   JWT routers and the impersonation handoff.
+//! - [`InMemoryJtiStore`] — process-local map, an explicit opt-in.
+//!   Good for one instance, dev and tests.
 //!   `mark_used` pops expired entries off an expiry heap, so memory
 //!   stays bounded with no sweeper and no full-map scan.
 //! - Anything else — implement [`JtiStore`] over Redis, a database
@@ -105,9 +107,9 @@ pub trait JtiStore: Send + Sync {
     }
 }
 
-/// In-process JTI store. The default for every shipped JWT / handoff
-/// consumer. Its entries are lost on restart and not shared with other
-/// processes, so a revoked `jti` can still be replayed there.
+/// In-process JTI store, for one process only. Its entries are lost on
+/// restart and not shared with other processes, so a revoked `jti` can
+/// still be replayed there.
 ///
 /// Holds at most [`Self::with_capacity`] live entries (default
 /// [`JTI_STORE_CAPACITY`]). When full, `mark_used` fails closed: it

@@ -194,8 +194,8 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
 }
 
 /// [`secure_tenant_router`] with a [`JwtLifecycle`] you supply, for a
-/// stable secret, your own TTLs, or a shared `JtiStore` so revoking a
-/// token affects every instance. Tests issue and revoke through this.
+/// stable secret, your own TTLs, or your own `JtiStore`; by default
+/// revocations live in the registry. Tests issue and revoke through this.
 ///
 /// The notification stream is always mounted here. Use the settings
 /// variant to gate it.

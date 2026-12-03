@@ -684,9 +684,8 @@ pub mod hmac_auth;
 #[cfg(feature = "jwt")]
 pub mod jwt;
 
-/// Pluggable JTI revocation / single-use store. The default is in-memory;
-/// implement [`jti_store::JtiStore`] to back it with Redis or a database
-/// when you run more than one instance.
+/// Pluggable JTI revocation / single-use store. The JWT routers default
+/// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
 pub mod jti_store;
 
 /// Multipart file upload helper — wraps axum's multipart extractor +

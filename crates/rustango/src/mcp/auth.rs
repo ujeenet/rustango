@@ -478,6 +478,7 @@ async fn post_authed_in(
     let Some(tenant) = TenantSlug::of(&t.org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
+    state.jwt.bind_registry(t.registry());
     let agent = match authenticate_bearer(&state.jwt, t.pool(), &tenant, token, &ip).await {
         Ok(agent) => agent,
         Err(e) => return e.into_response(&headers, &extensions, &uri),
@@ -853,6 +854,12 @@ mod tests {
     use super::*;
     use axum::http::Uri;
 
+    /// The MCP router's lifecycle keeps revocations in the registry.
+    #[test]
+    fn the_default_lifecycle_is_not_process_local() {
+        assert!(!default_jwt().jti_store_is_process_local());
+    }
+
     /// Off prod an unset secret signs with the saved session key, so dev
     /// tokens survive a restart; prod gets a per-process key and no file.
     #[test]
@@ -925,7 +932,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+        let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let Ok(minted) = mint_agent_jwt(
             &jwt,
             &pool,
@@ -997,7 +1004,7 @@ mod tests {
         let key = create_user_key_pool(&pool, uid, "laptop", &[])
             .await
             .unwrap();
-        let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+        let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let ip = ClientIp::default();
         let minted = match mint_agent_jwt(
             &jwt,
@@ -1091,7 +1098,7 @@ mod tests {
             let bot = crate::tenancy::create_agent_pool(&pool, "bot")
                 .await
                 .unwrap();
-            let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+            let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
             let mint_busy = |r: &Result<MintedToken, MintError>| {
                 matches!(r, Err(MintError::Refused(LoginRefused::Busy)))
             };
@@ -1156,7 +1163,7 @@ mod tests {
     #[tokio::test]
     async fn token_round_trips_the_owning_user_id() {
         use crate::tenancy::jwt_lifecycle::JwtLifecycle;
-        let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+        let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
 
         // A user-owned key carries `uid`.
         let token = issue_agent_token(
@@ -1201,7 +1208,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_token_is_bound_to_the_org_id() {
         use crate::tenancy::jwt_lifecycle::JwtLifecycle;
-        let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+        let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         let token = issue_agent_token(&jwt, 5, &old, &[], &[], None, "abcd1234").unwrap();
         assert!(verify_agent_token(&jwt, &token, &old).await.is_some());
@@ -1295,7 +1302,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_raw_key_check_is_500_not_401() {
         use crate::tenancy::jwt_lifecycle::JwtLifecycle;
-        let jwt = JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec());
+        let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let pool = crate::sql::Pool::connect("sqlite::memory:")
             .await
             .expect("sqlite");
