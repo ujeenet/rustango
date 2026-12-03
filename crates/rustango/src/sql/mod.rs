@@ -11,14 +11,15 @@ pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_maste
 
 mod array;
 mod auto;
-mod backend;
+// `pub(crate)` so the hidden `__rt` module can name the derive-only traits.
+pub(crate) mod backend;
 mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
 mod dialect;
 mod error;
-mod executor;
+pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
@@ -47,10 +48,12 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
+// Bounds public fns, so it stays nameable; derive support, not public API.
+#[doc(hidden)]
+pub use backend::AssignAutoPkPool;
 pub use backend::{
     apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
-    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow,
-    SqliteReturningRow,
+    try_get_returning_sqlite, MyReturningRow, PgReturningRow, SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
@@ -110,16 +113,16 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
+// Derive-implemented bounds of public fns: nameable for generic code, not
+// public API. Prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
-    AtomicOptions, AtomicTx, CounterPool, DecodeModel, ExistsPool, ExplainFormat, ExplainOptions,
-    FetcherPool, FetcherTx, FkPkAccess, FlatScalar, HasPkValue, InsertReturningPool, Isolation,
-    LoadRelated, MaybeMyFromRow, MaybeMyLoadRelated, MaybeMyScalar, MaybePgFromRow, MaybePgScalar,
-    MaybeSqliteFromRow, MaybeSqliteLoadRelated, MaybeSqliteScalar, Page, PoolConn, PoolTx,
-    PooledConn, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
-    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
-    __rustango_in_batches, __rustango_one_in_list, __rustango_require_join, atomic, atomic_with,
-    bulk_insert_pool, bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool,
-    delete_tx, explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
+    AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
+    FetcherTx, FlatScalar, InsertReturningPool, Isolation, Page, PoolConn, PoolTx, PooledConn,
+    ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
+    __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
+    __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
+    bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
+    explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
     fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch_filtered,
     fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
     get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool,
@@ -130,6 +133,12 @@ pub use executor::{
     select_rows_tx_with_related, transaction_pool, try_get_flat, try_get_flat_my,
     try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
     update_tx, write_transaction,
+};
+#[doc(hidden)]
+pub use executor::{
+    DecodeModel, FkPkAccess, HasPkValue, LoadRelated, MaybeMyFromRow, MaybeMyLoadRelated,
+    MaybeMyScalar, MaybePgFromRow, MaybePgScalar, MaybeSqliteFromRow, MaybeSqliteLoadRelated,
+    MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
 #[allow(unused_imports)]
@@ -189,10 +198,6 @@ pub(crate) use executor::bind_my;
 pub(crate) use executor::bind_pg;
 #[cfg(feature = "sqlite")]
 pub(crate) use executor::bind_sqlite;
-#[cfg(feature = "mysql")]
-pub use executor::LoadRelatedMy;
-#[cfg(feature = "sqlite")]
-pub use executor::LoadRelatedSqlite;
 /// Raw runners for a statement already checked when it was built.
 pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
 pub use foreign_key::ForeignKey;

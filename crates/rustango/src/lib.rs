@@ -265,7 +265,7 @@ macro_rules! __impl_my_load_related {
     ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
-        impl $crate::sql::LoadRelatedMy for $struct {
+        impl $crate::__rt::sql::LoadRelatedMy for $struct {
             #[allow(unused_variables)]
             fn __rustango_load_related_my(
                 &mut self,
@@ -366,7 +366,7 @@ macro_rules! __impl_sqlite_load_related {
     ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
-        impl $crate::sql::LoadRelatedSqlite for $struct {
+        impl $crate::__rt::sql::LoadRelatedSqlite for $struct {
             #[allow(unused_variables)]
             fn __rustango_load_related_sqlite(
                 &mut self,
@@ -1418,117 +1418,163 @@ pub mod manage;
 #[cfg(feature = "runtime")]
 pub use rustango_macros::main;
 
-/// Internal re-exports for proc-macros that need to name third-party
-/// crates without forcing the user to add them to their `Cargo.toml`.
-/// Not part of the public API — names here may change between minors.
+/// Everything `rustango-macros` emits, reached as `::rustango::__rt::…`, so
+/// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]
-#[cfg(feature = "runtime")]
-pub mod __private_runtime {
-    /// Lets `#[rustango::main]` resolve `tokio::main` through the rustango
-    /// facade, so apps need no direct `tokio` dependency.
-    pub use tokio;
-
-    /// Stack of the thread `#[rustango::main]` runs on: Windows gives the
-    /// real main thread only 1 MiB, too little for a debug build.
-    pub const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
-
-    /// Run `body` on a thread named `main` with `stack_size` bytes of
-    /// stack, and pass its exit code through; a panic in it resumes here.
-    pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> std::process::ExitCode
-    where
-        F: FnOnce() -> std::process::ExitCode + Send + 'static,
-    {
-        let thread = std::thread::Builder::new()
-            .name("main".to_owned())
-            .stack_size(stack_size)
-            .spawn(body)
-            .expect("failed to spawn the main thread");
-        match thread.join() {
-            Ok(code) => code,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
+pub mod __rt {
+    #[cfg(feature = "forms")]
+    pub use crate::forms;
+    #[cfg(feature = "openapi")]
+    pub use crate::openapi;
+    #[cfg(feature = "serializer")]
+    pub use crate::serializer;
+    #[cfg(feature = "_http_layers")]
+    pub use crate::static_files;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub use crate::viewset;
+    pub use crate::{
+        __impl_my_aliased_row_decoder, __impl_my_from_row, __impl_my_load_related,
+        __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
+        __text_column_impls,
+    };
+    pub use crate::{audit, contenttypes, core, list_params, logging, migrate, query, soft_delete};
+    /// `crate::sql` plus the traits only derived code names:
+    ///
+    /// ```
+    /// use rustango::__rt::sql::MysqlAutoIdSet as _;
+    /// ```
+    ///
+    /// which the public module does not carry:
+    ///
+    /// ```compile_fail
+    /// use rustango::sql::MysqlAutoIdSet as _;
+    /// ```
+    pub mod sql {
+        pub use crate::sql::backend::MysqlAutoIdSet;
+        #[cfg(feature = "mysql")]
+        pub use crate::sql::executor::LoadRelatedMy;
+        #[cfg(feature = "sqlite")]
+        pub use crate::sql::executor::LoadRelatedSqlite;
+        pub use crate::sql::*;
     }
+    // Third-party crates, so derives need no direct dependency on them.
+    #[cfg(feature = "admin")]
+    pub use ::axum;
+    pub use ::inventory;
+    pub use ::serde;
+    pub use ::serde_json;
+    pub use ::tracing;
+    pub use ::uuid;
 
-    /// `#[rustango::main]`'s default filter: `RUST_LOG` from `./.env`, else
-    /// `info,sqlx=warn` (#2204). Sets no env vars, searches no parent dirs.
-    pub fn main_default_filter() -> String {
-        dotenv_value("RUST_LOG")
-            .filter(|v| tracing_subscriber::EnvFilter::try_new(v).is_ok())
-            .unwrap_or_else(|| crate::logging::DEFAULT_FILTER.to_owned())
-    }
+    /// Runtime glue for `#[rustango::main]`.
+    #[cfg(feature = "runtime")]
+    pub mod runtime {
+        /// Lets `#[rustango::main]` resolve `tokio::main` through the rustango
+        /// facade, so apps need no direct `tokio` dependency.
+        pub use tokio;
 
-    /// `#[rustango::main]`'s format: `RUSTANGO__LOGGING__FORMAT` from the
-    /// env, else from `./.env`; `full` when unset or unknown (#2258).
-    pub fn main_format() -> crate::logging::Format {
-        const KEY: &str = "RUSTANGO__LOGGING__FORMAT";
-        let Some(name) = std::env::var(KEY).ok().or_else(|| dotenv_value(KEY)) else {
-            return crate::logging::Format::Full;
-        };
-        crate::logging::Format::from_name(&name).unwrap_or_else(|| {
-            eprintln!("rustango: unknown {KEY}={name:?}; using full");
-            crate::logging::Format::Full
-        })
-    }
+        /// Stack of the thread `#[rustango::main]` runs on: Windows gives the
+        /// real main thread only 1 MiB, too little for a debug build.
+        pub const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-    /// First `key` in `./.env`; none if the file is missing or has a
-    /// bad line, so a broken `.env` never stops startup.
-    fn dotenv_value(key: &str) -> Option<String> {
-        // Through the shared reader: dotenvy drops a UTF-8 BOM but not UTF-16.
-        let text = match crate::text_file::read(std::path::Path::new(".env")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                eprintln!("rustango: ignoring {key} in .env: {e}");
-                return None;
+        /// Run `body` on a thread named `main` with `stack_size` bytes of
+        /// stack, and pass its exit code through; a panic in it resumes here.
+        pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> std::process::ExitCode
+        where
+            F: FnOnce() -> std::process::ExitCode + Send + 'static,
+        {
+            let thread = std::thread::Builder::new()
+                .name("main".to_owned())
+                .stack_size(stack_size)
+                .spawn(body)
+                .expect("failed to spawn the main thread");
+            match thread.join() {
+                Ok(code) => code,
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-        };
-        match lookup_in(&text, key) {
-            Ok(found) => found,
-            Err(note) => {
-                eprintln!("rustango: ignoring {key} in .env: {note}");
-                None
-            }
         }
-    }
 
-    /// First `key` in `text`. The error names the bad line by number: dotenvy's own
-    /// message quotes the line, which may hold a password.
-    fn lookup_in(text: &str, key: &str) -> Result<Option<String>, String> {
-        let mut found = None;
-        for item in dotenvy::from_read_iter(std::io::Cursor::new(text)) {
-            match item {
-                Ok((k, value)) if k == key && found.is_none() => found = Some(value),
-                Ok(_) => {}
-                Err(dotenvy::Error::LineParse(line, _)) => {
-                    let at = text
-                        .find(&line)
-                        .map_or(0, |i| text[..i].matches('\n').count());
-                    return Err(format!("cannot parse line {}", at + 1));
+        /// `#[rustango::main]`'s default filter: `RUST_LOG` from `./.env`, else
+        /// `info,sqlx=warn` (#2204). Sets no env vars, searches no parent dirs.
+        pub fn main_default_filter() -> String {
+            dotenv_value("RUST_LOG")
+                .filter(|v| tracing_subscriber::EnvFilter::try_new(v).is_ok())
+                .unwrap_or_else(|| crate::logging::DEFAULT_FILTER.to_owned())
+        }
+
+        /// `#[rustango::main]`'s format: `RUSTANGO__LOGGING__FORMAT` from the
+        /// env, else from `./.env`; `full` when unset or unknown (#2258).
+        pub fn main_format() -> crate::logging::Format {
+            const KEY: &str = "RUSTANGO__LOGGING__FORMAT";
+            let Some(name) = std::env::var(KEY).ok().or_else(|| dotenv_value(KEY)) else {
+                return crate::logging::Format::Full;
+            };
+            crate::logging::Format::from_name(&name).unwrap_or_else(|| {
+                eprintln!("rustango: unknown {KEY}={name:?}; using full");
+                crate::logging::Format::Full
+            })
+        }
+
+        /// First `key` in `./.env`; none if the file is missing or has a
+        /// bad line, so a broken `.env` never stops startup.
+        fn dotenv_value(key: &str) -> Option<String> {
+            // Through the shared reader: dotenvy drops a UTF-8 BOM but not UTF-16.
+            let text = match crate::text_file::read(std::path::Path::new(".env")) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(e) => {
+                    eprintln!("rustango: ignoring {key} in .env: {e}");
+                    return None;
                 }
-                Err(_) => return Err("cannot read the file".to_owned()),
+            };
+            match lookup_in(&text, key) {
+                Ok(found) => found,
+                Err(note) => {
+                    eprintln!("rustango: ignoring {key} in .env: {note}");
+                    None
+                }
             }
         }
-        Ok(found)
-    }
 
-    #[cfg(test)]
-    mod tests {
-        /// A bad line is reported by number, never quoted.
-        #[test]
-        fn a_bad_env_line_is_named_by_number_not_quoted() {
-            let text =
-                "A=1\nSMTP_PASSWORD=two words\nDATABASE_URL='postgres://u:hunter2@h/db\nB=2\n";
-            let note = super::lookup_in(text, "B").unwrap_err();
-            assert_eq!(note, "cannot parse line 2");
-            let note = super::lookup_in("A=1\nTOKEN='hunter2\nB=2\n", "B").unwrap_err();
-            assert!(
-                !note.contains("hunter2") && note.contains("line 2"),
-                "{note}"
-            );
-            assert_eq!(
-                super::lookup_in("A=1\nB=2\n", "B"),
-                Ok(Some("2".to_owned()))
-            );
+        /// First `key` in `text`. The error names the bad line by number: dotenvy's own
+        /// message quotes the line, which may hold a password.
+        fn lookup_in(text: &str, key: &str) -> Result<Option<String>, String> {
+            let mut found = None;
+            for item in dotenvy::from_read_iter(std::io::Cursor::new(text)) {
+                match item {
+                    Ok((k, value)) if k == key && found.is_none() => found = Some(value),
+                    Ok(_) => {}
+                    Err(dotenvy::Error::LineParse(line, _)) => {
+                        let at = text
+                            .find(&line)
+                            .map_or(0, |i| text[..i].matches('\n').count());
+                        return Err(format!("cannot parse line {}", at + 1));
+                    }
+                    Err(_) => return Err("cannot read the file".to_owned()),
+                }
+            }
+            Ok(found)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            /// A bad line is reported by number, never quoted.
+            #[test]
+            fn a_bad_env_line_is_named_by_number_not_quoted() {
+                let text =
+                    "A=1\nSMTP_PASSWORD=two words\nDATABASE_URL='postgres://u:hunter2@h/db\nB=2\n";
+                let note = super::lookup_in(text, "B").unwrap_err();
+                assert_eq!(note, "cannot parse line 2");
+                let note = super::lookup_in("A=1\nTOKEN='hunter2\nB=2\n", "B").unwrap_err();
+                assert!(
+                    !note.contains("hunter2") && note.contains("line 2"),
+                    "{note}"
+                );
+                assert_eq!(
+                    super::lookup_in("A=1\nB=2\n", "B"),
+                    Ok(Some("2".to_owned()))
+                );
+            }
         }
     }
 }
@@ -1537,47 +1583,6 @@ pub mod __private_runtime {
 /// [`Model`] and [`embed_migrations`] directly via the facade rather
 /// than naming `macros`.
 pub use rustango_macros as macros;
-
-/// Lets the `#[rustango(default_uuid_v7)]` derive arm reach
-/// `Uuid::now_v7()` through the rustango facade, so consumer crates need
-/// no direct `uuid` dependency. **Not part of the public API.**
-#[doc(hidden)]
-pub use uuid as __uuid;
-
-/// Lets `tracing::warn!` calls emitted by `#[derive(Model)]` resolve
-/// through the rustango facade. **Not part of the public API.**
-#[doc(hidden)]
-pub use tracing as __tracing;
-
-/// Lets `chrono::Utc::now()` emitted by `#[derive(Model)]` on
-/// `auto_now_add` / `auto_now` fields resolve through the facade.
-/// **Not part of the public API.**
-#[doc(hidden)]
-pub use chrono as __chrono;
-
-/// Lets `serde_json::Value` / `to_value` emitted by `#[derive(Model)]`
-/// on the audit and diff paths resolve through the facade.
-/// **Not part of the public API.**
-#[doc(hidden)]
-pub use serde_json as __serde_json;
-
-/// Lets the `serde::Serialize` impls emitted by `#[derive(Serializer)]`
-/// resolve through the facade. **Not part of the public API.**
-#[doc(hidden)]
-pub use serde as __serde;
-
-/// Lets `rust_decimal::Decimal` emitted by `#[derive(Model)]` at the
-/// Decimal-FK default site resolve through the facade.
-/// **Not part of the public API.**
-#[doc(hidden)]
-pub use rust_decimal as __rust_decimal;
-
-/// Lets the `axum::Router`-returning method emitted by
-/// `#[derive(ViewSet)]` resolve through the facade. Gated on `admin`,
-/// the feature that brings axum in. **Not part of the public API.**
-#[cfg(feature = "admin")]
-#[doc(hidden)]
-pub use axum as __axum;
 
 /// `#[derive(Model)]` — populates the `inventory` registry the admin
 /// walks, generates `objects()` / typed columns / `insert` / `delete`
@@ -1802,7 +1807,7 @@ pub use rustango_macros::Form;
 /// `#[derive(ViewSet)]` — generates a `router(prefix, pool) -> axum::Router`
 /// associated method on a marker struct, wiring the full CRUD ViewSet in one
 /// annotation. Re-exported under `admin` or `tenancy` (the generated
-/// `router(...)` expands to `__axum::Router`, which `admin` provides); the
+/// `router(...)` expands to `__rt::axum::Router`, which `admin` provides); the
 /// generated `router(...)` works without tenancy, and `tenant_router(...)`
 /// adds the multi-tenant path when `tenancy` is also enabled.
 #[cfg(any(feature = "admin", feature = "tenancy"))]

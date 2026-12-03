@@ -66,9 +66,11 @@ fn maybe_my_from_row_resolves_for_derived_model() {
     // The MaybeMyFromRow bound is what `select_rows_pool` and
     // `FetcherPool::fetch` use. Confirm derived models satisfy
     // it under the mysql feature config.
-    fn check<T: rustango::sql::MaybeMyFromRow>() {}
-    check::<User>();
-    check::<Post>();
+    // The bound itself is derive support; check it through a public fn.
+    fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
+        let _fut = rustango::sql::select_rows_pool::<User>(pool, q);
+        let _fut = rustango::sql::select_rows_pool::<Post>(pool, q);
+    }
 }
 
 #[test]
@@ -101,9 +103,10 @@ fn maybe_my_load_related_resolves_for_derived_model() {
     // executor functions will bound on. Even FK-less models satisfy it
     // because the proc macro emits an empty-arms LoadRelatedMy impl
     // (mirroring how PG's LoadRelated is universally implemented).
-    fn check<T: rustango::sql::MaybeMyLoadRelated>() {}
-    check::<User>();
-    check::<Post>();
+    fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
+        let _fut = rustango::sql::select_rows_pool_with_related::<User>(pool, q);
+        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(pool, q);
+    }
 }
 
 #[test]

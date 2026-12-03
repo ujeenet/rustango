@@ -15,10 +15,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
 - A pool statement outside any block no longer clones the pool to look for one.
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
+- The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
 
 ### Removed
 
 - Every `#[deprecated]` item: the derived `_pool` aliases (`save_pool`, `delete_pool`, `insert_pool`, `<child>_set_pool`), `audit::emit_one_pool` / `emit_many_pool`, `ViewSet::router_pool`, `MediaManager::new_pool` / `pool_dyn` / `list_collections`, `AccessLogLayer::trust_proxy_headers`, `session::load_session_secret_for_tier`, `member_auth::find_or_provision_member` and `MemberSignIn`, `tenancy::authenticate_user`, `admin::session::is_superuser`, `AdminQuerySetHook`, `AdminObjectPermission`, `totp_store::confirmed_secret`, and `provision_store::append_event` / `finish_run`. See UPGRADING for each replacement.
+- The doc-hidden root re-exports the derives used (`__private_runtime`, `__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum`): derives now emit `rustango::__rt::…` only.
+- `sql::LoadRelatedMy`, `sql::LoadRelatedSqlite` and `sql::MysqlAutoIdSet`: derive-only, now reached through the hidden `__rt` module.
 
 ### Fixed
 

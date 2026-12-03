@@ -34,6 +34,8 @@ use syn::{
 ///   read the manifest (rare; preserves today's behavior).
 ///
 /// Issue [#142](https://github.com/ujeenet/rustango/issues/142).
+///
+/// Emitted paths go through `#root::__rt::…` only (guarded by a test).
 fn rustango_root() -> TokenStream2 {
     use proc_macro_crate::{crate_name, FoundCrate};
     match crate_name("rustango") {
@@ -47,6 +49,8 @@ fn rustango_root() -> TokenStream2 {
 }
 
 mod data_step;
+#[cfg(test)]
+mod snapshot_tests;
 mod text_enum;
 
 /// Derive `rustango::core::TextEnum` on a fieldless enum: stored as text,
@@ -272,7 +276,7 @@ fn expand_embed_static(input: TokenStream2) -> syn::Result<TokenStream2> {
     });
     let root_path = rustango_root();
     Ok(quote! {
-        #root_path::static_files::EmbeddedDir::__new(&[ #( #entries ),* ])
+        #root_path::__rt::static_files::EmbeddedDir::__new(&[ #( #entries ),* ])
     })
 }
 
@@ -452,15 +456,15 @@ fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     } = parse_main_args(&args)?;
     let stack_size = match stack_size {
         Some(n) => quote!(#n),
-        None => quote!(#root::__private_runtime::MAIN_STACK_SIZE),
+        None => quote!(#root::__rt::runtime::MAIN_STACK_SIZE),
     };
     let builder_call = match flavor {
         Flavor::CurrentThread => quote! {
-            #root::__private_runtime::tokio::runtime::Builder::new_current_thread()
+            #root::__rt::runtime::tokio::runtime::Builder::new_current_thread()
         },
         // Worker threads run handlers and `tokio::spawn` tasks: same stack.
         Flavor::MultiThread => quote! {
-            #root::__private_runtime::tokio::runtime::Builder::new_multi_thread()
+            #root::__rt::runtime::tokio::runtime::Builder::new_multi_thread()
                 .thread_stack_size(#stack_size)
         },
     };
@@ -488,9 +492,9 @@ fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             // the `Color::Auto` rule live in one place (#1493).
             // `logging` and this macro share the `runtime` gate.
             // The real `RUST_LOG` still wins over `./.env`'s (#2204).
-            let _ = #root::logging::Setup::new()
-                .with_default_env_filter(#root::__private_runtime::main_default_filter())
-                .with_format(#root::__private_runtime::main_format())
+            let _ = #root::__rt::logging::Setup::new()
+                .with_default_env_filter(#root::__rt::runtime::main_default_filter())
+                .with_format(#root::__rt::runtime::main_format())
                 .install();
         }
     } else {
@@ -500,7 +504,7 @@ fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     input.block = syn::parse2(quote! {{
         { #logging_prologue }
         #inner
-        #root::__private_runtime::run_on_main_thread(#stack_size, || {
+        #root::__rt::runtime::run_on_main_thread(#stack_size, || {
             let __rt = #builder_call
                 .enable_all()
                 .build()
@@ -632,53 +636,53 @@ fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
     // ISNULL). Unknown suffixes fail the build.
     let expanded = match suffix {
         "" | "exact" => quote! {
-            #root::core::Column::eq(#path::#base_ident, #value)
+            #root::__rt::core::Column::eq(#path::#base_ident, #value)
         },
         "ne" => quote! {
-            #root::core::Column::ne(#path::#base_ident, #value)
+            #root::__rt::core::Column::ne(#path::#base_ident, #value)
         },
         "gt" => quote! {
-            #root::core::Column::gt(#path::#base_ident, #value)
+            #root::__rt::core::Column::gt(#path::#base_ident, #value)
         },
         "gte" => quote! {
-            #root::core::Column::gte(#path::#base_ident, #value)
+            #root::__rt::core::Column::gte(#path::#base_ident, #value)
         },
         "lt" => quote! {
-            #root::core::Column::lt(#path::#base_ident, #value)
+            #root::__rt::core::Column::lt(#path::#base_ident, #value)
         },
         "lte" => quote! {
-            #root::core::Column::lte(#path::#base_ident, #value)
+            #root::__rt::core::Column::lte(#path::#base_ident, #value)
         },
         // The escaped-LIKE lookups delegate to the typed Column
         // methods, which escape the value and pair it with the
         // *Escaped ops so `%` / `_` match literally on every dialect
         // (#1257) — the macro no longer owns any pattern wrapping.
         "iexact" => quote! {
-            #root::core::Column::iexact(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::iexact(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "contains" => quote! {
-            #root::core::Column::contains(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::contains(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "icontains" => quote! {
-            #root::core::Column::icontains(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::icontains(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "startswith" => quote! {
-            #root::core::Column::startswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::startswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "istartswith" => quote! {
-            #root::core::Column::istartswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::istartswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "endswith" => quote! {
-            #root::core::Column::endswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::endswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "iendswith" => quote! {
-            #root::core::Column::iendswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
+            #root::__rt::core::Column::iendswith(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },
         "in" => quote! {
-            #root::core::Column::is_in(#path::#base_ident, #value)
+            #root::__rt::core::Column::is_in(#path::#base_ident, #value)
         },
         "not_in" => quote! {
-            #root::core::Column::not_in(#path::#base_ident, #value)
+            #root::__rt::core::Column::not_in(#path::#base_ident, #value)
         },
         "isnull" => {
             // Must be a bool literal at macro time so we can route to
@@ -696,9 +700,9 @@ fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
                 }
             };
             if b {
-                quote! { #root::core::Column::is_null(#path::#base_ident) }
+                quote! { #root::__rt::core::Column::is_null(#path::#base_ident) }
             } else {
-                quote! { #root::core::Column::is_not_null(#path::#base_ident) }
+                quote! { #root::__rt::core::Column::is_not_null(#path::#base_ident) }
             }
         }
         "between" => {
@@ -714,13 +718,13 @@ fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
             };
             let lo = &tuple.elems[0];
             let hi = &tuple.elems[1];
-            quote! { #root::core::Column::between(#path::#base_ident, #lo, #hi) }
+            quote! { #root::__rt::core::Column::between(#path::#base_ident, #lo, #hi) }
         }
         "regex" => quote! {
-            #root::core::Column::regex(#path::#base_ident, #value)
+            #root::__rt::core::Column::regex(#path::#base_ident, #value)
         },
         "iregex" => quote! {
-            #root::core::Column::iregex(#path::#base_ident, #value)
+            #root::__rt::core::Column::iregex(#path::#base_ident, #value)
         },
         _ => {
             return Err(syn::Error::new(
@@ -1312,7 +1316,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let parent = &rel.parent_type;
                 quote! {
                     const _: () = ::core::assert!(
-                        !<#parent as #root::core::Model>::SCHEMA.temporary,
+                        !<#parent as #root::__rt::core::Model>::SCHEMA.temporary,
                         "a foreign key cannot point at a `temporary` model",
                     );
                 }
@@ -1325,24 +1329,24 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote!()
     } else {
         quote! {
-            #root::core::inventory::submit! {
+            #root::__rt::core::inventory::submit! {
                 // `module_path!()` evaluates at the registration site,
                 // so a Model declared in `crate::blog::models` records
                 // `"<crate>::blog::models"` and `resolved_app_label()`
                 // can infer "blog" without an explicit attribute.
-                #root::core::ModelEntry::new(
-                    <#struct_name as #root::core::Model>::SCHEMA,
+                #root::__rt::core::ModelEntry::new(
+                    <#struct_name as #root::__rt::core::Model>::SCHEMA,
                     ::core::module_path!(),
                 )
                 .with_audited(
-                    <#struct_name as #root::core::Model>::__rustango_audited_update,
-                    <#struct_name as #root::core::Model>::__rustango_audited_delete,
+                    <#struct_name as #root::__rt::core::Model>::__rustango_audited_update,
+                    <#struct_name as #root::__rt::core::Model>::__rustango_audited_delete,
                 )
-                .with_audited_create(<#struct_name as #root::core::Model>::__rustango_audited_create)
+                .with_audited_create(<#struct_name as #root::__rt::core::Model>::__rustango_audited_create)
                 .with_audited_update_record(
-                    <#struct_name as #root::core::Model>::__rustango_audited_update_record,
+                    <#struct_name as #root::__rt::core::Model>::__rustango_audited_update_record,
                 )
-                .with_audited_cascade(<#struct_name as #root::core::Model>::__rustango_audited_cascade)
+                .with_audited_cascade(<#struct_name as #root::__rt::core::Model>::__rustango_audited_cascade)
             }
         }
     };
@@ -1474,8 +1478,8 @@ fn join_guard_tokens(rel: &FkRelation, receiver: &TokenStream2) -> TokenStream2 
     };
     quote! {
         #null_fk
-        #root::sql::__rustango_require_join(
-            row, <#parent_ty as #root::core::Model>::SCHEMA, alias,
+        #root::__rt::sql::__rustango_require_join(
+            row, <#parent_ty as #root::__rt::core::Model>::SCHEMA, alias,
         )?;
     }
 }
@@ -1491,9 +1495,9 @@ fn loaded_reuse_tokens(
     let root = rustango_root();
     let field_ident = &rel.field_ident;
     let pattern = if rel.nullable {
-        quote!(::core::option::Option::Some(#root::sql::ForeignKey::Loaded { value: __loaded, .. }))
+        quote!(::core::option::Option::Some(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. }))
     } else {
-        quote!(#root::sql::ForeignKey::Loaded { value: __loaded, .. })
+        quote!(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. })
     };
     quote! {
         if let #pattern = &mut #receiver.#field_ident {
@@ -1514,13 +1518,13 @@ fn loaded_assign_tokens(rel: &FkRelation, receiver: &TokenStream2) -> TokenStrea
         quote! {
             if let ::core::option::Option::Some(__fk) = &mut #receiver.#field_ident {
                 let _pk = ::core::clone::Clone::clone(__fk.pk_ref());
-                *__fk = #root::sql::ForeignKey::loaded(_pk, _parent);
+                *__fk = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
             }
         }
     } else {
         quote! {
             let _pk = ::core::clone::Clone::clone(#receiver.#field_ident.pk_ref());
-            #receiver.#field_ident = #root::sql::ForeignKey::loaded(_pk, _parent);
+            #receiver.#field_ident = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
         }
     }
 }
@@ -1546,7 +1550,7 @@ fn load_related_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
         let reuse = loaded_reuse_tokens(
             rel,
             &quote!(self),
-            &quote!(#root::sql::LoadRelated::__rustango_load_related),
+            &quote!(#root::__rt::sql::LoadRelated::__rustango_load_related),
         );
         let assign = loaded_assign_tokens(rel, &quote!(self));
         quote! {
@@ -1560,7 +1564,7 @@ fn load_related_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
                 // parent type also impls `LoadRelated`, so this recurses
                 // the FK chain to arbitrary depth.
                 if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::sql::LoadRelated::__rustango_load_related(
+                    let _ = #root::__rt::sql::LoadRelated::__rustango_load_related(
                         &mut _parent, row, __r, &__next_alias,
                     )?;
                 }
@@ -1571,14 +1575,14 @@ fn load_related_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
     });
     quote! {
         #[cfg(feature = "postgres")]
-        impl #root::sql::LoadRelated for #struct_name {
+        impl #root::__rt::sql::LoadRelated for #struct_name {
             #[allow(unused_variables)]
             fn __rustango_load_related(
                 &mut self,
-                row: &#root::sql::sqlx::postgres::PgRow,
+                row: &#root::__rt::sql::sqlx::postgres::PgRow,
                 field_name: &str,
                 alias: &str,
-            ) -> ::core::result::Result<bool, #root::sql::sqlx::Error> {
+            ) -> ::core::result::Result<bool, #root::__rt::sql::sqlx::Error> {
                 // Audit #451 — split the multi-hop path: `base` is the FK
                 // on THIS model, `__rest` (if any) is the remaining chain
                 // to stitch onto the loaded parent. `__next_alias` is the
@@ -1626,7 +1630,7 @@ fn load_related_impl_my_tokens(
         let reuse = loaded_reuse_tokens(
             rel,
             &quote!(__self),
-            &quote!(#root::sql::LoadRelatedMy::__rustango_load_related_my),
+            &quote!(#root::__rt::sql::LoadRelatedMy::__rustango_load_related_my),
         );
         let assign = loaded_assign_tokens(rel, &quote!(__self));
         // `self` IS hygiene-tracked through macro_rules — emitted from
@@ -1642,7 +1646,7 @@ fn load_related_impl_my_tokens(
                 // Audit #451 — multi-hop: stitch the deeper relation onto
                 // the parent at the accumulated alias (see PG twin).
                 if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::sql::LoadRelatedMy::__rustango_load_related_my(
+                    let _ = #root::__rt::sql::LoadRelatedMy::__rustango_load_related_my(
                         &mut _parent, row, __r, &__next_alias,
                     )?;
                 }
@@ -1652,7 +1656,7 @@ fn load_related_impl_my_tokens(
         }
     });
     quote! {
-        #root::__impl_my_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
+        #root::__rt::__impl_my_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
             #( #arms )*
         });
     }
@@ -1675,7 +1679,7 @@ fn load_related_impl_sqlite_tokens(
         let reuse = loaded_reuse_tokens(
             rel,
             &quote!(__self),
-            &quote!(#root::sql::LoadRelatedSqlite::__rustango_load_related_sqlite),
+            &quote!(#root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite),
         );
         let assign = loaded_assign_tokens(rel, &quote!(__self));
         quote! {
@@ -1687,7 +1691,7 @@ fn load_related_impl_sqlite_tokens(
                 // Audit #451 — multi-hop: stitch the deeper relation onto
                 // the parent at the accumulated alias (see PG twin).
                 if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(
+                    let _ = #root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(
                         &mut _parent, row, __r, &__next_alias,
                     )?;
                 }
@@ -1697,7 +1701,7 @@ fn load_related_impl_sqlite_tokens(
         }
     });
     quote! {
-        #root::__impl_sqlite_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
+        #root::__rt::__impl_sqlite_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
             #( #arms )*
         });
     }
@@ -1726,7 +1730,7 @@ fn fk_pk_access_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
                 quote! {
                     #fk_col => self.#field_ident
                         .as_ref()
-                        .map(|fk| #root::sql::ForeignKey::pk(fk)),
+                        .map(|fk| #root::__rt::sql::ForeignKey::pk(fk)),
                 }
             } else {
                 quote! {
@@ -1759,14 +1763,14 @@ fn fk_pk_access_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
             quote! {
                 #fk_col => self.#field_ident
                     .as_ref()
-                    .map(|fk| ::core::convert::Into::<#root::core::SqlValue>::into(
-                        #root::sql::ForeignKey::pk(fk)
+                    .map(|fk| ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
+                        #root::__rt::sql::ForeignKey::pk(fk)
                     )),
             }
         } else {
             quote! {
                 #fk_col => ::core::option::Option::Some(
-                    ::core::convert::Into::<#root::core::SqlValue>::into(
+                    ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         self.#field_ident.pk()
                     )
                 ),
@@ -1774,7 +1778,7 @@ fn fk_pk_access_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
         }
     });
     quote! {
-        impl #root::sql::FkPkAccess for #struct_name {
+        impl #root::__rt::sql::FkPkAccess for #struct_name {
             #[allow(unused_variables)]
             fn __rustango_fk_pk(&self, field_name: &str) -> ::core::option::Option<i64> {
                 match field_name {
@@ -1786,7 +1790,7 @@ fn fk_pk_access_impl_tokens(struct_name: &syn::Ident, fk_relations: &[FkRelation
             fn __rustango_fk_pk_value(
                 &self,
                 field_name: &str,
-            ) -> ::core::option::Option<#root::core::SqlValue> {
+            ) -> ::core::option::Option<#root::__rt::core::SqlValue> {
                 match field_name {
                     #( #value_arms )*
                     _ => ::core::option::Option::None,
@@ -1881,16 +1885,16 @@ fn reverse_helper_tokens(
                 /// # Errors
                 /// Returns [`#root::sql::ExecError`] for SQL-writing
                 /// or driver failures.
-                pub async fn #pg_method_ident<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+                pub async fn #pg_method_ident<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &self,
                     _executor: _E,
                 ) -> ::core::result::Result<
                     ::std::vec::Vec<#child_ident>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    let _key = #root::sql::__reverse_fk_key::<Self, #child_ident>(self, #fk_col)?;
-                    #root::query::QuerySet::<#child_ident>::new()
-                        .filter_op(#fk_col, #root::core::Op::Eq, _key)
+                    let _key = #root::__rt::sql::__reverse_fk_key::<Self, #child_ident>(self, #fk_col)?;
+                    #root::__rt::query::QuerySet::<#child_ident>::new()
+                        .filter_op(#fk_col, #root::__rt::core::Op::Eq, _key)
                         .fetch_on(_executor)
                         .await
                 }
@@ -1958,12 +1962,12 @@ fn generic_fk_accessor_tokens(
             )]
             pub async fn #accessor_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
-                ::core::option::Option<#root::__serde_json::Value>,
-                #root::sql::ExecError,
+                ::core::option::Option<#root::__rt::serde_json::Value>,
+                #root::__rt::sql::ExecError,
             > {
-                let gfk = #root::contenttypes::GenericForeignKey::new(
+                let gfk = #root::__rt::contenttypes::GenericForeignKey::new(
                     self.#ct_ident as i64,
                     self.#pk_ident as i64,
                 );
@@ -1981,12 +1985,12 @@ fn generic_fk_accessor_tokens(
                 #name_literal,
                 "\", ...))]`."
             )]
-            pub async fn #setter_ident<T: #root::core::Model>(
+            pub async fn #setter_ident<T: #root::__rt::core::Model>(
                 &mut self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
                 target_pk: i64,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
-                let gfk = #root::contenttypes::GenericForeignKey::for_target::<T>(
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
+                let gfk = #root::__rt::contenttypes::GenericForeignKey::for_target::<T>(
                     pool,
                     target_pk,
                 ).await?;
@@ -2015,8 +2019,8 @@ fn m2m_accessor_tokens(struct_name: &syn::Ident, m2m_relations: &[M2MAttr]) -> T
         let src_col = rel.src.as_str();
         let dst_col = rel.dst.as_str();
         quote! {
-            pub fn #method_ident(&self) -> #root::sql::M2MManager {
-                #root::sql::M2MManager {
+            pub fn #method_ident(&self) -> #root::__rt::sql::M2MManager {
+                #root::__rt::sql::M2MManager {
                     src_pk: self.__rustango_pk_value(),
                     through: #through,
                     src_col: #src_col,
@@ -2049,10 +2053,10 @@ fn generic_m2m_accessor_tokens(
         let ct_col = rel.ct_column.as_str();
         let related_col = rel.related_column.as_str();
         quote! {
-            pub fn #method_ident(&self) -> #root::sql::GenericM2MManager {
-                #root::sql::GenericM2MManager {
+            pub fn #method_ident(&self) -> #root::__rt::sql::GenericM2MManager {
+                #root::__rt::sql::GenericM2MManager {
                     src_pk: self.__rustango_pk_value(),
-                    src_schema: <Self as #root::core::Model>::SCHEMA,
+                    src_schema: <Self as #root::__rt::core::Model>::SCHEMA,
                     through: #through,
                     pk_col: #pk_col,
                     ct_col: #ct_col,
@@ -2073,9 +2077,9 @@ fn generic_m2m_accessor_tokens(
         };
         let auto_create = rel.auto_create;
         quote! {
-            #root::core::inventory::submit! {
-                #root::core::GenericM2MEntry::new(
-                    <#struct_name as #root::core::Model>::SCHEMA,
+            #root::__rt::core::inventory::submit! {
+                #root::__rt::core::GenericM2MEntry::new(
+                    <#struct_name as #root::__rt::core::Model>::SCHEMA,
                     #through,
                     #pk_col,
                     #ct_col,
@@ -2150,7 +2154,7 @@ fn reverse_has_accessor_tokens(
                 |c| {
                     let ident = &c.ident;
                     quote! {
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#ident)
                         )
                     }
@@ -2200,20 +2204,20 @@ fn reverse_has_accessor_tokens(
         );
         quote! {
             #[doc = #accessor_doc]
-            pub fn #accessor_ident(&self) -> #root::query::QuerySet<#child> {
-                #root::query::QuerySet::<#child>::new()
+            pub fn #accessor_ident(&self) -> #root::__rt::query::QuerySet<#child> {
+                #root::__rt::query::QuerySet::<#child>::new()
                     .filter(#child_fk_column, #self_value)
             }
 
             #[doc = #fetch_doc]
             pub async fn #fetch_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<#child>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 self.#accessor_ident().fetch(pool).await
             }
 
@@ -2225,10 +2229,10 @@ fn reverse_has_accessor_tokens(
             /// expected (latest comment, primary tag, etc.).
             pub async fn #first_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<#child>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 self.#accessor_ident().first(pool).await
             }
@@ -2240,13 +2244,13 @@ fn reverse_has_accessor_tokens(
             pub async fn #pluck_ident<U>(
                 &self,
                 col: &'static str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<U>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                U: #root::sql::FlatScalar,
+                U: #root::__rt::sql::FlatScalar,
             {
                 self.#accessor_ident()
                     .values_list_flat(col)
@@ -2255,10 +2259,10 @@ fn reverse_has_accessor_tokens(
             }
 
             #[doc = #exists_doc]
-            pub fn #exists_ident() -> #root::core::WhereExpr {
-                use #root::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
+            pub fn #exists_ident() -> #root::__rt::core::WhereExpr {
+                use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
                 let child_schema =
-                    <#child as #root::core::Model>::SCHEMA;
+                    <#child as #root::__rt::core::Model>::SCHEMA;
                 let inner = SelectQuery::new(child_schema).where_clause(WhereExpr::ExprCompare {
                     lhs: Expr::Column(#child_fk_column),
                     op: Op::Eq,
@@ -2268,10 +2272,10 @@ fn reverse_has_accessor_tokens(
             }
 
             #[doc = #not_exists_doc]
-            pub fn #not_exists_ident() -> #root::core::WhereExpr {
-                use #root::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
+            pub fn #not_exists_ident() -> #root::__rt::core::WhereExpr {
+                use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
                 let child_schema =
-                    <#child as #root::core::Model>::SCHEMA;
+                    <#child as #root::__rt::core::Model>::SCHEMA;
                 let inner = SelectQuery::new(child_schema).where_clause(WhereExpr::ExprCompare {
                     lhs: Expr::Column(#child_fk_column),
                     op: Op::Eq,
@@ -2283,12 +2287,12 @@ fn reverse_has_accessor_tokens(
             #[doc = #count_doc]
             pub async fn #count_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 i64,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::CounterPool as _;
+                use #root::__rt::sql::CounterPool as _;
                 self.#accessor_ident().count(pool).await
             }
         }
@@ -2363,10 +2367,10 @@ fn through_accessor_tokens(
         );
         quote! {
             #[doc = #doc]
-            pub fn #method_ident(&self) -> #root::query::QuerySet<#far> {
-                use #root::core::{Filter, Model as _, Op, SelectQuery, WhereExpr};
+            pub fn #method_ident(&self) -> #root::__rt::query::QuerySet<#far> {
+                use #root::__rt::core::{Filter, Model as _, Op, SelectQuery, WhereExpr};
                 let intermediate_schema =
-                    <#intermediate as #root::core::Model>::SCHEMA;
+                    <#intermediate as #root::__rt::core::Model>::SCHEMA;
                 let sub = SelectQuery::new(intermediate_schema)
                     .where_clause(WhereExpr::Predicate(Filter::new(
                         #intermediate_fk_column,
@@ -2374,7 +2378,7 @@ fn through_accessor_tokens(
                         self.__rustango_pk_value(),
                     )))
                     .projection(::std::vec![#intermediate_pk_column]);
-                #root::query::QuerySet::<#far>::new().where_raw(
+                #root::__rt::query::QuerySet::<#far>::new().where_raw(
                     WhereExpr::InSubquery {
                         column: #far_fk_column,
                         negated: false,
@@ -2386,12 +2390,12 @@ fn through_accessor_tokens(
             #[doc = #count_doc]
             pub async fn #count_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 i64,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::CounterPool as _;
+                use #root::__rt::sql::CounterPool as _;
                 self.#method_ident().count(pool).await
             }
 
@@ -2404,12 +2408,12 @@ fn through_accessor_tokens(
             /// suffix on the most common call-site shape.
             pub async fn #fetch_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<#far>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 self.#method_ident().fetch(pool).await
             }
 
@@ -2421,10 +2425,10 @@ fn through_accessor_tokens(
             /// etc.).
             pub async fn #first_ident(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<#far>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 self.#method_ident().first(pool).await
             }
@@ -2435,13 +2439,13 @@ fn through_accessor_tokens(
             pub async fn #pluck_ident<U>(
                 &self,
                 col: &'static str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<U>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                U: #root::sql::FlatScalar,
+                U: #root::__rt::sql::FlatScalar,
             {
                 self.#method_ident()
                     .values_list_flat(col)
@@ -2714,7 +2718,7 @@ fn collect_fields(
         }
         out.insert_columns.push(quote!(#column));
         out.insert_values.push(quote! {
-            ::core::convert::Into::<#root::core::SqlValue>::into(
+            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                 ::core::clone::Clone::clone(&self.#ident)
             )
         });
@@ -2748,7 +2752,7 @@ fn collect_fields(
                     info.fk_pk_kind == DetectedKind::Uuid,
                 ));
                 out.auto_assigns.push(quote! {
-                    self.#ident = #root::sql::try_get_returning(_returning_row, #column)?;
+                    self.#ident = #root::__rt::sql::try_get_returning(_returning_row, #column)?;
                 });
             }
             if info.default_uuid_v7 {
@@ -2758,14 +2762,14 @@ fn collect_fields(
                 // column is ALWAYS present in the INSERT statement —
                 // no RETURNING / no DB DEFAULT needed.
                 out.insert_pushes.push(quote! {
-                    if matches!(&self.#ident, #root::sql::Auto::Unset) {
-                        self.#ident = #root::sql::Auto::Set(
-                            #root::__uuid::Uuid::now_v7(),
+                    if matches!(&self.#ident, #root::__rt::sql::Auto::Unset) {
+                        self.#ident = #root::__rt::sql::Auto::Set(
+                            #root::__rt::uuid::Uuid::now_v7(),
                         );
                     }
-                    if let #root::sql::Auto::Set(_v) = &self.#ident {
+                    if let #root::__rt::sql::Auto::Set(_v) = &self.#ident {
                         _columns.push(#column);
-                        _values.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                        _values.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(_v)
                         ));
                     }
@@ -2793,23 +2797,23 @@ fn collect_fields(
                 // rather than trying to migrate it: the timestamp comes
                 // from the application, not the database.
                 out.insert_pushes.push(quote! {
-                    if matches!(&self.#ident, #root::sql::Auto::Unset) {
-                        self.#ident = #root::sql::Auto::Set(
-                            #root::sql::__macro_internals::now_micros(),
+                    if matches!(&self.#ident, #root::__rt::sql::Auto::Unset) {
+                        self.#ident = #root::__rt::sql::Auto::Set(
+                            #root::__rt::sql::__macro_internals::now_micros(),
                         );
                     }
-                    if let #root::sql::Auto::Set(_v) = &self.#ident {
+                    if let #root::__rt::sql::Auto::Set(_v) = &self.#ident {
                         _columns.push(#column);
-                        _values.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                        _values.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(_v)
                         ));
                     }
                 });
             } else {
                 out.insert_pushes.push(quote! {
-                    if let #root::sql::Auto::Set(_v) = &self.#ident {
+                    if let #root::__rt::sql::Auto::Set(_v) = &self.#ident {
                         _columns.push(#column);
-                        _values.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                        _values.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(_v)
                         ));
                     }
@@ -2840,9 +2844,9 @@ fn collect_fields(
                     .push((ident.clone(), info.column.clone()));
             }
             let rust_fill = if info.default_uuid_v7 {
-                Some(quote!(#root::__uuid::Uuid::now_v7()))
+                Some(quote!(#root::__rt::uuid::Uuid::now_v7()))
             } else if info.auto_now_add || info.auto_now {
-                Some(quote!(#root::sql::__macro_internals::now_micros()))
+                Some(quote!(#root::__rt::sql::__macro_internals::now_micros()))
             } else {
                 None
             };
@@ -2851,10 +2855,10 @@ fn collect_fields(
             out.bulk_columns_all.push(quote!(#column));
             if let Some(fill) = &rust_fill {
                 let push = quote! {
-                    _row_vals.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                    _row_vals.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         match &_row.#ident {
-                            #root::sql::Auto::Set(_v) => ::core::clone::Clone::clone(_v),
-                            #root::sql::Auto::Unset => #fill,
+                            #root::__rt::sql::Auto::Set(_v) => ::core::clone::Clone::clone(_v),
+                            #root::__rt::sql::Auto::Unset => #fill,
                         }
                     ));
                 };
@@ -2863,15 +2867,15 @@ fn collect_fields(
                 out.bulk_pushes_all.push(push);
             } else {
                 out.bulk_pushes_all.push(quote! {
-                    _row_vals.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                    _row_vals.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         ::core::clone::Clone::clone(&_row.#ident)
                     ));
                 });
             }
             if info.default_uuid_v7 {
                 out.bulk_fill_in_place.push(quote! {
-                    if matches!(&_row.#ident, #root::sql::Auto::Unset) {
-                        _row.#ident = #root::sql::Auto::Set(#root::__uuid::Uuid::now_v7());
+                    if matches!(&_row.#ident, #root::__rt::sql::Auto::Unset) {
+                        _row.#ident = #root::__rt::sql::Auto::Set(#root::__rt::uuid::Uuid::now_v7());
                     }
                 });
             }
@@ -2883,10 +2887,10 @@ fn collect_fields(
             if rust_fill.is_none() {
                 out.bulk_auto_uniformity.push(quote! {
                     for _r in rows.iter().skip(1) {
-                        if matches!(_r.#ident_clone, #root::sql::Auto::Unset) != _first_unset {
+                        if matches!(_r.#ident_clone, #root::__rt::sql::Auto::Unset) != _first_unset {
                             return ::core::result::Result::Err(
-                                #root::sql::ExecError::Sql(
-                                    #root::sql::SqlError::BulkAutoMixed
+                                #root::__rt::sql::ExecError::Sql(
+                                    #root::__rt::sql::SqlError::BulkAutoMixed
                                 )
                             );
                         }
@@ -2896,7 +2900,7 @@ fn collect_fields(
         } else {
             out.insert_pushes.push(quote! {
                 _columns.push(#column);
-                _values.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                _values.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                     ::core::clone::Clone::clone(&self.#ident)
                 ));
             });
@@ -2904,7 +2908,7 @@ fn collect_fields(
             out.bulk_columns_no_auto.push(quote!(#column));
             out.bulk_columns_all.push(quote!(#column));
             let push_expr = quote! {
-                _row_vals.push(::core::convert::Into::<#root::core::SqlValue>::into(
+                _row_vals.push(::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                     ::core::clone::Clone::clone(&_row.#ident)
                 ));
             };
@@ -2928,21 +2932,21 @@ fn collect_fields(
             // `auto_now` columns: bind `chrono::Utc::now()` on every
             // UPDATE, and write it back so `self` matches the row.
             out.update_assignments.push(quote! {
-                #root::core::Assignment::new(
+                #root::__rt::core::Assignment::new(
                     #column,
                     {
-                        let _now = #root::sql::__macro_internals::now_micros();
-                        self.#ident = #root::sql::Auto::Set(_now);
-                        ::core::convert::Into::<#root::core::SqlValue>::into(_now)
+                        let _now = #root::__rt::sql::__macro_internals::now_micros();
+                        self.#ident = #root::__rt::sql::Auto::Set(_now);
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(_now)
                     },
                 )
             });
             out.upsert_update_columns.push(quote!(#column));
         } else {
             out.update_assignments.push(quote! {
-                #root::core::Assignment::new(
+                #root::__rt::core::Assignment::new(
                     #column,
-                    ::core::convert::Into::<#root::core::SqlValue>::into(
+                    ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         ::core::clone::Clone::clone(&self.#ident)
                     ),
                 )
@@ -3046,16 +3050,18 @@ fn model_impl_tokens(
     // anywhere) keep the v0.24.x behavior. Container-attr parser
     // already validated the value is "registry" or "tenant".
     let scope_tokens = match scope.map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("registry") => quote!(#root::core::ModelScope::Registry),
-        _ => quote!(#root::core::ModelScope::Tenant),
+        Some("registry") => quote!(#root::__rt::core::ModelScope::Registry),
+        _ => quote!(#root::__rt::core::ModelScope::Tenant),
     };
     // The container-attr parser already validated the value.
     let access_tokens = match access {
         Some("admin_only") => {
-            quote!(::core::option::Option::Some(#root::core::TableAccess::AdminOnly))
+            quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::AdminOnly))
         }
-        Some("never") => quote!(::core::option::Option::Some(#root::core::TableAccess::Never)),
-        Some(_) => quote!(::core::option::Option::Some(#root::core::TableAccess::Open)),
+        Some("never") => {
+            quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::Never))
+        }
+        Some(_) => quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::Open)),
         None => quote!(::core::option::Option::None),
     };
     let verbose_name_tokens = optional_str(verbose_name);
@@ -3097,13 +3103,13 @@ fn model_impl_tokens(
         // variant — kept at the codegen layer so the IR doesn't
         // carry the string form.
         let method_variant = match idx.method.as_str() {
-            "gin" => quote!(#root::core::IndexMethod::Gin),
-            "gist" => quote!(#root::core::IndexMethod::Gist),
-            "brin" => quote!(#root::core::IndexMethod::Brin),
-            "spgist" => quote!(#root::core::IndexMethod::SpGist),
-            "hash" => quote!(#root::core::IndexMethod::Hash),
-            "bloom" => quote!(#root::core::IndexMethod::Bloom),
-            _ => quote!(#root::core::IndexMethod::BTree),
+            "gin" => quote!(#root::__rt::core::IndexMethod::Gin),
+            "gist" => quote!(#root::__rt::core::IndexMethod::Gist),
+            "brin" => quote!(#root::__rt::core::IndexMethod::Brin),
+            "spgist" => quote!(#root::__rt::core::IndexMethod::SpGist),
+            "hash" => quote!(#root::__rt::core::IndexMethod::Hash),
+            "bloom" => quote!(#root::__rt::core::IndexMethod::Bloom),
+            _ => quote!(#root::__rt::core::IndexMethod::BTree),
         };
         let where_clause = match &idx.where_clause {
             Some(s) => quote!(::core::option::Option::Some(#s)),
@@ -3111,7 +3117,7 @@ fn model_impl_tokens(
         };
         let include_lits: Vec<&str> = idx.include.iter().map(String::as_str).collect();
         quote! {{
-            let mut i = #root::core::IndexSchema::new(#name, &[ #(#cols),* ]);
+            let mut i = #root::__rt::core::IndexSchema::new(#name, &[ #(#cols),* ]);
             i.unique = #unique;
             i.method = #method_variant;
             i.where_clause = #where_clause;
@@ -3122,7 +3128,7 @@ fn model_impl_tokens(
     let checks_tokens = checks.iter().map(|c| {
         let name = c.name.as_str();
         let expr = c.expr.as_str();
-        quote!(#root::core::CheckConstraint::new(#name, #expr))
+        quote!(#root::__rt::core::CheckConstraint::new(#name, #expr))
     });
     let excludes_tokens = excludes.iter().map(|e| {
         let name = e.name.as_str();
@@ -3137,7 +3143,7 @@ fn model_impl_tokens(
             None => quote!(::core::option::Option::None),
         };
         quote! {{
-            let mut e = #root::core::ExclusionConstraint::new(
+            let mut e = #root::__rt::core::ExclusionConstraint::new(
                 #name,
                 #using,
                 &[ #(#element_tokens),* ],
@@ -3152,7 +3158,7 @@ fn model_impl_tokens(
         let from_cols: Vec<&str> = rel.from.iter().map(String::as_str).collect();
         let on_cols: Vec<&str> = rel.on.iter().map(String::as_str).collect();
         quote! {
-            #root::core::CompositeFkRelation::new(
+            #root::__rt::core::CompositeFkRelation::new(
                 #name,
                 #to,
                 &[ #(#from_cols),* ],
@@ -3164,7 +3170,7 @@ fn model_impl_tokens(
         let name = rel.name.as_str();
         let ct_col = rel.ct_column.as_str();
         let pk_col = rel.pk_column.as_str();
-        quote!(#root::core::GenericRelation::new(#name, #ct_col, #pk_col))
+        quote!(#root::__rt::core::GenericRelation::new(#name, #ct_col, #pk_col))
     });
     // Issue #291 / T2.5 — `default_order` slice literal. Empty when
     // no `#[rustango(default_order = "...")]` attribute was supplied.
@@ -3186,7 +3192,7 @@ fn model_impl_tokens(
                 first.ident = struct_name.clone();
             }
         }
-        quote!(#root::core::GlobalScope::new(#name, #apply))
+        quote!(#root::__rt::core::GlobalScope::new(#name, #apply))
     });
 
     let m2m_tokens = m2m_relations.iter().map(|rel| {
@@ -3197,7 +3203,7 @@ fn model_impl_tokens(
         let dst = rel.dst.as_str();
         let auto_create = rel.auto_create;
         quote! {{
-            let mut m = #root::core::M2MRelation::new(#name, #to, #through, #src, #dst);
+            let mut m = #root::__rt::core::M2MRelation::new(#name, #to, #through, #src, #dst);
             m.auto_create = #auto_create;
             m
         }}
@@ -3216,17 +3222,17 @@ fn model_impl_tokens(
             let child_fk_column = rel.child_fk_column.as_str();
             let self_pk_column = rel.self_pk_column();
             quote! {
-                #root::core::ReverseRelation::new(
+                #root::__rt::core::ReverseRelation::new(
                     #name,
-                    <#child as #root::core::Model>::SCHEMA,
+                    <#child as #root::__rt::core::Model>::SCHEMA,
                     #child_fk_column,
                     #self_pk_column,
                 )
             }
         });
         quote! {
-            fn reverse_relations() -> &'static [#root::core::ReverseRelation] {
-                const RELS: &[#root::core::ReverseRelation] = &[ #(#entries),* ];
+            fn reverse_relations() -> &'static [#root::__rt::core::ReverseRelation] {
+                const RELS: &[#root::__rt::core::ReverseRelation] = &[ #(#entries),* ];
                 RELS
             }
         }
@@ -3243,9 +3249,9 @@ fn model_impl_tokens(
             let pk_column = rel.pk_column.as_str();
             let self_pk_column = rel.self_pk_column();
             quote! {
-                #root::core::GenericReverseRelation::new(
+                #root::__rt::core::GenericReverseRelation::new(
                     #name,
-                    <#child as #root::core::Model>::SCHEMA,
+                    <#child as #root::__rt::core::Model>::SCHEMA,
                     #ct_column,
                     #pk_column,
                     #self_pk_column,
@@ -3253,57 +3259,64 @@ fn model_impl_tokens(
             }
         });
         quote! {
-            fn generic_reverse_relations() -> &'static [#root::core::GenericReverseRelation] {
-                const RELS: &[#root::core::GenericReverseRelation] = &[ #(#entries),* ];
+            fn generic_reverse_relations() -> &'static [#root::__rt::core::GenericReverseRelation] {
+                const RELS: &[#root::__rt::core::GenericReverseRelation] = &[ #(#entries),* ];
                 RELS
             }
         }
     };
     let fields_slice = const_slice(
-        &quote!(#root::core::FieldSchema),
+        &quote!(#root::__rt::core::FieldSchema),
         field_schemas.iter().cloned(),
     );
-    let m2m_slice = const_slice(&quote!(#root::core::M2MRelation), m2m_tokens);
-    let indexes_slice = const_slice(&quote!(#root::core::IndexSchema), indexes_tokens);
-    let checks_slice = const_slice(&quote!(#root::core::CheckConstraint), checks_tokens);
-    let excludes_slice = const_slice(&quote!(#root::core::ExclusionConstraint), excludes_tokens);
+    let m2m_slice = const_slice(&quote!(#root::__rt::core::M2MRelation), m2m_tokens);
+    let indexes_slice = const_slice(&quote!(#root::__rt::core::IndexSchema), indexes_tokens);
+    let checks_slice = const_slice(&quote!(#root::__rt::core::CheckConstraint), checks_tokens);
+    let excludes_slice = const_slice(
+        &quote!(#root::__rt::core::ExclusionConstraint),
+        excludes_tokens,
+    );
     let composite_fk_slice = const_slice(
-        &quote!(#root::core::CompositeFkRelation),
+        &quote!(#root::__rt::core::CompositeFkRelation),
         composite_fk_tokens,
     );
-    let generic_fk_slice = const_slice(&quote!(#root::core::GenericRelation), generic_fk_tokens);
+    let generic_fk_slice = const_slice(
+        &quote!(#root::__rt::core::GenericRelation),
+        generic_fk_tokens,
+    );
     let audited_update_override = if audit_track.is_some() {
         quote! {
-            fn __rustango_audited_update() -> ::core::option::Option<#root::audit::AuditedUpdate> {
+            fn __rustango_audited_update() -> ::core::option::Option<#root::__rt::audit::AuditedUpdate> {
                 ::core::option::Option::Some(Self::__rustango_update_audited)
             }
-            fn __rustango_audited_delete() -> ::core::option::Option<#root::audit::AuditedDelete> {
+            fn __rustango_audited_delete() -> ::core::option::Option<#root::__rt::audit::AuditedDelete> {
                 ::core::option::Option::Some(Self::__rustango_delete_audited)
             }
-            fn __rustango_audited_create() -> ::core::option::Option<#root::audit::AuditedCreate> {
+            fn __rustango_audited_create() -> ::core::option::Option<#root::__rt::audit::AuditedCreate> {
                 ::core::option::Option::Some(Self::__rustango_create_audited)
             }
             fn __rustango_audited_update_record(
-            ) -> ::core::option::Option<#root::audit::AuditedUpdateRecord> {
+            ) -> ::core::option::Option<#root::__rt::audit::AuditedUpdateRecord> {
                 ::core::option::Option::Some(Self::__rustango_update_record_audited)
             }
-            fn __rustango_audited_cascade() -> ::core::option::Option<#root::audit::AuditedCascade> {
+            fn __rustango_audited_cascade() -> ::core::option::Option<#root::__rt::audit::AuditedCascade> {
                 ::core::option::Option::Some(Self::__rustango_cascade_audited)
             }
         }
     } else {
         quote!()
     };
-    let global_scope_slice = const_slice(&quote!(#root::core::GlobalScope), global_scope_tokens);
+    let global_scope_slice =
+        const_slice(&quote!(#root::__rt::core::GlobalScope), global_scope_tokens);
     let temp_model_impl = if temporary {
-        quote!(impl #root::sql::TempModel for #struct_name {})
+        quote!(impl #root::__rt::sql::TempModel for #struct_name {})
     } else {
         quote!()
     };
     quote! {
-        impl #root::core::Model for #struct_name {
-            const SCHEMA: &'static #root::core::ModelSchema = &{
-                #root::core::ModelSchema::from_parts(#root::core::ModelSchemaParts {
+        impl #root::__rt::core::Model for #struct_name {
+            const SCHEMA: &'static #root::__rt::core::ModelSchema = &{
+                #root::__rt::core::ModelSchema::from_parts(#root::__rt::core::ModelSchemaParts {
                     name: #model_name,
                     table: #table,
                     fields: #fields_slice,
@@ -3400,11 +3413,11 @@ fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
     let fieldset_tokens = const_slice(
-        &quote!(#root::core::Fieldset),
+        &quote!(#root::__rt::core::Fieldset),
         fieldsets.iter().map(|(title, fields)| {
             let title = title.as_str();
             let field_lits = fields.iter().map(String::as_str);
-            quote!(#root::core::Fieldset::new(#title, &[ #( #field_lits ),* ]))
+            quote!(#root::__rt::core::Fieldset::new(#title, &[ #( #field_lits ),* ]))
         }),
     );
 
@@ -3426,11 +3439,11 @@ fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .map(|(v, _)| v.as_slice())
         .unwrap_or(&[]);
     let prepopulated_tokens = const_slice(
-        &quote!(#root::core::PrepopulatedField),
+        &quote!(#root::__rt::core::PrepopulatedField),
         prepopulated.iter().map(|(target, sources)| {
             let target = target.as_str();
             let source_lits = sources.iter().map(String::as_str);
-            quote!(#root::core::PrepopulatedField::new(#target, &[ #( #source_lits ),* ]))
+            quote!(#root::__rt::core::PrepopulatedField::new(#target, &[ #( #source_lits ),* ]))
         }),
     );
 
@@ -3450,15 +3463,15 @@ fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
 
     // #352 — list_select_related accepts "all" | "none" | "field, field, …".
     let list_select_related_tokens = match admin.list_select_related.as_deref() {
-        None | Some("all") => quote!(#root::core::ListSelectRelated::All),
-        Some("none") => quote!(#root::core::ListSelectRelated::None),
+        None | Some("all") => quote!(#root::__rt::core::ListSelectRelated::All),
+        Some("none") => quote!(#root::__rt::core::ListSelectRelated::None),
         Some(raw) => {
             let names: Vec<&str> = raw
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect();
-            quote!(#root::core::ListSelectRelated::Only(&[ #( #names ),* ]))
+            quote!(#root::__rt::core::ListSelectRelated::Only(&[ #( #names ),* ]))
         }
     };
 
@@ -3490,8 +3503,8 @@ fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
 
     quote! {
         ::core::option::Option::Some({
-            const ADMIN: &#root::core::AdminConfig = &{
-                #root::core::AdminConfig::from_parts(#root::core::AdminConfigParts {
+            const ADMIN: &#root::__rt::core::AdminConfig = &{
+                #root::__rt::core::AdminConfig::from_parts(#root::__rt::core::AdminConfigParts {
                     list_display: &[ #( #list_display_lits ),* ],
                     search_fields: &[ #( #search_fields_lits ),* ],
                     list_per_page: #list_per_page,
@@ -3529,7 +3542,7 @@ fn inherent_impl_tokens(
     let root = rustango_root();
     // `save_if`'s `expected`, typed as the column's value, as a `SqlValue`.
     let expected_value = quote! {
-        ::core::convert::Into::<#root::core::SqlValue>::into(
+        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
             ::core::convert::Into::<C::Value>::into(expected)
         )
     };
@@ -3574,20 +3587,20 @@ fn inherent_impl_tokens(
             .map(|i| quote::format_ident!("__{}_was_unset", ident_name(i)))
             .collect();
         let insert_or_ignore_call = quote! {
-            #( let #was_unset = matches!(&self.#filled, #root::sql::Auto::Unset); )*
+            #( let #was_unset = matches!(&self.#filled, #root::__rt::sql::Auto::Unset); )*
             let mut _columns: ::std::vec::Vec<&'static str> =
                 ::std::vec::Vec::new();
-            let mut _values: ::std::vec::Vec<#root::core::SqlValue> =
+            let mut _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                 ::std::vec::Vec::new();
             #( #pushes )*
-            let _query = #root::core::InsertQuery::new(
-                <Self as #root::core::Model>::SCHEMA,
+            let _query = #root::__rt::core::InsertQuery::new(
+                <Self as #root::__rt::core::Model>::SCHEMA,
                 _columns,
                 _values,
             );
-            let _result = #root::sql::insert_or_ignore(pool, &_query).await;
+            let _result = #root::__rt::sql::insert_or_ignore(pool, &_query).await;
             if !matches!(_result, ::core::result::Result::Ok(true)) {
-                #( if #was_unset { self.#filled = #root::sql::Auto::Unset; } )*
+                #( if #was_unset { self.#filled = #root::__rt::sql::Auto::Unset; } )*
             }
             _result
         };
@@ -3610,8 +3623,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::insert`].
                 pub async fn insert_or_ignore(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<bool, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
                     #insert_or_ignore_call
                 }
             }
@@ -3637,8 +3650,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::insert`].
                 pub async fn insert_or_ignore(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<bool, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
                     #insert_or_ignore_call
                 }
             }
@@ -3670,14 +3683,14 @@ fn inherent_impl_tokens(
             /// translation error from the ConflictClause writer.
             pub async fn insert_or_ignore(
                 &self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<bool, #root::sql::ExecError> {
-                let _query = #root::core::InsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
+                let _query = #root::__rt::core::InsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     ::std::vec![ #( #insert_columns ),* ],
                     ::std::vec![ #( #insert_values ),* ],
                 );
-                #root::sql::insert_or_ignore(pool, &_query).await
+                #root::__rt::sql::insert_or_ignore(pool, &_query).await
             }
         }
     };
@@ -3694,7 +3707,7 @@ fn inherent_impl_tokens(
                     quote! {
                         (
                             #column_lit,
-                            #root::core::__json_value(&self.#ident),
+                            #root::__rt::core::__json_value(&self.#ident),
                         )
                     }
                 })
@@ -3714,44 +3727,44 @@ fn inherent_impl_tokens(
     // is built, so every audited write path records the same shape.
     let delete_audited_body = if primary_key.is_some() {
         quote! {
-            ::std::boxed::Box::pin(#root::audit::delete_many_with_audit::<Self>(
+            ::std::boxed::Box::pin(#root::__rt::audit::delete_many_with_audit::<Self>(
                 pool,
                 query,
-                |_r: &Self| _r.__rustango_audit_entry(#root::audit::AuditOp::Delete),
+                |_r: &Self| _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Delete),
             ))
         }
     } else {
         quote! {
             let _ = (pool, query);
             ::std::boxed::Box::pin(async {
-                ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                    table: <Self as #root::core::Model>::SCHEMA.table,
+                ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                 })
             })
         }
     };
     let cascade_audited_body = if primary_key.is_some() {
         quote! {
-            ::std::boxed::Box::pin(#root::audit::cascade_rows::<Self>(
+            ::std::boxed::Box::pin(#root::__rt::audit::cascade_rows::<Self>(
                 tx,
-                <Self as #root::core::Model>::SCHEMA,
+                <Self as #root::__rt::core::Model>::SCHEMA,
                 rows,
-                |_r: &Self| _r.__rustango_audit_entry(#root::audit::AuditOp::Delete),
+                |_r: &Self| _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Delete),
             ))
         }
     } else {
         quote! {
             let _ = (tx, rows);
             ::std::boxed::Box::pin(async {
-                ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                    table: <Self as #root::core::Model>::SCHEMA.table,
+                ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                 })
             })
         }
     };
     let update_audited_body = if primary_key.is_some() {
         quote! {
-            ::std::boxed::Box::pin(#root::audit::update_many_with_audit::<Self>(
+            ::std::boxed::Box::pin(#root::__rt::audit::update_many_with_audit::<Self>(
                 pool,
                 query,
                 move |_r: &Self| _r.__rustango_audit_entry(op),
@@ -3761,8 +3774,8 @@ fn inherent_impl_tokens(
         quote! {
             let _ = (pool, query, op);
             ::std::boxed::Box::pin(async {
-                ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                    table: <Self as #root::core::Model>::SCHEMA.table,
+                ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                 })
             })
         }
@@ -3775,7 +3788,7 @@ fn inherent_impl_tokens(
             #[doc(hidden)]
             pub fn __rustango_audit_pairs(
                 &self,
-            ) -> ::std::vec::Vec<(&'static str, #root::__serde_json::Value)> {
+            ) -> ::std::vec::Vec<(&'static str, #root::__rt::serde_json::Value)> {
                 ::std::vec![ #( #pairs ),* ]
             }
 
@@ -3789,26 +3802,26 @@ fn inherent_impl_tokens(
             #[doc(hidden)]
             pub fn __rustango_audit_entry(
                 &self,
-                operation: #root::audit::AuditOp,
-            ) -> #root::audit::PendingEntry {
-                #root::audit::PendingEntry {
-                    entity_table: <Self as #root::core::Model>::SCHEMA.table,
+                operation: #root::__rt::audit::AuditOp,
+            ) -> #root::__rt::audit::PendingEntry {
+                #root::__rt::audit::PendingEntry {
+                    entity_table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                     entity_pk: self.__rustango_audit_pk(),
                     operation,
-                    source: #root::audit::current_source(),
-                    changes: #root::audit::snapshot_changes(&self.__rustango_audit_pairs()),
+                    source: #root::__rt::audit::current_source(),
+                    changes: #root::__rt::audit::snapshot_changes(&self.__rustango_audit_pairs()),
                 }
             }
 
             /// Audited bulk `UPDATE`, behind `Model::__rustango_audited_update`.
             #[doc(hidden)]
             pub fn __rustango_update_audited<'a>(
-                pool: &'a #root::sql::Pool,
-                query: &'a #root::core::UpdateQuery,
-                op: #root::audit::AuditOp,
+                pool: &'a #root::__rt::sql::Pool,
+                query: &'a #root::__rt::core::UpdateQuery,
+                op: #root::__rt::audit::AuditOp,
             ) -> ::std::pin::Pin<::std::boxed::Box<
                 dyn ::core::future::Future<
-                    Output = ::core::result::Result<u64, #root::sql::ExecError>,
+                    Output = ::core::result::Result<u64, #root::__rt::sql::ExecError>,
                 > + ::core::marker::Send + 'a,
             >> {
                 #update_audited_body
@@ -3817,49 +3830,49 @@ fn inherent_impl_tokens(
             /// Audited `create` entry for a new row, behind `Model::__rustango_audited_create`.
             #[doc(hidden)]
             pub fn __rustango_create_audited<'a, 't>(
-                tx: &'a mut #root::sql::PoolTx<'t>,
-                pk: #root::core::SqlValue,
+                tx: &'a mut #root::__rt::sql::PoolTx<'t>,
+                pk: #root::__rt::core::SqlValue,
             ) -> ::std::pin::Pin<::std::boxed::Box<
                 dyn ::core::future::Future<
-                    Output = ::core::result::Result<(), #root::sql::ExecError>,
+                    Output = ::core::result::Result<(), #root::__rt::sql::ExecError>,
                 > + ::core::marker::Send + 'a,
             >> {
-                ::std::boxed::Box::pin(#root::audit::record_create::<Self>(
+                ::std::boxed::Box::pin(#root::__rt::audit::record_create::<Self>(
                     tx,
-                    <Self as #root::core::Model>::SCHEMA,
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     pk,
-                    |_r: &Self| _r.__rustango_audit_entry(#root::audit::AuditOp::Create),
+                    |_r: &Self| _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Create),
                 ))
             }
 
             /// Audited one-row `update` entry, behind `Model::__rustango_audited_update_record`.
             #[doc(hidden)]
             pub fn __rustango_update_record_audited<'a, 't>(
-                tx: &'a mut #root::sql::PoolTx<'t>,
-                pk: #root::core::SqlValue,
+                tx: &'a mut #root::__rt::sql::PoolTx<'t>,
+                pk: #root::__rt::core::SqlValue,
             ) -> ::std::pin::Pin<::std::boxed::Box<
                 dyn ::core::future::Future<
-                    Output = ::core::result::Result<(), #root::sql::ExecError>,
+                    Output = ::core::result::Result<(), #root::__rt::sql::ExecError>,
                 > + ::core::marker::Send + 'a,
             >> {
-                ::std::boxed::Box::pin(#root::audit::record_update::<Self>(
+                ::std::boxed::Box::pin(#root::__rt::audit::record_update::<Self>(
                     tx,
-                    <Self as #root::core::Model>::SCHEMA,
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     pk,
-                    |_r: &Self| _r.__rustango_audit_entry(#root::audit::AuditOp::Update),
+                    |_r: &Self| _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Update),
                 ))
             }
 
             /// Rows an FK cascade will delete, behind `Model::__rustango_audited_cascade`.
             #[doc(hidden)]
             pub fn __rustango_cascade_audited<'a, 't>(
-                tx: &'a mut #root::sql::PoolTx<'t>,
-                rows: #root::core::WhereExpr,
+                tx: &'a mut #root::__rt::sql::PoolTx<'t>,
+                rows: #root::__rt::core::WhereExpr,
             ) -> ::std::pin::Pin<::std::boxed::Box<
                 dyn ::core::future::Future<
                     Output = ::core::result::Result<
-                        ::std::vec::Vec<(#root::core::SqlValue, #root::audit::PendingEntry)>,
-                        #root::sql::ExecError,
+                        ::std::vec::Vec<(#root::__rt::core::SqlValue, #root::__rt::audit::PendingEntry)>,
+                        #root::__rt::sql::ExecError,
                     >,
                 > + ::core::marker::Send + 'a,
             >> {
@@ -3869,11 +3882,11 @@ fn inherent_impl_tokens(
             /// Audited bulk `DELETE`, behind `Model::__rustango_audited_delete`.
             #[doc(hidden)]
             pub fn __rustango_delete_audited<'a>(
-                pool: &'a #root::sql::Pool,
-                query: &'a #root::core::DeleteQuery,
+                pool: &'a #root::__rt::sql::Pool,
+                query: &'a #root::__rt::core::DeleteQuery,
             ) -> ::std::pin::Pin<::std::boxed::Box<
                 dyn ::core::future::Future<
-                    Output = ::core::result::Result<u64, #root::sql::ExecError>,
+                    Output = ::core::result::Result<u64, #root::__rt::sql::ExecError>,
                 > + ::core::marker::Send + 'a,
             >> {
                 #delete_audited_body
@@ -3894,9 +3907,9 @@ fn inherent_impl_tokens(
             quote!(let _audit_entry = self.__rustango_audit_entry(#op_path);)
         }
     };
-    let soft_deleted_json = quote!(#root::__serde_json::to_value(&_now)
-        .unwrap_or(#root::__serde_json::Value::Null));
-    let restored_json = quote!(#root::__serde_json::Value::Null);
+    let soft_deleted_json = quote!(#root::__rt::serde_json::to_value(&_now)
+        .unwrap_or(#root::__rt::serde_json::Value::Null));
+    let restored_json = quote!(#root::__rt::serde_json::Value::Null);
     // `&Pool` update runner for soft_delete / restore: one tx with the
     // audit row when audited, a plain UPDATE otherwise.
     let make_pool_update = |op_path: TokenStream2, written: TokenStream2| -> TokenStream2 {
@@ -3904,20 +3917,23 @@ fn inherent_impl_tokens(
             let entry = make_entry(op_path, Some(written));
             quote! {
                 #entry
-                #root::audit::save_one_with_audit(pool, &_query, &_audit_entry).await
+                #root::__rt::audit::save_one_with_audit(pool, &_query, &_audit_entry).await
             }
         } else {
-            quote!(#root::sql::update_pool(pool, &_query).await)
+            quote!(#root::__rt::sql::update_pool(pool, &_query).await)
         }
     };
-    let pool_softdelete_run =
-        make_pool_update(quote!(#root::audit::AuditOp::SoftDelete), soft_deleted_json);
-    let pool_restore_run = make_pool_update(quote!(#root::audit::AuditOp::Restore), restored_json);
+    let pool_softdelete_run = make_pool_update(
+        quote!(#root::__rt::audit::AuditOp::SoftDelete),
+        soft_deleted_json,
+    );
+    let pool_restore_run =
+        make_pool_update(quote!(#root::__rt::audit::AuditOp::Restore), restored_json);
 
     // `save_pool(&Pool)` — emitted for every model with a PK. The
     // audited `save_pool` is built below on the diff path; both share
     // `save_partial_methods`, which differ only in how they run `_query`.
-    let save_ret = quote!(::core::result::Result<u64, #root::sql::ExecError>);
+    let save_ret = quote!(::core::result::Result<u64, #root::__rt::sql::ExecError>);
     let save_keep = quote!(matches!(_saved, ::core::result::Result::Ok(n) if n > 0));
     let save_partial_methods = |pk_ident: &syn::Ident,
                                 pk_column_lit: &str,
@@ -3935,7 +3951,7 @@ fn inherent_impl_tokens(
                 #require_pk
                 // Build only the wanted assignments, so an unnamed
                 // `auto_now` field is not stamped.
-                let mut _filtered: ::std::vec::Vec<#root::core::Assignment> =
+                let mut _filtered: ::std::vec::Vec<#root::__rt::core::Assignment> =
                     ::std::vec::Vec::with_capacity(_wanted_cols.len());
                 #(
                     if _wanted_cols.contains(#assignment_cols) {
@@ -3947,26 +3963,26 @@ fn inherent_impl_tokens(
                     // non-assignable slots (PK column, computed/
                     // virtual fields, relations without an
                     // assignment). Same no-op as an empty list.
-                    #root::__tracing::warn!(
+                    #root::__rt::tracing::warn!(
                         target: "rustango::save_partial",
                         model = _schema.name,
                         "save_partial: every named field maps to a non-assignable column — no-op"
                     );
                     return ::core::result::Result::Ok(0);
                 }
-                let _query = #root::core::UpdateQuery::new(
+                let _query = #root::__rt::core::UpdateQuery::new(
                     _schema,
                     _filtered,
-                    #root::core::WhereExpr::Predicate(#root::core::Filter::new(
+                    #root::__rt::core::WhereExpr::Predicate(#root::__rt::core::Filter::new(
                         #pk_column_lit,
-                        #root::core::Op::Eq,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        #root::__rt::core::Op::Eq,
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                     )),
                 );
                 let _saved = { #run };
-                _saved.and_then(#root::sql::__macro_internals::row_saved)
+                _saved.and_then(#root::__rt::sql::__macro_internals::row_saved)
             },
         );
         quote! {
@@ -3999,17 +4015,17 @@ fn inherent_impl_tokens(
             pub async fn save_partial(
                 &mut self,
                 fields: &[&str],
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 if fields.is_empty() {
-                    #root::__tracing::warn!(
+                    #root::__rt::tracing::warn!(
                         target: "rustango::save_partial",
-                        model = <Self as #root::core::Model>::SCHEMA.name,
+                        model = <Self as #root::__rt::core::Model>::SCHEMA.name,
                         "save_partial called with empty field list — no-op"
                     );
                     return ::core::result::Result::Ok(0);
                 }
-                let _schema = <Self as #root::core::Model>::SCHEMA;
+                let _schema = <Self as #root::__rt::core::Model>::SCHEMA;
                 // Validate field names against the schema.
                 let mut _wanted_cols: ::std::collections::HashSet<&'static str> =
                     ::std::collections::HashSet::with_capacity(fields.len());
@@ -4020,8 +4036,8 @@ fn inherent_impl_tokens(
                         }
                         ::core::option::Option::None => {
                             return ::core::result::Result::Err(
-                                #root::sql::ExecError::Query(
-                                    #root::core::QueryError::UnknownField {
+                                #root::__rt::sql::ExecError::Query(
+                                    #root::__rt::core::QueryError::UnknownField {
                                         model: _schema.name,
                                         field: (*f).to_owned(),
                                     }
@@ -4053,12 +4069,12 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::save_partial`].
             pub async fn save_partial_typed<
-                L: #root::core::TypedFieldList<Self>,
+                L: #root::__rt::core::TypedFieldList<Self>,
             >(
                 &mut self,
                 fields: L,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 let _names = fields.rust_field_names();
                 let _refs: ::std::vec::Vec<&str> =
                     _names.iter().copied().collect();
@@ -4074,7 +4090,7 @@ fn inherent_impl_tokens(
             let partial = save_partial_methods(
                 pk_ident,
                 pk_column_lit,
-                quote!(#root::sql::update_pool(pool, &_query).await),
+                quote!(#root::__rt::sql::update_pool(pool, &_query).await),
             );
             quote! {
                 /// Save this row to its table against either backend.
@@ -4086,8 +4102,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::save`].
                 pub async fn save(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     self.__rustango_save_exec(pool).await
                 }
 
@@ -4099,12 +4115,12 @@ fn inherent_impl_tokens(
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
-                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     self.__rustango_save_if_exec(pool, column, #expected_value).await
                 }
 
@@ -4149,7 +4165,7 @@ fn inherent_impl_tokens(
                 .collect();
             let body = restore_auto_now_unless(
                 &assigned,
-                &quote!(::core::result::Result<(), #root::sql::ExecError>),
+                &quote!(::core::result::Result<(), #root::__rt::sql::ExecError>),
                 &quote!(_saved.is_ok()),
                 &quote! {
                     let mut _query = self.__rustango_insert_query();
@@ -4157,7 +4173,7 @@ fn inherent_impl_tokens(
                     if _query.returning.is_empty() {
                         _query.returning = ::std::vec![ #( #returning_cols ),* ];
                     }
-                    #root::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
+                    #root::__rt::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
                         _m.__rustango_audit_entry(_op)
                     })
                     .await
@@ -4173,8 +4189,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::insert`].
                 pub async fn insert(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #body
                 }
             }
@@ -4240,25 +4256,25 @@ fn inherent_impl_tokens(
                                         _audit_before_row, #column_lit,
                                     ) {
                                         ::core::result::Result::Ok(v) => {
-                                            #root::core::__json_value(&v)
+                                            #root::__rt::core::__json_value(&v)
                                         }
-                                        ::core::result::Result::Err(_) => #root::__serde_json::Value::Null,
+                                        ::core::result::Result::Err(_) => #root::__rt::serde_json::Value::Null,
                                     },
                                 )
                             }
                         })
                         .collect()
                 };
-            let before_pairs_pg = mk_before_pairs(&|_| quote!(#root::sql::try_get_returning));
+            let before_pairs_pg = mk_before_pairs(&|_| quote!(#root::__rt::sql::try_get_returning));
             let before_pairs_my = mk_before_pairs(&|c| {
                 if c.uuid_column {
-                    quote!(#root::sql::try_get_flat_my)
+                    quote!(#root::__rt::sql::try_get_flat_my)
                 } else {
-                    quote!(#root::sql::try_get_returning_my)
+                    quote!(#root::__rt::sql::try_get_returning_my)
                 }
             });
             let before_pairs_sqlite =
-                mk_before_pairs(&|_| quote!(#root::sql::try_get_returning_sqlite));
+                mk_before_pairs(&|_| quote!(#root::__rt::sql::try_get_returning_sqlite));
             let tracked_cols: Vec<&str> = tracked.iter().map(|c| c.column.as_str()).collect();
             let pk_value_for_bind = if fields.pk_is_auto {
                 quote!(self.#pk_ident.require()?)
@@ -4268,7 +4284,7 @@ fn inherent_impl_tokens(
             let assignments = &fields.update_assignments;
             let unset_dispatch = if fields.pk_is_auto {
                 quote! {
-                    if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+                    if matches!(self.#pk_ident, #root::__rt::sql::Auto::Unset) {
                         return self.insert(pool).await.map(|()| 1u64);
                     }
                 }
@@ -4280,20 +4296,20 @@ fn inherent_impl_tokens(
                 &save_ret,
                 &save_keep,
                 &quote! {
-                    let _query = #root::core::UpdateQuery::new(
-                        <Self as #root::core::Model>::SCHEMA,
+                    let _query = #root::__rt::core::UpdateQuery::new(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         ::std::vec![ #( #assignments ),* ],
-                        #root::core::WhereExpr::Predicate(#root::core::Filter::new(
+                        #root::__rt::core::WhereExpr::Predicate(#root::__rt::core::Filter::new(
                             #pk_column_lit,
-                            #root::core::Op::Eq,
-                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                            #root::__rt::core::Op::Eq,
+                            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                                 ::core::clone::Clone::clone(&self.#pk_ident)
                             ),
                         )),
                     );
                     self.__rustango_save_with_diff(pool, &_query, ::core::option::Option::None)
                         .await
-                        .and_then(#root::sql::__macro_internals::row_saved)
+                        .and_then(#root::__rt::sql::__macro_internals::row_saved)
                 },
             );
             let write_if_audited = restore_auto_now_unless(
@@ -4320,8 +4336,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::save`].
                 pub async fn save(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     #unset_dispatch
                     #write
                 }
@@ -4334,12 +4350,12 @@ fn inherent_impl_tokens(
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
-                pub async fn save_if<C: #root::core::Column<Model = Self>>(
+                pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     #write_if_audited
                 }
 
@@ -4347,27 +4363,27 @@ fn inherent_impl_tokens(
                 #[doc(hidden)]
                 async fn __rustango_save_with_diff(
                     &self,
-                    pool: &#root::sql::Pool,
-                    query: &#root::core::UpdateQuery,
+                    pool: &#root::__rt::sql::Pool,
+                    query: &#root::__rt::core::UpdateQuery,
                     only: ::core::option::Option<&::std::collections::HashSet<&'static str>>,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     let mut _after_pairs = self.__rustango_audit_pairs();
                     if let ::core::option::Option::Some(only) = only {
                         _after_pairs.retain(|(col, _)| only.contains(col));
                     }
-                    let _before_query = #root::audit::before_image_query(
-                        <Self as #root::core::Model>::SCHEMA,
+                    let _before_query = #root::__rt::audit::before_image_query(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         #pk_column_lit,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             #pk_value_for_bind,
                         ),
                         &[ #( #tracked_cols ),* ],
                     );
-                    #root::audit::save_one_with_diff(
+                    #root::__rt::audit::save_one_with_diff(
                         pool,
                         query,
                         &_before_query,
-                        <Self as #root::core::Model>::SCHEMA.table,
+                        <Self as #root::__rt::core::Model>::SCHEMA.table,
                         self.__rustango_audit_pk(),
                         _after_pairs,
                         |_audit_before_row| ::std::vec![ #( #before_pairs_pg ),* ],
@@ -4405,18 +4421,18 @@ fn inherent_impl_tokens(
                     /// As [`Self::delete`].
                     pub async fn delete(
                         &self,
-                        pool: &#root::sql::Pool,
-                    ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                        let _query = #root::core::DeleteQuery::by_pk(
-                            <Self as #root::core::Model>::SCHEMA,
+                        pool: &#root::__rt::sql::Pool,
+                    ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                        let _query = #root::__rt::core::DeleteQuery::by_pk(
+                            <Self as #root::__rt::core::Model>::SCHEMA,
                             #pk_column_lit,
-                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                                 ::core::clone::Clone::clone(&self.#pk_ident)
                             ),
                         );
                         let _audit_entry =
-                            self.__rustango_audit_entry(#root::audit::AuditOp::Delete);
-                        #root::audit::delete_one_with_audit(
+                            self.__rustango_audit_entry(#root::__rt::audit::AuditOp::Delete);
+                        #root::__rt::audit::delete_one_with_audit(
                             pool, &_query, &_audit_entry,
                         ).await
                     }
@@ -4432,8 +4448,8 @@ fn inherent_impl_tokens(
                     /// As [`Self::delete`].
                     pub async fn delete(
                         &self,
-                        pool: &#root::sql::Pool,
-                    ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                        pool: &#root::__rt::sql::Pool,
+                    ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                         self.__rustango_delete_exec(pool).await
                     }
                 }
@@ -4448,39 +4464,39 @@ fn inherent_impl_tokens(
     let (bulk_delete_run, destroy_run, bulk_update_run, truncate_run, truncate_cascade_run) =
         if audited_fields.is_some() {
             (
-                quote!(#root::audit::delete_many_with_audit::<Self>(pool, &_query, |_r: &Self| {
-                _r.__rustango_audit_entry(#root::audit::AuditOp::Delete)
+                quote!(#root::__rt::audit::delete_many_with_audit::<Self>(pool, &_query, |_r: &Self| {
+                _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Delete)
             })
             .await),
-                quote!(#root::audit::delete_each_with_audit::<Self>(pool, &_queries, |_r: &Self| {
-                _r.__rustango_audit_entry(#root::audit::AuditOp::Delete)
+                quote!(#root::__rt::audit::delete_each_with_audit::<Self>(pool, &_queries, |_r: &Self| {
+                _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Delete)
             })
             .await),
-                quote!(#root::audit::update_many_with_audit::<Self>(pool, &_query, |_r: &Self| {
-                _r.__rustango_audit_entry(#root::audit::AuditOp::Update)
+                quote!(#root::__rt::audit::update_many_with_audit::<Self>(pool, &_query, |_r: &Self| {
+                _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Update)
             })
             .await),
-                quote!(#root::audit::truncate_with_audit(
+                quote!(#root::__rt::audit::truncate_with_audit(
                 pool,
-                <Self as #root::core::Model>::SCHEMA.table,
-                #root::sql::TruncateMode::Plain,
+                <Self as #root::__rt::core::Model>::SCHEMA.table,
+                #root::__rt::sql::TruncateMode::Plain,
             )
             .await),
-                quote!(#root::audit::truncate_with_audit(
+                quote!(#root::__rt::audit::truncate_with_audit(
                 pool,
-                <Self as #root::core::Model>::SCHEMA.table,
-                #root::sql::TruncateMode::Cascade,
+                <Self as #root::__rt::core::Model>::SCHEMA.table,
+                #root::__rt::sql::TruncateMode::Cascade,
             )
             .await
             .map(drop)),
             )
         } else {
             (
-                quote!(#root::sql::delete_pool(pool, &_query).await),
-                quote!(#root::sql::__rustango_delete_all_or_none(pool, _queries).await),
-                quote!(#root::sql::update_pool(pool, &_query).await),
-                quote!(#root::sql::truncate(pool, <Self as #root::core::Model>::SCHEMA).await),
-                quote!(#root::sql::truncate_cascade(pool, <Self as #root::core::Model>::SCHEMA).await),
+                quote!(#root::__rt::sql::delete_pool(pool, &_query).await),
+                quote!(#root::__rt::sql::__rustango_delete_all_or_none(pool, _queries).await),
+                quote!(#root::__rt::sql::update_pool(pool, &_query).await),
+                quote!(#root::__rt::sql::truncate(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
+                quote!(#root::__rt::sql::truncate_cascade(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
             )
         };
 
@@ -4509,7 +4525,7 @@ fn inherent_impl_tokens(
             })
             .collect();
         let pk_clone_token = if fields.pk_is_auto {
-            quote! { #pk_ident: #root::sql::Auto::Unset }
+            quote! { #pk_ident: #root::__rt::sql::Auto::Unset }
         } else {
             quote! { #pk_ident: ::core::clone::Clone::clone(&self.#pk_ident) }
         };
@@ -4576,10 +4592,10 @@ fn inherent_impl_tokens(
                 ///
                 /// [`CounterPool::count`]: rustango::sql::CounterPool::count
                 pub async fn count(
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<i64, #root::sql::ExecError> {
-                    use #root::sql::CounterPool as _;
-                    #root::query::QuerySet::<Self>::default()
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<i64, #root::__rt::sql::ExecError> {
+                    use #root::__rt::sql::CounterPool as _;
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .count(pool)
                         .await
                 }
@@ -4599,16 +4615,16 @@ fn inherent_impl_tokens(
                 /// As `ValuesFlatQuerySet::first`.
                 pub async fn value<U>(
                     col: &str,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<U>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 >
                 where
-                    U: #root::sql::FlatScalar,
+                    U: #root::__rt::sql::FlatScalar,
                 {
                     let _col_static: &'static str = Self::__resolve_col(col)?;
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .values_list_flat(_col_static)
                         .first::<U>(pool)
                         .await
@@ -4626,15 +4642,15 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::fetch_aggregate_pool`].
                 pub async fn sum<U>(
                     col: &str,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<U>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 >
                 where
-                    ::core::option::Option<U>: #root::sql::FlatScalar,
+                    ::core::option::Option<U>: #root::__rt::sql::FlatScalar,
                 {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .sum::<U>(col, pool)
                         .await
                 }
@@ -4650,15 +4666,15 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::fetch_aggregate_pool`].
                 pub async fn avg<U>(
                     col: &str,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<U>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 >
                 where
-                    ::core::option::Option<U>: #root::sql::FlatScalar,
+                    ::core::option::Option<U>: #root::__rt::sql::FlatScalar,
                 {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .avg::<U>(col, pool)
                         .await
                 }
@@ -4674,15 +4690,15 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::fetch_aggregate_pool`].
                 pub async fn min<U>(
                     col: &str,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<U>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 >
                 where
-                    ::core::option::Option<U>: #root::sql::FlatScalar,
+                    ::core::option::Option<U>: #root::__rt::sql::FlatScalar,
                 {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .min::<U>(col, pool)
                         .await
                 }
@@ -4698,15 +4714,15 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::fetch_aggregate_pool`].
                 pub async fn max<U>(
                     col: &str,
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<U>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 >
                 where
-                    ::core::option::Option<U>: #root::sql::FlatScalar,
+                    ::core::option::Option<U>: #root::__rt::sql::FlatScalar,
                 {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .max::<U>(col, pool)
                         .await
                 }
@@ -4722,12 +4738,12 @@ fn inherent_impl_tokens(
                 /// # Errors
                 /// As `QuerySet::first`.
                 pub async fn first(
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<Self>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .first(pool)
                         .await
                 }
@@ -4749,12 +4765,12 @@ fn inherent_impl_tokens(
                 /// # Errors
                 /// As `QuerySet::last`.
                 pub async fn last(
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::core::option::Option<Self>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .last(pool)
                         .await
                 }
@@ -4781,16 +4797,16 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn refresh_from_db(
                 &mut self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 match self.fresh(pool).await? {
                     ::core::option::Option::Some(_fresh) => {
                         *self = _fresh;
                         ::core::result::Result::Ok(())
                     }
                     ::core::option::Option::None => ::core::result::Result::Err(
-                        #root::sql::ExecError::Driver(
-                            #root::sql::sqlx::Error::RowNotFound,
+                        #root::__rt::sql::ExecError::Driver(
+                            #root::__rt::sql::sqlx::Error::RowNotFound,
                         ),
                     ),
                 }
@@ -4819,8 +4835,8 @@ fn inherent_impl_tokens(
                 &self,
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 Self::__increment_one(self, col, by, pool).await
             }
 
@@ -4836,8 +4852,8 @@ fn inherent_impl_tokens(
                 &self,
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 Self::__increment_one(self, col, -by, pool).await
             }
 
@@ -4853,8 +4869,8 @@ fn inherent_impl_tokens(
             pub async fn increment_each(
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 Self::__increment_all(col, by, pool).await
             }
 
@@ -4865,8 +4881,8 @@ fn inherent_impl_tokens(
             pub async fn decrement_each(
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 Self::__increment_all(col, -by, pool).await
             }
 
@@ -4880,12 +4896,12 @@ fn inherent_impl_tokens(
                 this: &Self,
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                let _pk_val: #root::core::SqlValue = ::core::convert::Into::into(
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                let _pk_val: #root::__rt::core::SqlValue = ::core::convert::Into::into(
                     ::core::clone::Clone::clone(&this.#pk_ident),
                 );
-                #root::sql::model_shortcuts::increment_one_pool::<Self>(
+                #root::__rt::sql::model_shortcuts::increment_one_pool::<Self>(
                     ::core::stringify!(#pk_ident),
                     _pk_val,
                     col,
@@ -4901,10 +4917,10 @@ fn inherent_impl_tokens(
             pub async fn __increment_all(
                 col: &str,
                 by: i64,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 let _query =
-                    #root::sql::model_shortcuts::increment_all_query::<Self>(col, by)?;
+                    #root::__rt::sql::model_shortcuts::increment_all_query::<Self>(col, by)?;
                 #bulk_update_run
             }
 
@@ -4913,8 +4929,8 @@ fn inherent_impl_tokens(
             #[doc(hidden)]
             pub fn __resolve_col(
                 col: &str,
-            ) -> ::core::result::Result<&'static str, #root::sql::ExecError> {
-                #root::sql::model_shortcuts::resolve_col::<Self>(col)
+            ) -> ::core::result::Result<&'static str, #root::__rt::sql::ExecError> {
+                #root::__rt::sql::model_shortcuts::resolve_col::<Self>(col)
             }
 
             /// Internal: forward to
@@ -4924,8 +4940,8 @@ fn inherent_impl_tokens(
             pub fn __add_signed_expr(
                 col_static: &'static str,
                 signed_by: i64,
-            ) -> #root::core::Expr {
-                #root::sql::model_shortcuts::add_signed_expr(col_static, signed_by)
+            ) -> #root::__rt::core::Expr {
+                #root::__rt::sql::model_shortcuts::add_signed_expr(col_static, signed_by)
             }
 
             /// Re-SELECT this row by its primary key and return a
@@ -4949,18 +4965,18 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn fresh(
                 &self,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                let _pk_val: #root::core::SqlValue = ::core::convert::Into::into(
+                use #root::__rt::sql::FetcherPool as _;
+                let _pk_val: #root::__rt::core::SqlValue = ::core::convert::Into::into(
                     ::core::clone::Clone::clone(&self.#pk_ident),
                 );
                 // By key alone, as `save()` and `delete()` write it.
                 let _rows: ::std::vec::Vec<Self> =
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .without_global_scopes()
                         .filter(::core::stringify!(#pk_ident), _pk_val)
                         .limit(1)
@@ -4992,16 +5008,16 @@ fn inherent_impl_tokens(
             ///
             /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
             pub async fn first_or_fail(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<Self, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<Self, #root::__rt::sql::ExecError> {
                 // Route through the queryset rather than `Self::first`,
                 // which is suppressed on models with a field named
                 // `first` (field/shortcut collision guard).
-                match #root::query::QuerySet::<Self>::default().first(pool).await? {
+                match #root::__rt::query::QuerySet::<Self>::default().first(pool).await? {
                     ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
                     ::core::option::Option::None => ::core::result::Result::Err(
-                        #root::sql::ExecError::Driver(
-                            #root::sql::sqlx::Error::RowNotFound,
+                        #root::__rt::sql::ExecError::Driver(
+                            #root::__rt::sql::sqlx::Error::RowNotFound,
                         ),
                     ),
                 }
@@ -5020,12 +5036,12 @@ fn inherent_impl_tokens(
             /// As `ValuesFlatQuerySet::fetch`.
             pub async fn pluck<U>(
                 col: &'static str,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<::std::vec::Vec<U>, #root::sql::ExecError>
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<::std::vec::Vec<U>, #root::__rt::sql::ExecError>
             where
-                U: #root::sql::FlatScalar,
+                U: #root::__rt::sql::FlatScalar,
             {
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .values_list_flat(col)
                     .fetch::<U>(pool)
                     .await
@@ -5058,18 +5074,18 @@ fn inherent_impl_tokens(
             /// rows across batches.
             pub async fn chunk<F, Fut>(
                 n: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
                 mut cb: F,
-            ) -> ::core::result::Result<(), #root::sql::ExecError>
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
                 Fut: ::core::future::Future<
-                    Output = ::core::result::Result<(), #root::sql::ExecError>,
+                    Output = ::core::result::Result<(), #root::__rt::sql::ExecError>,
                 >,
             {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 // The field name: `filter` / `order_by` take fields, not columns.
-                let pk_col = match <Self as #root::core::Model>::SCHEMA.primary_key() {
+                let pk_col = match <Self as #root::__rt::core::Model>::SCHEMA.primary_key() {
                     ::core::option::Option::Some(f) => f.name,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Ok(());
@@ -5078,7 +5094,7 @@ fn inherent_impl_tokens(
                 let mut offset: i64 = 0;
                 loop {
                     let rows: ::std::vec::Vec<Self> =
-                        #root::query::QuerySet::<Self>::default()
+                        #root::__rt::query::QuerySet::<Self>::default()
                             .order_by(&[(pk_col, false)])
                             .limit(n)
                             .offset(offset)
@@ -5109,18 +5125,18 @@ fn inherent_impl_tokens(
             /// unchanged. Empty table → callback invoked zero times.
             pub async fn chunk_by_id<F, Fut>(
                 n: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
                 mut cb: F,
-            ) -> ::core::result::Result<(), #root::sql::ExecError>
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
                 Fut: ::core::future::Future<
-                    Output = ::core::result::Result<(), #root::sql::ExecError>,
+                    Output = ::core::result::Result<(), #root::__rt::sql::ExecError>,
                 >,
             {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 // The field name: `filter` / `order_by` take fields, not columns.
-                let pk_col = match <Self as #root::core::Model>::SCHEMA.primary_key() {
+                let pk_col = match <Self as #root::__rt::core::Model>::SCHEMA.primary_key() {
                     ::core::option::Option::Some(f) => f.name,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Ok(());
@@ -5129,10 +5145,10 @@ fn inherent_impl_tokens(
                 // The largest PK seen, in the PK's own type; none before
                 // the first batch.
                 let key = ::std::format!("{}__gt", pk_col);
-                let mut last_seen: ::core::option::Option<#root::core::SqlValue> =
+                let mut last_seen: ::core::option::Option<#root::__rt::core::SqlValue> =
                     ::core::option::Option::None;
                 loop {
-                    let mut qs = #root::query::QuerySet::<Self>::default();
+                    let mut qs = #root::__rt::query::QuerySet::<Self>::default();
                     if let ::core::option::Option::Some(v) = last_seen.take() {
                         qs = qs.filter(key.as_str(), v);
                     }
@@ -5176,28 +5192,28 @@ fn inherent_impl_tokens(
             /// iteration; the error bubbles up unchanged.
             pub async fn each<F, Fut>(
                 batch: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
                 mut cb: F,
-            ) -> ::core::result::Result<(), #root::sql::ExecError>
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnMut(Self) -> Fut,
                 Fut: ::core::future::Future<
-                    Output = ::core::result::Result<(), #root::sql::ExecError>,
+                    Output = ::core::result::Result<(), #root::__rt::sql::ExecError>,
                 >,
             {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 // The field name: `filter` / `order_by` take fields, not columns.
-                let pk_col = match <Self as #root::core::Model>::SCHEMA.primary_key() {
+                let pk_col = match <Self as #root::__rt::core::Model>::SCHEMA.primary_key() {
                     ::core::option::Option::Some(f) => f.name,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Ok(());
                     }
                 };
                 let key = ::std::format!("{}__gt", pk_col);
-                let mut last_seen: ::core::option::Option<#root::core::SqlValue> =
+                let mut last_seen: ::core::option::Option<#root::__rt::core::SqlValue> =
                     ::core::option::Option::None;
                 loop {
-                    let mut qs = #root::query::QuerySet::<Self>::default();
+                    let mut qs = #root::__rt::query::QuerySet::<Self>::default();
                     if let ::core::option::Option::Some(v) = last_seen.take() {
                         qs = qs.filter(key.as_str(), v);
                     }
@@ -5238,8 +5254,8 @@ fn inherent_impl_tokens(
             ///
             /// [`truncate`]: rustango::sql::truncate
             pub async fn truncate(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #truncate_run
             }
 
@@ -5252,8 +5268,8 @@ fn inherent_impl_tokens(
             ///
             /// [`truncate_cascade`]: rustango::sql::truncate_cascade
             pub async fn truncate_cascade(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #truncate_cascade_run
             }
 
@@ -5273,30 +5289,30 @@ fn inherent_impl_tokens(
             /// As `delete_pool`.
             pub async fn destroy<V>(
                 pks: impl ::core::iter::IntoIterator<Item = V>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError>
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError>
             where
-                V: ::core::convert::Into<#root::core::SqlValue>,
+                V: ::core::convert::Into<#root::__rt::core::SqlValue>,
             {
-                let _values: ::std::vec::Vec<#root::core::SqlValue> =
+                let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     pks.into_iter().map(::core::convert::Into::into).collect();
                 if _values.is_empty() {
                     return ::core::result::Result::Ok(0);
                 }
-                let _pk = <Self as #root::core::Model>::SCHEMA
+                let _pk = <Self as #root::__rt::core::Model>::SCHEMA
                     .primary_key()
                     .ok_or_else(|| {
-                        #root::sql::ExecError::Sql(#root::sql::SqlError::MissingPrimaryKey)
+                        #root::__rt::sql::ExecError::Sql(#root::__rt::sql::SqlError::MissingPrimaryKey)
                     })?;
                 // One statement per `IN` list the dialect can bind, all or none.
                 let mut _queries = ::std::vec::Vec::new();
-                for _keys in #root::sql::__rustango_in_batches::<Self>(pool, _values)? {
+                for _keys in #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)? {
                     _queries.push(
-                        #root::query::QuerySet::<Self>::default()
+                        #root::__rt::query::QuerySet::<Self>::default()
                             .filter_op(
                                 _pk.name,
-                                #root::core::Op::In,
-                                #root::core::SqlValue::List(_keys),
+                                #root::__rt::core::Op::In,
+                                #root::__rt::core::SqlValue::List(_keys),
                             )
                             .compile_delete()?,
                     );
@@ -5323,14 +5339,14 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(col, val)
                     .fetch(pool)
                     .await
@@ -5352,34 +5368,34 @@ fn inherent_impl_tokens(
             pub async fn where_in<V>(
                 col: &str,
                 vals: impl ::core::iter::IntoIterator<Item = V>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                V: ::core::convert::Into<#root::core::SqlValue>,
+                V: ::core::convert::Into<#root::__rt::core::SqlValue>,
             {
-                use #root::sql::FetcherPool as _;
-                let _values: ::std::vec::Vec<#root::core::SqlValue> =
+                use #root::__rt::sql::FetcherPool as _;
+                let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     vals.into_iter().map(::core::convert::Into::into).collect();
                 if _values.is_empty() {
                     return ::core::result::Result::Ok(::std::vec::Vec::new());
                 }
                 let _key = ::std::format!("{}__in", col);
-                let _batches = #root::sql::__rustango_in_batches::<Self>(pool, _values)?;
+                let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)?;
                 let _split = _batches.len() > 1;
                 let mut _rows = ::std::vec::Vec::new();
                 for _keys in _batches {
                     _rows.extend(
-                        #root::query::QuerySet::<Self>::default()
-                            .filter(&_key, #root::core::SqlValue::List(_keys))
+                        #root::__rt::query::QuerySet::<Self>::default()
+                            .filter(&_key, #root::__rt::core::SqlValue::List(_keys))
                             .fetch(pool)
                             .await?,
                     );
                 }
                 if _split {
-                    _rows = #root::sql::__rustango_dedupe_by_pk(_rows);
+                    _rows = #root::__rt::sql::__rustango_dedupe_by_pk(_rows);
                 }
                 ::core::result::Result::Ok(_rows)
             }
@@ -5397,27 +5413,27 @@ fn inherent_impl_tokens(
             pub async fn where_not_in<V>(
                 col: &str,
                 vals: impl ::core::iter::IntoIterator<Item = V>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                V: ::core::convert::Into<#root::core::SqlValue>,
+                V: ::core::convert::Into<#root::__rt::core::SqlValue>,
             {
-                use #root::sql::FetcherPool as _;
-                let _values: ::std::vec::Vec<#root::core::SqlValue> =
+                use #root::__rt::sql::FetcherPool as _;
+                let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     vals.into_iter().map(::core::convert::Into::into).collect();
                 if _values.is_empty() {
-                    return #root::query::QuerySet::<Self>::default()
+                    return #root::__rt::query::QuerySet::<Self>::default()
                         .fetch(pool)
                         .await;
                 }
                 let _key = ::std::format!("{}__not_in", col);
                 // A `NOT IN` cannot be split: past the bind cap it is refused.
-                let _values = #root::sql::__rustango_one_in_list::<Self>(pool, _values)?;
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::List(_values))
+                let _values = #root::__rt::sql::__rustango_one_in_list::<Self>(pool, _values)?;
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::List(_values))
                     .fetch(pool)
                     .await
             }
@@ -5431,15 +5447,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_null(
                 col: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__isnull", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::Bool(true))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::Bool(true))
                     .fetch(pool)
                     .await
             }
@@ -5453,15 +5469,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_not_null(
                 col: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__isnull", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::Bool(false))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::Bool(false))
                     .fetch(pool)
                     .await
             }
@@ -5480,13 +5496,13 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn random_n(
                 n: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .order_random()
                     .limit(n)
                     .fetch(pool)
@@ -5502,10 +5518,10 @@ fn inherent_impl_tokens(
             ///
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn random(
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 ::core::result::Result::Ok(
                     Self::random_n(1, pool).await?.into_iter().next(),
@@ -5522,13 +5538,13 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn oldest(
                 field: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .order_by(&[(field, false)])
                     .fetch(pool)
                     .await
@@ -5544,13 +5560,13 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn newest(
                 field: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .order_by(&[(field, true)])
                     .fetch(pool)
                     .await
@@ -5568,15 +5584,15 @@ fn inherent_impl_tokens(
             pub async fn where_year(
                 col: &str,
                 year: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__year", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::I64(year))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::I64(year))
                     .fetch(pool)
                     .await
             }
@@ -5592,15 +5608,15 @@ fn inherent_impl_tokens(
             pub async fn where_month(
                 col: &str,
                 month: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__month", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::I64(month))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::I64(month))
                     .fetch(pool)
                     .await
             }
@@ -5616,15 +5632,15 @@ fn inherent_impl_tokens(
             pub async fn where_day(
                 col: &str,
                 day: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__day", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::I64(day))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::I64(day))
                     .fetch(pool)
                     .await
             }
@@ -5640,15 +5656,15 @@ fn inherent_impl_tokens(
             pub async fn where_hour(
                 col: &str,
                 hour: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__hour", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::I64(hour))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::I64(hour))
                     .fetch(pool)
                     .await
             }
@@ -5664,15 +5680,15 @@ fn inherent_impl_tokens(
             pub async fn where_minute(
                 col: &str,
                 minute: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__minute", col);
-                #root::query::QuerySet::<Self>::default()
-                    .filter(&_key, #root::core::SqlValue::I64(minute))
+                #root::__rt::query::QuerySet::<Self>::default()
+                    .filter(&_key, #root::__rt::core::SqlValue::I64(minute))
                     .fetch(pool)
                     .await
             }
@@ -5689,17 +5705,17 @@ fn inherent_impl_tokens(
             pub async fn where_like(
                 col: &str,
                 pattern: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__like", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(pattern.into()),
+                        #root::__rt::core::SqlValue::String(pattern.into()),
                     )
                     .fetch(pool)
                     .await
@@ -5716,17 +5732,17 @@ fn inherent_impl_tokens(
             pub async fn where_ilike(
                 col: &str,
                 pattern: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__ilike", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(pattern.into()),
+                        #root::__rt::core::SqlValue::String(pattern.into()),
                     )
                     .fetch(pool)
                     .await
@@ -5743,17 +5759,17 @@ fn inherent_impl_tokens(
             pub async fn where_starts_with(
                 col: &str,
                 prefix: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__startswith", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(prefix.into()),
+                        #root::__rt::core::SqlValue::String(prefix.into()),
                     )
                     .fetch(pool)
                     .await
@@ -5770,17 +5786,17 @@ fn inherent_impl_tokens(
             pub async fn where_ends_with(
                 col: &str,
                 suffix: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__endswith", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(suffix.into()),
+                        #root::__rt::core::SqlValue::String(suffix.into()),
                     )
                     .fetch(pool)
                     .await
@@ -5797,17 +5813,17 @@ fn inherent_impl_tokens(
             pub async fn where_contains(
                 col: &str,
                 substr: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__contains", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(substr.into()),
+                        #root::__rt::core::SqlValue::String(substr.into()),
                     )
                     .fetch(pool)
                     .await
@@ -5822,15 +5838,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_gt(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__gt", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, val)
                     .fetch(pool)
                     .await
@@ -5845,15 +5861,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_gte(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__gte", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, val)
                     .fetch(pool)
                     .await
@@ -5868,15 +5884,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_lt(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__lt", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, val)
                     .fetch(pool)
                     .await
@@ -5891,15 +5907,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_lte(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__lte", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, val)
                     .fetch(pool)
                     .await
@@ -5914,15 +5930,15 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_ne(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__ne", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, val)
                     .fetch(pool)
                     .await
@@ -5943,11 +5959,11 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_any(
                 cols: &[&str],
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 Self::__where_multi(cols, val, false, pool).await
             }
@@ -5960,11 +5976,11 @@ fn inherent_impl_tokens(
             /// As [`Self::where_any`].
             pub async fn where_all(
                 cols: &[&str],
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 Self::__where_multi(cols, val, true, pool).await
             }
@@ -5975,14 +5991,14 @@ fn inherent_impl_tokens(
             #[doc(hidden)]
             pub async fn __where_multi(
                 cols: &[&str],
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
                 all: bool,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                #root::sql::model_shortcuts::where_multi_pool::<Self>(cols, val, all, pool)
+                #root::__rt::sql::model_shortcuts::where_multi_pool::<Self>(cols, val, all, pool)
                     .await
             }
 
@@ -5997,13 +6013,13 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn take(
                 n: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .limit(n)
                     .fetch(pool)
                     .await
@@ -6023,14 +6039,14 @@ fn inherent_impl_tokens(
             pub async fn for_page(
                 page: i64,
                 per_page: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
-                let _offset = #root::list_params::page_offset(page, per_page);
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                let _offset = #root::__rt::list_params::page_offset(page, per_page);
+                #root::__rt::query::QuerySet::<Self>::default()
                     .limit(per_page)
                     .offset(_offset)
                     .fetch(pool)
@@ -6055,10 +6071,10 @@ fn inherent_impl_tokens(
             pub async fn paginate(
                 page: i64,
                 per_page: i64,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 (::std::vec::Vec<Self>, i64),
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 // Route through the queryset rather than `Self::count`:
                 // the `count` inherent method is suppressed on models
@@ -6066,8 +6082,8 @@ fn inherent_impl_tokens(
                 // collision guard), and `paginate` must still compile
                 // for those models.
                 let total = {
-                    use #root::sql::CounterPool as _;
-                    #root::query::QuerySet::<Self>::default()
+                    use #root::__rt::sql::CounterPool as _;
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .count(pool)
                         .await?
                 };
@@ -6090,12 +6106,12 @@ fn inherent_impl_tokens(
             /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
             pub async fn update_where(
                 where_col: &str,
-                where_val: impl ::core::convert::Into<#root::core::SqlValue>,
+                where_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
                 set_col: &str,
-                set_val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                let _query = #root::query::QuerySet::<Self>::default()
+                set_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                let _query = #root::__rt::query::QuerySet::<Self>::default()
                     .filter(where_col, where_val)
                     .update()
                     .set(set_col, set_val)
@@ -6112,11 +6128,11 @@ fn inherent_impl_tokens(
             /// As [`#root::sql::delete_pool`].
             pub async fn delete_where(
                 where_col: &str,
-                where_val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                let _query = #root::query::QuerySet::<Self>::default()
-                    .filter_op(where_col, #root::core::Op::Eq, where_val)
+                where_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                let _query = #root::__rt::query::QuerySet::<Self>::default()
+                    .filter_op(where_col, #root::__rt::core::Op::Eq, where_val)
                     .compile_delete()?;
                 #bulk_delete_run
             }
@@ -6135,10 +6151,10 @@ fn inherent_impl_tokens(
             /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
             pub async fn update_all(
                 set_col: &str,
-                set_val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                let _query = #root::query::QuerySet::<Self>::default()
+                set_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                let _query = #root::__rt::query::QuerySet::<Self>::default()
                     .update()
                     .set(set_col, set_val)
                     .compile()?;
@@ -6156,17 +6172,17 @@ fn inherent_impl_tokens(
             pub async fn where_not_like(
                 col: &str,
                 pattern: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__not_like", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(pattern.into()),
+                        #root::__rt::core::SqlValue::String(pattern.into()),
                     )
                     .fetch(pool)
                     .await
@@ -6183,17 +6199,17 @@ fn inherent_impl_tokens(
             pub async fn where_not_ilike(
                 col: &str,
                 pattern: impl ::core::convert::Into<::std::string::String>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__not_ilike", col);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(
                         &_key,
-                        #root::core::SqlValue::String(pattern.into()),
+                        #root::__rt::core::SqlValue::String(pattern.into()),
                     )
                     .fetch(pool)
                     .await
@@ -6209,20 +6225,20 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_not_between(
                 col: &str,
-                lo: impl ::core::convert::Into<#root::core::SqlValue>,
-                hi: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                lo: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                hi: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__not_between", col);
-                let _vals = #root::core::SqlValue::List(::std::vec![
+                let _vals = #root::__rt::core::SqlValue::List(::std::vec![
                     ::core::convert::Into::into(lo),
                     ::core::convert::Into::into(hi),
                 ]);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, _vals)
                     .fetch(pool)
                     .await
@@ -6232,7 +6248,7 @@ fn inherent_impl_tokens(
             /// `$model->getTable()` parity.
             #[must_use]
             pub fn table_name() -> &'static str {
-                <Self as #root::core::Model>::SCHEMA.table
+                <Self as #root::__rt::core::Model>::SCHEMA.table
             }
 
             /// Returns the SQL column name of this model's primary
@@ -6241,7 +6257,7 @@ fn inherent_impl_tokens(
             /// `$model->getKeyName()` parity.
             #[must_use]
             pub fn primary_key_column() -> ::core::option::Option<&'static str> {
-                <Self as #root::core::Model>::SCHEMA
+                <Self as #root::__rt::core::Model>::SCHEMA
                     .primary_key()
                     .map(|f| f.column)
             }
@@ -6256,20 +6272,20 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn where_between(
                 col: &str,
-                lo: impl ::core::convert::Into<#root::core::SqlValue>,
-                hi: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                lo: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                hi: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 let _key = ::std::format!("{}__between", col);
-                let _vals = #root::core::SqlValue::List(::std::vec![
+                let _vals = #root::__rt::core::SqlValue::List(::std::vec![
                     ::core::convert::Into::into(lo),
                     ::core::convert::Into::into(hi),
                 ]);
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(&_key, _vals)
                     .fetch(pool)
                     .await
@@ -6291,13 +6307,13 @@ fn inherent_impl_tokens(
             /// As `QuerySet::first`.
             pub async fn first_where(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .filter(col, val)
                     .first(pool)
                     .await
@@ -6320,12 +6336,12 @@ fn inherent_impl_tokens(
             /// As `QuerySet::latest`.
             pub async fn latest(
                 field: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .latest(field, pool)
                     .await
             }
@@ -6337,12 +6353,12 @@ fn inherent_impl_tokens(
             /// As [`Self::latest`].
             pub async fn earliest(
                 field: &str,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::core::option::Option<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
-                #root::query::QuerySet::<Self>::default()
+                #root::__rt::query::QuerySet::<Self>::default()
                     .earliest(field, pool)
                     .await
             }
@@ -6358,10 +6374,10 @@ fn inherent_impl_tokens(
             ///
             /// [`ExistsPool::exists`]: rustango::sql::ExistsPool::exists
             pub async fn exists(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<bool, #root::sql::ExecError> {
-                use #root::sql::ExistsPool as _;
-                #root::query::QuerySet::<Self>::default()
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
+                use #root::__rt::sql::ExistsPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .exists(pool)
                     .await
             }
@@ -6373,8 +6389,8 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::exists`].
             pub async fn doesnt_exist(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<bool, #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
                 Self::exists(pool).await.map(|e| !e)
             }
 
@@ -6392,11 +6408,11 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`#root::sql::ExistsPool::contains_pk`].
             pub async fn contains_pk(
-                pk: impl ::core::convert::Into<#root::core::SqlValue> + ::core::marker::Send,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<bool, #root::sql::ExecError> {
-                use #root::sql::ExistsPool as _;
-                #root::query::QuerySet::<Self>::default()
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue> + ::core::marker::Send,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
+                use #root::__rt::sql::ExistsPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .contains_pk(pool, pk)
                     .await
             }
@@ -6422,11 +6438,11 @@ fn inherent_impl_tokens(
             ///
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn all(
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<::std::vec::Vec<Self>, #root::sql::ExecError>
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<::std::vec::Vec<Self>, #root::__rt::sql::ExecError>
             {
-                use #root::sql::FetcherPool as _;
-                #root::query::QuerySet::<Self>::default()
+                use #root::__rt::sql::FetcherPool as _;
+                #root::__rt::query::QuerySet::<Self>::default()
                     .fetch(pool)
                     .await
             }
@@ -6455,34 +6471,34 @@ fn inherent_impl_tokens(
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn find_many<V>(
                 pks: impl ::core::iter::IntoIterator<Item = V>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                V: ::core::convert::Into<#root::core::SqlValue>,
+                V: ::core::convert::Into<#root::__rt::core::SqlValue>,
             {
-                use #root::sql::FetcherPool as _;
-                let _values: ::std::vec::Vec<#root::core::SqlValue> =
+                use #root::__rt::sql::FetcherPool as _;
+                let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     pks.into_iter().map(::core::convert::Into::into).collect();
                 if _values.is_empty() {
                     return ::core::result::Result::Ok(::std::vec::Vec::new());
                 }
                 let _key = ::std::format!("{}__in", ::core::stringify!(#pk_ident));
-                let _batches = #root::sql::__rustango_in_batches::<Self>(pool, _values)?;
+                let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)?;
                 let _split = _batches.len() > 1;
                 let mut _rows = ::std::vec::Vec::new();
                 for _keys in _batches {
                     _rows.extend(
-                        #root::query::QuerySet::<Self>::default()
-                            .filter(&_key, #root::core::SqlValue::List(_keys))
+                        #root::__rt::query::QuerySet::<Self>::default()
+                            .filter(&_key, #root::__rt::core::SqlValue::List(_keys))
                             .fetch(pool)
                             .await?,
                     );
                 }
                 if _split {
-                    _rows = #root::sql::__rustango_dedupe_by_pk(_rows);
+                    _rows = #root::__rt::sql::__rustango_dedupe_by_pk(_rows);
                 }
                 ::core::result::Result::Ok(_rows)
             }
@@ -6502,14 +6518,14 @@ fn inherent_impl_tokens(
             ///
             /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
             pub async fn find(
-                pk: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<::core::option::Option<Self>, #root::sql::ExecError>
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<::core::option::Option<Self>, #root::__rt::sql::ExecError>
             {
-                use #root::sql::FetcherPool as _;
+                use #root::__rt::sql::FetcherPool as _;
                 // `where_key` fits an integer to the key's width.
                 let mut _rows: ::std::vec::Vec<Self> =
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .where_key(pk)
                         .limit(1)
                         .fetch(pool)
@@ -6534,14 +6550,14 @@ fn inherent_impl_tokens(
             /// [`ExecError::Driver`]: rustango::sql::ExecError::Driver
             /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
             pub async fn find_or_fail(
-                pk: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<Self, #root::sql::ExecError> {
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<Self, #root::__rt::sql::ExecError> {
                 match Self::find(pk, pool).await? {
                     ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
                     ::core::option::Option::None => ::core::result::Result::Err(
-                        #root::sql::ExecError::Driver(
-                            #root::sql::sqlx::Error::RowNotFound,
+                        #root::__rt::sql::ExecError::Driver(
+                            #root::__rt::sql::sqlx::Error::RowNotFound,
                         ),
                     ),
                 }
@@ -6568,24 +6584,24 @@ fn inherent_impl_tokens(
             /// requested PK matches no row.
             pub async fn find_many_or_fail<V>(
                 pks: impl ::core::iter::IntoIterator<Item = V>,
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<
                 ::std::vec::Vec<Self>,
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             >
             where
-                V: ::core::convert::Into<#root::core::SqlValue>,
+                V: ::core::convert::Into<#root::__rt::core::SqlValue>,
             {
-                let _values: ::std::vec::Vec<#root::core::SqlValue> =
+                let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     pks.into_iter().map(::core::convert::Into::into).collect();
                 if _values.is_empty() {
                     return ::core::result::Result::Ok(::std::vec::Vec::new());
                 }
-                use #root::sql::ExistsPool as _;
+                use #root::__rt::sql::ExistsPool as _;
                 let mut _seen: ::std::collections::HashSet<
                     ::std::string::String,
                 > = ::std::collections::HashSet::new();
-                let mut _keys: ::std::vec::Vec<#root::core::SqlValue> =
+                let mut _keys: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                     ::std::vec::Vec::new();
                 for v in &_values {
                     if _seen.insert(v.to_display_string()) {
@@ -6603,14 +6619,14 @@ fn inherent_impl_tokens(
                     if _found.contains(&_key.to_display_string()) {
                         continue;
                     }
-                    let _hit = #root::query::QuerySet::<Self>::default()
+                    let _hit = #root::__rt::query::QuerySet::<Self>::default()
                         .where_key(_key)
                         .exists(pool)
                         .await?;
                     if !_hit {
                         return ::core::result::Result::Err(
-                            #root::sql::ExecError::Driver(
-                                #root::sql::sqlx::Error::RowNotFound,
+                            #root::__rt::sql::ExecError::Driver(
+                                #root::__rt::sql::sqlx::Error::RowNotFound,
                             ),
                         );
                     }
@@ -6633,10 +6649,10 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::find`].
             pub async fn find_or<F>(
-                pk: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
                 fallback: F,
-            ) -> ::core::result::Result<Self, #root::sql::ExecError>
+            ) -> ::core::result::Result<Self, #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnOnce() -> Self,
             {
@@ -6659,10 +6675,10 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::find`].
             pub async fn find_or_new<F>(
-                pk: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
                 fallback: F,
-            ) -> ::core::result::Result<(Self, bool), #root::sql::ExecError>
+            ) -> ::core::result::Result<(Self, bool), #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnOnce() -> Self,
             {
@@ -6698,10 +6714,10 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::find`] and [`Self::save`].
             pub async fn find_or_insert<F>(
-                pk: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
+                pk: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
                 fallback: F,
-            ) -> ::core::result::Result<(Self, bool), #root::sql::ExecError>
+            ) -> ::core::result::Result<(Self, bool), #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnOnce() -> Self,
             {
@@ -6720,9 +6736,9 @@ fn inherent_impl_tokens(
             /// # Errors
             /// As [`Self::first`].
             pub async fn first_or<F>(
-                pool: &#root::sql::Pool,
+                pool: &#root::__rt::sql::Pool,
                 fallback: F,
-            ) -> ::core::result::Result<Self, #root::sql::ExecError>
+            ) -> ::core::result::Result<Self, #root::__rt::sql::ExecError>
             where
                 F: ::core::ops::FnOnce() -> Self,
             {
@@ -6730,7 +6746,7 @@ fn inherent_impl_tokens(
                 // which is suppressed on models with a field named
                 // `first` (field/shortcut collision guard).
                 ::core::result::Result::Ok(
-                    #root::query::QuerySet::<Self>::default()
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .first(pool)
                         .await?
                         .unwrap_or_else(fallback),
@@ -6748,21 +6764,21 @@ fn inherent_impl_tokens(
             /// `RowNotFound` / `MultipleRowsReturned` cases above.
             pub async fn sole(
                 col: &str,
-                val: impl ::core::convert::Into<#root::core::SqlValue>,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<Self, #root::sql::ExecError> {
+                val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<Self, #root::__rt::sql::ExecError> {
                 let mut _rows = Self::where_(col, val, pool).await?;
                 match _rows.len() {
                     0 => ::core::result::Result::Err(
-                        #root::sql::ExecError::Driver(
-                            #root::sql::sqlx::Error::RowNotFound,
+                        #root::__rt::sql::ExecError::Driver(
+                            #root::__rt::sql::sqlx::Error::RowNotFound,
                         ),
                     ),
                     1 => ::core::result::Result::Ok(_rows.remove(0)),
                     n => ::core::result::Result::Err(
-                        #root::sql::ExecError::MultipleRowsReturned {
+                        #root::__rt::sql::ExecError::MultipleRowsReturned {
                             op: "sole",
-                            table: <Self as #root::core::Model>::SCHEMA.name,
+                            table: <Self as #root::__rt::core::Model>::SCHEMA.name,
                             count: n,
                         },
                     ),
@@ -6778,9 +6794,9 @@ fn inherent_impl_tokens(
     let tx_emit = |op: TokenStream2| -> TokenStream2 {
         if audited_fields.is_some() && primary_key.is_some() {
             quote! {
-                #root::audit::__emit_many_tx(
+                #root::__rt::audit::__emit_many_tx(
                     tx,
-                    &[self.__rustango_audit_entry(#root::audit::AuditOp::#op)],
+                    &[self.__rustango_audit_entry(#root::__rt::audit::AuditOp::#op)],
                 )
                 .await?;
             }
@@ -6797,8 +6813,8 @@ fn inherent_impl_tokens(
         let emit = tx_emit(quote!(Create));
         let refuse_pkless = if audited_fields.is_some() && primary_key.is_none() {
             quote! {
-                return ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                    table: <Self as #root::core::Model>::SCHEMA.table,
+                return ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                 });
             }
         } else {
@@ -6813,8 +6829,8 @@ fn inherent_impl_tokens(
             #[allow(unreachable_code)]
             pub async fn insert_tx(
                 #self_ref,
-                tx: &mut #root::sql::PoolTx<'_>,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                tx: &mut #root::__rt::sql::PoolTx<'_>,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_pkless
                 self.__rustango_insert_exec(&mut *tx).await?;
                 #emit
@@ -6826,7 +6842,7 @@ fn inherent_impl_tokens(
         let emit_create = tx_emit(quote!(Create));
         let emit_update = tx_emit(quote!(Update));
         let was_unset = if fields.pk_is_auto {
-            quote!(matches!(self.#pk_ident, #root::sql::Auto::Unset))
+            quote!(matches!(self.#pk_ident, #root::__rt::sql::Auto::Unset))
         } else {
             quote!(false)
         };
@@ -6838,8 +6854,8 @@ fn inherent_impl_tokens(
             /// As [`Self::save`].
             pub async fn save_tx(
                 &mut self,
-                tx: &mut #root::sql::PoolTx<'_>,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                tx: &mut #root::__rt::sql::PoolTx<'_>,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 let _was_unset = #was_unset;
                 let _n = self.__rustango_save_exec(&mut *tx).await?;
                 if _n > 0 {
@@ -6865,8 +6881,8 @@ fn inherent_impl_tokens(
             /// As [`Self::delete`].
             pub async fn delete_tx(
                 &self,
-                tx: &mut #root::sql::PoolTx<'_>,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                tx: &mut #root::__rt::sql::PoolTx<'_>,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 let _n = self.__rustango_delete_exec(&mut *tx).await?;
                 if _n > 0 {
                     #emit
@@ -6883,7 +6899,7 @@ fn inherent_impl_tokens(
     // methods forward to them too.
     let refuse = |method: &str| -> TokenStream2 {
         let reason = format!("`{method}` cannot audit; use the `&Pool` method");
-        quote!(#root::sql::__macro_internals::refuse_audited::<Self>(#reason)?;)
+        quote!(#root::__rt::sql::__macro_internals::refuse_audited::<Self>(#reason)?;)
     };
     let refuse_save = refuse("save_on");
     let save_method = if let Some((pk_ident, pk_column)) = primary_key {
@@ -6891,7 +6907,7 @@ fn inherent_impl_tokens(
         let assignments = &fields.update_assignments;
         let dispatch_unset = if fields.pk_is_auto {
             quote! {
-                if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+                if matches!(self.#pk_ident, #root::__rt::sql::Auto::Unset) {
                     return self.__rustango_insert_exec(_executor).await.map(|()| 1u64);
                 }
             }
@@ -6903,20 +6919,20 @@ fn inherent_impl_tokens(
             &save_ret,
             &save_keep,
             &quote! {
-                let _query = #root::core::UpdateQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                let _query = #root::__rt::core::UpdateQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     ::std::vec![ #( #assignments ),* ],
-                    #root::core::WhereExpr::Predicate(#root::core::Filter::new(
+                    #root::__rt::core::WhereExpr::Predicate(#root::__rt::core::Filter::new(
                         #pk_column_lit,
-                        #root::core::Op::Eq,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        #root::__rt::core::Op::Eq,
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                     )),
                 );
-                #root::sql::__macro_internals::update_on(_executor, &_query)
+                #root::__rt::sql::__macro_internals::update_on(_executor, &_query)
                     .await
-                    .and_then(#root::sql::__macro_internals::row_saved)
+                    .and_then(#root::__rt::sql::__macro_internals::row_saved)
             },
         );
         let write_if = restore_auto_now_unless(
@@ -6925,7 +6941,7 @@ fn inherent_impl_tokens(
             &save_keep,
             &quote! {
                 let _query = self.__rustango_save_if_query(_column, _expected)?;
-                #root::sql::__macro_internals::update_on(_executor, &_query).await
+                #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await
             },
         );
         let require_pk = require_pk_tokens(&root, pk_ident, fields.pk_is_auto);
@@ -6938,14 +6954,14 @@ fn inherent_impl_tokens(
             /// As [`Self::save_if`].
             pub async fn save_if_on<
                 '_c,
-                _E: #root::sql::SqlExecutor<'_c>,
-                C: #root::core::Column<Model = Self>,
+                _E: #root::__rt::sql::SqlExecutor<'_c>,
+                C: #root::__rt::core::Column<Model = Self>,
             >(
                 &mut self,
                 _executor: _E,
                 column: C,
                 expected: impl ::core::convert::Into<C::Value>,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #refuse_save_if
                 self.__rustango_save_if_exec(_executor, column, #expected_value).await
             }
@@ -6953,43 +6969,43 @@ fn inherent_impl_tokens(
             #[doc(hidden)]
             pub async fn __rustango_save_if_exec<
                 '_c,
-                _E: #root::sql::SqlExecutor<'_c>,
-                C: #root::core::Column<Model = Self>,
+                _E: #root::__rt::sql::SqlExecutor<'_c>,
+                C: #root::__rt::core::Column<Model = Self>,
             >(
                 &mut self,
                 _executor: _E,
                 _column: C,
-                _expected: #root::core::SqlValue,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                _expected: #root::__rt::core::SqlValue,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #write_if
             }
 
             /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
             #[doc(hidden)]
-            pub fn __rustango_save_if_query<C: #root::core::Column<Model = Self>>(
+            pub fn __rustango_save_if_query<C: #root::__rt::core::Column<Model = Self>>(
                 &mut self,
                 _column: C,
-                expected: #root::core::SqlValue,
-            ) -> ::core::result::Result<#root::core::UpdateQuery, #root::sql::ExecError> {
+                expected: #root::__rt::core::SqlValue,
+            ) -> ::core::result::Result<#root::__rt::core::UpdateQuery, #root::__rt::sql::ExecError> {
                 #require_pk
-                let column = <C as #root::core::Column>::COLUMN;
-                let _guard = if matches!(expected, #root::core::SqlValue::Null) {
-                    #root::core::Filter::new(
+                let column = <C as #root::__rt::core::Column>::COLUMN;
+                let _guard = if matches!(expected, #root::__rt::core::SqlValue::Null) {
+                    #root::__rt::core::Filter::new(
                         column,
-                        #root::core::Op::IsNull,
-                        #root::core::SqlValue::Bool(true),
+                        #root::__rt::core::Op::IsNull,
+                        #root::__rt::core::SqlValue::Bool(true),
                     )
                 } else {
-                    #root::core::Filter::new(column, #root::core::Op::SameInstant, expected)
+                    #root::__rt::core::Filter::new(column, #root::__rt::core::Op::SameInstant, expected)
                 };
-                ::core::result::Result::Ok(#root::core::UpdateQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                ::core::result::Result::Ok(#root::__rt::core::UpdateQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     ::std::vec![ #( #assignments ),* ],
-                    #root::core::WhereExpr::and_predicates(::std::vec![
-                        #root::core::Filter::new(
+                    #root::__rt::core::WhereExpr::and_predicates(::std::vec![
+                        #root::__rt::core::Filter::new(
                             #pk_column_lit,
-                            #root::core::Op::Eq,
-                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                            #root::__rt::core::Op::Eq,
+                            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                                 ::core::clone::Clone::clone(&self.#pk_ident)
                             ),
                         ),
@@ -7017,8 +7033,8 @@ fn inherent_impl_tokens(
             }
             let readback_guard = if pk_readback {
                 quote! {
-                    #root::sql::__macro_internals::refuse_unreadable_pk(
-                        &_executor, <Self as #root::core::Model>::SCHEMA,
+                    #root::__rt::sql::__macro_internals::refuse_unreadable_pk(
+                        &_executor, <Self as #root::__rt::core::Model>::SCHEMA,
                     )?;
                 }
             } else {
@@ -7026,9 +7042,9 @@ fn inherent_impl_tokens(
             };
             let readback_assign = if pk_readback {
                 quote! {
-                    self.#pk_ident = #root::sql::Auto::Set(
-                        #root::sql::__macro_internals::returned_uuid(
-                            <Self as #root::core::Model>::SCHEMA, &_row,
+                    self.#pk_ident = #root::__rt::sql::Auto::Set(
+                        #root::__rt::sql::__macro_internals::returned_uuid(
+                            <Self as #root::__rt::core::Model>::SCHEMA, &_row,
                         )?,
                     );
                 }
@@ -7045,14 +7061,14 @@ fn inherent_impl_tokens(
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             let conflict_clause = if fields.upsert_update_columns.is_empty() {
-                quote!(#root::core::ConflictClause::DoNothing)
+                quote!(#root::__rt::core::ConflictClause::DoNothing)
             } else {
-                quote!(#root::core::ConflictClause::DoUpdate {
+                quote!(#root::__rt::core::ConflictClause::DoUpdate {
                     target: ::std::vec![ #( #upsert_target_lits ),* ],
                     update_columns: ::std::vec![ #( #upsert_cols ),* ],
                 })
             };
-            let unit_ret = quote!(::core::result::Result<(), #root::sql::ExecError>);
+            let unit_ret = quote!(::core::result::Result<(), #root::__rt::sql::ExecError>);
             let unit_keep = quote!(_saved.is_ok());
             let exec_body = restore_auto_now_unless(
                 auto_now_idents,
@@ -7062,16 +7078,16 @@ fn inherent_impl_tokens(
                     let _query = self.__rustango_upsert_query();
                     // Every `Auto` filled Rust-side: nothing to read back.
                     if _query.returning.is_empty() {
-                        return #root::sql::__macro_internals::insert_owned_on(_executor, _query)
+                        return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query)
                             .await;
                     }
                     #readback_guard
-                    let _row = #root::sql::__macro_internals::insert_returning_on(
+                    let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
                         _executor, _query,
                     )
                     .await?;
                     #readback_assign
-                    #root::sql::apply_auto_pk(_row, self)
+                    #root::__rt::sql::apply_auto_pk(_row, self)
                 },
             );
             let pool_body = if audited_fields.is_some() {
@@ -7081,7 +7097,7 @@ fn inherent_impl_tokens(
                     &unit_keep,
                     &quote! {
                         let _query = self.__rustango_upsert_query();
-                        #root::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
+                        #root::__rt::audit::insert_one_with_audit(pool, &_query, self, |_m: &Self, _op| {
                             _m.__rustango_audit_entry(_op)
                         })
                         .await
@@ -7103,8 +7119,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::insert`].
                 pub async fn upsert(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #pool_body
                 }
 
@@ -7113,39 +7129,39 @@ fn inherent_impl_tokens(
                 ///
                 /// # Errors
                 /// As [`Self::upsert`].
-                pub async fn upsert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+                pub async fn upsert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
                     _executor: _E,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #refuse_upsert
                     self.__rustango_upsert_exec(_executor).await
                 }
 
                 #[doc(hidden)]
-                pub async fn __rustango_upsert_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+                pub async fn __rustango_upsert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
                     _executor: _E,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #exec_body
                 }
 
                 /// The upsert statement; stamps `auto_now` like `save`.
                 #[doc(hidden)]
-                pub fn __rustango_upsert_query(&mut self) -> #root::core::InsertQuery {
+                pub fn __rustango_upsert_query(&mut self) -> #root::__rt::core::InsertQuery {
                     let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-                    let mut _values: ::std::vec::Vec<#root::core::SqlValue> =
+                    let mut _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                         ::std::vec::Vec::new();
                     #[allow(unused_mut)]
                     let mut _generated: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
                     #(
-                        if matches!(&self.#gen_idents, #root::sql::Auto::Unset) {
+                        if matches!(&self.#gen_idents, #root::__rt::sql::Auto::Unset) {
                             _generated.push(#gen_cols);
                         }
                     )*
-                    #( self.#auto_now_idents = #root::sql::Auto::Set(#root::sql::__macro_internals::now_micros()); )*
+                    #( self.#auto_now_idents = #root::__rt::sql::Auto::Set(#root::__rt::sql::__macro_internals::now_micros()); )*
                     #( #upsert_pushes )*
-                    #root::core::InsertQuery::new(
-                        <Self as #root::core::Model>::SCHEMA,
+                    #root::__rt::core::InsertQuery::new(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         _columns,
                         _values,
                     )
@@ -7164,19 +7180,19 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::save`].
-            pub async fn save_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn save_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &mut self,
                 _executor: _E,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #refuse_save
                 self.__rustango_save_exec(_executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_save_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_save_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &mut self,
                 _executor: _E,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #dispatch_unset
                 #write
             }
@@ -7225,22 +7241,22 @@ fn inherent_impl_tokens(
                 ///
                 /// # Errors
                 /// As [`Self::delete`].
-                pub async fn soft_delete_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+                pub async fn soft_delete_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
                     _executor: _E,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     #refuse_soft_delete
-                    let _now = #root::sql::__macro_internals::now_micros();
-                    let _query = #root::soft_delete::__mark_query(
-                        <Self as #root::core::Model>::SCHEMA,
+                    let _now = #root::__rt::sql::__macro_internals::now_micros();
+                    let _query = #root::__rt::soft_delete::__mark_query(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         #col_lit,
                         #pk_column_lit,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                         ::core::option::Option::Some(_now),
                     );
-                    let _n = #root::sql::__macro_internals::update_on(_executor, &_query).await?;
+                    let _n = #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await?;
                     #mark_deleted
                     ::core::result::Result::Ok(_n)
                 }
@@ -7250,21 +7266,21 @@ fn inherent_impl_tokens(
                 ///
                 /// # Errors
                 /// As [`Self::delete`].
-                pub async fn restore_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+                pub async fn restore_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
                     _executor: _E,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     #refuse_restore
-                    let _query = #root::soft_delete::__mark_query(
-                        <Self as #root::core::Model>::SCHEMA,
+                    let _query = #root::__rt::soft_delete::__mark_query(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         #col_lit,
                         #pk_column_lit,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                         ::core::option::Option::None,
                     );
-                    let _n = #root::sql::__macro_internals::update_on(_executor, &_query).await?;
+                    let _n = #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await?;
                     #mark_restored
                     ::core::result::Result::Ok(_n)
                 }
@@ -7285,14 +7301,14 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::update_pool`].
                 pub async fn soft_delete(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                    let _now = #root::sql::__macro_internals::now_micros();
-                    let _query = #root::soft_delete::__mark_query(
-                        <Self as #root::core::Model>::SCHEMA,
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                    let _now = #root::__rt::sql::__macro_internals::now_micros();
+                    let _query = #root::__rt::soft_delete::__mark_query(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         #col_lit,
                         #pk_column_lit,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                         ::core::option::Option::Some(_now),
@@ -7313,13 +7329,13 @@ fn inherent_impl_tokens(
                 /// As [`#root::sql::update_pool`].
                 pub async fn restore(
                     &mut self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                    let _query = #root::soft_delete::__mark_query(
-                        <Self as #root::core::Model>::SCHEMA,
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                    let _query = #root::__rt::soft_delete::__mark_query(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         #col_lit,
                         #pk_column_lit,
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&self.#pk_ident)
                         ),
                         ::core::option::Option::None,
@@ -7344,8 +7360,8 @@ fn inherent_impl_tokens(
                 /// As [`Self::delete_pool`].
                 pub async fn force_delete(
                     &self,
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     Self::delete(self, pool).await
                 }
 
@@ -7374,13 +7390,13 @@ fn inherent_impl_tokens(
                 /// # Errors
                 /// As [`#root::sql::FetcherPool::fetch`].
                 pub async fn active(
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::std::vec::Vec<Self>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    use #root::sql::FetcherPool as _;
-                    #root::query::QuerySet::<Self>::default()
+                    use #root::__rt::sql::FetcherPool as _;
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .active()
                         .fetch(pool)
                         .await
@@ -7398,13 +7414,13 @@ fn inherent_impl_tokens(
                 /// # Errors
                 /// As [`#root::sql::FetcherPool::fetch`].
                 pub async fn only_trashed(
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::std::vec::Vec<Self>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    use #root::sql::FetcherPool as _;
-                    #root::query::QuerySet::<Self>::default()
+                    use #root::__rt::sql::FetcherPool as _;
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .only_trashed()
                         .fetch(pool)
                         .await
@@ -7426,13 +7442,13 @@ fn inherent_impl_tokens(
                 /// # Errors
                 /// As [`#root::sql::FetcherPool::fetch`].
                 pub async fn with_trashed(
-                    pool: &#root::sql::Pool,
+                    pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<
                     ::std::vec::Vec<Self>,
-                    #root::sql::ExecError,
+                    #root::__rt::sql::ExecError,
                 > {
-                    use #root::sql::FetcherPool as _;
-                    #root::query::QuerySet::<Self>::default()
+                    use #root::__rt::sql::FetcherPool as _;
+                    #root::__rt::query::QuerySet::<Self>::default()
                         .with_trashed()
                         .fetch(pool)
                         .await
@@ -7450,27 +7466,27 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::delete`].
-            pub async fn delete_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn delete_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &self,
                 _executor: _E,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                 #refuse_delete
                 self.__rustango_delete_exec(_executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_delete_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_delete_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &self,
                 _executor: _E,
-            ) -> ::core::result::Result<u64, #root::sql::ExecError> {
-                let _query = #root::core::DeleteQuery::by_pk(
-                    <Self as #root::core::Model>::SCHEMA,
+            ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+                let _query = #root::__rt::core::DeleteQuery::by_pk(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     #pk_column_lit,
-                    ::core::convert::Into::<#root::core::SqlValue>::into(
+                    ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         ::core::clone::Clone::clone(&self.#pk_ident)
                     ),
                 );
-                #root::sql::__macro_internals::delete_on(_executor, &_query).await
+                #root::__rt::sql::__macro_internals::delete_on(_executor, &_query).await
             }
 
 
@@ -7511,7 +7527,7 @@ fn inherent_impl_tokens(
             /// generic `Into<SqlValue>`-bound API without knowing the
             /// concrete PK type (`i64` vs `Uuid` vs `String`).
             #[must_use]
-            pub fn get_key(&self) -> #root::core::SqlValue {
+            pub fn get_key(&self) -> #root::__rt::core::SqlValue {
                 ::core::convert::Into::into(::core::clone::Clone::clone(&self.#pk_ident))
             }
 
@@ -7524,8 +7540,8 @@ fn inherent_impl_tokens(
     let audited_insert = audited_fields.is_some() && primary_key.is_some();
     let insert_pool_body = if audited_fields.is_some() {
         quote! {
-            ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                table: <Self as #root::core::Model>::SCHEMA.table,
+            ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                table: <Self as #root::__rt::core::Model>::SCHEMA.table,
             })
         }
     } else {
@@ -7542,8 +7558,8 @@ fn inherent_impl_tokens(
             /// Returns [`#root::sql::ExecError`] for SQL-writing or driver failures.
             pub async fn insert(
                 &mut self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #insert_pool_body
             }
         }
@@ -7558,8 +7574,8 @@ fn inherent_impl_tokens(
             /// Returns [`#root::sql::ExecError`] for SQL-writing or driver failures.
             pub async fn insert(
                 &self,
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #insert_pool_body
             }
         }
@@ -7574,39 +7590,39 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::insert`].
-            pub async fn insert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn insert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &mut self,
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_insert
                 self.__rustango_insert_exec(_executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_insert_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &mut self,
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 let _query = self.__rustango_insert_query();
                 // Every `Auto` filled Rust-side: nothing to read back.
                 if _query.returning.is_empty() {
-                    return #root::sql::__macro_internals::insert_owned_on(_executor, _query).await;
+                    return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query).await;
                 }
-                let _row = #root::sql::__macro_internals::insert_returning_on(
+                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
                     _executor, _query,
                 )
                 .await?;
-                #root::sql::apply_auto_pk(_row, self)
+                #root::__rt::sql::apply_auto_pk(_row, self)
             }
 
             /// The INSERT for this row; fills Rust-side `Auto` values first.
             #[doc(hidden)]
-            pub fn __rustango_insert_query(&mut self) -> #root::core::InsertQuery {
+            pub fn __rustango_insert_query(&mut self) -> #root::__rt::core::InsertQuery {
                 let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-                let mut _values: ::std::vec::Vec<#root::core::SqlValue> = ::std::vec::Vec::new();
+                let mut _values: ::std::vec::Vec<#root::__rt::core::SqlValue> = ::std::vec::Vec::new();
                 #( #pushes )*
-                #root::core::InsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                #root::__rt::core::InsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     _columns,
                     _values,
                 )
@@ -7624,20 +7640,20 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::insert`].
-            pub async fn insert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn insert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &self,
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_insert
                 self.__rustango_insert_exec(_executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_insert_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 &self,
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
-                #root::sql::__macro_internals::insert_owned_on(
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
+                #root::__rt::sql::__macro_internals::insert_owned_on(
                     _executor,
                     self.__rustango_insert_query(),
                 )
@@ -7646,9 +7662,9 @@ fn inherent_impl_tokens(
 
             /// The INSERT for this row.
             #[doc(hidden)]
-            pub fn __rustango_insert_query(&self) -> #root::core::InsertQuery {
-                #root::core::InsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+            pub fn __rustango_insert_query(&self) -> #root::__rt::core::InsertQuery {
+                #root::__rt::core::InsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     ::std::vec![ #( #insert_columns ),* ],
                     ::std::vec![ #( #insert_values ),* ],
                 )
@@ -7661,20 +7677,20 @@ fn inherent_impl_tokens(
     // `Create` entry each in one transaction.
     let bulk_pool_body = if audited_fields.is_some() {
         quote! {
-            let mut _tx = #root::sql::__macro_internals::write_tx(pool).await?;
+            let mut _tx = #root::__rt::sql::__macro_internals::write_tx(pool).await?;
             Self::__rustango_bulk_insert_exec(rows, &mut *_tx).await?;
             // MySQL has no RETURNING: a database-filled PK stays unset.
             if rows.iter().any(|_row| _row.__rustango_audit_pk().is_empty()) {
-                return ::core::result::Result::Err(#root::sql::ExecError::AuditUnsupported {
-                    table: <Self as #root::core::Model>::SCHEMA.table,
+                return ::core::result::Result::Err(#root::__rt::sql::ExecError::AuditUnsupported {
+                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
                     reason: "MySQL has no RETURNING to read the written rows",
                 });
             }
-            let _entries: ::std::vec::Vec<#root::audit::PendingEntry> = rows
+            let _entries: ::std::vec::Vec<#root::__rt::audit::PendingEntry> = rows
                 .iter()
-                .map(|_row| _row.__rustango_audit_entry(#root::audit::AuditOp::Create))
+                .map(|_row| _row.__rustango_audit_entry(#root::__rt::audit::AuditOp::Create))
                 .collect();
-            #root::audit::__emit_many_tx(&mut _tx, &_entries).await?;
+            #root::__rt::audit::__emit_many_tx(&mut _tx, &_entries).await?;
             _tx.commit().await?;
             ::core::result::Result::Ok(())
         }
@@ -7709,8 +7725,8 @@ fn inherent_impl_tokens(
             /// SQL-writing, mixed-Auto rejection, or driver failures.
             pub async fn bulk_insert(
                 rows: &mut [Self],
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #bulk_pool_body
             }
 
@@ -7719,19 +7735,19 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::bulk_insert`].
-            pub async fn bulk_insert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn bulk_insert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &mut [Self],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_bulk
                 Self::__rustango_bulk_insert_exec(rows, _executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &mut [Self],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
@@ -7739,27 +7755,27 @@ fn inherent_impl_tokens(
                     #( #fill_in_place )*
                 }
                 let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
-                let _query = #root::core::BulkInsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                let _query = #root::__rt::core::BulkInsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 )
                 .returning(::std::vec![ #( #returning_cols ),* ]);
                 let _returned =
-                    #root::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await?;
+                    #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await?;
                 if _returned.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
                 if _returned.len() != rows.len() {
-                    return ::core::result::Result::Err(#root::sql::ExecError::Sql(
-                        #root::sql::SqlError::BulkInsertReturningMismatch {
+                    return ::core::result::Result::Err(#root::__rt::sql::ExecError::Sql(
+                        #root::__rt::sql::SqlError::BulkInsertReturningMismatch {
                             expected: rows.len(),
                             actual: _returned.len(),
                         },
                     ));
                 }
                 for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
-                    #root::sql::apply_auto_pk(_row, _row_mut)?;
+                    #root::__rt::sql::apply_auto_pk(_row, _row_mut)?;
                 }
                 ::core::result::Result::Ok(())
             }
@@ -7773,23 +7789,23 @@ fn inherent_impl_tokens(
             ) -> ::core::result::Result<
                 (
                     ::std::vec::Vec<&'static str>,
-                    ::std::vec::Vec<::std::vec::Vec<#root::core::SqlValue>>,
+                    ::std::vec::Vec<::std::vec::Vec<#root::__rt::core::SqlValue>>,
                 ),
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 let _first_unset = match rows.first() {
                     ::core::option::Option::Some(_r) => {
-                        matches!(_r.#first_auto_ident, #root::sql::Auto::Unset)
+                        matches!(_r.#first_auto_ident, #root::__rt::sql::Auto::Unset)
                     }
                     ::core::option::Option::None => true,
                 };
                 #( #uniformity )*
                 let mut _all_rows: ::std::vec::Vec<
-                    ::std::vec::Vec<#root::core::SqlValue>,
+                    ::std::vec::Vec<#root::__rt::core::SqlValue>,
                 > = ::std::vec::Vec::with_capacity(rows.len());
                 let _columns: ::std::vec::Vec<&'static str> = if _first_unset {
                     for _row in rows.iter() {
-                        let mut _row_vals: ::std::vec::Vec<#root::core::SqlValue> =
+                        let mut _row_vals: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                             ::std::vec::Vec::new();
                         #( #pushes_no_auto )*
                         _all_rows.push(_row_vals);
@@ -7797,7 +7813,7 @@ fn inherent_impl_tokens(
                     ::std::vec![ #( #cols_no_auto ),* ]
                 } else {
                     for _row in rows.iter() {
-                        let mut _row_vals: ::std::vec::Vec<#root::core::SqlValue> =
+                        let mut _row_vals: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                             ::std::vec::Vec::new();
                         #( #pushes_all )*
                         _all_rows.push(_row_vals);
@@ -7819,8 +7835,8 @@ fn inherent_impl_tokens(
             /// SQL-writing, or driver failures.
             pub async fn bulk_insert(
                 rows: &[Self],
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #bulk_pool_body
             }
 
@@ -7829,29 +7845,29 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::bulk_insert`].
-            pub async fn bulk_insert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn bulk_insert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_bulk
                 Self::__rustango_bulk_insert_exec(rows, _executor).await
             }
 
             #[doc(hidden)]
-            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn __rustango_bulk_insert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
                 let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
-                let _query = #root::core::BulkInsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                let _query = #root::__rt::core::BulkInsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 );
-                #root::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
                     .await
                     .map(drop)
             }
@@ -7863,15 +7879,15 @@ fn inherent_impl_tokens(
             ) -> ::core::result::Result<
                 (
                     ::std::vec::Vec<&'static str>,
-                    ::std::vec::Vec<::std::vec::Vec<#root::core::SqlValue>>,
+                    ::std::vec::Vec<::std::vec::Vec<#root::__rt::core::SqlValue>>,
                 ),
-                #root::sql::ExecError,
+                #root::__rt::sql::ExecError,
             > {
                 let mut _all_rows: ::std::vec::Vec<
-                    ::std::vec::Vec<#root::core::SqlValue>,
+                    ::std::vec::Vec<#root::__rt::core::SqlValue>,
                 > = ::std::vec::Vec::with_capacity(rows.len());
                 for _row in rows.iter() {
-                    let mut _row_vals: ::std::vec::Vec<#root::core::SqlValue> =
+                    let mut _row_vals: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                         ::std::vec::Vec::new();
                     #( #pushes_all )*
                     _all_rows.push(_row_vals);
@@ -7888,16 +7904,16 @@ fn inherent_impl_tokens(
     // Audited models audit each written row; MySQL, with no RETURNING,
     // is refused there (#1747, #1795).
     let run_conflict_bulk_insert = match (audited_fields.is_some(), primary_key.is_some()) {
-        (false, _) => quote!(#root::sql::bulk_insert_pool(pool, &_query).await),
+        (false, _) => quote!(#root::__rt::sql::bulk_insert_pool(pool, &_query).await),
         (true, true) => quote! {
-            #root::audit::bulk_insert_with_audit::<Self>(pool, &_query, |_r: &Self, _op| {
+            #root::__rt::audit::bulk_insert_with_audit::<Self>(pool, &_query, |_r: &Self, _op| {
                 _r.__rustango_audit_entry(_op)
             })
             .await
         },
         (true, false) => quote! {
-            ::core::result::Result::Err(#root::sql::ExecError::MissingPrimaryKey {
-                table: <Self as #root::core::Model>::SCHEMA.table,
+            ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
+                table: <Self as #root::__rt::core::Model>::SCHEMA.table,
             })
         },
     };
@@ -7939,8 +7955,8 @@ fn inherent_impl_tokens(
                 rows: &[Self],
                 target: &[&'static str],
                 update_cols: &[&'static str],
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
@@ -7953,18 +7969,18 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::bulk_upsert_pool`].
-            pub async fn bulk_upsert_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn bulk_upsert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 target: &[&'static str],
                 update_cols: &[&'static str],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_upsert
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
                 let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-                #root::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
             }
 
             #[doc(hidden)]
@@ -7972,17 +7988,17 @@ fn inherent_impl_tokens(
                 rows: &[Self],
                 target: &[&'static str],
                 update_cols: &[&'static str],
-            ) -> ::core::result::Result<#root::core::BulkInsertQuery, #root::sql::ExecError> {
+            ) -> ::core::result::Result<#root::__rt::core::BulkInsertQuery, #root::__rt::sql::ExecError> {
                 let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
                 #[allow(unused_mut)]
                 let mut _generated: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
                 #(
-                    if rows.iter().all(|_r| matches!(&_r.#gen_idents, #root::sql::Auto::Unset)) {
+                    if rows.iter().all(|_r| matches!(&_r.#gen_idents, #root::__rt::sql::Auto::Unset)) {
                         _generated.push(#gen_cols);
                     }
                 )*
-                ::core::result::Result::Ok(#root::core::BulkInsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                ::core::result::Result::Ok(#root::__rt::core::BulkInsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 )
@@ -8001,8 +8017,8 @@ fn inherent_impl_tokens(
             /// As [`Self::bulk_upsert_pool`].
             pub async fn bulk_insert_or_ignore_pool(
                 rows: &[Self],
-                pool: &#root::sql::Pool,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                pool: &#root::__rt::sql::Pool,
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
@@ -8015,25 +8031,25 @@ fn inherent_impl_tokens(
             ///
             /// # Errors
             /// As [`Self::bulk_insert_or_ignore_pool`].
-            pub async fn bulk_insert_or_ignore_on<'_c, _E: #root::sql::SqlExecutor<'_c>>(
+            pub async fn bulk_insert_or_ignore_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 _executor: _E,
-            ) -> ::core::result::Result<(), #root::sql::ExecError> {
+            ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                 #refuse_ignore
                 if rows.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
                 let _query = Self::__rustango_bulk_ignore_query(rows)?;
-                #root::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
             }
 
             #[doc(hidden)]
             fn __rustango_bulk_ignore_query(
                 rows: &[Self],
-            ) -> ::core::result::Result<#root::core::BulkInsertQuery, #root::sql::ExecError> {
+            ) -> ::core::result::Result<#root::__rt::core::BulkInsertQuery, #root::__rt::sql::ExecError> {
                 let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
-                ::core::result::Result::Ok(#root::core::BulkInsertQuery::new(
-                    <Self as #root::core::Model>::SCHEMA,
+                ::core::result::Result::Ok(#root::__rt::core::BulkInsertQuery::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA,
                     _columns,
                     _all_rows,
                 )
@@ -8051,12 +8067,12 @@ fn inherent_impl_tokens(
     // hand-build the IR. Emitted only when the model has a primary key
     // (the PK is the join key and can't itself be updated).
     let bulk_update_rows_run = if audited_fields.is_some() {
-        quote!(#root::audit::bulk_update_with_audit::<Self>(pool, &_query, |_r: &Self| {
-            _r.__rustango_audit_entry(#root::audit::AuditOp::Update)
+        quote!(#root::__rt::audit::bulk_update_with_audit::<Self>(pool, &_query, |_r: &Self| {
+            _r.__rustango_audit_entry(#root::__rt::audit::AuditOp::Update)
         })
         .await)
     } else {
-        quote!(#root::sql::bulk_update_pool(pool, &_query).await)
+        quote!(#root::__rt::sql::bulk_update_pool(pool, &_query).await)
     };
     let bulk_update_method = match &fields.primary_key {
         None => quote! {},
@@ -8075,7 +8091,7 @@ fn inherent_impl_tokens(
                 col_arms.push(quote! { #col => #col, });
                 val_arms.push(quote! {
                     #col => _row_vals.push(
-                        ::core::convert::Into::<#root::core::SqlValue>::into(
+                        ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                             ::core::clone::Clone::clone(&_o.#ident)
                         )
                     ),
@@ -8110,12 +8126,12 @@ fn inherent_impl_tokens(
                 pub async fn bulk_update(
                     objs: &[Self],
                     fields: &[&str],
-                    pool: &#root::sql::Pool,
-                ) -> ::core::result::Result<u64, #root::sql::ExecError> {
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
                     if objs.is_empty() || fields.is_empty() {
                         return ::core::result::Result::Ok(0);
                     }
-                    let _model_name = <Self as #root::core::Model>::SCHEMA.name;
+                    let _model_name = <Self as #root::__rt::core::Model>::SCHEMA.name;
                     let mut _update_columns: ::std::vec::Vec<&'static str> =
                         ::std::vec::Vec::with_capacity(fields.len());
                     for &_f in fields {
@@ -8123,7 +8139,7 @@ fn inherent_impl_tokens(
                             #pk_col => {
                                 return ::core::result::Result::Err(
                                     ::core::convert::Into::into(
-                                        #root::core::QueryError::BulkUpdatePrimaryKey {
+                                        #root::__rt::core::QueryError::BulkUpdatePrimaryKey {
                                             model: _model_name,
                                             field: ::std::string::ToString::to_string(_f),
                                         }
@@ -8134,7 +8150,7 @@ fn inherent_impl_tokens(
                             _ => {
                                 return ::core::result::Result::Err(
                                     ::core::convert::Into::into(
-                                        #root::core::QueryError::UnknownField {
+                                        #root::__rt::core::QueryError::UnknownField {
                                             model: _model_name,
                                             field: ::std::string::ToString::to_string(_f),
                                         }
@@ -8154,14 +8170,14 @@ fn inherent_impl_tokens(
                         _update_columns.push(_col);
                     }
                     let mut _rows: ::std::vec::Vec<
-                        ::std::vec::Vec<#root::core::SqlValue>,
+                        ::std::vec::Vec<#root::__rt::core::SqlValue>,
                     > = ::std::vec::Vec::with_capacity(objs.len());
                     for _o in objs.iter() {
-                        let mut _row_vals: ::std::vec::Vec<#root::core::SqlValue> =
+                        let mut _row_vals: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                             ::std::vec::Vec::with_capacity(fields.len() + 1);
                         // PK first — the writers expect `[pk, …update cols]`.
                         _row_vals.push(
-                            ::core::convert::Into::<#root::core::SqlValue>::into(
+                            ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                                 ::core::clone::Clone::clone(&_o.#pk_ident)
                             )
                         );
@@ -8175,8 +8191,8 @@ fn inherent_impl_tokens(
                         }
                         _rows.push(_row_vals);
                     }
-                    let _query = #root::core::BulkUpdateQuery::new(
-                        <Self as #root::core::Model>::SCHEMA,
+                    let _query = #root::__rt::core::BulkUpdateQuery::new(
+                        <Self as #root::__rt::core::Model>::SCHEMA,
                         _update_columns,
                         _rows,
                     );
@@ -8193,8 +8209,8 @@ fn inherent_impl_tokens(
             /// (`<parent>::<child>_set`) emitted from sibling models'
             /// FK fields. Not part of the public API.
             #[doc(hidden)]
-            pub fn __rustango_pk_value(&self) -> #root::core::SqlValue {
-                ::core::convert::Into::<#root::core::SqlValue>::into(
+            pub fn __rustango_pk_value(&self) -> #root::__rt::core::SqlValue {
+                ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                     ::core::clone::Clone::clone(&self.#pk_ident)
                 )
             }
@@ -8207,23 +8223,23 @@ fn inherent_impl_tokens(
             let ident = &entry.ident;
             quote! {
                 #col => ::core::option::Option::Some(
-                    ::core::convert::Into::<#root::core::SqlValue>::into(
+                    ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         ::core::clone::Clone::clone(&self.#ident)
                     )
                 ),
             }
         });
         quote! {
-            impl #root::sql::HasPkValue for #struct_name {
-                fn __rustango_pk_value_impl(&self) -> #root::core::SqlValue {
-                    ::core::convert::Into::<#root::core::SqlValue>::into(
+            impl #root::__rt::sql::HasPkValue for #struct_name {
+                fn __rustango_pk_value_impl(&self) -> #root::__rt::core::SqlValue {
+                    ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
                         ::core::clone::Clone::clone(&self.#pk_ident)
                     )
                 }
                 fn __rustango_column_value(
                     &self,
                     column: &str,
-                ) -> ::core::option::Option<#root::core::SqlValue> {
+                ) -> ::core::option::Option<#root::__rt::core::SqlValue> {
                     match column {
                         #( #column_arms )*
                         _ => ::core::option::Option::None,
@@ -8254,13 +8270,13 @@ fn inherent_impl_tokens(
                 // A UUID a column default wrote is TEXT, not the 16 bytes sqlx binds.
                 if *uuid {
                     return quote! {
-                        self.#ident = #root::sql::Auto::Set(#root::sql::try_get_flat_sqlite(
+                        self.#ident = #root::__rt::sql::Auto::Set(#root::__rt::sql::try_get_flat_sqlite(
                             _returning_row, #column
                         )?);
                     };
                 }
                 quote! {
-                    self.#ident = #root::sql::try_get_returning_sqlite(
+                    self.#ident = #root::__rt::sql::try_get_returning_sqlite(
                         _returning_row, #column
                     )?;
                 }
@@ -8274,7 +8290,7 @@ fn inherent_impl_tokens(
             .iter()
             .map(|(ident, column)| {
                 quote! {
-                    self.#ident = #root::sql::try_get_returning(_returning_row, #column)?;
+                    self.#ident = #root::__rt::sql::try_get_returning(_returning_row, #column)?;
                 }
             })
             .collect();
@@ -8283,7 +8299,7 @@ fn inherent_impl_tokens(
             .iter()
             .map(|(ident, column)| {
                 quote! {
-                    self.#ident = #root::sql::try_get_returning_sqlite(
+                    self.#ident = #root::__rt::sql::try_get_returning_sqlite(
                         _returning_row, #column
                     )?;
                 }
@@ -8295,8 +8311,8 @@ fn inherent_impl_tokens(
             .iter()
             .map(|(ident, column)| {
                 quote! {
-                    if #root::sql::returning_has_pg(_returning_row, #column) {
-                        self.#ident = #root::sql::try_get_returning(_returning_row, #column)?;
+                    if #root::__rt::sql::returning_has_pg(_returning_row, #column) {
+                        self.#ident = #root::__rt::sql::try_get_returning(_returning_row, #column)?;
                     }
                 }
             })
@@ -8306,8 +8322,8 @@ fn inherent_impl_tokens(
             .iter()
             .map(|(ident, column)| {
                 quote! {
-                    if #root::sql::returning_has_sqlite(_returning_row, #column) {
-                        self.#ident = #root::sql::try_get_returning_sqlite(
+                    if #root::__rt::sql::returning_has_sqlite(_returning_row, #column) {
+                        self.#ident = #root::__rt::sql::try_get_returning_sqlite(
                             _returning_row, #column
                         )?;
                     }
@@ -8319,7 +8335,7 @@ fn inherent_impl_tokens(
             .iter()
             .map(|(ident, column)| {
                 quote! {
-                    self.#ident = #root::sql::try_get_returning_my(_returning_row, #column)?;
+                    self.#ident = #root::__rt::sql::try_get_returning_my(_returning_row, #column)?;
                 }
             })
             .collect();
@@ -8342,9 +8358,9 @@ fn inherent_impl_tokens(
             // row by PK after `save_pool`. Fixes the cookbook chapter
             // 12 dialect divergence.
             quote! {
-                let _converted = <#value_ty as #root::sql::MysqlAutoIdSet>
+                let _converted = <#value_ty as #root::__rt::sql::MysqlAutoIdSet>
                     ::rustango_from_mysql_auto_id(_id)?;
-                self.#first = #root::sql::Auto::Set(_converted);
+                self.#first = #root::__rt::sql::Auto::Set(_converted);
                 ::core::result::Result::Ok(())
             }
         } else {
@@ -8354,11 +8370,11 @@ fn inherent_impl_tokens(
             }
         };
         quote! {
-            impl #root::sql::AssignAutoPkPool for #struct_name {
+            impl #root::__rt::sql::AssignAutoPkPool for #struct_name {
                 fn __rustango_assign_from_pg_row(
                     &mut self,
-                    _returning_row: &#root::sql::PgReturningRow,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    _returning_row: &#root::__rt::sql::PgReturningRow,
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #( #auto_assigns )*
                     #( #generated_assigns )*
                     #( #stamp_assigns )*
@@ -8367,20 +8383,20 @@ fn inherent_impl_tokens(
                 fn __rustango_assign_from_mysql_id(
                     &mut self,
                     _id: i64,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #mysql_body
                 }
                 fn __rustango_assign_from_mysql_row(
                     &mut self,
-                    _returning_row: &#root::sql::MyReturningRow,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    _returning_row: &#root::__rt::sql::MyReturningRow,
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #( #stamp_assigns_my )*
                     ::core::result::Result::Ok(())
                 }
                 fn __rustango_assign_from_sqlite_row(
                     &mut self,
-                    _returning_row: &#root::sql::SqliteReturningRow,
-                ) -> ::core::result::Result<(), #root::sql::ExecError> {
+                    _returning_row: &#root::__rt::sql::SqliteReturningRow,
+                ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #( #auto_assigns_sqlite )*
                     #( #generated_assigns_sqlite )*
                     #( #stamp_assigns_sqlite )*
@@ -8400,9 +8416,9 @@ fn inherent_impl_tokens(
         #[doc(hidden)]
         #[cfg(feature = "postgres")]
         pub fn __rustango_from_aliased_row(
-            row: &#root::sql::sqlx::postgres::PgRow,
+            row: &#root::__rt::sql::sqlx::postgres::PgRow,
             prefix: &str,
-        ) -> ::core::result::Result<Self, #root::sql::sqlx::Error> {
+        ) -> ::core::result::Result<Self, #root::__rt::sql::sqlx::Error> {
             ::core::result::Result::Ok(Self {
                 #( #from_aliased_row_inits ),*
             })
@@ -8412,7 +8428,7 @@ fn inherent_impl_tokens(
     // cfg-aware macro_rules so PG-only builds expand to nothing.
     let from_aliased_row_inits_my = &fields.from_aliased_row_inits_my;
     let aliased_row_helper_my = quote! {
-        #root::__impl_my_aliased_row_decoder!(#struct_name, |row, prefix| {
+        #root::__rt::__impl_my_aliased_row_decoder!(#struct_name, |row, prefix| {
             #( #from_aliased_row_inits_my ),*
         });
     };
@@ -8420,7 +8436,7 @@ fn inherent_impl_tokens(
     // v0.27 Phase 3 — SQLite counterpart, same hygiene-aware closure
     // pattern + cfg gate on the `sqlite` feature.
     let aliased_row_helper_sqlite = quote! {
-        #root::__impl_sqlite_aliased_row_decoder!(#struct_name, |row, prefix| {
+        #root::__rt::__impl_sqlite_aliased_row_decoder!(#struct_name, |row, prefix| {
             #( #from_aliased_row_inits ),*
         });
     };
@@ -8450,8 +8466,8 @@ fn inherent_impl_tokens(
             quote! {
                 #[doc = #doc]
                 #[must_use]
-                pub fn #fn_ident() -> #root::query::QuerySet<#struct_name> {
-                    #root::query::QuerySet::new()
+                pub fn #fn_ident() -> #root::__rt::query::QuerySet<#struct_name> {
+                    #root::__rt::query::QuerySet::new()
                 }
             }
         })
@@ -8461,8 +8477,8 @@ fn inherent_impl_tokens(
         impl #struct_name {
             /// Start a new `QuerySet` over this model.
             #[must_use]
-            pub fn objects() -> #root::query::QuerySet<#struct_name> {
-                #root::query::QuerySet::new()
+            pub fn objects() -> #root::__rt::query::QuerySet<#struct_name> {
+                #root::__rt::query::QuerySet::new()
             }
 
             /// Eloquent-shape alias of [`Self::objects`]. Returns
@@ -8478,8 +8494,8 @@ fn inherent_impl_tokens(
             /// Both names point at the same underlying constructor;
             /// neither is preferred.
             #[must_use]
-            pub fn query() -> #root::query::QuerySet<#struct_name> {
-                #root::query::QuerySet::new()
+            pub fn query() -> #root::__rt::query::QuerySet<#struct_name> {
+                #root::__rt::query::QuerySet::new()
             }
 
             #( #extra_manager_fns )*
@@ -8555,12 +8571,12 @@ fn column_module_tokens(
             #[derive(::core::clone::Clone, ::core::marker::Copy)]
             pub struct #col_ty;
 
-            impl #root::core::Column for #col_ty {
+            impl #root::__rt::core::Column for #col_ty {
                 type Model = super::#struct_name;
                 type Value = #value_ty;
                 const NAME: &'static str = #name;
                 const COLUMN: &'static str = #column;
-                const FIELD_TYPE: #root::core::FieldType = #field_type_tokens;
+                const FIELD_TYPE: #root::__rt::core::FieldType = #field_type_tokens;
             }
         }
     });
@@ -8590,9 +8606,9 @@ fn require_pk_tokens(root: &TokenStream2, pk_ident: &syn::Ident, pk_is_auto: boo
         return quote!();
     }
     quote! {
-        if matches!(self.#pk_ident, #root::sql::Auto::Unset) {
+        if matches!(self.#pk_ident, #root::__rt::sql::Auto::Unset) {
             return ::core::result::Result::Err(
-                #root::sql::sqlx::Error::RowNotFound.into(),
+                #root::__rt::sql::sqlx::Error::RowNotFound.into(),
             );
         }
     }
@@ -8663,23 +8679,23 @@ fn from_row_impl_tokens(
     // entry is already in `field: expr` shape, the existing tokens slot in.
     quote! {
         #[cfg(feature = "postgres")]
-        impl<'r> #root::sql::sqlx::FromRow<'r, #root::sql::sqlx::postgres::PgRow>
+        impl<'r> #root::__rt::sql::sqlx::FromRow<'r, #root::__rt::sql::sqlx::postgres::PgRow>
             for #struct_name
         {
             fn from_row(
-                row: &'r #root::sql::sqlx::postgres::PgRow,
-            ) -> ::core::result::Result<Self, #root::sql::sqlx::Error> {
+                row: &'r #root::__rt::sql::sqlx::postgres::PgRow,
+            ) -> ::core::result::Result<Self, #root::__rt::sql::sqlx::Error> {
                 ::core::result::Result::Ok(Self {
                     #( #from_row_inits ),*
                 })
             }
         }
 
-        #root::__impl_my_from_row!(#struct_name, |row| {
+        #root::__rt::__impl_my_from_row!(#struct_name, |row| {
             #( #from_row_inits_my ),*
         });
 
-        #root::__impl_sqlite_from_row!(#struct_name, |row| {
+        #root::__rt::__impl_sqlite_from_row!(#struct_name, |row| {
             #( #from_row_inits ),*
         });
     }
@@ -12149,21 +12165,21 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
     let field_type_tokens = if kind == DetectedKind::Vector {
         let root = rustango_root();
         let dims = attrs.vector_dims.unwrap_or(0);
-        quote!(#root::core::FieldType::Vector(#dims))
+        quote!(#root::__rt::core::FieldType::Vector(#dims))
     } else if kind == DetectedKind::Geometry {
         // PostGIS (#443): the `geometry(srid = N)` attribute supplies the
         // SRID that the bare `Point` Rust type can't carry, so emit
         // `FieldType::Geometry(N)` rather than the `Geometry(0)` fallback.
         let root = rustango_root();
         let srid = attrs.geometry_srid.unwrap_or(0);
-        quote!(#root::core::FieldType::Geometry(#srid))
+        quote!(#root::__rt::core::FieldType::Geometry(#srid))
     } else {
         kind.variant_tokens()
     };
     let max_length = optional_u32(attrs.max_length);
     let decimal = match decimal_spec {
         Some((p, s)) => {
-            quote!(::core::option::Option::Some(#root::core::DecimalSpec::new(#p, #s)))
+            quote!(::core::option::Option::Some(#root::__rt::core::DecimalSpec::new(#p, #s)))
         }
         None => quote!(::core::option::Option::None),
     };
@@ -12217,7 +12233,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
                 other => unreachable!("on_delete `{other}` should have been rejected at parse"),
             };
             quote!(::core::option::Option::Some(
-                #root::core::OnDeleteAction::#variant
+                #root::__rt::core::OnDeleteAction::#variant
             ))
         }
     };
@@ -12230,7 +12246,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
     let sealed_guard = match (attrs.secret, cast_type(&field.ty)) {
         (Some(false), Some(ty)) => quote! {
             const _: () = ::core::assert!(
-                !::core::matches!(<#ty>::FIELD_CAST, #root::core::FieldCast::Sealed),
+                !::core::matches!(<#ty>::FIELD_CAST, #root::__rt::core::FieldCast::Sealed),
                 "`#[rustango(secret = false)]` on a sealed cast: it is always a credential",
             );
         },
@@ -12239,7 +12255,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
     let schema = quote! {{
         #sealed_guard
         #text_enum_guard
-        #root::core::FieldSchema::from_parts(#root::core::FieldSchemaParts {
+        #root::__rt::core::FieldSchema::from_parts(#root::__rt::core::FieldSchemaParts {
             name: #name,
             column: #column_lit,
             ty: #field_type_tokens,
@@ -12262,7 +12278,7 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
             blank: #blank,
             case_insensitive: #case_insensitive,
             fk_on_delete: #fk_on_delete,
-            validators: &[ #( #root::core::__validator_names::#validators ),* ],
+            validators: &[ #( #root::__rt::core::__validator_names::#validators ),* ],
             cast: #cast,
             secret: #secret,
             decimal: #decimal,
@@ -12273,34 +12289,34 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
     let decimal_column = kind == DetectedKind::Decimal && !detected_auto && fk_inner.is_none();
     // A sized one reads at its scale on every backend.
     let (from_row_init, from_aliased_row_init) = if let Some((p, s)) = decimal_spec {
-        let spec = quote!(#root::core::DecimalSpec::new(#p, #s));
+        let spec = quote!(#root::__rt::core::DecimalSpec::new(#p, #s));
         (
-            quote! { #ident: #root::sql::try_get_flat_scaled(row, #column_lit, #spec)? },
+            quote! { #ident: #root::__rt::sql::try_get_flat_scaled(row, #column_lit, #spec)? },
             quote! {
-                #ident: #root::sql::try_get_flat_scaled(
+                #ident: #root::__rt::sql::try_get_flat_scaled(
                     row,
-                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
                     #spec,
                 )?
             },
         )
     } else if decimal_column {
         (
-            quote! { #ident: #root::sql::try_get_flat(row, #column_lit)? },
+            quote! { #ident: #root::__rt::sql::try_get_flat(row, #column_lit)? },
             quote! {
-                #ident: #root::sql::try_get_flat(
+                #ident: #root::__rt::sql::try_get_flat(
                     row,
-                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
                 )?
             },
         )
     } else {
         (
-            quote! { #ident: #root::sql::sqlx::Row::try_get(row, #column_lit)? },
+            quote! { #ident: #root::__rt::sql::sqlx::Row::try_get(row, #column_lit)? },
             quote! {
-                #ident: #root::sql::sqlx::Row::try_get(
+                #ident: #root::__rt::sql::sqlx::Row::try_get(
                     row,
-                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
                 )?
             },
         )
@@ -12310,11 +12326,11 @@ fn process_field<'a>(field: &'a syn::Field, model: &OwnModel<'_>) -> syn::Result
     let uuid_column = kind == DetectedKind::Uuid && !detected_auto && fk_inner.is_none();
     let (from_row_init_my, from_aliased_row_init_my) = if uuid_column {
         (
-            quote! { #ident: #root::sql::try_get_flat_my(row, #column_lit)? },
+            quote! { #ident: #root::__rt::sql::try_get_flat_my(row, #column_lit)? },
             quote! {
-                #ident: #root::sql::try_get_flat_my(
+                #ident: #root::__rt::sql::try_get_flat_my(
                     row,
-                    #root::core::joins::joined_label(prefix, #column_lit).as_str(),
+                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
                 )?
             },
         )
@@ -12537,14 +12553,14 @@ fn text_enum_guard(field: &syn::Field, attrs: &FieldAttrs) -> TokenStream2 {
             let msg = format!("field `{fname}`: `default` names no variant of its `TextEnum`");
             quote! {
                 const _: () = ::core::assert!(
-                    #root::core::text_enum::has_value(<#ty as #root::core::TextEnum>::VARIANTS, #v),
+                    #root::__rt::core::text_enum::has_value(<#ty as #root::__rt::core::TextEnum>::VARIANTS, #v),
                     #msg,
                 );
             }
         });
     quote! {
         const _: () = ::core::assert!(
-            <#ty as #root::core::TextEnum>::MAX_LEN <= #max_length,
+            <#ty as #root::__rt::core::TextEnum>::MAX_LEN <= #max_length,
             #too_short,
         );
         #default_check
@@ -12560,8 +12576,8 @@ fn field_choices(field: &syn::Field, attrs: &FieldAttrs) -> TokenStream2 {
     let root = rustango_root();
     let ty = option_inner(&field.ty).unwrap_or(&field.ty);
     quote!({
-        const N: usize = <#ty as #root::core::TextEnum>::VARIANTS.len();
-        const PAIRS: [(&str, &str); N] = #root::core::text_enum::choices::<#ty, N>();
+        const N: usize = <#ty as #root::__rt::core::TextEnum>::VARIANTS.len();
+        const PAIRS: [(&str, &str); N] = #root::__rt::core::text_enum::choices::<#ty, N>();
         const CHOICES: &[(&str, &str)] = &PAIRS;
         ::core::option::Option::Some(CHOICES)
     })
@@ -12699,22 +12715,22 @@ fn relation_tokens(
                     )
                 })?;
             return Ok(quote! {
-                ::core::option::Option::Some(#root::core::Relation::fk(#table, #on))
+                ::core::option::Option::Some(#root::__rt::core::Relation::fk(#table, #on))
             });
         }
         // No `on`: the target's PK column, which may be renamed.
         let on = match attrs.on.as_deref() {
             Some(on) => quote!(#on),
             None => quote! {
-                match <#inner as #root::core::Model>::SCHEMA.pk_column() {
+                match <#inner as #root::__rt::core::Model>::SCHEMA.pk_column() {
                     ::core::option::Option::Some(c) => c,
                     ::core::option::Option::None => "id",
                 }
             },
         };
         return Ok(quote! {
-            ::core::option::Option::Some(#root::core::Relation::fk(
-                <#inner as #root::core::Model>::SCHEMA.table,
+            ::core::option::Option::Some(#root::__rt::core::Relation::fk(
+                <#inner as #root::__rt::core::Model>::SCHEMA.table,
                 #on,
             ))
         });
@@ -12733,14 +12749,14 @@ fn relation_tokens(
             // inside Self::SCHEMA's own initializer.
             let resolved = if to == "self" { table } else { to };
             Ok(quote! {
-                ::core::option::Option::Some(#root::core::Relation::fk(#resolved, #on))
+                ::core::option::Option::Some(#root::__rt::core::Relation::fk(#resolved, #on))
             })
         }
         (None, Some(to)) => {
             let on = attrs.on.as_deref().unwrap_or("id");
             let resolved = if to == "self" { table } else { to };
             Ok(quote! {
-                ::core::option::Option::Some(#root::core::Relation::o2o(#resolved, #on))
+                ::core::option::Option::Some(#root::__rt::core::Relation::o2o(#resolved, #on))
             })
         }
         (None, None) => {
@@ -12806,51 +12822,51 @@ impl DetectedKind {
     fn variant_tokens(self) -> TokenStream2 {
         let root = rustango_root();
         match self {
-            Self::I16 => quote!(#root::core::FieldType::I16),
-            Self::I32 => quote!(#root::core::FieldType::I32),
-            Self::I64 => quote!(#root::core::FieldType::I64),
-            Self::F32 => quote!(#root::core::FieldType::F32),
-            Self::F64 => quote!(#root::core::FieldType::F64),
-            Self::Bool => quote!(#root::core::FieldType::Bool),
-            Self::String => quote!(#root::core::FieldType::String),
-            Self::DateTime => quote!(#root::core::FieldType::DateTime),
-            Self::Date => quote!(#root::core::FieldType::Date),
-            Self::Time => quote!(#root::core::FieldType::Time),
-            Self::Uuid => quote!(#root::core::FieldType::Uuid),
-            Self::Json => quote!(#root::core::FieldType::Json),
-            Self::Decimal => quote!(#root::core::FieldType::Decimal),
-            Self::Binary => quote!(#root::core::FieldType::Binary),
+            Self::I16 => quote!(#root::__rt::core::FieldType::I16),
+            Self::I32 => quote!(#root::__rt::core::FieldType::I32),
+            Self::I64 => quote!(#root::__rt::core::FieldType::I64),
+            Self::F32 => quote!(#root::__rt::core::FieldType::F32),
+            Self::F64 => quote!(#root::__rt::core::FieldType::F64),
+            Self::Bool => quote!(#root::__rt::core::FieldType::Bool),
+            Self::String => quote!(#root::__rt::core::FieldType::String),
+            Self::DateTime => quote!(#root::__rt::core::FieldType::DateTime),
+            Self::Date => quote!(#root::__rt::core::FieldType::Date),
+            Self::Time => quote!(#root::__rt::core::FieldType::Time),
+            Self::Uuid => quote!(#root::__rt::core::FieldType::Uuid),
+            Self::Json => quote!(#root::__rt::core::FieldType::Json),
+            Self::Decimal => quote!(#root::__rt::core::FieldType::Decimal),
+            Self::Binary => quote!(#root::__rt::core::FieldType::Binary),
             Self::ArrayText => {
-                quote!(#root::core::FieldType::Array(#root::core::ArrayElem::Text))
+                quote!(#root::__rt::core::FieldType::Array(#root::__rt::core::ArrayElem::Text))
             }
             Self::ArrayInt => {
-                quote!(#root::core::FieldType::Array(#root::core::ArrayElem::Int))
+                quote!(#root::__rt::core::FieldType::Array(#root::__rt::core::ArrayElem::Int))
             }
             Self::ArrayBigInt => {
-                quote!(#root::core::FieldType::Array(#root::core::ArrayElem::BigInt))
+                quote!(#root::__rt::core::FieldType::Array(#root::__rt::core::ArrayElem::BigInt))
             }
             Self::RangeInt => {
-                quote!(#root::core::FieldType::Range(#root::core::RangeElem::Int))
+                quote!(#root::__rt::core::FieldType::Range(#root::__rt::core::RangeElem::Int))
             }
             Self::RangeBigInt => {
-                quote!(#root::core::FieldType::Range(#root::core::RangeElem::BigInt))
+                quote!(#root::__rt::core::FieldType::Range(#root::__rt::core::RangeElem::BigInt))
             }
             Self::RangeNumeric => {
-                quote!(#root::core::FieldType::Range(#root::core::RangeElem::Numeric))
+                quote!(#root::__rt::core::FieldType::Range(#root::__rt::core::RangeElem::Numeric))
             }
             Self::RangeDate => {
-                quote!(#root::core::FieldType::Range(#root::core::RangeElem::Date))
+                quote!(#root::__rt::core::FieldType::Range(#root::__rt::core::RangeElem::Date))
             }
             Self::RangeDateTime => {
-                quote!(#root::core::FieldType::Range(#root::core::RangeElem::DateTime))
+                quote!(#root::__rt::core::FieldType::Range(#root::__rt::core::RangeElem::DateTime))
             }
-            Self::HStore => quote!(#root::core::FieldType::HStore),
+            Self::HStore => quote!(#root::__rt::core::FieldType::HStore),
             // Dimension comes from the `vector(dims = N)` attribute,
             // applied at the emission site; `0` here is just a fallback.
-            Self::Vector => quote!(#root::core::FieldType::Vector(0)),
+            Self::Vector => quote!(#root::__rt::core::FieldType::Vector(0)),
             // SRID comes from the `geometry(srid = N)` attribute, applied
             // at the emission site; `0` here is just a fallback.
-            Self::Geometry => quote!(#root::core::FieldType::Geometry(0)),
+            Self::Geometry => quote!(#root::__rt::core::FieldType::Geometry(0)),
         }
     }
 
@@ -13435,11 +13451,11 @@ fn expand_form(input: &DeriveInput) -> syn::Result<TokenStream2> {
     };
 
     Ok(quote! {
-        impl #root::forms::Form for #struct_name {
+        impl #root::__rt::forms::Form for #struct_name {
             fn parse(
                 #data_param: &::std::collections::HashMap<::std::string::String, ::std::string::String>,
-            ) -> ::core::result::Result<Self, #root::forms::FormErrors> {
-                let mut #errs = #root::forms::FormErrors::default();
+            ) -> ::core::result::Result<Self, #root::__rt::forms::FormErrors> {
+                let mut #errs = #root::__rt::forms::FormErrors::default();
                 #( #field_blocks )*
                 #cross_field_call
                 if !#errs.is_empty() {
@@ -13573,7 +13589,7 @@ fn render_form_field_parse(
     let root = rustango_root();
     // Strict, as ModelForm: an unknown spelling is an error, not `true`.
     let checkbox = quote! {
-        match #root::forms::checkbox(__s) {
+        match #root::__rt::forms::checkbox(__s) {
             ::core::option::Option::Some(__b) => __b,
             ::core::option::Option::None => {
                 #errs.add(#name_lit, "Enter true or false.");
@@ -13928,7 +13944,7 @@ fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let update_lits = perms.update.iter().map(|s| s.as_str());
         let destroy_lits = perms.destroy.iter().map(|s| s.as_str());
         quote! {
-            .permissions(#root::viewset::ViewSetPerms {
+            .permissions(#root::__rt::viewset::ViewSetPerms {
                 list:     ::std::vec![ #(#list_lits.to_owned()),* ],
                 retrieve: ::std::vec![ #(#retrieve_lits.to_owned()),* ],
                 create:   ::std::vec![ #(#create_lits.to_owned()),* ],
@@ -13950,10 +13966,10 @@ fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
             /// exist on a project built without the `postgres` feature.
             pub fn router(
                 prefix: &str,
-                pool: impl ::core::convert::Into<#root::sql::Pool>,
-            ) -> #root::__axum::Router {
-                #root::viewset::ViewSet::for_model(
-                    <#model_path as #root::core::Model>::SCHEMA,
+                pool: impl ::core::convert::Into<#root::__rt::sql::Pool>,
+            ) -> #root::__rt::axum::Router {
+                #root::__rt::viewset::ViewSet::for_model(
+                    <#model_path as #root::__rt::core::Model>::SCHEMA,
                     &[ #(#field_lits),* ],
                 )
                     #filter_fields_call
@@ -14572,7 +14588,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let src_ident = ident_from_name(&src_name, ident.span());
             let slug_ident = syn::Ident::new(slug_field, ident.span());
             quote! {
-                #ident: #root::serializer::LoadedRelation::render(
+                #ident: #root::__rt::serializer::LoadedRelation::render(
                     &model.#src_ident,
                     |__loaded| ::core::clone::Clone::clone(&__loaded.#slug_ident),
                     ::core::default::Default::default,
@@ -14608,9 +14624,9 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 quote! { ::core::default::Default::default }
             };
             quote! {
-                #ident: #root::serializer::LoadedRelation::render(
+                #ident: #root::__rt::serializer::LoadedRelation::render(
                     &model.#src_ident,
-                    |__loaded| #root::serializer::ModelSerializer::from_model(__loaded),
+                    |__loaded| #root::__rt::serializer::ModelSerializer::from_model(__loaded),
                     #unloaded,
                 )
             }
@@ -14678,14 +14694,14 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
             // A bound the field's type cannot take is a compile error, not a no-op.
             let ty = &fi.ty;
             let len_check = (fi.attrs.max_length.is_some() || fi.attrs.min_length.is_some())
-                .then(|| quote! { #root::forms::validators::assert_length_bounded::<#ty>(); });
+                .then(|| quote! { #root::__rt::forms::validators::assert_length_bounded::<#ty>(); });
             let num_check = (fi.attrs.min.is_some() || fi.attrs.max.is_some())
-                .then(|| quote! { #root::forms::validators::assert_number_bounded::<#ty>(); });
+                .then(|| quote! { #root::__rt::forms::validators::assert_number_bounded::<#ty>(); });
             quote! {
                 #len_check
                 #num_check
                 if __sent(#fname) {
-                    let __sf = <#model_path as #root::core::Model>::SCHEMA.field(#mname);
+                    let __sf = <#model_path as #root::__rt::core::Model>::SCHEMA.field(#mname);
                     let __max_length: ::core::option::Option<usize> = #attr_max_len
                         .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
                     let __min_length: ::core::option::Option<usize> = #attr_min_len;
@@ -14694,13 +14710,13 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     let __max: ::core::option::Option<i64> =
                         #attr_max.or_else(|| __sf.and_then(|__f| __f.max));
                     let __choices = __sf.and_then(|__f| __f.choices);
-                    let __v = #root::__serde_json::to_value(&self.#ident)
-                        .unwrap_or(#root::__serde_json::Value::Null);
-                    #root::forms::validators::check_value(
+                    let __v = #root::__rt::serde_json::to_value(&self.#ident)
+                        .unwrap_or(#root::__rt::serde_json::Value::Null);
+                    #root::__rt::forms::validators::check_value(
                         #fname, &__v, __max_length, __min_length, __min, __max, __choices,
                         &mut __errors,
                     );
-                    #root::forms::validators::check_model_rules(#fname, &__v, __sf, &mut __errors);
+                    #root::__rt::forms::validators::check_model_rules(#fname, &__v, __sf, &mut __errors);
                 }
             }
         })
@@ -14749,7 +14765,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
     // choices, serializer-attr-or-model), then per-field validators, then
     // the cross-field hook. Field rules run only where `__sent(name)` (#1995).
     let checks = quote! {
-        let mut __errors = #root::forms::FormErrors::default();
+        let mut __errors = #root::__rt::forms::FormErrors::default();
         #( #constraint_blocks )*
         #( #validator_calls )*
         #cross_validate_call
@@ -14781,7 +14797,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 /// and (when declared) the container-level cross-field
                 /// validator. Aggregates errors into `FormErrors` keyed by
                 /// the field name. Returns `Ok(())` when all pass.
-                pub fn validate(&self) -> ::core::result::Result<(), #root::forms::FormErrors> {
+                pub fn validate(&self) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
                     #validate_body
                 }
             }
@@ -14795,7 +14811,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
     // model count); otherwise the trait's default no-op is used.
     let trait_validate_override = if has_run_validations {
         quote! {
-            fn validate(&self) -> ::core::result::Result<(), #root::forms::FormErrors> {
+            fn validate(&self) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
                 #validate_body
             }
         }
@@ -14819,10 +14835,10 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 /// `from_model` itself can't await an SQL query.
                 pub fn #setter(
                     &mut self,
-                    models: &[<#many_ty as #root::serializer::ModelSerializer>::Model],
+                    models: &[<#many_ty as #root::__rt::serializer::ModelSerializer>::Model],
                 ) -> &mut Self {
                     self.#ident = models.iter()
-                        .map(<#many_ty as #root::serializer::ModelSerializer>::from_model)
+                        .map(<#many_ty as #root::__rt::serializer::ModelSerializer>::from_model)
                         .collect();
                     self
                 }
@@ -14948,7 +14964,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 quote! {
                     #ident: match __obj.and_then(|__o| __o.get(#fname)) {
                         ::core::option::Option::Some(__v) => {
-                            match #root::__serde_json::from_value::<#ty>(
+                            match #root::__rt::serde_json::from_value::<#ty>(
                                 ::core::clone::Clone::clone(__v),
                             ) {
                                 ::core::result::Result::Ok(__x) => __x,
@@ -14976,7 +14992,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let ty = &fi.ty;
             quote! {
                 if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get(#fname)) {
-                    match #root::__serde_json::from_value::<#ty>(::core::clone::Clone::clone(__v)) {
+                    match #root::__rt::serde_json::from_value::<#ty>(::core::clone::Clone::clone(__v)) {
                         ::core::result::Result::Ok(__x) => __merged.#ident = __x,
                         ::core::result::Result::Err(__e) => {
                             __errors.add(#fname.to_owned(), __e.to_string());
@@ -14997,8 +15013,8 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 #[doc(hidden)]
                 fn __rustango_validate_patch(
                     &self,
-                    __obj: ::core::option::Option<&#root::__serde_json::Map<::std::string::String, #root::__serde_json::Value>>,
-                ) -> ::core::result::Result<(), #root::forms::FormErrors> {
+                    __obj: ::core::option::Option<&#root::__rt::serde_json::Map<::std::string::String, #root::__rt::serde_json::Value>>,
+                ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
                     #validate_patch_body
                 }
             }
@@ -15036,7 +15052,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     );
                     quote! {
                         .field_limits(
-                            <#model_path as #root::core::Model>::SCHEMA.field(#mname),
+                            <#model_path as #root::__rt::core::Model>::SCHEMA.field(#mname),
                             #a, #b, #c, #d,
                         )
                     }
@@ -15044,7 +15060,7 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 quote! {
                     .property(
                         #name_lit,
-                        <#ty as #root::openapi::OpenApiSchema>::openapi_schema()
+                        <#ty as #root::__rt::openapi::OpenApiSchema>::openapi_schema()
                             #limits_call
                             #nullable_call,
                     )
@@ -15056,9 +15072,9 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 .map(|fi| fi.ser_name.clone())
                 .collect();
             quote! {
-                impl #root::openapi::OpenApiSchema for #struct_name {
-                    fn openapi_schema() -> #root::openapi::Schema {
-                        #root::openapi::Schema::object()
+                impl #root::__rt::openapi::OpenApiSchema for #struct_name {
+                    fn openapi_schema() -> #root::__rt::openapi::Schema {
+                        #root::__rt::openapi::Schema::object()
                             #( #property_calls )*
                             .required([ #( #required_lits ),* ])
                     }
@@ -15076,8 +15092,8 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let name = &fi.ser_name;
         if let Some(inner) = &fi.attrs.many {
             return Some(quote! {
-                (#name, <<#inner as #root::serializer::ModelSerializer>::Model
-                    as #root::core::Model>::SCHEMA.table)
+                (#name, <<#inner as #root::__rt::serializer::ModelSerializer>::Model
+                    as #root::__rt::core::Model>::SCHEMA.table)
             });
         }
         if !(fi.attrs.nested || fi.attrs.slug.is_some()) {
@@ -15091,12 +15107,12 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
             .to_owned();
         let src_ident = ident_from_name(&src_name, fi.ident.span());
         Some(quote! {
-            (#name, #root::serializer::relation_table(|__m: &#model_path| &__m.#src_ident))
+            (#name, #root::__rt::serializer::relation_table(|__m: &#model_path| &__m.#src_ident))
         })
     });
 
     Ok(quote! {
-        impl #root::serializer::ModelSerializer for #struct_name {
+        impl #root::__rt::serializer::ModelSerializer for #struct_name {
             type Model = #model_path;
 
             fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
@@ -15126,9 +15142,9 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
 
             fn from_writable_json(
-                __body: &#root::__serde_json::Value,
-            ) -> ::core::result::Result<Self, #root::forms::FormErrors> {
-                let mut __errors = #root::forms::FormErrors::default();
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<Self, #root::__rt::forms::FormErrors> {
+                let mut __errors = #root::__rt::forms::FormErrors::default();
                 let __obj = __body.as_object();
                 let __out = Self {
                     #( #from_writable_json_inits ),*
@@ -15142,12 +15158,12 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn validate_patch(
                 __stored: &Self::Model,
-                __body: &#root::__serde_json::Value,
-            ) -> ::core::result::Result<(), #root::forms::FormErrors> {
-                let mut __errors = #root::forms::FormErrors::default();
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                let mut __errors = #root::__rt::forms::FormErrors::default();
                 let __obj = __body.as_object();
                 #[allow(unused_mut)]
-                let mut __merged = <Self as #root::serializer::ModelSerializer>::from_model(__stored);
+                let mut __merged = <Self as #root::__rt::serializer::ModelSerializer>::from_model(__stored);
                 #( #patch_overlays )*
                 if !__errors.is_empty() {
                     return ::core::result::Result::Err(__errors);
@@ -15160,13 +15176,13 @@ fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         #patch_validate_helper
 
-        impl #root::__serde::Serialize for #struct_name {
+        impl #root::__rt::serde::Serialize for #struct_name {
             fn serialize<S>(&self, serializer: S)
                 -> ::core::result::Result<S::Ok, S::Error>
             where
-                S: #root::__serde::Serializer,
+                S: #root::__rt::serde::Serializer,
             {
-                use #root::__serde::ser::SerializeStruct;
+                use #root::__rt::serde::ser::SerializeStruct;
                 let mut __state = serializer.serialize_struct(
                     #struct_name_lit,
                     #output_field_count,
@@ -15676,7 +15692,8 @@ mod field_attr_tests {
             }
         };
         let out = expand(&input).expect("derives").to_string();
-        assert_eq!(out.matches("message_set_pool").count(), 1, "{out}");
+        // Only `sender` adds `User::message_set`; the `+` FKs add none.
+        assert_eq!(out.matches("fn message_set").count(), 1, "{out}");
         assert!(!out.contains("impl other :: Account {"), "{out}");
     }
 
