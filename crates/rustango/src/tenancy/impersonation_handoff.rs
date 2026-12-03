@@ -37,7 +37,7 @@
 //! shared store (Redis `SETNX`, or a `rustango_used_jti` table) would
 //! close that. Ended impersonations are kept there too (#2038).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -180,35 +180,24 @@ pub fn decode(
 
 /// Tracks which handoff tokens have been redeemed.
 ///
-/// Storage comes from [`crate::jti_store::JtiStore`]. The default is
-/// in-process; pass a shared store to [`Self::with_store`] to make it
-/// work across processes.
+/// Storage comes from [`crate::jti_store::JtiStore`]; the tenant admin
+/// uses a [`DbJtiStore`](crate::tenancy::DbJtiStore) on the registry.
 pub struct JtiBlacklist {
     store: Arc<dyn crate::jti_store::JtiStore>,
 }
 
 impl JtiBlacklist {
-    /// An in-memory store, fine for one process. Use
-    /// [`Self::with_store`] when you run more than one.
+    #[cfg(test)]
     fn new() -> Self {
         Self {
             store: Arc::new(crate::jti_store::InMemoryJtiStore::new()),
         }
     }
 
-    /// Back the blacklist with your own store, e.g. a shared one for a
-    /// multi-process deployment.
+    /// Back the blacklist with `store`, shared by every replica.
     #[must_use]
     pub fn with_store(store: Arc<dyn crate::jti_store::JtiStore>) -> Self {
         Self { store }
-    }
-
-    /// Process-wide singleton over the in-memory store. Run more than
-    /// one process and you want your own [`Self::with_store`] instead,
-    /// passed into the redeem path.
-    pub fn shared() -> &'static Self {
-        static INSTANCE: OnceLock<JtiBlacklist> = OnceLock::new();
-        INSTANCE.get_or_init(Self::new)
     }
 
     /// `true` if the jti was already marked used.

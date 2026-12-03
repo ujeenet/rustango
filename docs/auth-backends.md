@@ -99,9 +99,10 @@ through this backend until it expires on its own. Share one store between the
 lifecycle and the backend to make logout take effect:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis in prod
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let backend = JwtBackend::new(secret).with_jti_store(Arc::clone(&shared));
 ```

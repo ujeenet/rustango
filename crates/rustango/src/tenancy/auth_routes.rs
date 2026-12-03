@@ -78,11 +78,10 @@ pub struct Config {
     /// session secret is reused. Set explicitly for projects that
     /// want separate signing keys for cookie sessions vs API JWTs.
     pub session_secret: Option<Vec<u8>>,
-    /// Revocation store. `None` keeps the default
-    /// [`InMemoryJtiStore`](crate::jti_store::InMemoryJtiStore), which
-    /// is single-process and forgets every revocation on restart — so
-    /// on more than one replica `/logout` is best-effort (#1190). Pass
-    /// a Redis- or database-backed store for a real deployment.
+    /// Revocation store. `None` (default) keeps revocations in the
+    /// registry database of the request's tenant context, seen by every
+    /// replica. [`InMemoryJtiStore`](crate::jti_store::InMemoryJtiStore)
+    /// is single-process: a logout there is unseen by other replicas.
     pub jti_store: Option<Arc<dyn crate::jti_store::JtiStore>>,
     /// Extra claims baked into both tokens at login, on top of the
     /// `tenant` claim the router always sets. Every refresh runs
@@ -239,8 +238,8 @@ impl Config {
 /// hook, shared by the router, [`require_bearer`] and
 /// [`JwtAuth::verify_for_tenant`]. Cheap to clone.
 ///
-/// Build **one** and share it: a second instance has its own in-memory
-/// revocation list, so a logout through one is not seen by the other.
+/// Build **one** and share it: clones share one revocation store and
+/// refresh rate limit.
 ///
 /// ```no_run
 /// use axum::{middleware, Router};
@@ -292,8 +291,8 @@ impl JwtAuth {
                 tracing::warn!(
                     target: "rustango::tenancy",
                     "JWT revocation uses an in-memory store: a logged-out token still works on \
-                     other replicas and after a restart; set `auth_routes::Config::jti_store` \
-                     to a Redis or database store"
+                     other replicas and after a restart; leave `auth_routes::Config::jti_store` \
+                     unset to keep revocations in the registry"
                 );
             });
         }
@@ -363,6 +362,7 @@ impl JwtAuth {
         bearer: &str,
         tenant: &Tenant<DB>,
     ) -> impl std::future::Future<Output = Result<i64, &'static str>> + Send + 'static {
+        self.0.jwt.bind_registry(tenant.registry());
         let (auth, bearer) = (self.clone(), bearer.to_owned());
         let (bound, pool) = (TenantSlug::of(&tenant.org), tenant.pool().clone());
         async move {
@@ -623,7 +623,7 @@ async fn login_in(
     };
     use crate::tenancy::auth::User;
 
-    let tenant = bound_tenant(&t)?;
+    let tenant = bound_tenant(&auth, &t)?;
     let meta = meta_from_parts(&extensions, &headers, Some("/auth/login"));
     let fire_failed = |reason: AuthFailureReason| -> UserLoginFailedContext {
         UserLoginFailedContext {
@@ -771,7 +771,7 @@ async fn refresh_in(
     body: RefreshInput,
 ) -> Result<Json<RefreshOutput>, Response> {
     let refused = || err(StatusCode::UNAUTHORIZED, "invalid or expired refresh token");
-    let tenant = bound_tenant(&t)?;
+    let tenant = bound_tenant(&auth, &t)?;
     let jwt = auth.lifecycle();
     // Revocation is checked by the rotation below; decoding without it
     // lets a replayed token be told apart and its family revoked (#1854).
@@ -888,7 +888,7 @@ async fn logout_in(
 ) -> Result<StatusCode, Response> {
     let jwt = auth.lifecycle();
     use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
-    let tenant = bound_tenant(&t)?;
+    let tenant = bound_tenant(&auth, &t)?;
     let ours = |c: &crate::tenancy::jwt_lifecycle::JwtClaims| {
         c.user_id_in(UserTokenScope::Tenant(&tenant)).is_ok()
     };
@@ -1114,7 +1114,7 @@ async fn session_user(
 ) -> Result<Option<crate::tenancy::auth::User>, Response> {
     // The reason is deliberately not echoed: "expired" vs "wrong tenant"
     // vs "revoked" tells a prober which of those they achieved.
-    session_user_in(auth, token, &bound_tenant(t)?, t.pool())
+    session_user_in(auth, token, &bound_tenant(auth, t)?, t.pool())
         .await
         .map_err(|e| match e {
             SessionLookup::Refused => unauthorized("invalid or expired token"),
@@ -1162,7 +1162,9 @@ async fn session_user_in(
 }
 
 /// The resolved tenant tokens bind to; a 500 for an org with no id.
-fn bound_tenant(t: &TenantScope) -> Result<TenantSlug, Response> {
+/// Every handler starts here, so it also binds the default JTI store.
+fn bound_tenant(auth: &JwtAuth, t: &TenantScope) -> Result<TenantSlug, Response> {
+    auth.0.jwt.bind_registry(t.registry());
     TenantSlug::of(&t.org).ok_or_else(|| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1523,6 +1525,9 @@ mod tests {
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
             .await
             .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
+            .await
+            .unwrap();
         let mut user = crate::testkit::user();
         user.insert(&pool).await.unwrap();
         let auth = JwtAuth::new(Config {
@@ -1640,6 +1645,9 @@ mod tests {
     ) -> (JwtAuth, crate::sql::Pool, crate::tenancy::auth::User) {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
             .await
             .unwrap();
         let mut user = crate::tenancy::auth::User {
@@ -1821,6 +1829,9 @@ mod tests {
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
             .await
             .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
+            .await
+            .unwrap();
         let mut user = crate::testkit::user();
         user.insert(&pool).await.unwrap();
         let id = *user.id.get().unwrap();
@@ -1914,6 +1925,9 @@ mod tests {
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
             .await
             .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
+            .await
+            .unwrap();
         let mut user = crate::tenancy::auth::User {
             is_superuser: true,
             ..crate::testkit::user()
@@ -1959,6 +1973,9 @@ mod tests {
         });
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
             .await
             .unwrap();
         let mut user = crate::tenancy::auth::User {
@@ -2029,6 +2046,7 @@ mod tests {
     async fn config_uses_explicit_secret_when_set() {
         let cfg = Config {
             session_secret: Some(b"super-secret-key-for-tests-32b!!".to_vec()),
+            jti_store: Some(Arc::new(crate::jti_store::InMemoryJtiStore::new())),
             ..Default::default()
         };
         assert!(cfg.session_secret.as_ref().unwrap().len() >= 32);

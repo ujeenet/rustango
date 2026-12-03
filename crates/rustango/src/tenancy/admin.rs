@@ -285,9 +285,9 @@ where
             tera,
             // Shared and durable by default: an ended impersonation stays
             // ended on every replica and after a restart.
-            jti: super::impersonation_handoff::JtiBlacklist::with_store(Arc::new(
-                super::used_jti::DbJtiStore::new(self.pools.registry_pool()),
-            )),
+            jti: super::impersonation_handoff::JtiBlacklist::with_store(
+                super::used_jti::default_store(self.pools.registry_pool()),
+            ),
             link_apex: super::server::LinkApex::default(),
         });
         self

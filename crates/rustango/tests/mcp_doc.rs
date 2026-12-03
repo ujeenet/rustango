@@ -144,9 +144,10 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     let (skills, tools) = resolve_agent_grants_pool(&pool, agent_id).await.unwrap();
     assert_eq!(tools, vec!["add"]);
 
-    let jwt = Arc::new(JwtLifecycle::new(
-        b"doc-secret-at-least-32-bytes-long!!".to_vec(),
-    ));
+    let jwt = Arc::new(
+        JwtLifecycle::new(b"doc-secret-at-least-32-bytes-long!!".to_vec())
+            .with_jti_store(Arc::new(rustango::jti_store::InMemoryJtiStore::new())),
+    );
     let token = issue_agent_token(
         &jwt,
         agent_id,

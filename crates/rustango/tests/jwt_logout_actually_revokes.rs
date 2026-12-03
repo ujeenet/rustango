@@ -36,6 +36,13 @@ fn secret() -> Vec<u8> {
     vec![7u8; 32]
 }
 
+/// A lifecycle with no registry: revocations kept in this process.
+fn in_memory() -> JwtLifecycle {
+    JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
+        rustango::jti_store::InMemoryJtiStore::new(),
+    ))
+}
+
 /// User 42 in an in-memory SQLite, from `User::SCHEMA` so the DDL can't drift.
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
@@ -93,7 +100,7 @@ async fn auth_on(
 #[tokio::test]
 async fn the_backend_accepts_a_lifecycle_access_token() {
     let pool = pool().await;
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let backend = JwtBackend::new(secret());
     let pair = life.issue_pair(42);
 
@@ -113,7 +120,7 @@ async fn the_backend_accepts_a_lifecycle_access_token() {
 #[tokio::test]
 async fn a_refresh_token_is_refused_as_a_bearer() {
     let pool = pool().await;
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let backend = JwtBackend::new(secret());
     let pair = life.issue_pair(42);
 
@@ -206,7 +213,7 @@ async fn two_separate_stores_do_not_share_revocations() {
 /// the session outliving the logout by a week.
 #[tokio::test]
 async fn a_revoked_refresh_token_cannot_mint_new_access_tokens() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
 
     assert!(
@@ -249,7 +256,7 @@ fn claims(pairs: &[(&str, &str)]) -> serde_json::Map<String, serde_json::Value> 
 #[tokio::test]
 async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let pool = pool().await;
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let backend = JwtBackend::new(secret());
     let mut bound = claims(&[("tenant", "acme")]);
     bound.insert("org_id".into(), 1.into());
@@ -293,7 +300,7 @@ async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
 #[tokio::test]
 async fn an_agent_token_is_not_a_user_token() {
     let pool = pool().await;
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let backend = JwtBackend::new(secret());
     let token = life
         .issue_access_with(42, claims(&[("tenant", "acme"), ("kind", "agent")]))
