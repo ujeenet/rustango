@@ -118,7 +118,7 @@ una conexión durante la petición):
 
 ```rust
 use axum::http::StatusCode;
-use rustango::extractors::TenantScope;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::sql::CounterPool as _;
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
@@ -340,7 +340,7 @@ que una purga borra. Una `Org` sin id (no leída del registry) no tiene
 
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
-use rustango::extractors::TenantScope;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {

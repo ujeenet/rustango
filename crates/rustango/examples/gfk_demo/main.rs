@@ -38,9 +38,9 @@
 mod models;
 mod seed;
 
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::Model as _;
 use rustango::server::AppBuilder;
-use rustango::session::SessionSecret;
 
 use crate::models::{Article, Comment, Post, Tag};
 

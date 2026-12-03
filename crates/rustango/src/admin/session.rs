@@ -2,16 +2,16 @@
 //! form, a signed cookie and a sidebar `Logout`, without the tenancy
 //! stack.
 //!
-//! The HMAC primitive ([`crate::session::SessionSecret`] and
-//! [`crate::session::sign`]) lives at the crate root and is shared with
+//! The HMAC primitive ([`crate::auth::signed_cookie::SessionSecret`] and
+//! [`crate::auth::signed_cookie::sign`]) lives at the crate root and is shared with
 //! `tenancy::session`. Each module adds its own payload on top, so the
 //! two cookies differ in name and shape while the crypto stays in one
 //! place.
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::PasswordFingerprint;
-pub use crate::session::SessionSecret as AdminSessionSecret;
+use crate::auth::signed_cookie::PasswordFingerprint;
+pub use crate::auth::signed_cookie::SessionSecret as AdminSessionSecret;
 
 tokio::task_local! {
     /// Per-request session, set by the `require_session` middleware, so
@@ -132,10 +132,12 @@ impl AdminSession {
     /// Who authored a write, by id only: a username could pose as an
     /// operator. `as_token()` gives `user:<id>` or `operator:<id>:impersonating`.
     #[must_use]
-    pub fn actor(&self) -> crate::audit::AuditSource {
+    pub fn actor(&self) -> crate::orm::audit::AuditSource {
         match self.impersonated_by {
-            Some(id) => crate::audit::AuditSource::Custom(format!("operator:{id}:impersonating")),
-            None => crate::audit::AuditSource::User {
+            Some(id) => {
+                crate::orm::audit::AuditSource::Custom(format!("operator:{id}:impersonating"))
+            }
+            None => crate::orm::audit::AuditSource::User {
                 id: self.user_id.to_string(),
             },
         }
@@ -175,7 +177,7 @@ pub(crate) struct CookieAuth {
     pub(crate) exp: i64,
 }
 
-impl crate::session::Expiring for CookiePayload {
+impl crate::auth::signed_cookie::Expiring for CookiePayload {
     fn is_expired_at(&self, now: i64) -> bool {
         now >= self.exp
     }
@@ -229,9 +231,9 @@ pub(crate) fn encode_for(
         is_superuser: session.is_superuser,
         exp: chrono::Utc::now().timestamp() + ttl_secs,
         auth_hash: auth_hash.clone(),
-        iat: crate::session::issued_at(sessions_revoked_at),
+        iat: crate::auth::signed_cookie::issued_at(sessions_revoked_at),
     };
-    crate::session::SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, &payload)
+    crate::auth::signed_cookie::SealedToken::seal(secret.key(), ADMIN_SESSION_TAG, &payload)
 }
 
 /// Verify and decode a cookie value. Returns `Some` only when the
@@ -245,7 +247,8 @@ pub(crate) fn decode_full(
     value: &str,
 ) -> Option<(AdminSession, CookieAuth)> {
     let payload: CookiePayload =
-        crate::session::SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value).ok()?;
+        crate::auth::signed_cookie::SealedToken::open(secret.key(), ADMIN_SESSION_TAG, value)
+            .ok()?;
     Some((
         AdminSession::new(payload.user_id, payload.username, payload.is_superuser),
         CookieAuth {

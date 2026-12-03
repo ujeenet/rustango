@@ -12,7 +12,7 @@
 //! consulted by `.routed()` / `*_pool_for`, which only this test calls.
 
 use rustango::core::{Model as _, ModelSchema};
-use rustango::databases::{self, DatabaseRouter};
+use rustango::orm::databases::{self, DatabaseRouter};
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::Model;
 

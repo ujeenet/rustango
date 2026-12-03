@@ -12,7 +12,7 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 > **¿Algún término aquí es nuevo para ti?** *HMAC*, *token*, *caducidad* — consulta el [glosario](glossary.md).
 
 > **Fuente:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) y
-> `rustango::auth_flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
+> `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — tras las funcionalidades `signed_url` / `auth_flows`
 > (activadas por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
 >
@@ -77,7 +77,7 @@ verifica el token y **rota el hash almacenado** en una sola llamada.
 
 ```rust
 use std::time::Duration;
-use rustango::auth_flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -143,7 +143,7 @@ pueden pasar ambos la comprobación de fecha.
 Pasa una caché y el token se consume en el primer uso:
 
 ```rust
-use rustango::auth_flows::confirm_password_reset_single_use;
+use rustango::auth::flows::confirm_password_reset_single_use;
 
 let user_id = confirm_password_reset_single_use(
     &t, &url, "a-brand-new-strong-password", secret, &cache,
@@ -167,7 +167,7 @@ modo que al verificar recuperas ambos y puedes confirmar que la dirección sigue
 integrada — tú defines tu propia columna «verificado»:
 
 ```rust
-use rustango::auth_flows::EmailVerification;
+use rustango::auth::flows::EmailVerification;
 
 // On signup:
 let url = EmailVerification::issue(&scope, callback, user_id, &email, secret, Duration::from_secs(86_400));
@@ -187,7 +187,7 @@ acuñas una [sesión](auth-sessions.md). Mantén el TTL corto (10–30 min) y ha
 (siguiente sección), ya que el enlace *es* la credencial:
 
 ```rust
-use rustango::auth_flows::MagicLink;
+use rustango::auth::flows::MagicLink;
 
 let url = MagicLink::issue(&scope, callback, &email, secret, Duration::from_secs(900));
 mailer.send(&Email::new().to(&email).subject("Your sign-in link").body(&url)).await?;

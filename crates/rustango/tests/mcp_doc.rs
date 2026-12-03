@@ -42,11 +42,11 @@ struct AddInput {
     b: i64,
 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -146,7 +146,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
 
     let jwt = Arc::new(
         JwtLifecycle::new(b"doc-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::jti_store::InMemoryJtiStore::new())),
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

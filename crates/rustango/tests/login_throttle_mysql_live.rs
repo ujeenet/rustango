@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use tower::ServiceExt as _;
 

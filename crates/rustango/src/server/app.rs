@@ -202,9 +202,13 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let app = self.into_app();
-        let listener = crate::shutdown::bind_announced(addr, None).await?;
-        crate::shutdown::serve_until_drained(listener, app, crate::shutdown::DEFAULT_DRAIN_TIMEOUT)
-            .await?;
+        let listener = crate::server::shutdown::bind_announced(addr, None).await?;
+        crate::server::shutdown::serve_until_drained(
+            listener,
+            app,
+            crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
+        )
+        .await?;
         Ok(())
     }
 

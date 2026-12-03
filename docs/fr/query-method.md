@@ -166,7 +166,7 @@ spécifications sans `QUERY` restent en `3.1.0` pour une compatibilité maximale
 l'outillage) :
 
 ```rust
-use rustango::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
+use rustango::api::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
 
 let spec = OpenApiSpec::new("API", "1.0").add_path(
     "/posts",

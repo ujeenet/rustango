@@ -3,7 +3,7 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::jti_store::JtiStore as _;
+use rustango::auth::jti_store::JtiStore as _;
 use rustango::sql::Pool;
 use rustango::tenancy::{DbJtiStore, UsedJti};
 use rustango::tri_dialect_test;
@@ -57,7 +57,8 @@ async fn concurrent_refreshes_of_one_token_one_wins(pool: &Pool) {
     use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
     use std::sync::Arc;
     let replica = || {
-        let store: Arc<dyn rustango::jti_store::JtiStore> = Arc::new(DbJtiStore::new(pool.clone()));
+        let store: Arc<dyn rustango::auth::jti_store::JtiStore> =
+            Arc::new(DbJtiStore::new(pool.clone()));
         Arc::new(JwtLifecycle::new(vec![7; 32]).with_jti_store(store))
     };
     for round in 0..5 {

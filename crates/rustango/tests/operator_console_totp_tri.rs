@@ -8,9 +8,9 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
+use rustango::auth::totp::{self, TotpSecret};
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::{Operator, OperatorTotp, TenantPoolInvalidator, TenantPools};
-use rustango::totp::{self, TotpSecret};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -25,7 +25,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     // Operator ids restart when another suite recreates the operators
@@ -172,7 +172,7 @@ fn wrong_code(secret: &TotpSecret, now: u64) -> String {
 
 async fn audit_count(pool: &Pool, op: &Operator, verb: &str) -> usize {
     let id = op.id.get().copied().unwrap();
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("source", format!("operator:{id}:{verb}"))
         .fetch(pool)
         .await
@@ -410,7 +410,7 @@ async fn a_required_policy_enrolls_at_sign_in(pool: &Pool) {
 
 /// A weak hash is upgraded once the code passes, never by the password alone.
 async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
-    use rustango::passwords::needs_rehash;
+    use rustango::auth::passwords::needs_rehash;
     // argon2id m=8,t=1,p=1 of "pw-weak-hash".
     const WEAK: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$Tk2Yd9kayx5c9Zj6ox/S6WGhYHdSHI6LCO1srlux3Ns";
     let app = app(pool, true);

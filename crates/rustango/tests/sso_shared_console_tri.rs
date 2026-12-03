@@ -203,7 +203,7 @@ async fn an_edit_keeps_the_id_and_a_blank_secret(pool: &Pool) {
     assert_eq!(row.id.get().copied(), Some(id));
     assert_eq!(row.client_secret.as_str(), "second-secret");
 
-    let audit = rustango::audit::fetch_for_entity_pool(
+    let audit = rustango::orm::audit::fetch_for_entity_pool(
         pool,
         "rustango_shared_sso_providers",
         &id.to_string(),
@@ -328,12 +328,12 @@ async fn the_form_shows_the_model_help_text(pool: &Pool) {
         "session_ttl_secs",
         "superuser_session_ttl_secs",
     ] {
-        let help = rustango::sso::SsoProvider::SCHEMA
+        let help = rustango::auth::sso::SsoProvider::SCHEMA
             .field(name)
             .and_then(|f| f.help_text)
             .unwrap_or_default();
         assert!(
-            !help.is_empty() && html.contains(&rustango::template_extensions::help_html(help)),
+            !help.is_empty() && html.contains(&rustango::templates::extensions::help_html(help)),
             "`{name}` help text missing"
         );
     }

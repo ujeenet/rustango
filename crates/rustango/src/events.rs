@@ -1,7 +1,7 @@
 //! Domain event bus: typed pub-sub for application events, separate
 //! from the ORM.
 //!
-//! ## This or `crate::signals`?
+//! ## This or `crate::orm::signals`?
 //!
 //! - **`signals`** hook a `Model` lifecycle (pre/post save, pre/post
 //!   delete). Use them for "whenever row X changes, do Y".

@@ -729,7 +729,7 @@ impl JobQueue for PgJobQueue {
             SqlValue::DateTime(opts.run_at().unwrap_or(now)),
             SqlValue::DateTime(now),
         ];
-        if let Some(ctx) = crate::task_context::TaskContext::capture().to_stored() {
+        if let Some(ctx) = crate::core::task_context::TaskContext::capture().to_stored() {
             if self.context_column.present(&self.pool).await {
                 cols.push("context");
                 binds.push(SqlValue::Json(ctx));
@@ -972,7 +972,7 @@ struct PickedJob {
     /// Set at dispatch; with `id` it names the job even across a recreated table.
     created_at: Option<DateTime<Utc>>,
     /// The enqueuer's context, empty on a table without the column.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
 }
 
 async fn pick_one(
@@ -981,7 +981,7 @@ async fn pick_one(
     with_context: bool,
     queue: QueueFilter<'_>,
 ) -> Result<Option<PickedJob>, sqlx::Error> {
-    use crate::task_context::TaskContext;
+    use crate::core::task_context::TaskContext;
     let now: DateTime<Utc> = local_now();
     // The lease starts on the database's clock, as the heartbeat and the
     // reclaim read it.

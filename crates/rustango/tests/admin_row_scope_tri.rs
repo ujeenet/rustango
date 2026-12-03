@@ -284,10 +284,10 @@ async fn setup(pool: &Pool) {
     fresh_table::<AuditedChild>(pool).await;
     fresh_table::<FlagParent>(pool).await;
     fresh_table::<Flag>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
-    rustango::audit::AuditLog::delete_where("entity_table", "rowscope_item", pool)
+    rustango::orm::audit::AuditLog::delete_where("entity_table", "rowscope_item", pool)
         .await
         .expect("clear audit rows");
 }
@@ -367,7 +367,7 @@ async fn items(pool: &Pool) -> Vec<(String, i64)> {
 }
 
 async fn item_audit_rows(pool: &Pool) -> i64 {
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("entity_table", "rowscope_item")
         .count(pool)
         .await
@@ -377,7 +377,7 @@ async fn item_audit_rows(pool: &Pool) -> i64 {
 /// A create outside the scope, or one the `add` hook refuses, writes nothing:
 /// no row, no audit entry, no `post_save`.
 async fn create_outside_scope_is_refused(pool: &Pool) {
-    use rustango::signals::admin::{connect_admin_post_save, disconnect_admin_post_save};
+    use rustango::orm::signals::admin::{connect_admin_post_save, disconnect_admin_post_save};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     let saves = Arc::new(AtomicUsize::new(0));
@@ -494,7 +494,7 @@ async fn audited_inline_child_outside_scope_is_refused(pool: &Pool) {
             .map(|c| c.label)
     };
     let audit_rows = || {
-        rustango::audit::AuditLog::objects()
+        rustango::orm::audit::AuditLog::objects()
             .filter("entity_table", "rowscope_achild")
             .count(pool)
     };
@@ -849,7 +849,7 @@ async fn inline_lowered_initial_forms_is_an_insert(pool: &Pool) {
 
 /// A row another save commits after the plan counted still counts under `max_num`.
 async fn inline_max_num_recounts_in_the_save_tx(pool: &Pool) {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     let p = seed_parent(pool).await;
     seed_child(pool, "a", p, "one", false).await;
     // Runs after the plan counted, before the save tx: a racing save's row.
@@ -1024,13 +1024,13 @@ async fn races(pool: &Pool) -> Vec<(String, i64)> {
 /// (this backend's only) when an admin pre-save or pre-delete signal names it:
 /// the change lands after the admin's first read, before its write.
 struct Flip(
-    rustango::signals::admin::ReceiverId,
-    rustango::signals::admin::ReceiverId,
+    rustango::orm::signals::admin::ReceiverId,
+    rustango::orm::signals::admin::ReceiverId,
 );
 
 impl Flip {
     fn on(pool: &Pool, column: &'static str, value: SqlValue) -> Self {
-        use rustango::signals::admin::{connect_admin_pre_delete, connect_admin_pre_save};
+        use rustango::orm::signals::admin::{connect_admin_pre_delete, connect_admin_pre_save};
         let flip = {
             let pool = pool.clone();
             move |table: &'static str, pk: String| {
@@ -1064,8 +1064,8 @@ impl Flip {
 
 impl Drop for Flip {
     fn drop(&mut self) {
-        rustango::signals::admin::disconnect_admin_pre_save(self.0);
-        rustango::signals::admin::disconnect_admin_pre_delete(self.1);
+        rustango::orm::signals::admin::disconnect_admin_pre_save(self.0);
+        rustango::orm::signals::admin::disconnect_admin_pre_delete(self.1);
     }
 }
 

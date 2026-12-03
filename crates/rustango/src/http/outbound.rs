@@ -967,13 +967,14 @@ mod tests {
     #[tokio::test]
     async fn system_proxy_env_is_ignored() {
         let (proxy, mut proxy_lines) = fake_proxy().await;
+        // Derived from the module path, so a module move cannot stale it.
+        let name = format!(
+            "{}::system_proxy_child",
+            module_path!().trim_start_matches("rustango::")
+        );
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
-            .args([
-                "--ignored",
-                "--exact",
-                "outbound::tests::system_proxy_child",
-            ])
+            .args(["--ignored", "--exact", name.as_str()])
             .env(CHILD_ENV, "1")
             // An inherited NO_PROXY=127.0.0.1 would bypass the proxy anyway.
             .env_remove("NO_PROXY")

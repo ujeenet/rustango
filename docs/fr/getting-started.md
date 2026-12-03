@@ -535,7 +535,7 @@ L'utilitaire place l'administration derrière une connexion. Il lit ses options 
 ```rust
 use rustango::admin;
 use rustango::config::Settings;
-use rustango::session::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
+use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
 use rustango::sql::Pool;
 
 pub fn admin_router(pool: Pool, settings: &Settings) -> Result<Router, SessionSecretError> {
@@ -746,7 +746,7 @@ D'abord, quelques mots :
 - Le client renvoie le jeton à chaque requête, dans l'en-tête `Authorization: Bearer <token>`.
 - Un **middleware** est du code qui s'exécute avant votre handler. Ici, il vérifie le jeton.
 
-`rustango::passwords` hache les mots de passe (argon2id). `rustango::jwt` signe et vérifie les jetons (HS256). Les deux sont actifs par défaut. Le code final se trouve dans le projet d'exemple [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), et son `tests/auth_flow.rs` vérifie chaque cas ci-dessous.
+`rustango::auth::passwords` hache les mots de passe (argon2id). `rustango::auth::jwt` signe et vérifie les jetons (HS256). Les deux sont actifs par défaut. Le code final se trouve dans le projet d'exemple [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), et son `tests/auth_flow.rs` vérifie chaque cas ci-dessous.
 
 ### 14a. Un modèle d'utilisateur
 
@@ -811,12 +811,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rustango::http::api_errors::ApiError;
 use rustango::core::{ModelSchema, WhereExpr};
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
-use rustango::viewset::{match_nothing, ViewSetFilter, WritePin};
+use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1139,7 +1139,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use crate::blog::auth::{require_user_for_writes, AuthorFromToken};
 use crate::blog::models::Post;
@@ -1226,7 +1226,7 @@ Deux choses que vous remarquerez peut-être en essayant :
 
 ### 14g. Étape suivante : jetons de rafraîchissement
 
-`rustango::jwt` émet des jetons uniques et sans état : quand l'un expire, l'utilisateur se reconnecte, et vous ne pouvez pas annuler un jeton avant son expiration. Quand il vous faut des sessions plus longues ou une déconnexion immédiate, passez au modèle complet : des jetons d'**accès** de courte durée, un jeton de **rafraîchissement** de longue durée dans un cookie HttpOnly, la rotation et une liste noire de JTI pour la révocation. Activez la feature `tenancy` et utilisez `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, dont les méthodes `issue_pair_with` / `verify_access` / `refresh` gèrent la paire pour vous.
+`rustango::auth::jwt` émet des jetons uniques et sans état : quand l'un expire, l'utilisateur se reconnecte, et vous ne pouvez pas annuler un jeton avant son expiration. Quand il vous faut des sessions plus longues ou une déconnexion immédiate, passez au modèle complet : des jetons d'**accès** de courte durée, un jeton de **rafraîchissement** de longue durée dans un cookie HttpOnly, la rotation et une liste noire de JTI pour la révocation. Activez la feature `tenancy` et utilisez `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, dont les méthodes `issue_pair_with` / `verify_access` / `refresh` gèrent la paire pour vous.
 
 ---
 

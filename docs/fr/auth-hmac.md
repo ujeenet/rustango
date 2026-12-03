@@ -14,7 +14,7 @@ sous la forme d'une seule couche tower.
 > **Un terme vous est inconnu ?** *HMAC*, *secret partagé*, *rejeu*, *comparaison en temps constant* —
 > voir le [glossaire](glossary.md).
 
-> **Source :** `rustango::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
+> **Source :** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
 > `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — derrière la fonctionnalité `hmac-auth` (activée par défaut ;
 > la protection contre le rejeu nécessite en plus `cache`, et `bind_tenants` /
 > `KeyTenantResolver` nécessitent `tenancy`).
@@ -91,7 +91,7 @@ tower normale devant les routes que vous voulez protéger :
 
 ```rust
 use std::sync::Arc;
-use rustango::hmac_auth::{HmacAuthLayer, KeyResolver};
+use rustango::auth::hmac_auth::{HmacAuthLayer, KeyResolver};
 use tower::Layer;
 
 // Résoudre les identifiants de clé en secrets — adossez ceci à votre BD / magasin de secrets.
@@ -132,7 +132,7 @@ signez avec une clé inconnue et c'est un `401` :
 attacher (`sign_request` est la variante qui prend une date RFC 3339 explicite) :
 
 ```rust
-use rustango::hmac_auth::sign_now;
+use rustango::auth::hmac_auth::sign_now;
 
 let body = br#"{"amount": 100}"#;
 let (x_date, authorization) =

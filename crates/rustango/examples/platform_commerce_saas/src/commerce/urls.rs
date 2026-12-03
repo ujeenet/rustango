@@ -31,16 +31,16 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::extractors::{SessionUser, Tenant};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::JobQueue as _;
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
 use rustango::tenancy::{AuthenticatedUser, DefaultTenantDb, Org};
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -225,8 +225,8 @@ async fn may_change_orders(
     t: &Tenant<DefaultTenantDb>,
     user: &AuthenticatedUser,
 ) -> Result<(), (StatusCode, String)> {
-    let codename = rustango::permissions::codename_for::<Order>("change");
-    let uid = rustango::permissions::UserId::new(user.id);
+    let codename = rustango::auth::permissions::codename_for::<Order>("change");
+    let uid = rustango::auth::permissions::UserId::new(user.id);
     let allowed = rustango::tenancy::permissions::has_perm_pool(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;
@@ -288,7 +288,7 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 /// SSO users `bootstrap.sh` created. Idempotent.
 async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
     use rustango::sql::{Auto, FetcherPool as _};
-    use rustango::sso::SsoProvider;
+    use rustango::auth::sso::SsoProvider;
     use rustango::tenancy::auth::User;
     probes::gate()?;
     let pool = t.pool();
@@ -311,7 +311,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
             kind: "oidc".into(),
             issuer_url: Some(issuer.clone()),
             client_id: "soak-client".into(),
-            client_secret: rustango::casts::Cast::new("soak-client-secret".into()),
+            client_secret: rustango::orm::casts::Cast::new("soak-client-secret".into()),
             enabled: true,
             sort_order: 0,
             scopes: None,
@@ -359,7 +359,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
                 "rustango_sso_links.change",
                 "rustango_sso_links.view",
             ] {
-                let uid = rustango::permissions::UserId::new(id);
+                let uid = rustango::auth::permissions::UserId::new(id);
                 rustango::tenancy::permissions::set_user_perm_pool(uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
@@ -410,7 +410,7 @@ fn storefront(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/shop/products", get(views::storefront))
         .layer(
-            rustango::cache_page::CachePageLayer::new(cache)
+            rustango::cache::page::CachePageLayer::new(cache)
                 .timeout(std::time::Duration::from_secs(30))
                 .key_prefix(&cache_namespace())
                 .vary_on(["host"]),

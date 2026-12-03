@@ -417,7 +417,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
         ddl::check_on_delete(pool.dialect(), model).map_err(MigrateError::Validation)?;
     }
     #[cfg(feature = "signals")]
-    use crate::signals::migrate::{
+    use crate::orm::signals::migrate::{
         send_post_migrate, send_pre_migrate, PostMigrateContext, PreMigrateContext,
     };
     #[cfg(feature = "signals")]
@@ -522,7 +522,7 @@ pub(crate) async fn with_migrate_signals<T>(
     tenant: Option<&str>,
 ) -> Result<T, MigrateError> {
     #[cfg(feature = "signals")]
-    use crate::signals::migrate::{
+    use crate::orm::signals::migrate::{
         send_post_migrate, send_pre_migrate, PostMigrateContext, PreMigrateContext,
     };
     #[cfg(feature = "signals")]

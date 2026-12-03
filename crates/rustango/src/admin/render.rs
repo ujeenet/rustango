@@ -70,7 +70,7 @@ pub(crate) fn render_gfk_select(
     field: &FieldSchema,
     value: &str,
     readonly: bool,
-    cts: &[crate::contenttypes::ContentType],
+    cts: &[crate::orm::contenttypes::ContentType],
 ) -> String {
     let name = escape(field.name);
     let disabled = if readonly { " disabled" } else { "" };

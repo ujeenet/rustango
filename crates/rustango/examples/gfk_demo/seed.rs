@@ -3,7 +3,7 @@
 //! both the typed setter (`#240`) and reverse traversal.
 
 use rustango::admin::AdminUser;
-use rustango::contenttypes;
+use rustango::orm::contenttypes;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use crate::models::{Article, Comment, Post, Tag};

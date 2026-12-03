@@ -83,7 +83,7 @@ impl ErrorPagesLayer {
         let dir = errors.templates.as_deref().unwrap_or("templates");
         let glob = format!("{}/**/*.html", dir.trim_end_matches('/'));
         if std::path::Path::new(dir).is_dir() {
-            match crate::template_extensions::html_tera_from_glob(&glob) {
+            match crate::templates::extensions::html_tera_from_glob(&glob) {
                 Ok(tera) => layer = layer.templates(Arc::new(tera)),
                 Err(e) => tracing::warn!(
                     target: "rustango::errors",
@@ -190,7 +190,10 @@ impl Kept {
             use crate::tenancy::request_tenant::DispatchedOrg;
             let mut tenant = axum::http::Extensions::new();
             if asker == Asker::Browser {
-                crate::extractors::MountedTenantContext::copy_all(req.extensions(), &mut tenant);
+                crate::tenancy::extractors::MountedTenantContext::copy_all(
+                    req.extensions(),
+                    &mut tenant,
+                );
                 // The dispatched org spares the page a second resolve.
                 if let Some(org) = req.extensions().get::<DispatchedOrg>() {
                     if !tenant.is_empty() {
@@ -433,8 +436,8 @@ async fn insert_user(cfg: &ErrorPagesLayer, kept: &Kept, ctx: &mut Context) {
         req.extensions_mut().extend(cfg.user_context.clone());
     }
     let (mut parts, ()) = req.into_parts();
-    let Ok(crate::extractors::SessionUser(Some(user))) =
-        crate::extractors::SessionUser::from_request_parts(&mut parts, &()).await
+    let Ok(crate::tenancy::extractors::SessionUser(Some(user))) =
+        crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &()).await
     else {
         return insert_no_user(ctx);
     };
@@ -496,7 +499,7 @@ fn render(
 fn builtin_tera() -> &'static Tera {
     static TERA: OnceLock<Tera> = OnceLock::new();
     TERA.get_or_init(|| {
-        let mut tera = crate::template_extensions::html_tera();
+        let mut tera = crate::templates::extensions::html_tera();
         tera.add_raw_templates([
             (
                 "_theme_tokens.html",
@@ -561,8 +564,8 @@ mod tests {
         assert_eq!(cookies(&browser), (2, 2));
         #[cfg(all(feature = "tenancy", feature = "sqlite"))]
         {
-            use crate::extractors::DatabaseTenantContext;
             use crate::sql::sqlx;
+            use crate::tenancy::extractors::DatabaseTenantContext;
             use crate::tenancy::request_tenant::DispatchedOrg;
             use crate::tenancy::{
                 session::SessionSecret, BackendKind, ChainResolver, DatabasePools,
@@ -589,7 +592,7 @@ mod tests {
     }
 
     fn tera(templates: &[(&str, &str)]) -> Arc<Tera> {
-        let mut tera = crate::template_extensions::html_tera();
+        let mut tera = crate::templates::extensions::html_tera();
         tera.add_raw_templates(templates.iter().copied()).unwrap();
         Arc::new(tera)
     }

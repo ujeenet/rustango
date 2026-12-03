@@ -237,7 +237,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<
         // The raw pairs first: a typed form may drop or coerce a field.
         let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&bytes)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
-        crate::list_params::reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+        crate::query::list_params::reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
         let status = if is_get {
@@ -270,7 +270,7 @@ impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> axum::extract::FromR
         let raw = axum::extract::RawPathParams::from_request_parts(parts, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        crate::list_params::reject_nul_in(raw.iter().map(|(_, v)| v))
+        crate::query::list_params::reject_nul_in(raw.iter().map(|(_, v)| v))
             .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state)
             .await
@@ -296,7 +296,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<
         let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        crate::list_params::reject_nul_json(&value)
+        crate::query::list_params::reject_nul_json(&value)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         // A body of the wrong shape is a 422, as `axum::Json` answers it.
         serde_json::from_value(value)
@@ -333,7 +333,7 @@ pub fn parse_pk_string(field: &FieldSchema, raw: &str) -> Result<SqlValue, FormE
             .map(SqlValue::I64)
             .map_err(|e| make_parse_err("i64", &e)),
         // Postgres refuses NUL in text: no key may carry one to a query.
-        FieldType::String => crate::list_params::reject_nul(raw)
+        FieldType::String => crate::query::list_params::reject_nul(raw)
             .map(|k| SqlValue::String(k.to_owned()))
             .map_err(|e| make_parse_err("String", &e)),
         FieldType::Uuid => uuid::Uuid::parse_str(raw)
@@ -443,7 +443,7 @@ pub(crate) fn parse_body_value(
 fn seal_input(field: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
     match value {
         SqlValue::String(plain) if field.cast == Some(crate::core::FieldCast::Sealed) => {
-            crate::casts::encrypt(plain.as_bytes())
+            crate::orm::casts::encrypt(plain.as_bytes())
                 .map(SqlValue::String)
                 .map_err(|e| FormError::Seal {
                     field: field.name.to_owned(),
@@ -655,9 +655,9 @@ fn parse_plain(
 /// caller may store (Postgres refuses it); the inner one is text that is not JSON.
 fn json_text(
     raw: &str,
-) -> Result<Result<serde_json::Value, serde_json::Error>, crate::list_params::NulInValue> {
+) -> Result<Result<serde_json::Value, serde_json::Error>, crate::query::list_params::NulInValue> {
     match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(v) => crate::list_params::reject_nul_json(&v).map(|()| Ok(v)),
+        Ok(v) => crate::query::list_params::reject_nul_json(&v).map(|()| Ok(v)),
         Err(e) => Ok(Err(e)),
     }
 }
@@ -1217,7 +1217,7 @@ impl PreparedSave {
                     value: pk_val.clone(),
                 }),
             };
-            crate::audit::update(pool, &query).await?;
+            crate::orm::audit::update(pool, &query).await?;
             return Ok(pk_val);
         }
 
@@ -1239,7 +1239,7 @@ impl PreparedSave {
             generated: vec![],
         };
         // Audited models write their `create` row in the insert's transaction (#1821).
-        Ok(crate::audit::insert(pool, &query, self.pk_field).await?)
+        Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
     }
 }
 
@@ -1517,7 +1517,7 @@ impl DynamicForm {
                     // `validate_url` takes http(s) only, so script schemes fail too.
                     if field.field_type == DynamicFieldType::Url
                         && !raw_str.is_empty()
-                        && crate::validators::validate_url(raw_str).is_err()
+                        && crate::core::validators::validate_url(raw_str).is_err()
                     {
                         errors.add(&field.name, "Enter a valid URL.");
                     }
@@ -1661,7 +1661,7 @@ fn is_strict_email(s: &str) -> bool {
     let parses = crate::email::is_address(s);
     #[cfg(not(feature = "email"))]
     let parses = true;
-    parses && crate::validators::validate_email(s).is_ok()
+    parses && crate::core::validators::validate_email(s).is_ok()
 }
 
 #[cfg(test)]

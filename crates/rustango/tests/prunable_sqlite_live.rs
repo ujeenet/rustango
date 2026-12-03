@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for [`rustango::prunable`] — issue #822.
+//! Live SQLite tests for [`rustango::orm::prunable`] — issue #822.
 //!
 //! Confirms:
 //! * `Prunable::prune_queryset` + `register_prunable!` register the
@@ -9,7 +9,7 @@
 //! * `prune_pretend` counts without deleting.
 //! * `PruneOptions::only` / `except` honored.
 
-use rustango::prunable::{prune_all, prune_pretend, registered_names, Prunable, PruneOptions};
+use rustango::orm::prunable::{prune_all, prune_pretend, registered_names, Prunable, PruneOptions};
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;

@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::audit::{self, AuditLog};
 use rustango::core::{Model as _, SqlValue};
+use rustango::orm::audit::{self, AuditLog};
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -125,7 +125,7 @@ async fn created_pks(pool: &Pool, table: &str) -> Vec<String> {
 async fn viewset_update_and_delete_are_audited(pool: &Pool) {
     let pks = seed(pool).await;
     let app = || {
-        rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -143,7 +143,7 @@ async fn viewset_update_and_delete_are_audited(pool: &Pool) {
 /// Single and bulk create each write one `create` row (#1816).
 async fn viewset_create_is_audited(pool: &Pool) {
     let app = || {
-        rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -157,7 +157,7 @@ async fn viewset_create_is_audited(pool: &Pool) {
 }
 
 async fn template_views_writes_are_audited(pool: &Pool) {
-    use rustango::template_views::{DeleteView, ListView, UpdateView};
+    use rustango::templates::views::{DeleteView, ListView, UpdateView};
     let pks = seed(pool).await;
     let tera = Arc::new(tera::Tera::default());
 
@@ -194,7 +194,7 @@ async fn template_views_writes_are_audited(pool: &Pool) {
 /// CreateView, with and without a `{pk}` success URL, and `ModelForm`
 /// writes each audit with the real PK (#1821).
 async fn template_create_and_model_form_are_audited(pool: &Pool) {
-    use rustango::template_views::CreateView;
+    use rustango::templates::views::CreateView;
     let tera = Arc::new(tera::Tera::default());
     for url in ["/docs", "/docs/{pk}"] {
         let app = CreateView::for_model(Doc::SCHEMA, &["title"])
@@ -226,7 +226,7 @@ async fn template_create_and_model_form_are_audited(pool: &Pool) {
 }
 
 async fn soft_delete_restore_and_purge_are_audited(pool: &Pool) {
-    use rustango::soft_delete;
+    use rustango::orm::soft_delete;
     let pks = seed(pool).await;
     let pk = || SqlValue::I64(pks[0]);
     assert_eq!(
@@ -305,7 +305,7 @@ mod sqlite_create {
         assert!(Doc::objects().fetch(&pool).await.unwrap().is_empty());
     }
 
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
 }
 
 tri_dialect_test! {
@@ -335,7 +335,7 @@ mod serialized {
     async fn serializer_patch_is_audited(pool: &Pool) {
         let pks = seed(pool).await;
         let app =
-            rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+            rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
                 .allow_anonymous()
                 .serializer::<DocSerializer>()
                 .router("/docs", pool.clone());
@@ -355,7 +355,7 @@ mod serialized {
 /// marked since the read write no audit row (#1907, #1929).
 mod admin_views {
     use super::*;
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(
@@ -450,9 +450,9 @@ mod admin_views {
                 let id: i64 = ctx_pk.parse().unwrap();
                 let pk = SqlValue::I64(id);
                 let n = if restore {
-                    rustango::soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    rustango::orm::soft_delete::restore(&pool, AdminDoc::SCHEMA, "id", pk).await
                 } else {
-                    rustango::soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
+                    rustango::orm::soft_delete::soft_delete(&pool, AdminDoc::SCHEMA, "id", pk).await
                 };
                 assert_eq!(n.unwrap(), 1);
                 let raced = stamp(&pool, id).await;

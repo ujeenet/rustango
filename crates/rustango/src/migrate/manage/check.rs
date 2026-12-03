@@ -66,19 +66,21 @@ pub(super) fn collation_warning(collation: &str) -> Option<String> {
 /// or weaken sign-in.
 #[cfg(feature = "admin-sso")]
 pub(super) async fn sso_link_audit(pool: &Pool, audit: &mut DeployAuditFindings) {
-    match crate::sso::check::admin_providers(pool).await {
-        Ok(slugs) => audit
-            .warnings
-            .extend(slugs.iter().map(|s| crate::sso::check::admin_warning(s))),
+    match crate::auth::sso::check::admin_providers(pool).await {
+        Ok(slugs) => audit.warnings.extend(
+            slugs
+                .iter()
+                .map(|s| crate::auth::sso::check::admin_warning(s)),
+        ),
         Err(e) => audit.warnings.push(format!(
             "[sso] could not check the admin SSO providers: {e}"
         )),
     }
-    match crate::sso::check::admin_risks(pool).await {
+    match crate::auth::sso::check::admin_risks(pool).await {
         Ok(found) => audit.warnings.extend(
             found
                 .iter()
-                .map(|r| crate::sso::check::risk_warning("admin provider", r)),
+                .map(|r| crate::auth::sso::check::risk_warning("admin provider", r)),
         ),
         Err(e) => audit.warnings.push(format!(
             "[sso] could not check the admin SSO providers: {e}"
@@ -436,9 +438,9 @@ where
         #[cfg(feature = "config")]
         run_settings_audit(&mut audit);
         #[cfg(feature = "cache")]
-        login_store_audit(crate::account_lockout::shared(), &mut audit);
+        login_store_audit(crate::auth::account_lockout::shared(), &mut audit);
         #[cfg(feature = "casts")]
-        audit.errors.extend(crate::casts::sealed_key_problem());
+        audit.errors.extend(crate::orm::casts::sealed_key_problem());
         collation_audit(pool, &mut audit).await;
         time_zone_audit(pool, &mut audit).await;
         #[cfg(feature = "admin-sso")]

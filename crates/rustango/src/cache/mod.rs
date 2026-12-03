@@ -2044,6 +2044,30 @@ mod settings_tests {
     }
 }
 
+/// Fragment caching — cache one rendered piece of a page.
+/// [`fragment::cached_render`] checks the cache before it calls your
+/// compute closure. It is a handler-side helper rather than a Tera block
+/// tag, because Tera has no block-tag extension API.
+#[cfg(feature = "cache")]
+pub mod fragment;
+
+/// Per-view caching tower layer + `Cache-Control` / `Vary` header
+/// builders. Caches a whole successful response and serves it again.
+#[cfg(feature = "cache-page")]
+pub mod page;
+
+/// Feature flags / killswitches backed by [`Cache`] —
+/// boolean killswitch + per-user override + stable percentage rollout.
+/// See [`feature_flags::FeatureFlags`].
+#[cfg(feature = "cache")]
+pub mod feature_flags;
+
+/// Distributed locks backed by [`Cache`] — only one worker runs a
+/// task at a time. A TTL recovers the lock after a crash, and release is
+/// token-checked. See [`distributed_lock::DistributedLock`].
+#[cfg(feature = "cache")]
+pub mod distributed_lock;
+
 #[cfg(test)]
 mod file_cache_tests {
     use super::*;

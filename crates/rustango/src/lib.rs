@@ -495,34 +495,19 @@ macro_rules! __text_column_impls_sqlite {
     ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
 }
 
-pub mod audit;
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
 pub(crate) mod cli_verbs;
-/// ContentType framework — a runtime handle for "any registered model".
-/// Used by permissions, generic foreign keys, soft-FK prefetch and
-/// audit-history admin panels.
-pub mod contenttypes;
 pub mod core;
-/// Named multi-database registry + `QuerySet::using(alias)`.
-pub mod databases;
 pub mod migrate;
+/// ORM extras — audit, content types, soft delete, casts, fixtures, signals.
+pub mod orm;
 pub mod query;
 pub mod sql;
-/// Context that follows work off the request thread — see
-/// [`task_context::TaskContext`]. `tokio::spawn` inherits no
-/// `task_local!`, so deferred work starts with none of its caller's
-/// ambient context unless it is carried deliberately.
-pub mod task_context;
 
 /// Test support: schema builders and factories (`testkit` feature), the
 /// test client and server, assertions, tags, fixtures and DB isolation.
 pub mod testkit;
-
-/// Soft-delete query helpers — `active_filter` / `trashed_filter` /
-/// `compose_with_active` / `soft_delete` / `restore` / `purge` for any
-/// model carrying `#[rustango(soft_delete)]`. See [`soft_delete`].
-pub mod soft_delete;
 
 #[cfg(feature = "admin")]
 pub mod admin;
@@ -531,42 +516,16 @@ pub mod admin;
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) mod fk_target;
 
-/// Per-row permission hooks and queryset scopes, run by the admin and ViewSets.
-#[cfg(feature = "admin")]
-pub mod object_permissions;
-
 #[cfg(feature = "config")]
 pub mod config;
 
 #[cfg(feature = "forms")]
 pub mod forms;
 
-/// Serializer layer — `#[derive(Serializer)]` + [`serializer::ModelSerializer`].
-/// Typed JSON output from model instances with field control and validation.
-#[cfg(feature = "serializer")]
-pub mod serializer;
-
 /// Pluggable caching layer — [`cache::Cache`] trait + [`cache::NullCache`] +
 /// [`cache::InMemoryCache`]. Redis backend behind the `cache-redis` feature.
 #[cfg(feature = "cache")]
 pub mod cache;
-
-/// Fragment caching — cache one rendered piece of a page.
-/// [`cache_fragment::cached_render`] checks the cache before it calls your
-/// compute closure. It is a handler-side helper rather than a Tera block
-/// tag, because Tera has no block-tag extension API.
-#[cfg(feature = "cache")]
-pub mod cache_fragment;
-
-/// Per-view caching tower layer + `Cache-Control` / `Vary` header
-/// builders. Caches a whole successful response and serves it again.
-#[cfg(feature = "cache-page")]
-pub mod cache_page;
-
-/// Model lifecycle signals — [`signals::connect_post_save`] etc.
-/// Receivers register globally per model type and run sequentially.
-#[cfg(feature = "signals")]
-pub mod signals;
 
 /// Domain event bus — typed pub-sub for application events, separate from
 /// the ORM. Use it for cross-component fan-out (`OrderPlaced` → mail +
@@ -574,44 +533,18 @@ pub mod signals;
 /// See [`events::EventBus`].
 pub mod events;
 
-/// Model pruning — declarative bulk removal of stale rows. See
-/// [`prunable::Prunable`] + [`register_prunable!`].
-pub mod prunable;
-
 /// Email backends — [`email::Mailer`] trait + console/in-memory/null backends.
 #[cfg(feature = "email")]
 pub mod email;
 
-/// Tera-rendered email helpers — bridge [`crate::email`] mailers and
-/// the Tera templating engine. Each email = `<name>.subject.txt` +
-/// `<name>.txt` + optional `<name>.html`. See
-/// [`email_templates::EmailRenderer`].
-#[cfg(all(feature = "email", feature = "admin"))]
-pub mod email_templates;
+/// REST APIs — viewsets, serializers, OpenAPI, JSON:API, versioning, pagination.
+pub mod api;
 
-/// Send email off the request path through the [`crate::jobs`] queue, so a
-/// temporary SMTP failure retries instead of failing the handler.
-/// See [`email_jobs::register_email_job`] + [`email_jobs::dispatch_email`].
-#[cfg(all(feature = "email", feature = "jobs"))]
-pub mod email_jobs;
+/// Server-rendered HTML — template views, filters, sitemaps, feeds, flat pages.
+pub mod templates;
 
-/// Laravel-shape `Mailable` trait — an email type as a struct that owns its
-/// template and recipient logic. Pairs with
-/// [`email_templates::EmailRenderer`] and [`email_jobs`].
-/// See [`mailable::Mailable`].
-#[cfg(all(feature = "email", feature = "admin"))]
-pub mod mailable;
-
-/// JSON:API v1.1 response envelope — wrap a flat `serde_json::Value`
-/// (typical [`serializer`] output) in the `{"data": {"type", "id",
-/// "attributes": {...}}}` shape clients expect. See
-/// [`jsonapi::to_resource`] + [`jsonapi::to_collection`].
-pub mod jsonapi;
-
-/// Attribute casts — `Cast<C>` field wrapper + `CastValue` trait, with the
-/// `EncryptedString` AEAD-at-rest built-in.
-#[cfg(feature = "casts")]
-pub mod casts;
+/// Authentication — passwords, tokens, sessions, permissions, OAuth2, SSO.
+pub mod auth;
 
 /// HTTP building blocks — error pages, cookies, URLs, SSE, webhooks, static files.
 pub mod http;
@@ -633,27 +566,6 @@ pub(crate) mod text_file;
 
 /// The credential word list, and its matcher for log and audit redaction.
 pub(crate) mod secret_keys;
-
-/// AWS-style canonical request signed with SHA-256, replay-bounded
-/// by an X-Date tolerance window. See [`hmac_auth::HmacAuthLayer`].
-#[cfg(feature = "hmac-auth")]
-pub mod hmac_auth;
-
-/// Standalone HS256 JWT — sign / verify / decode for magic links,
-/// microservice tokens, third-party SSO. See [`jwt::encode`] +
-/// [`jwt::decode`].
-#[cfg(feature = "jwt")]
-pub mod jwt;
-
-/// Pluggable JTI revocation / single-use store. The JWT routers default
-/// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
-pub mod jti_store;
-
-/// Multipart file upload helper — wraps axum's multipart extractor +
-/// the [`storage::Storage`] trait. See [`uploads::save_uploads`] +
-/// [`uploads::UploadConfig`].
-#[cfg(feature = "uploads")]
-pub mod uploads;
 
 #[cfg(any(feature = "uploads", feature = "media"))]
 mod file_name;
@@ -679,17 +591,6 @@ pub mod jobs;
 /// subscribers and HTTP handlers must not unwind into their caller.
 pub(crate) mod panic_guard;
 
-/// Pre-built auth flows — password reset, email verification, magic-link login.
-/// See [`auth_flows::PasswordReset`] / [`auth_flows::EmailVerification`].
-#[cfg(feature = "auth_flows")]
-pub mod auth_flows;
-/// Typed front end for the `tenancy::permissions` engine —
-/// `has_perm_for_model_pool::<T>` / `grant_role_perm_for_model_pool::<T>` /
-/// `model_codenames_for::<T>`. Ask for a permission by model type instead
-/// of typing the codename string. Needs `tenancy`, which owns the tables.
-#[cfg(feature = "tenancy")]
-pub mod permissions;
-
 /// Unified `RustangoError` enum + `From` impls for every framework error type.
 /// Use in handlers: `async fn handler() -> RustangoResult<Json<X>> { ... }`.
 mod error;
@@ -714,51 +615,13 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-/// API versioning — extract version from header / query / URL prefix.
-/// See [`api_version::VersionStrategy`] and [`api_version::ApiVersion`].
-#[cfg(feature = "admin")]
-pub mod api_version;
-
-/// Test fixture loader — seed a database from JSON files.
-/// See [`fixtures::Fixture`].
-pub mod fixtures;
-
-/// TOTP — RFC 6238 time-based one-time passwords for 2FA.
-/// See [`totp::generate`] / [`totp::verify`] / [`totp::otpauth_url`].
-#[cfg(feature = "totp")]
-pub mod totp;
-
 /// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
-
-/// Feature flags / killswitches backed by [`cache::Cache`] —
-/// boolean killswitch + per-user override + stable percentage rollout.
-/// See [`feature_flags::FeatureFlags`].
-#[cfg(feature = "cache")]
-pub mod feature_flags;
-
-/// Distributed locks backed by [`cache::Cache`] — only one worker runs a
-/// task at a time. A TTL recovers the lock after a crash, and release is
-/// token-checked. See [`distributed_lock::DistributedLock`].
-#[cfg(feature = "cache")]
-pub mod distributed_lock;
-
-/// Server-side sessions backed by [`cache::Cache`] — opaque cookie
-/// ID, server-stored bag of typed values, revocable per-session.
-/// See [`sessions::Session`] + [`sessions::SessionStore`].
-#[cfg(feature = "sessions")]
-pub mod sessions;
 
 /// Prometheus-format metrics — counters + histograms exposed at
 /// `/metrics`. Pure-Rust, no Prometheus client crate.
 /// See [`metrics::MetricsRegistry`] + [`metrics::metrics_router`].
 pub mod metrics;
-
-/// Outbound webhook delivery — POSTs HMAC-signed JSON through the
-/// background job queue, so retries with backoff come for free. See
-/// [`webhook_delivery::WebhookSubscription`].
-#[cfg(feature = "webhook-delivery")]
-pub mod webhook_delivery;
 
 #[cfg(any(
     feature = "_http_layers",
@@ -768,67 +631,11 @@ pub mod webhook_delivery;
 ))]
 mod cidr;
 
-/// Generic API key generation + verification (argon2id-hashed).
-/// See [`api_keys::generate_key`] / [`api_keys::verify_key`].
-#[cfg(feature = "api_keys")]
-pub mod api_keys;
-
-/// Generic password hash/verify + strength heuristic. See [`passwords::hash`].
-#[cfg(feature = "passwords")]
-pub mod passwords;
-
-/// Passkey / WebAuthn — credential storage
-/// ([`passkey::WebauthnCredential`] plus the store API) and the
-/// registration / assertion ceremonies, verified in pure Rust (CBOR +
-/// ES256).
-#[cfg(feature = "passkey")]
-pub mod passkey;
-
-/// Pagination helpers — RFC 5988 Link headers + cursor params.
-/// See [`pagination::LinkHeaderBuilder`].
-pub mod pagination;
-
-/// First-run welcome page — confidence signal that rustango is wired up.
-/// Mount under `/` while bootstrapping; replace once you have content.
-/// See [`welcome::welcome_router`].
-#[cfg(feature = "_http_layers")]
-pub mod welcome;
-
 /// One-call tracing-subscriber setup. See [`logging::setup`] / [`logging::Setup`].
 pub mod logging;
 
-/// Per-account login lockout — defends against credential stuffing.
-/// Cache-backed counter + lock flag. See [`account_lockout::Lockout`].
-#[cfg(feature = "cache")]
-pub mod account_lockout;
-
 #[cfg(any(feature = "cache", feature = "passwords"))]
 pub(crate) mod boot_slot;
-
-/// `[auth] login_field`: username or email for tenant sign-in.
-#[cfg(any(feature = "config", feature = "tenancy"))]
-pub mod login_field;
-
-/// Per-IP, per-account and global limits in front of every built-in
-/// password login. See [`login_throttle::LoginThrottle`].
-#[cfg(feature = "admin")]
-pub mod login_throttle;
-
-/// OAuth2 / OIDC social login. Works with plain OAuth2 providers (GitHub,
-/// Discord) and OIDC ones (Google, Microsoft, Keycloak) through their
-/// `/userinfo` endpoint. Per-tenant config via [`oauth2::OAuth2Registry`];
-/// the optional axum router is [`oauth2::router`] (needs `admin`).
-#[cfg(feature = "oauth2")]
-pub mod oauth2;
-
-/// SSO (OpenID Connect / social OAuth) login core, independent of the
-/// admin. Holds the shared handshake pieces (`ResolvedSso`,
-/// `build_provider`, `verified_email`, …) and the DB-backed
-/// [`sso::SsoProvider`] model. The admin, the tenant console and member
-/// auth all build on it; the `admin-sso` feature adds the admin login
-/// wiring.
-#[cfg(feature = "sso")]
-pub mod sso;
 
 /// Model Context Protocol (MCP) server — expose tools, prompts and
 /// resources to external agents over JSON-RPC 2.0 and Streamable HTTP.
@@ -836,141 +643,16 @@ pub mod sso;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 
-/// OpenAPI 3.1 spec builder + Swagger UI / Redoc viewer routes.
-/// Hand-build a spec with [`openapi::OpenApiSpec`] and mount it under
-/// [`openapi::router::openapi_router`] (requires the `admin` feature).
-#[cfg(feature = "openapi")]
-pub mod openapi;
-
 #[cfg(feature = "tenancy")]
 pub mod tenancy;
-
-/// Per-request extractors for handlers — tenancy-aware DI. Ships
-/// [`extractors::Tenant`], [`extractors::SessionUser`], and
-/// [`extractors::SessionOperator`].
-#[cfg(feature = "tenancy")]
-pub mod extractors;
-
-/// ModelViewSet — five REST endpoints for any [`Model`] table in
-/// about five lines. Runs on all three backends, including the
-/// `.serializer()` render extension. See [`viewset::ViewSet`].
-///
-/// `router(prefix, &PgPool)` keeps a PG-typed pool argument for source
-/// compatibility. `tenant_router(prefix)` works on every dialect and needs
-/// the `tenancy` feature; the static-pool CRUD ViewSet needs only `admin`.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
-pub mod viewset;
-
-/// The access rule every generated surface mounts with; see [`access::RouteAccess`].
-#[cfg(any(feature = "admin", feature = "template_views"))]
-pub mod access;
-
-/// Shared list-endpoint query-parameter helpers — one place that owns the
-/// reserved-key skip list, `?ordering=` parsing and `?page_size=` clamping,
-/// so `viewset::handle_list` and `template_views::ListView` cannot drift
-/// apart.
-pub mod list_params;
-
-/// Generic class-based views for HTML templates —
-/// `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView` over
-/// `#[derive(Model)]` schemas, rendered with Tera. The HTML sibling of
-/// [`viewset`]. Runs on all three backends. See [`template_views`] for
-/// usage and the Tera context shape.
-#[cfg(feature = "template_views")]
-pub mod template_views;
-
-/// DEBUG template-error overlay — see [`template_debug`].
-#[cfg(feature = "_tera")]
-pub mod template_debug;
 
 /// Sitewide template context processors — see
 /// [`template_context_processors`].
 // Its hooks read request `Parts`, which come from axum.
-#[cfg(all(feature = "_tera", feature = "_axum"))]
-pub mod template_context_processors;
-
-/// Custom template filters and functions — see
-/// [`template_extensions`].
-#[cfg(feature = "_tera")]
-pub mod template_extensions;
-
-/// Human-readable template filters — `intcomma`, `intword`,
-/// `naturalsize`, `ordinal`, `apnumber`, `naturaltime`, `naturalday`.
-/// See [`humanize`].
-#[cfg(feature = "template_views")]
-pub mod humanize;
-
-/// Everyday template filters — `pluralize`,
-/// `truncatewords`, `linebreaks`, `default_if_none`. See
-/// [`default_filters`].
-#[cfg(feature = "template_views")]
-pub mod default_filters;
-
-/// Standalone validators — `validate_email`,
-/// `validate_url`, `validate_slug`, `validate_min_length` /
-/// `validate_max_length`, `validate_min_value` / `validate_max_value`.
-/// See [`validators`].
-pub mod validators;
-
-/// Custom Manager / QuerySet-extension pattern — give a model its own
-/// named queries (`Post::published()`) with a Rust extension trait.
-/// See [`manager`] for worked examples.
-pub mod manager;
-
-/// Model-inheritance patterns — how to share fields between models:
-/// abstract bases, multi-table and proxy shapes. See [`inheritance`].
-pub mod inheritance;
-
-/// The wall clock in unix seconds; a broken clock fails expiry checks closed.
-pub mod clock;
-
-/// Composite-primary-key patterns — a multi-column key expressed as an
-/// `Auto<i64>` surrogate plus `unique_together`. See [`composite_pk`].
-pub mod composite_pk;
-
-/// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
-/// way every built-in token login does.
-#[cfg(feature = "_axum")]
-pub mod bearer;
 
 /// Flash messages — `messages.success/info/warning/error/debug`
 /// stored in a signed cookie until the next page renders them.
 // Reads and writes cookies through axum, so `_signing` alone (webhook, oauth2) is not enough.
-
-/// Access gates — `login_required` middleware and
-/// `?next=` round-trip helpers.
-#[cfg(feature = "_axum")]
-pub mod auth_decorators;
-
-/// Pluggable `AUTH_PASSWORD_VALIDATORS` chain — run an ordered list of
-/// [`password_validators::PasswordValidator`]s at signup and password
-/// change. Built-ins: `MinimumLengthValidator`, `MaximumLengthValidator`,
-/// `NumericPasswordValidator`, `UserAttributeSimilarityValidator`,
-/// `CommonPasswordValidator`.
-pub mod password_validators;
-
-/// Pluggable `PASSWORD_HASHERS` chain with **upgrade-on-login**. The first
-/// [`password_hashers::PasswordHasher`] in the list writes new hashes, and
-/// every entry verifies its own format. A login that matches an older
-/// hasher returns a fresh hash, so you can store the upgrade.
-pub mod password_hashers;
-
-/// Signed-cookie session primitives — an HMAC-SHA256 key wrapper and a
-/// `sign(secret, msg)` helper, shared by every layer that sets a signed
-/// cookie so the crypto lives in one place. See [`session::SessionSecret`].
-/// `csrf` too: its cookie reads `session::secure_cookies` (#1608).
-#[cfg(any(
-    feature = "admin",
-    feature = "tenancy",
-    feature = "csrf",
-    feature = "sse"
-))]
-pub mod session;
-
-/// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
-/// so no serve path handles only half of them. See
-/// [`shutdown::shutdown_signal`].
-pub mod shutdown;
 
 /// Interactive prompts for `manage` verbs — `ask(prompt)` reads a line and
 /// `ask_password(prompt)` reads one without echoing. On non-TTY stdin both
@@ -978,26 +660,6 @@ pub mod shutdown;
 /// flag" error.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub mod manage_interactive;
-
-/// XML sitemap rendering. Write a `Sitemap`
-/// impl (or pass a `Vec<SitemapEntry>`) and call
-/// [`sitemaps::render_sitemap`]. For large sites,
-/// [`sitemaps::render_sitemap_index`] points crawlers at child sitemaps.
-pub mod sitemaps;
-
-/// RSS 2.0 and Atom 1.0 feed rendering.
-/// Build a [`syndication::Feed`] with channel metadata and
-/// [`syndication::FeedItem`]s, then call [`syndication::render_rss`] or
-/// [`syndication::render_atom`].
-pub mod syndication;
-
-/// Static "flat pages" — about, terms, privacy. Build a
-/// [`flatpages::FlatPageMap`] (path → [`flatpages::FlatPage`]) and mount
-/// [`flatpages::flatpages_middleware`]. A matching request serves the page
-/// body as `text/html`, or a content-type you choose. Tera wrapping is up
-/// to you.
-#[cfg(feature = "_axum")]
-pub mod flatpages;
 
 /// `manage dbshell` — spawn `psql` / `mysql` / `sqlite3` for the current
 /// `DATABASE_URL`.
@@ -1031,22 +693,25 @@ include!("moved_modules.rs");
 /// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]
 pub mod __rt {
+    #[cfg(feature = "openapi")]
+    pub use crate::api::openapi;
+    #[cfg(feature = "serializer")]
+    pub use crate::api::serializer;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub use crate::api::viewset;
     #[cfg(feature = "forms")]
     pub use crate::forms;
     #[cfg(feature = "_http_layers")]
     pub use crate::http::static_files;
-    #[cfg(feature = "openapi")]
-    pub use crate::openapi;
-    #[cfg(feature = "serializer")]
-    pub use crate::serializer;
-    #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub use crate::viewset;
     pub use crate::{
         __impl_my_aliased_row_decoder, __impl_my_from_row, __impl_my_load_related,
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
         __text_column_impls,
     };
-    pub use crate::{audit, contenttypes, core, list_params, logging, migrate, query, soft_delete};
+    pub use crate::{
+        core, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
+        query::list_params,
+    };
     /// `crate::sql` plus the traits only derived code names:
     ///
     /// ```

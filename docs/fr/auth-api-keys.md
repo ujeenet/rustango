@@ -14,7 +14,7 @@ backend clé en main qui stocke les clés et authentifie les requêtes
 > **Un terme vous est inconnu ?** *Token*, *hash*, *Bearer*, *argon2id* — le
 > [glossaire](glossary.md) définit les briques de base.
 
-> **Source :** `rustango::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
+> **Source :** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
 > `split_token`, `ApiKeyError`) — l'utilitaire autonome, derrière la
 > fonctionnalité `api_keys` (activée par défaut). Le backend avec stockage est
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
@@ -59,12 +59,12 @@ identifiants machine.
 
 ## L'utilitaire autonome
 
-`rustango::api_keys` est une boîte à outils sans dépendance (pas de base de
+`rustango::auth::api_keys` est une boîte à outils sans dépendance (pas de base de
 données, pas de tables) — utilisez-le quand vous voulez stocker les clés dans
 votre propre schéma.
 
 ```rust
-use rustango::api_keys::{generate_key, split_token, verify_key};
+use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
 // À la création : renvoie (full_token, prefix, hash).
 let (token, prefix, hash) = generate_key()?;

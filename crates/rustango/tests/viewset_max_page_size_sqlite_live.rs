@@ -13,9 +13,9 @@
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::viewset::ViewSet;
 use rustango::Model;
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -119,7 +119,7 @@ async fn limit_offset_respects_the_same_ceiling() {
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .max_page_size(30)
-        .pagination(rustango::viewset::PaginationStyle::LimitOffset)
+        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
         .router("/notes", pool_with_rows().await);
     let n = count_returned(app, "/notes?limit=1000").await;
     assert_eq!(n, 30, "?limit= must clamp to max_page_size too");
@@ -160,10 +160,10 @@ async fn huge_page_number_is_an_empty_page() {
 /// An offset past `max_offset` is a 400 in both styles; at the cap, or with no cap, it runs.
 #[tokio::test]
 async fn offset_past_the_cap_is_a_400() {
-    let max = rustango::viewset::DEFAULT_MAX_OFFSET;
+    let max = rustango::api::viewset::DEFAULT_MAX_OFFSET;
     let lo = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
-        .pagination(rustango::viewset::PaginationStyle::LimitOffset)
+        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
         .router("/notes", pool_with_rows().await);
     let at = status_of(lo.clone(), &format!("/notes?offset={max}")).await;
     assert_eq!(at, StatusCode::OK);
@@ -184,7 +184,7 @@ async fn offset_past_the_cap_is_a_400() {
 
     let open = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
-        .pagination(rustango::viewset::PaginationStyle::LimitOffset)
+        .pagination(rustango::api::viewset::PaginationStyle::LimitOffset)
         .max_offset(0)
         .router("/notes", pool_with_rows().await);
     let far = status_of(open, &format!("/notes?offset={}", max * 100)).await;
@@ -216,7 +216,7 @@ async fn count_can_be_skipped() {
 /// An `__in` list over the cap is a 400; one at the cap still runs (#1865).
 #[tokio::test]
 async fn in_list_over_the_cap_is_a_400() {
-    let cap = rustango::list_params::MAX_IN_VALUES;
+    let cap = rustango::query::list_params::MAX_IN_VALUES;
     let ids = |n: usize| (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()

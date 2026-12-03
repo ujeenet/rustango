@@ -22,7 +22,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto};
-use rustango::template_views::{BulkActionFn, ListView};
+use rustango::templates::views::{BulkActionFn, ListView};
 use rustango::Model;
 use tera::Tera;
 use tower::ServiceExt;

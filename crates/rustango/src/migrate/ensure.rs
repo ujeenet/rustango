@@ -858,7 +858,7 @@ mod tests {
     fn dry_run_ddl_is_the_rewritten_ddl() {
         use crate::core::Model as _;
         let snapshot = crate::migrate::SchemaSnapshot::from_models(&[
-            crate::contenttypes::ContentType::SCHEMA,
+            crate::orm::contenttypes::ContentType::SCHEMA,
         ]);
         let ddl = super::idempotent_ddl(&snapshot, &crate::sql::Postgres).unwrap();
         let creates: Vec<_> = ddl.iter().filter(|s| s.contains("CREATE TABLE")).collect();
@@ -894,7 +894,7 @@ mod tests {
     fn the_renderer_output_is_actually_rewritten() {
         use crate::core::Model as _;
         let snapshot = crate::migrate::SchemaSnapshot::from_models(&[
-            crate::contenttypes::ContentType::SCHEMA,
+            crate::orm::contenttypes::ContentType::SCHEMA,
         ]);
         let changes =
             crate::migrate::detect_changes(&crate::migrate::SchemaSnapshot::default(), &snapshot);

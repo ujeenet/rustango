@@ -481,7 +481,7 @@ row, as the operator console does: ask another admin.
 
 Unchecking **active** in the admin stamps `sessions_revoked_at` too. A direct
 ORM write to `active` does not; in your own code use
-`rustango::session::deactivate::<AdminUser>(&pool, id)` (or `Operator`, `User`),
+`rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (or `Operator`, `User`),
 so a later reactivation revives no old cookie.
 
 ---

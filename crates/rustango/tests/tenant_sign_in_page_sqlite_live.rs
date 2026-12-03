@@ -111,7 +111,7 @@ async fn an_empty_display_name_falls_back_to_the_slug() {
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn the_field_follows_login_field() {
-    use rustango::login_field::LoginField;
+    use rustango::auth::login_field::LoginField;
     rustango::tenancy::configure_login_field(LoginField::Email);
     let reg = registry().await;
     let slug = org(&reg, "Acme").await;

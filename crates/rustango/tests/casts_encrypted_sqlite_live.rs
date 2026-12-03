@@ -3,7 +3,7 @@
 //! (#819): a `Cast<EncryptedString>` field encrypts at rest on INSERT
 //! and decrypts on SELECT, while the raw column holds ciphertext.
 
-use rustango::casts::{Cast, EncryptedString};
+use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

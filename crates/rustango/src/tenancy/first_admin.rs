@@ -40,7 +40,7 @@ impl FirstAdmin {
     /// An operator-readable reason when the email or username is unusable.
     pub fn new(email: &str, username: Option<&str>) -> Result<Self, String> {
         let email = email.trim();
-        if !crate::validators::is_email(email) {
+        if !crate::core::validators::is_email(email) {
             return Err(format!("`{email}` is not a valid email address."));
         }
         let username = username
@@ -303,8 +303,8 @@ impl FirstAdminHandover {
         user_id: i64,
         request_host: Option<&str>,
     ) -> Result<SetPasswordLink, TenancyError> {
-        let signed = crate::auth_flows::PasswordReset::issue(
-            &crate::auth_flows::LinkScope::from(org),
+        let signed = crate::auth::flows::PasswordReset::issue(
+            &crate::auth::flows::LinkScope::from(org),
             LINK_BASE,
             user_id,
             &self.key,
@@ -332,9 +332,9 @@ impl FirstAdminHandover {
             .collect();
         let field = super::login_field();
         let sign_in_as = match field {
-            crate::login_field::LoginField::Username => &admin.username,
+            crate::auth::login_field::LoginField::Username => &admin.username,
             #[cfg(feature = "sso")]
-            crate::login_field::LoginField::Email => &admin.email,
+            crate::auth::login_field::LoginField::Email => &admin.email,
         };
         crate::email::Email::new()
             .to(admin.email.clone())
@@ -355,7 +355,7 @@ impl FirstAdminHandover {
 /// The key links are signed with: derived, so a link is never a valid MAC
 /// of a session cookie or anything else signed with the same secret.
 pub(crate) fn link_key(secret: &SessionSecret) -> [u8; 32] {
-    crate::session::sign(secret, b"rustango-set-password-link-v1")
+    crate::auth::signed_cookie::sign(secret, b"rustango-set-password-link-v1")
 }
 
 /// Whether a request query carries a set-password link.
@@ -449,18 +449,18 @@ fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
 
 /// Record the creation in the registry's audit log. Never the link.
 async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table: "rustango_users",
         entity_pk: format!("{}:{}", org.slug, admin.user_id),
-        operation: crate::audit::AuditOp::Create,
-        source: crate::audit::AuditSource::Custom("provision:first_admin".to_owned()),
+        operation: crate::orm::audit::AuditOp::Create,
+        source: crate::orm::audit::AuditSource::Custom("provision:first_admin".to_owned()),
         changes: serde_json::json!({
             "tenant_slug": org.slug,
             "username": admin.username,
             "is_superuser": true,
         }),
     };
-    if let Err(e) = crate::audit::emit_one(registry, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         tracing::error!(
             target: "rustango::tenancy::first_admin",
             slug = %org.slug,
@@ -502,7 +502,7 @@ where
     #[cfg(feature = "sso")]
     let email = user.email.clone().unwrap_or_default();
     #[cfg(not(feature = "sso"))]
-    let email = if crate::validators::is_email(&user.username) {
+    let email = if crate::core::validators::is_email(&user.username) {
         user.username.clone()
     } else {
         String::new()
@@ -594,19 +594,19 @@ mod tests {
         );
         assert!(is_link_query(query));
         let key = link_key(&secret());
-        let scope = crate::auth_flows::LinkScope::from(&tenant);
+        let scope = crate::auth::flows::LinkScope::from(&tenant);
         assert_eq!(
-            crate::auth_flows::PasswordReset::verify(&scope, &signed_link(query), &key),
+            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &key),
             Ok(42)
         );
         // Same slug, new id: a purged and re-created tenant.
-        let other = crate::auth_flows::LinkScope::from(&org(8));
+        let other = crate::auth::flows::LinkScope::from(&org(8));
         assert!(
-            crate::auth_flows::PasswordReset::verify(&other, &signed_link(query), &key).is_err()
+            crate::auth::flows::PasswordReset::verify(&other, &signed_link(query), &key).is_err()
         );
         let wrong = link_key(&SessionSecret::from_bytes(vec![1; 32]));
         assert!(
-            crate::auth_flows::PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err()
+            crate::auth::flows::PasswordReset::verify(&scope, &signed_link(query), &wrong).is_err()
         );
     }
 }

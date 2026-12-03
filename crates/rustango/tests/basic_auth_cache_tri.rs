@@ -88,7 +88,7 @@ async fn a_hit_skips_argon2_until_the_password_changes(pool: &Pool) {
     seed(pool, &name).await;
     assert!(ok(pool, &name, PASS).await);
 
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &name, PASS).await;
     drop(held);
     assert!(hit, "a verified credential ran argon2 again");
@@ -142,7 +142,7 @@ async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
     let name = unique(pool, "locked");
     seed(pool, &name).await;
     assert!(ok(pool, &name, PASS).await);
-    for _ in 0..rustango::account_lockout::DEFAULT_MAX_ATTEMPTS {
+    for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
         assert!(!ok(pool, &name, "wrong-pass").await);
     }
     assert!(
@@ -155,7 +155,7 @@ async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
 async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
     #[cfg(feature = "sso")]
     {
-        use rustango::sso::policy::SsoTenantPolicy;
+        use rustango::auth::sso::policy::SsoTenantPolicy;
         let _g = SUITE.lock().await;
         let name = unique(pool, "sso-off");
         seed(pool, &name).await;

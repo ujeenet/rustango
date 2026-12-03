@@ -174,8 +174,10 @@ impl<T, K: Default> Default for ForeignKey<T, K> {
 /// `integer`, not an object — which is what the endpoint accepts and
 /// returns.
 #[cfg(feature = "openapi")]
-impl<T, K: crate::openapi::OpenApiSchema> crate::openapi::OpenApiSchema for ForeignKey<T, K> {
-    fn openapi_schema() -> crate::openapi::Schema {
+impl<T, K: crate::api::openapi::OpenApiSchema> crate::api::openapi::OpenApiSchema
+    for ForeignKey<T, K>
+{
+    fn openapi_schema() -> crate::api::openapi::Schema {
         K::openapi_schema()
     }
 }

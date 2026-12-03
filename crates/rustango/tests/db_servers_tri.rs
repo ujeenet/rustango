@@ -666,9 +666,9 @@ async fn reseal_covers_operator_totp(_: &Pool) {
 #[cfg(feature = "totp")]
 async fn reseal_covers_operator_totp(pool: &Pool) {
     {
+        use rustango::auth::totp::{self, TotpSecret};
         use rustango::sql::UpdaterPool as _;
         use rustango::tenancy::OperatorTotp;
-        use rustango::totp::{self, TotpSecret};
         let _g = env_lock().lock().await;
         let old = "old-totp-key-0123456789abcdef0123456789";
         std::env::set_var("RUSTANGO_SECRET_KEY", old);
@@ -1065,9 +1065,9 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     assert_eq!(json["status"], if sqlite { "ok" } else { "bad" }, "{probe}");
     seen.push(probe);
 
-    let entries = rustango::audit::list(
+    let entries = rustango::orm::audit::list(
         &env.registry,
-        &rustango::audit::AuditFilter {
+        &rustango::orm::audit::AuditFilter {
             entity_table: Some("rustango_db_servers".into()),
             ..Default::default()
         },
@@ -1105,7 +1105,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
 #[cfg(feature = "admin-sso")]
 #[tokio::test]
 async fn reseal_covers_sso_client_secrets() {
-    use rustango::casts::{CastValue as _, EncryptedString};
+    use rustango::orm::casts::{CastValue as _, EncryptedString};
     let _g = env_lock().lock().await;
     let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     let env = Env::new(&pool).await;

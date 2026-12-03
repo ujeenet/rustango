@@ -594,7 +594,7 @@ impl ServerSettings {
     #[must_use]
     pub fn drain_timeout(&self) -> std::time::Duration {
         self.shutdown_timeout_secs.map_or(
-            crate::shutdown::DEFAULT_DRAIN_TIMEOUT,
+            crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             std::time::Duration::from_secs,
         )
     }
@@ -640,7 +640,7 @@ pub struct AuthSettings {
     pub hash_wait_ms: Option<u64>,
     /// What tenant users sign in with: `"username"` (default) or
     /// `"email"` (needs the `sso` feature). Emails must be unique per tenant.
-    pub login_field: Option<crate::login_field::LoginField>,
+    pub login_field: Option<crate::auth::login_field::LoginField>,
 }
 
 /// JWT lifetimes. The defaults match

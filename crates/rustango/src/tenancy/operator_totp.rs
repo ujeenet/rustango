@@ -7,8 +7,8 @@
 //! sign-in) creates it, so it never joins the migration graph.
 
 use crate::admin::totp_store::{self as store, DeviceTable, Stored};
+use crate::auth::totp::TotpSecret;
 use crate::sql::{ExecError, Pool};
-use crate::totp::TotpSecret;
 use crate::Model;
 
 /// One operator's TOTP device. `confirmed = false` is an enrollment not
@@ -87,7 +87,7 @@ impl DeviceTable for OperatorTotp {
     fn open(owner: i64, stored: &str) -> Option<TotpSecret> {
         let b64 = stored.strip_prefix(SEALED_V1)?;
         let bytes = crate::crypto::aead::decrypt(b64, &aad(owner)).ok()?;
-        (bytes.len() >= crate::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
+        (bytes.len() >= crate::auth::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
     }
 
     fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send {
@@ -188,7 +188,7 @@ pub(crate) async fn reset(
 ) -> Result<u64, ExecError> {
     let id = operator.id.require()?;
     // Sessions end first, so a retry after a failed write still ends them.
-    crate::session::revoke_sessions::<crate::tenancy::auth::Operator>(
+    crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::Operator>(
         pool,
         id,
         operator.sessions_revoked_at,

@@ -99,7 +99,7 @@ por su cuenta. Comparte un almacén entre el ciclo de vida y el backend para que
 el cierre de sesión surta efecto:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis en producción
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));

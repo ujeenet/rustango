@@ -102,7 +102,7 @@ Partagez un magasin entre le cycle de vie et le backend pour que la déconnexion
 prenne effet :
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis en production
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));

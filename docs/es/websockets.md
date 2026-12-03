@@ -89,7 +89,7 @@ Cablea el bus a un endpoint SSE con la respuesta `Sse` de axum + un
 use std::convert::Infallible;
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::get, Router};
 use futures::Stream;
-use rustango::{shutdown::Shutdown, http::sse::EventBus};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus};
 
 async fn events(
     shutdown: Shutdown,
@@ -138,7 +138,7 @@ lentos; `ws_handler` ejecuta una conexión hasta que el cliente se desconecta.
 ```rust
 use std::time::Duration;
 use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
-use rustango::{shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -241,7 +241,7 @@ muestra y sigue escuchando. `recv()` devuelve `None` cuando el bus ya no existe.
 publicar:
 
 ```rust
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:

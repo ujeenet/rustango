@@ -254,7 +254,7 @@ where
     let field = crate::tenancy::login_field();
     writeln!(w, "  signs in with: {}", field.label().to_lowercase())?;
     #[cfg(feature = "sso")]
-    if field == crate::login_field::LoginField::Email && email.is_none() {
+    if field == crate::auth::login_field::LoginField::Email && email.is_none() {
         writeln!(
             w,
             "  note: no --email given, so this user cannot sign in while login_field = \"email\""
@@ -388,7 +388,7 @@ where
     let uid = user.id.require()?;
     match parsed.value("--credential")? {
         Some(cred) => {
-            if !crate::passkey::revoke::<User>(&pool, uid, cred)
+            if !crate::auth::passkey::revoke::<User>(&pool, uid, cred)
                 .await
                 .map_err(fail)?
             {
@@ -399,7 +399,7 @@ where
             writeln!(w, "revoked passkey `{cred}` of user `{username}` in tenant `{slug}` and ended their sessions")?;
         }
         None => {
-            let n = crate::passkey::revoke_all::<User>(&pool, uid)
+            let n = crate::auth::passkey::revoke_all::<User>(&pool, uid)
                 .await
                 .map_err(fail)?;
             writeln!(w, "revoked {n} passkey(s) of user `{username}` in tenant `{slug}` and ended their sessions")?;
@@ -503,7 +503,7 @@ where
             "reset-operator-password: no operator named `{username}`"
         ))
     })?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &registry,
         <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
         &op.id,
@@ -577,7 +577,7 @@ where
         ));
     }
     let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &pool,
         <crate::tenancy::User as crate::core::Model>::SCHEMA,
         &user.id,
@@ -649,7 +649,7 @@ where
         ));
     }
     let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &registry,
         <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
         &op.id,

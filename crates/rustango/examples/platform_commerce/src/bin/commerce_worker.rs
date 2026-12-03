@@ -69,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SIGINT *and* SIGTERM. `tokio::signal::ctrl_c()` alone is
     // SIGINT-only, so under `docker stop` the drain below never runs and
     // in-flight jobs are lost with nothing logged (#1409).
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
 
     tracing::info!("signal received, draining in-flight jobs");
     queue.shutdown().await;

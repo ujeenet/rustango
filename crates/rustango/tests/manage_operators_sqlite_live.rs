@@ -273,7 +273,7 @@ async fn reset_operator_totp_removes_the_device() {
     assert_eq!(OperatorTotp::objects().count(&b.registry).await.unwrap(), 0);
     let after = ops::by_username(&b.registry, "ada").await.unwrap();
     assert!(after.sessions_revoked_at.is_some(), "sessions not ended");
-    let audit = rustango::audit::AuditLog::objects()
+    let audit = rustango::orm::audit::AuditLog::objects()
         .filter("entity_table", "rustango_operators")
         .fetch(&b.registry)
         .await

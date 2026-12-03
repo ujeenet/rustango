@@ -32,7 +32,7 @@ fn crate_root() -> PathBuf {
 const WEAK: &str = r#".starts_with("//")"#;
 
 /// Where the rule is allowed to live.
-const CANONICAL: &str = "src/auth_decorators.rs";
+const CANONICAL: &str = "src/auth/decorators.rs";
 
 /// Files that may legitimately mention the weak shape for a reason
 /// other than sanitising a redirect, with that reason.
@@ -114,7 +114,7 @@ fn no_module_hand_rolls_the_redirect_check() {
 #[test]
 #[cfg(feature = "_axum")]
 fn the_canonical_rule_rejects_what_the_copies_missed() {
-    use rustango::auth_decorators::safe_next;
+    use rustango::auth::decorators::safe_next;
 
     for hostile in [
         // Protocol-relative, and the backslash spellings a browser
@@ -150,7 +150,7 @@ fn the_canonical_rule_rejects_what_the_copies_missed() {
 #[test]
 #[cfg(feature = "_axum")]
 fn the_canonical_rule_accepts_ordinary_paths() {
-    use rustango::auth_decorators::safe_next;
+    use rustango::auth::decorators::safe_next;
 
     for ok in [
         "/account",

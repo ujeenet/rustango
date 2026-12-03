@@ -4794,7 +4794,7 @@ pub(crate) fn compile_delete_plan(
     query: &DeleteQuery,
 ) -> Result<DeletePlan, SqlError> {
     let links = super::m2m::generic_m2m_links(query);
-    let cascade = crate::audit::cascade::reaches_audited(query.model).then(|| query.clone());
+    let cascade = crate::orm::audit::cascade::reaches_audited(query.model).then(|| query.clone());
     if links.is_empty() || !d.supports_dml_in_cte() {
         return Ok(DeletePlan {
             links: links

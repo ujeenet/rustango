@@ -431,7 +431,7 @@ where
     E: std::fmt::Display + Send + 'static,
 {
     // Boxed before and after the scopes, so no layer copies a large future.
-    let work = Box::pin(crate::task_context::Inherited::capture().scope(Box::pin(work)));
+    let work = Box::pin(crate::core::task_context::Inherited::capture().scope(Box::pin(work)));
     let Some(block) = current() else {
         return match kept(work).await {
             Some(r) => r.map(Some),
@@ -1590,7 +1590,7 @@ where
         f();
     } else {
         // It runs on the commit's own task: carry the caller's task-locals.
-        let carried = crate::task_context::Inherited::capture();
+        let carried = crate::core::task_context::Inherited::capture();
         block
             .callbacks
             .lock()

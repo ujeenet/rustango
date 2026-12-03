@@ -44,8 +44,8 @@
 
 use std::io::Write;
 
+use crate::auth::password_validators::check_builtin_form_password;
 use crate::manage_interactive::LineSource;
-use crate::password_validators::check_builtin_form_password;
 use std::path::Path;
 
 use crate::tenancy::TenantPools;

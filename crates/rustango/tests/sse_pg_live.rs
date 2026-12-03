@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
 use rustango::http::sse::{PgEventBus, Recv, Subscription};
-use rustango::session::SessionSecret;
 use rustango::sql::Pool;
 
 fn secret() -> SessionSecret {

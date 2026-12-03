@@ -102,7 +102,7 @@ abläuft. Teilen Sie einen Speicher zwischen Lifecycle und Backend, damit Logout
 wirksam wird:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // in Produktion Redis
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));

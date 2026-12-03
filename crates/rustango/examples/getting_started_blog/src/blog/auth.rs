@@ -11,12 +11,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rustango::http::api_errors::ApiError;
 use rustango::core::{ModelSchema, WhereExpr};
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
-use rustango::viewset::{match_nothing, ViewSetFilter, WritePin};
+use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

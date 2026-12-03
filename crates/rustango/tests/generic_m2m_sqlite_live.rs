@@ -8,8 +8,8 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use rustango::contenttypes;
-use rustango::signals::m2m::{clear_all, connect_m2m_changed, M2mAction, M2mChangedContext};
+use rustango::orm::contenttypes;
+use rustango::orm::signals::m2m::{clear_all, connect_m2m_changed, M2mAction, M2mChangedContext};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use tokio::sync::Mutex;

@@ -41,3 +41,14 @@ pub use app::AppBuilder;
 pub(crate) use builder::resolver_tests;
 #[cfg(feature = "tenancy")]
 pub use builder::{ApiRouter, Builder};
+
+/// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
+/// so no serve path handles only half of them. See
+/// [`shutdown::shutdown_signal`].
+pub mod shutdown;
+
+/// First-run welcome page — confidence signal that rustango is wired up.
+/// Mount under `/` while bootstrapping; replace once you have content.
+/// See [`welcome::welcome_router`].
+#[cfg(feature = "_http_layers")]
+pub mod welcome;

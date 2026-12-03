@@ -10,7 +10,7 @@ ships that as `JwtLifecycle` — and a batteries-included router that mounts
 
 > **Source:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) and `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::jti_store` (`JtiStore`, `InMemoryJtiStore`) — behind `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — behind `jwt` +
 > `tenancy`.
 >
 > **Runnable version:** the token engine is covered by the tested
@@ -235,7 +235,7 @@ the lifecycle refuses every token. A `JwtLifecycle` used anywhere else needs a
 store of its own:
 
 ```rust
-use rustango::jti_store::JtiStore;
+use rustango::auth::jti_store::JtiStore;
 use rustango::tenancy::DbJtiStore;
 use std::sync::Arc;
 
@@ -260,7 +260,7 @@ query — no background flusher, no convergence window during which a revoked
 and native `async fn` in traits is not dyn-compatible):
 
 ```rust
-use rustango::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore};
 
 impl JtiStore for PgJtiStore {
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
@@ -332,7 +332,7 @@ Custom claims survive `refresh` (carried onto the new pair) unless you use
 
   Before 0.57.5 they were two
   segments with no header, signed over the payload alone — readable by nothing
-  but rustango, and rejected even by `rustango::jwt::decode`. If you wrote a
+  but rustango, and rejected even by `rustango::auth::jwt::decode`. If you wrote a
   custom verifier to work around that, you can drop it.
 
   Since 0.62.0 a two-segment token is refused, by `JwtLifecycle` and

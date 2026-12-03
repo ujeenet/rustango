@@ -1,6 +1,6 @@
 //! Storage for admin TOTP (two-factor) devices.
 //!
-//! The RFC 6238 crypto lives in [`crate::totp`]. This module is the
+//! The RFC 6238 crypto lives in [`crate::auth::totp`]. This module is the
 //! storage the enrollment page and the login challenge share: one
 //! device per admin user, keyed by `user_id`.
 //!
@@ -10,8 +10,8 @@
 //!
 //! [`ensure_table`]: crate::admin::totp_store::ensure_table
 
+use crate::auth::totp::TotpSecret;
 use crate::sql::Pool;
-use crate::totp::TotpSecret;
 use crate::Model;
 
 /// One admin TOTP device. `confirmed = false` means enrollment is
@@ -242,7 +242,8 @@ pub(crate) async fn redeem_in<M: DeviceTable>(
     code: &str,
     confirm: bool,
 ) -> Result<bool, crate::sql::ExecError> {
-    let Some(step) = crate::totp::matched_step(&secret.secret, code, STEP_SECS, DIGITS, WINDOW)
+    let Some(step) =
+        crate::auth::totp::matched_step(&secret.secret, code, STEP_SECS, DIGITS, WINDOW)
     else {
         return Ok(false);
     };

@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use rustango::auth_flows::{
+use rustango::auth::flows::{
     confirm_password_reset_pool_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::core::SqlValue;
@@ -126,7 +126,7 @@ async fn password_reset_confirm_rotates_the_hash() {
     let new_hash = stored_hash(&pool, 1).await;
     assert_ne!(new_hash, "OLD-PLACEHOLDER-HASH", "hash was rotated");
     assert!(new_hash.starts_with("$argon2"), "argon2id PHC string");
-    assert!(rustango::passwords::verify("a-brand-new-strong-password", &new_hash).unwrap());
+    assert!(rustango::auth::passwords::verify("a-brand-new-strong-password", &new_hash).unwrap());
 }
 
 #[tokio::test]

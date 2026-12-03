@@ -822,8 +822,8 @@ impl rustango::tenancy::OrgResolver for FixedOrg {
 
 /// Request parts carrying a `TenantContext` that resolves `org`.
 fn tenant_parts(pools: std::sync::Arc<TenantPools>, org: Org) -> axum::http::request::Parts {
-    use rustango::extractors::TenantContext;
-    use rustango::session::SessionSecret;
+    use rustango::auth::signed_cookie::SessionSecret;
+    use rustango::tenancy::extractors::TenantContext;
     let ctx = TenantContext::<sqlx::Postgres> {
         pools,
         resolver: rustango::tenancy::ChainResolver::new().push(FixedOrg(org)),
@@ -870,9 +870,12 @@ async fn a_tenant_takes_its_connection_on_first_use() {
     let mut held = Vec::new();
     for _ in 0..6 {
         let mut parts = tenant_parts(pools.clone(), schema_org("acme_tp_lazy"));
-        let t = rustango::extractors::Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
-            .await
-            .unwrap_or_else(|_| panic!("extractor waited on the held pool"));
+        let t = rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
+            &mut parts,
+            &(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("extractor waited on the held pool"));
         held.push(t);
     }
     assert_eq!(
@@ -911,12 +914,13 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
             let mut parts = tenant_parts(pools.clone(), schema_org("acme_tp_many"));
             let barrier = barrier.clone();
             tokio::spawn(async move {
-                let mut t = rustango::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-                    &mut parts,
-                    &(),
-                )
-                .await
-                .map_err(|_| "extractor rejected".to_owned())?;
+                let mut t =
+                    rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
+                        &mut parts,
+                        &(),
+                    )
+                    .await
+                    .map_err(|_| "extractor rejected".to_owned())?;
                 barrier.wait().await;
                 let pg = t.pool().as_postgres().expect("a Postgres pool").clone();
                 let row: (String,) = sqlx::query_as("SELECT current_schema()::text")
@@ -971,12 +975,13 @@ async fn database_mode_tenants_using_pool_do_not_starve_it() {
             let mut parts = tenant_parts(pools.clone(), org.clone());
             let barrier = barrier.clone();
             tokio::spawn(async move {
-                let mut t = rustango::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
-                    &mut parts,
-                    &(),
-                )
-                .await
-                .map_err(|_| "extractor rejected".to_owned())?;
+                let mut t =
+                    rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
+                        &mut parts,
+                        &(),
+                    )
+                    .await
+                    .map_err(|_| "extractor rejected".to_owned())?;
                 barrier.wait().await;
                 let pg = t.pool().as_postgres().expect("a Postgres pool").clone();
                 let row: (i32,) = sqlx::query_as("SELECT 1")
@@ -1001,7 +1006,7 @@ async fn database_mode_tenants_using_pool_do_not_starve_it() {
 #[tokio::test]
 async fn tenant_scope_holds_no_connection() {
     use axum::extract::FromRequestParts as _;
-    use rustango::extractors::TenantScope;
+    use rustango::tenancy::extractors::TenantScope;
     let _g = live_lock().lock().await;
     let Some(admin) = pool().await else {
         return;
@@ -1060,9 +1065,12 @@ async fn a_busy_schema_tenant_does_not_block_other_tenants() {
     let tenant = |schema: &str| {
         let mut parts = tenant_parts(pools.clone(), schema_org(schema));
         async move {
-            rustango::extractors::Tenant::<sqlx::Postgres>::from_request_parts(&mut parts, &())
-                .await
-                .map_err(|_| "extractor rejected")
+            rustango::tenancy::extractors::Tenant::<sqlx::Postgres>::from_request_parts(
+                &mut parts,
+                &(),
+            )
+            .await
+            .map_err(|_| "extractor rejected")
         }
     };
     // As many in-flight acme requests as the registry pool has slots.

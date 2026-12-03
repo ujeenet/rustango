@@ -25,7 +25,7 @@ ist eine Referenz für jede Stellschraube.
 
 [![Ein Rustango-ViewSet, verdrahtet mit einem Serializer: Ein einziger #[viewset(serializer = …)]-Block liefert typisierte JSON-Ausgabe und validierte Eingabe über die sechs CRUD-Routen hinweg](../img/viewsets.png)](../img/viewsets.png)
 
-> **Quelle:** `rustango::viewset` (`ViewSet`, `#[derive(ViewSet)]`, die
+> **Quelle:** `rustango::api::viewset` (`ViewSet`, `#[derive(ViewSet)]`, die
 > `#[viewset(...)]`-Optionen + der `for_model`-Builder) — hinter `admin` **oder** `tenancy` gated. Darin braucht `.serializer::<S>()` das Feature `serializer`, `tenant_router()` / `OwnedBy` brauchen `tenancy`, und die QUERY-Aktion braucht `admin`.
 >
 > **Lauffähige Version:** Der hier gebaute Blog spiegelt das getestete, kompilierbare
@@ -65,7 +65,7 @@ Darunter dasselbe Model; was sich unterscheidet, ist, was herauskommt und wer au
 
 | | **API-View** — ViewSet (hier) | **HTML-View** — [Template-Views](html-views.md) |
 |---|---|---|
-| Modul | `rustango::viewset` | `rustango::template_views` |
+| Modul | `rustango::api::viewset` | `rustango::templates::views` |
 | Sendet zurück | **JSON-Daten** | eine **servergerenderte HTML-Seite** |
 | Gebaut für | SPAs, Mobile, andere Dienste | Browser, servergerenderte Websites, admin-artiges CRUD |
 | Ein „Erstellen" | `POST` JSON → `201` + das Objekt | `POST` eines Formulars → `303`-Weiterleitung (Post/Redirect/Get) |
@@ -512,7 +512,7 @@ let router = PostViewSet::router("/api/posts", pool);
 `.serializer::<S>()`:
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 
 let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
@@ -754,7 +754,7 @@ die deine eigenen Handler senden:
 **Berechtigungen** sichern jede Aktion über Codenamen (ODER innerhalb einer Aktion):
 
 ```rust
-use rustango::viewset::{ViewSet, ViewSetPerms};
+use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .permissions(ViewSetPerms {
@@ -864,7 +864,7 @@ Aufrufer ist*. Benenne die Spalte und binde es ein.
 
 ```rust
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
-use rustango::viewset::{OwnedBy, ViewSet};
+use rustango::api::viewset::{OwnedBy, ViewSet};
 
 let auth = JwtAuth::new(Config::default()); // einer, der auch `auth.router()` bedient
 ViewSet::for_model(Note::SCHEMA, &["id", "body"])
@@ -922,7 +922,7 @@ use std::collections::HashMap;
 use axum::http::request::Parts;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::tenancy::Principal;
-use rustango::viewset::{match_nothing, ViewSetFilter};
+use rustango::api::viewset::{match_nothing, ViewSetFilter};
 
 struct OwnerFilter;
 

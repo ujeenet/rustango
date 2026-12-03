@@ -4,7 +4,7 @@
 //! - [`router`] for one tenant: it holds the app's
 //!   [`crate::sql::Pool`].
 //! - [`tenant_router`] for many: it holds no pool, because the
-//!   [`crate::extractors::Tenant`] extractor resolves one per
+//!   [`crate::tenancy::extractors::Tenant`] extractor resolves one per
 //!   request.
 //! - [`secure_tenant_router`], and
 //!   `secure_tenant_router_from_settings` behind the `config`
@@ -19,8 +19,8 @@ use axum::extract::FromRequestParts;
 use axum::routing::{get, post};
 use axum::Router;
 
-use crate::extractors::{Tenant, TenantArg, TenantScope};
 use crate::sql::sqlx::Database;
+use crate::tenancy::extractors::{Tenant, TenantArg, TenantScope};
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
 
 use super::auth::{agent_token, default_jwt, post_authed};

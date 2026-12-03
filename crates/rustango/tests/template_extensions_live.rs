@@ -37,7 +37,7 @@ rustango::register_template_filter!("add_suffix", add_suffix);
 fn fresh_tera_with_template(name: &str, body: &str) -> Tera {
     let mut t = Tera::default();
     t.add_raw_template(name, body).unwrap();
-    rustango::template_extensions::apply_to_tera(&mut t);
+    rustango::templates::extensions::apply_to_tera(&mut t);
     t
 }
 
@@ -70,10 +70,10 @@ fn apply_to_tera_is_idempotent() {
     let mut t = Tera::default();
     t.add_raw_template("t.html", r#"{{ "x" | shout | safe }}"#)
         .unwrap();
-    rustango::template_extensions::apply_to_tera(&mut t);
+    rustango::templates::extensions::apply_to_tera(&mut t);
     // Second call — Tera::register_filter overwrites, so a re-apply
     // must not corrupt the existing registration.
-    rustango::template_extensions::apply_to_tera(&mut t);
+    rustango::templates::extensions::apply_to_tera(&mut t);
     let out = t.render("t.html", &tera::Context::new()).unwrap();
     assert_eq!(out, "X!");
 }
@@ -89,7 +89,7 @@ fn unregistered_filter_still_errors() {
             // time depending on the version; this branch covers
             // the parse-time variant.
         });
-    rustango::template_extensions::apply_to_tera(&mut t);
+    rustango::templates::extensions::apply_to_tera(&mut t);
     let result = t.render("t.html", &tera::Context::new());
     assert!(
         result.is_err(),

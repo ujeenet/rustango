@@ -17,7 +17,7 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 
 [![A Rustango serializer: read_only, source rename, a computed method field, a nested FK, and a write_only field — declared on one struct](img/serializers.png)](img/serializers.png)
 
-> **Source:** `rustango::serializer` (`ModelSerializer`, `#[derive(Serializer)]`,
+> **Source:** `rustango::api::serializer` (`ModelSerializer`, `#[derive(Serializer)]`,
 > the `#[serializer(...)]` field attributes) — behind the `serializer` feature
 > (on by default).
 >
@@ -49,7 +49,7 @@ companion derives: `serde::Deserialize` (so it can also parse incoming JSON) and
 
 ```rust
 use rustango::Serializer;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Post)]
@@ -368,7 +368,7 @@ so it works on every backend):
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together_pool;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
@@ -394,7 +394,7 @@ For a hyperlinked shape (resource URLs instead of bare ids), two helpers
 post-process the JSON:
 
 ```rust
-use rustango::serializer::{hyperlink_url, hyperlinked_to_value};
+use rustango::api::serializer::{hyperlink_url, hyperlinked_to_value};
 use std::collections::HashMap;
 
 let base = PostSerializer::from_model(&post).to_value();

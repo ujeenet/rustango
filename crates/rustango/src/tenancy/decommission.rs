@@ -55,11 +55,11 @@ pub fn clear_on_purge(cache: crate::cache::BoxedCache) {
 /// reach them anyway; this frees the space. Best-effort: what stays is noted
 /// in the report.
 async fn forget_slug(org: &Org, report: &mut Report) {
-    crate::contenttypes::clear_cache();
+    crate::orm::contenttypes::clear_cache();
     let Some(tenant) = super::TenantSlug::of(org) else {
         return;
     };
-    if let Err(e) = crate::login_throttle::forget_tenant(&tenant).await {
+    if let Err(e) = crate::auth::login_throttle::forget_tenant(&tenant).await {
         report
             .notes
             .push(format!("the tenant's login state was not cleared: {e}"));
@@ -1364,13 +1364,13 @@ mod forget_tests {
         let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         for t in [&old, &heir] {
-            let sid = crate::sessions::SessionStore::new(cache.clone())
+            let sid = crate::auth::session_store::SessionStore::new(cache.clone())
                 .for_tenant(t)
-                .save(&crate::sessions::Session::new())
+                .save(&crate::auth::session_store::Session::new())
                 .await
                 .unwrap();
             assert!(!sid.is_empty());
-            crate::feature_flags::FeatureFlags::new(cache.clone())
+            crate::cache::feature_flags::FeatureFlags::new(cache.clone())
                 .for_tenant(t)
                 .enable_for_user("beta", "5")
                 .await
@@ -1394,7 +1394,7 @@ mod forget_tests {
             .try_acquire("job", std::time::Duration::from_secs(1))
             .await
             .is_none());
-        let flags = |t| crate::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
+        let flags = |t| crate::cache::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
         assert!(!flags(&old).is_enabled_for("beta", "5").await);
         assert!(flags(&heir).is_enabled_for("beta", "5").await);
     }

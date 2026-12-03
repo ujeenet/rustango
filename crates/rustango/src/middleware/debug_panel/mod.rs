@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::access::RouteAccess;
+//! use rustango::auth::access::RouteAccess;
 //! use rustango::middleware::debug_panel::{DebugPanelLayer, DebugPanelRouterExt, debug_router};
 //!
 //! let app = Router::new()
@@ -44,7 +44,7 @@
 //! };
 //! ```
 //!
-//! [`RouteAccess`]: crate::access::RouteAccess
+//! [`RouteAccess`]: crate::auth::access::RouteAccess
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -265,7 +265,7 @@ async fn capture(state: DebugPanelState, req: Request<Body>, next: Next) -> Resp
 /// Build the debug panel router, serving `/__debug__/` to the callers
 /// `access` admits.
 #[must_use]
-pub fn debug_router(access: crate::access::RouteAccess) -> Router {
+pub fn debug_router(access: crate::auth::access::RouteAccess) -> Router {
     access.guard(
         Router::new()
             .route("/__debug__/", get(panel_index))
@@ -538,7 +538,7 @@ mod tests {
     /// The panel answers only the caller its access argument admits.
     #[tokio::test]
     async fn the_panel_checks_its_access() {
-        use crate::access::RouteAccess;
+        use crate::auth::access::RouteAccess;
         use crate::tenancy::middleware::AuthenticatedUser;
         use tower::ServiceExt as _;
         let status = |access: RouteAccess, user: Option<bool>| async move {

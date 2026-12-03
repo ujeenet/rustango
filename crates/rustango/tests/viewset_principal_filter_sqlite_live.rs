@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::{ViewSet, ViewSetFilter};
 use rustango::core::{Filter, Model as _, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::viewset::{ViewSet, ViewSetFilter};
 use rustango::Model;
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -250,9 +250,9 @@ async fn destroy_cannot_reach_across_owners() {
 mod owned_by {
     use super::{as_user, json, Note, Principal};
     use axum::http::{Method, StatusCode};
+    use rustango::api::viewset::{OwnedBy, ViewSet};
     use rustango::core::Model as _;
     use rustango::sql::{sqlx, Pool};
-    use rustango::viewset::{OwnedBy, ViewSet};
     use tower::ServiceExt as _;
 
     async fn router(backend: OwnedBy) -> axum::Router {

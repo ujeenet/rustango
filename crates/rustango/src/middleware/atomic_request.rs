@@ -287,7 +287,7 @@ enum Choice {
 /// unknown is refused, never served from the registry pool.
 #[cfg(feature = "tenancy")]
 async fn tenant_pool(req: Request<Body>) -> Choice {
-    use crate::extractors::MountedTenantContext;
+    use crate::tenancy::extractors::MountedTenantContext;
     use crate::tenancy::request_tenant::{store_org, DispatchedOrg, RequestPool};
     use crate::tenancy::RequestTenant;
 
@@ -329,7 +329,9 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
     };
     match mounted.pool_for(&parts.extensions, &org).await {
         Ok(pool) => Choice::Pool(Request::from_parts(parts, body), pool),
-        Err(e) => Choice::Refuse(crate::extractors::TenantRejection::from(e).into_response()),
+        Err(e) => {
+            Choice::Refuse(crate::tenancy::extractors::TenantRejection::from(e).into_response())
+        }
     }
 }
 
@@ -342,7 +344,7 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_tenant_without_a_stored_pool_is_refused() {
-        use crate::extractors::TenantContext;
+        use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::session::SessionSecret;
         use crate::tenancy::{ChainResolver, Org, OrgResolver, TenancyError, TenantPools};
         use std::sync::atomic::{AtomicBool, Ordering};

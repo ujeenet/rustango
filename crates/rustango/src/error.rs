@@ -288,11 +288,11 @@ pub enum RustangoError {
 
     /// Generic password helper error.
     #[cfg(feature = "passwords")]
-    Password(crate::passwords::PasswordError),
+    Password(crate::auth::passwords::PasswordError),
 
     /// API key could not be made or verified.
     #[cfg(feature = "api_keys")]
-    ApiKey(crate::api_keys::ApiKeyError),
+    ApiKey(crate::auth::api_keys::ApiKeyError),
 
     /// Signed URL could not be parsed or verified.
     #[cfg(feature = "signed_url")]
@@ -300,7 +300,7 @@ pub enum RustangoError {
 
     /// Auth flow error: password reset, email verify, magic link.
     #[cfg(feature = "auth_flows")]
-    AuthFlow(crate::auth_flows::AuthFlowError),
+    AuthFlow(crate::auth::flows::AuthFlowError),
 
     /// IP filter could not be parsed, such as a bad CIDR.
     #[cfg(feature = "admin")]
@@ -311,7 +311,7 @@ pub enum RustangoError {
     Job(crate::jobs::JobError),
 
     /// Fixture loader error.
-    Fixture(crate::fixtures::FixtureError),
+    Fixture(crate::orm::fixtures::FixtureError),
 
     /// Translation loader error.
     I18n(crate::i18n::I18nError),
@@ -492,15 +492,15 @@ impl From<crate::tenancy::jwt_lifecycle::JwtIssueError> for RustangoError {
 }
 
 #[cfg(feature = "passwords")]
-impl From<crate::passwords::PasswordError> for RustangoError {
-    fn from(e: crate::passwords::PasswordError) -> Self {
+impl From<crate::auth::passwords::PasswordError> for RustangoError {
+    fn from(e: crate::auth::passwords::PasswordError) -> Self {
         Self::Password(e)
     }
 }
 
 #[cfg(feature = "api_keys")]
-impl From<crate::api_keys::ApiKeyError> for RustangoError {
-    fn from(e: crate::api_keys::ApiKeyError) -> Self {
+impl From<crate::auth::api_keys::ApiKeyError> for RustangoError {
+    fn from(e: crate::auth::api_keys::ApiKeyError) -> Self {
         Self::ApiKey(e)
     }
 }
@@ -513,8 +513,8 @@ impl From<crate::crypto::signed_url::SignedUrlError> for RustangoError {
 }
 
 #[cfg(feature = "auth_flows")]
-impl From<crate::auth_flows::AuthFlowError> for RustangoError {
-    fn from(e: crate::auth_flows::AuthFlowError) -> Self {
+impl From<crate::auth::flows::AuthFlowError> for RustangoError {
+    fn from(e: crate::auth::flows::AuthFlowError) -> Self {
         Self::AuthFlow(e)
     }
 }
@@ -533,8 +533,8 @@ impl From<crate::jobs::JobError> for RustangoError {
     }
 }
 
-impl From<crate::fixtures::FixtureError> for RustangoError {
-    fn from(e: crate::fixtures::FixtureError) -> Self {
+impl From<crate::orm::fixtures::FixtureError> for RustangoError {
+    fn from(e: crate::orm::fixtures::FixtureError) -> Self {
         Self::Fixture(e)
     }
 }
@@ -613,15 +613,15 @@ mod into_response {
                 | crate::tenancy::auth_backends::AuthError::Exec(_),
             ) => server_fault(StatusCode::INTERNAL_SERVER_ERROR, &err),
             #[cfg(feature = "auth_flows")]
-            RustangoError::AuthFlow(crate::auth_flows::AuthFlowError::Database(_)) => {
+            RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
                 server_fault(StatusCode::INTERNAL_SERVER_ERROR, &err)
             }
             #[cfg(feature = "passwords")]
-            RustangoError::Password(crate::passwords::PasswordError::Busy) => {
+            RustangoError::Password(crate::auth::passwords::PasswordError::Busy) => {
                 server_fault(StatusCode::SERVICE_UNAVAILABLE, &err)
             }
             #[cfg(feature = "api_keys")]
-            RustangoError::ApiKey(crate::api_keys::ApiKeyError::Busy) => {
+            RustangoError::ApiKey(crate::auth::api_keys::ApiKeyError::Busy) => {
                 server_fault(StatusCode::SERVICE_UNAVAILABLE, &err)
             }
 
@@ -654,7 +654,7 @@ mod into_response {
         #[cfg(feature = "tenancy")]
         #[test]
         fn a_refused_login_keeps_its_status_and_retry_after() {
-            use crate::login_throttle::LoginRefused;
+            use crate::auth::login_throttle::LoginRefused;
             for (refused, status, retry) in [
                 (
                     LoginRefused::Throttled {
@@ -709,28 +709,28 @@ mod into_response {
             ]);
             #[cfg(feature = "auth_flows")]
             cases.push((
-                crate::auth_flows::AuthFlowError::Database(LEAK.into()).into(),
+                crate::auth::flows::AuthFlowError::Database(LEAK.into()).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ));
             #[cfg(feature = "passwords")]
             cases.extend([
                 (
-                    crate::passwords::PasswordError::Hash(LEAK.into()).into(),
+                    crate::auth::passwords::PasswordError::Hash(LEAK.into()).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
                 (
-                    crate::passwords::PasswordError::Busy.into(),
+                    crate::auth::passwords::PasswordError::Busy.into(),
                     StatusCode::SERVICE_UNAVAILABLE,
                 ),
             ]);
             #[cfg(feature = "api_keys")]
             cases.extend([
                 (
-                    crate::api_keys::ApiKeyError::Hash(LEAK.into()).into(),
+                    crate::auth::api_keys::ApiKeyError::Hash(LEAK.into()).into(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
                 (
-                    crate::api_keys::ApiKeyError::Busy.into(),
+                    crate::auth::api_keys::ApiKeyError::Busy.into(),
                     StatusCode::SERVICE_UNAVAILABLE,
                 ),
             ]);
@@ -805,7 +805,7 @@ mod tests {
         #[cfg(feature = "media")]
         assert_each_cause_once(&crate::media::MediaError::Db(sqlx::Error::RowNotFound));
         #[cfg(feature = "sessions")]
-        assert_each_cause_once(&crate::sessions::SessionError::Cache(
+        assert_each_cause_once(&crate::auth::session_store::SessionError::Cache(
             crate::cache::CacheError::Connection("down".into()),
         ));
         #[cfg(feature = "tenancy")]
@@ -820,7 +820,7 @@ mod tests {
             ));
         }
         #[cfg(feature = "uploads")]
-        assert_each_cause_once(&crate::uploads::UploadError::Storage(
+        assert_each_cause_once(&crate::storage::uploads::UploadError::Storage(
             crate::storage::StorageError::NotFound("f".into()),
         ));
         #[cfg(feature = "_signing")]

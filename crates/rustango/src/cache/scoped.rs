@@ -21,7 +21,7 @@
 //!
 //! `ScopedCache` is itself a `Cache`, so it fits anywhere a
 //! `BoxedCache` is taken: `cache_page`, `cache_fragment`, rate
-//! limiters, [`crate::distributed_lock::DistributedLock`].
+//! limiters, [`crate::cache::distributed_lock::DistributedLock`].
 //!
 //! ## What it does not do
 //!

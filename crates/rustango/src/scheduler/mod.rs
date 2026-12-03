@@ -49,7 +49,7 @@
 //! is not enough, and neither is ticking once per period: each pod ticks
 //! from its own start time.
 //!
-//! [`DistributedLock::once_per_period`]: crate::distributed_lock::DistributedLock::once_per_period
+//! [`DistributedLock::once_per_period`]: crate::cache::distributed_lock::DistributedLock::once_per_period
 
 use std::future::Future;
 use std::pin::Pin;
@@ -68,7 +68,7 @@ struct Task {
     period: Duration,
     factory: JobFactory,
     /// Captured at `every()`: a tick has no caller to inherit from.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
 }
 
 /// Scheduler configuration — register tasks, then `start()` to spawn the runner.
@@ -99,7 +99,7 @@ impl Scheduler {
     ///
     /// **Each tick runs with the audit source and timezone active at
     /// this call** (#1229), so wrap registration in
-    /// [`crate::audit::with_source`] to attribute a task, e.g.
+    /// [`crate::orm::audit::with_source`] to attribute a task, e.g.
     /// `AuditSource::Custom("cron:sweep".into())`. Outside any scope that
     /// is `System` and UTC. There is no session or tenant: a scheduled sweep
     /// over per-tenant tables must fan out explicitly with
@@ -134,7 +134,7 @@ impl Scheduler {
                 name: name.to_owned(),
                 period,
                 factory,
-                context: crate::task_context::TaskContext::capture(),
+                context: crate::core::task_context::TaskContext::capture(),
             });
     }
 
@@ -283,7 +283,7 @@ mod tests {
     /// `System` a bare spawn would give it; outside a scope it stays `System`.
     #[tokio::test]
     async fn tick_runs_with_the_context_active_at_registration() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let s = Scheduler::new();
         let (a, b) = (seen.clone(), seen.clone());
@@ -458,8 +458,8 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn staggered_pods_run_a_locked_job_once_per_window() {
+        use crate::cache::distributed_lock::DistributedLock;
         use crate::cache::{BoxedCache, InMemoryCache};
-        use crate::distributed_lock::DistributedLock;
         const PERIOD: Duration = Duration::from_millis(100);
         // Ticks well inside the window; ticking once per period skips windows.
         const TICK: Duration = Duration::from_millis(10);

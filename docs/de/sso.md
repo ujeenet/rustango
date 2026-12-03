@@ -43,9 +43,9 @@ verknüpft ein Admin, der die `SsoLink`-Zeile im Admin anlegt; die Log-Zeile der
 Abweisung nennt das Subject. (Der Member-Ablauf, weiter unten, kann für eine
 unbekannte E-Mail auch ein Konto anlegen; das ist standardmäßig aus.)
 
-> **Quelle:** der admin-unabhängige Kern `rustango::sso` (`SsoProvider`,
+> **Quelle:** der admin-unabhängige Kern `rustango::auth::sso` (`SsoProvider`,
 > `build_provider`, `verified_email`, `ResolvedSso`, `SsoError`), die
-> Link-Tabelle `rustango::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), die
+> Link-Tabelle `rustango::auth::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), die
 > Bare-Admin-Verdrahtung `rustango::admin::sso`, das SSO pro Tenant/Konsole
 > (gemeinsame Provider: die Registry-Tabelle `rustango_shared_sso_providers`,
 > in der Operator-Konsole bearbeitet) und das Member-SSO
@@ -243,7 +243,7 @@ Auto-Admin, sodass eine Endbenutzer-Anmeldung (Member) gebaut werden kann, ohne
 
 | Feature | Zieht herein | Gibt Ihnen |
 |---|---|---|
-| `sso` | `oauth2`, `casts` | Den admin-unabhängigen Kern: `rustango::sso` — den OIDC- / Social-OAuth-Handshake, das DB-gestützte `SsoProvider`-Modell (Secret im Ruhezustand über `casts` verschlüsselt) und den Member-Ablauf (`tenancy::member_auth`, mit `tenancy`). |
+| `sso` | `oauth2`, `casts` | Den admin-unabhängigen Kern: `rustango::auth::sso` — den OIDC- / Social-OAuth-Handshake, das DB-gestützte `SsoProvider`-Modell (Secret im Ruhezustand über `casts` verschlüsselt) und den Member-Ablauf (`tenancy::member_auth`, mit `tenancy`). |
 | `admin-sso` | `admin`, `sso` | Das Obige **plus** die Bare-Admin-Login-Verdrahtung (`rustango::admin::sso`) — SSO-Buttons auf der Admin-Anmeldeseite, die die Admin-Session prägen. |
 
 ```toml
@@ -357,7 +357,7 @@ Benutzer nicht mehr existiert, wird bei der nächsten Anmeldung gelöscht, und w
 einen Benutzer im Admin löscht, löscht auch seine Verknüpfungen.
 Werden `created_at`-Werte von Konten nach ihren Verknüpfungen importiert oder
 nachträglich befüllt, loggt
-`rustango::sso::link::set_stale_links(StaleLinks::Warn)` nur eine Warnung und
+`rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` nur eine Warnung und
 meldet trotzdem an.
 
 Mit dem Feature `totp` muss ein Bare-Admin-Benutzer mit bestätigtem
@@ -379,7 +379,7 @@ Die obigen Oberflächen melden Personen bei einem **Admin** an.
 Endbenutzer in den eigenen Benutzerpool eines Tenants an (`rustango_users`) und
 prägt eine **Member-Session**, sodass ein Fitnessstudio-Mitglied / SaaS-Kunde
 „Mit Google anmelden“ kann, ohne den Admin zu berühren. Es verwendet exakt
-denselben `rustango::sso`-Kern und die eigenen `SsoProvider`-Zeilen des Tenants —
+denselben `rustango::auth::sso`-Kern und die eigenen `SsoProvider`-Zeilen des Tenants —
 nur die Session, die es prägt, unterscheidet sich, weshalb es hinter dem
 `sso`-Feature (nicht `admin-sso`) lebt und keinen Auto-Admin braucht.
 

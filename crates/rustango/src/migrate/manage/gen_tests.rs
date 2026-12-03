@@ -1410,7 +1410,7 @@ fn api_routes_template_pool_threads_renamed_crate_root() {
 }
 
 /// `--tenant` template uses `ViewSet::for_model(...).tenant_router(...)`
-/// and pulls `crate::extractors::Tenant`-shape connections instead
+/// and pulls `crate::tenancy::extractors::Tenant`-shape connections instead
 /// of baking a pool at mount time. Required for tenancy projects
 /// (#80).
 #[test]
@@ -1718,7 +1718,7 @@ fn is_valid_app_name_snake_case_only() {
 #[cfg(feature = "cache")]
 #[test]
 fn deploy_audit_flags_a_process_local_lockout_only() {
-    use crate::account_lockout::Lockout;
+    use crate::auth::account_lockout::Lockout;
     use std::sync::Arc;
     let mut out = DeployAuditFindings::default();
     login_store_audit(
@@ -2348,7 +2348,7 @@ async fn only_an_ungated_admin_reaches_the_deploy_audit() {
     let pool = crate::sql::Pool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
-    let secret = crate::session::SessionSecret::from_bytes(vec![7; 32]);
+    let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
     let _gated = crate::admin::Builder::new(pool.clone())
         .with_session_auth(secret)
         .build();
@@ -2481,7 +2481,7 @@ fn deploy_audit_rejects_a_32_char_base64_secret_the_runtime_refuses() {
         "the premise: 32 characters, so the old check passed"
     );
     assert!(
-        crate::session::SessionSecret::from_b64(trap).is_err(),
+        crate::auth::signed_cookie::SessionSecret::from_b64(trap).is_err(),
         "the premise: the runtime refuses it"
     );
 

@@ -23,7 +23,7 @@
 //!
 //! ```ignore
 //! use rustango::http::sse::EventBus;
-//! use rustango::shutdown::Shutdown;
+//! use rustango::server::shutdown::Shutdown;
 //! use rustango::http::ws::{ws_handler, WsHub};
 //! use axum::{Router, extract::WebSocketUpgrade, response::Response};
 //! use serde::{Serialize, Deserialize};
@@ -61,7 +61,7 @@ use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::http::sse::EventBus;
-use crate::shutdown::Shutdown;
+use crate::server::shutdown::Shutdown;
 
 /// Fans messages out to every connected WebSocket. Cheap to clone.
 #[derive(Clone)]

@@ -456,7 +456,7 @@ configurable — when you'd ship it as part of a library. The pattern is a small
 `Layer` struct that builds a `Service`, plus (by convention) a `…RouterExt`
 extension trait for the one-liner. `rustango::middleware::request_id` is the smallest module to read, but note it is the
 `from_fn` shape above rather than a real `Layer` — for the genuine
-`Layer` + `Service` pair copy `rustango::cache_page` (`CachePageLayer` +
+`Layer` + `Service` pair copy `rustango::cache::page` (`CachePageLayer` +
 `CachePageService<S>`) or `rustango::forms::csrf`:
 
 - `RequestIdLayer` — the configuration struct (`::default()`, `.always_generate()`),

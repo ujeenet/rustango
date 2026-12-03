@@ -144,4 +144,128 @@ moved_modules! {
     static_files => http::static_files;
     #[cfg(feature = "_http_layers")]
     health => http::health;
+    // templates
+    #[cfg(feature = "template_views")]
+    template_views => templates::views;
+    #[cfg(feature = "_tera")]
+    template_debug => templates::debug;
+    #[cfg(all(feature = "_tera", feature = "_axum"))]
+    template_context_processors => templates::context_processors;
+    #[cfg(feature = "_tera")]
+    template_extensions => templates::extensions;
+    #[cfg(feature = "template_views")]
+    default_filters => templates::default_filters;
+    #[cfg(feature = "template_views")]
+    humanize => templates::humanize;
+    sitemaps => templates::sitemaps;
+    syndication => templates::syndication;
+    #[cfg(feature = "_axum")]
+    flatpages => templates::flatpages;
+    // api
+    #[cfg(feature = "serializer")]
+    serializer => api::serializer;
+    #[cfg(feature = "openapi")]
+    openapi => api::openapi;
+    jsonapi => api::jsonapi;
+    #[cfg(feature = "admin")]
+    api_version => api::api_version;
+    pagination => api::pagination;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    viewset => api::viewset;
+    // orm
+    audit => orm::audit;
+    contenttypes => orm::contenttypes;
+    soft_delete => orm::soft_delete;
+    composite_pk => orm::composite_pk;
+    inheritance => orm::inheritance;
+    manager => orm::manager;
+    #[cfg(feature = "casts")]
+    casts => orm::casts;
+    prunable => orm::prunable;
+    fixtures => orm::fixtures;
+    databases => orm::databases;
+    #[cfg(feature = "signals")]
+    signals => orm::signals;
+    // auth
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    access => auth::access;
+    #[cfg(feature = "passwords")]
+    passwords => auth::passwords;
+    password_hashers => auth::password_hashers;
+    password_validators => auth::password_validators;
+    #[cfg(feature = "jwt")]
+    jwt => auth::jwt;
+    jti_store => auth::jti_store;
+    #[cfg(feature = "totp")]
+    totp => auth::totp;
+    #[cfg(feature = "passkey")]
+    passkey => auth::passkey;
+    #[cfg(feature = "hmac-auth")]
+    hmac_auth => auth::hmac_auth;
+    #[cfg(feature = "api_keys")]
+    api_keys => auth::api_keys;
+    #[cfg(feature = "_axum")]
+    bearer => auth::bearer;
+    #[cfg(feature = "_axum")]
+    auth_decorators => auth::decorators;
+    #[cfg(feature = "auth_flows")]
+    auth_flows => auth::flows;
+    #[cfg(feature = "tenancy")]
+    permissions => auth::permissions;
+    #[cfg(feature = "admin")]
+    object_permissions => auth::object_permissions;
+    #[cfg(feature = "cache")]
+    account_lockout => auth::account_lockout;
+    #[cfg(any(feature = "config", feature = "tenancy"))]
+    login_field => auth::login_field;
+    #[cfg(feature = "admin")]
+    login_throttle => auth::login_throttle;
+    #[cfg(feature = "oauth2")]
+    oauth2 => auth::oauth2;
+    #[cfg(any(
+        feature = "admin",
+        feature = "tenancy",
+        feature = "csrf",
+        feature = "sse"
+    ))]
+    session => auth::signed_cookie;
+    #[cfg(feature = "sessions")]
+    sessions => auth::session_store;
+    #[cfg(feature = "sso")]
+    sso => auth::sso;
+    // query
+    list_params => query::list_params;
+    // core
+    validators => core::validators;
+    task_context => core::task_context;
+    clock => core::clock;
+    // cache
+    #[cfg(feature = "cache")]
+    cache_fragment => cache::fragment;
+    #[cfg(feature = "cache-page")]
+    cache_page => cache::page;
+    #[cfg(feature = "cache")]
+    feature_flags => cache::feature_flags;
+    #[cfg(feature = "cache")]
+    distributed_lock => cache::distributed_lock;
+    // email
+    #[cfg(all(feature = "email", feature = "jobs"))]
+    email_jobs => email::jobs;
+    #[cfg(all(feature = "email", feature = "admin"))]
+    mailable => email::mailable;
+    #[cfg(all(feature = "email", feature = "admin"))]
+    email_templates => email::templates;
+    // jobs
+    #[cfg(feature = "webhook-delivery")]
+    webhook_delivery => jobs::webhook_delivery;
+    // storage
+    #[cfg(feature = "uploads")]
+    uploads => storage::uploads;
+    // server
+    shutdown => server::shutdown;
+    #[cfg(feature = "_http_layers")]
+    welcome => server::welcome;
+    // tenancy
+    #[cfg(feature = "tenancy")]
+    extractors => tenancy::extractors;
 }

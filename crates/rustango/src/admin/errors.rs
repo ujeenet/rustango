@@ -237,7 +237,7 @@ applied yet for this tenant / database.</p>
                     .with_details(json!({ "table": table, "action": action })),
             ),
             Self::CascadeForbidden { table, action } => {
-                let msg = crate::object_permissions::cascade::refusal_message(&table, action);
+                let msg = crate::auth::object_permissions::cascade::refusal_message(&table, action);
                 page_message(
                     &msg,
                     ApiError::forbidden(msg.clone())

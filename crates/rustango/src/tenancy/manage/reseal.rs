@@ -203,7 +203,7 @@ where
         let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
         orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
         for org in orgs {
-            use crate::sso::SsoProvider as P;
+            use crate::auth::sso::SsoProvider as P;
             let Ok((pool, own)) = pools.operator_pool_dyn(&org).await else {
                 tally.failed += 1;
                 writeln!(w, "  sso {}: cannot reach the tenant", org.slug)?;
@@ -319,7 +319,7 @@ fn sealed_cast_columns(scope: crate::core::ModelScope) -> (Vec<SealedColumn>, Ve
     use crate::core::{FieldCast, ModelEntry};
     let own_pass: &[&str] = &[
         #[cfg(feature = "sso")]
-        <crate::sso::SsoProvider as crate::core::Model>::SCHEMA.table,
+        <crate::auth::sso::SsoProvider as crate::core::Model>::SCHEMA.table,
         #[cfg(feature = "admin-sso")]
         <crate::tenancy::sso::SharedSsoProvider as crate::core::Model>::SCHEMA.table,
     ];

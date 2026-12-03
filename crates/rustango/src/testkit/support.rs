@@ -515,12 +515,12 @@ pub fn reset_org_cache() {
 #[cfg(all(feature = "sso", any(feature = "tenancy", feature = "admin-sso")))]
 pub mod sso_check {
     #[cfg(feature = "admin-sso")]
-    pub use crate::sso::check::{admin_providers, admin_risks};
+    pub use crate::auth::sso::check::{admin_providers, admin_risks};
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
-    pub use crate::sso::check::{shared_providers, shared_risks, SharedProviders};
+    pub use crate::auth::sso::check::{shared_providers, shared_risks, SharedProviders};
     #[cfg(feature = "tenancy")]
-    pub use crate::sso::check::{tenant_providers, tenant_risks, Refusal, Stranded};
-    pub use crate::sso::check::{Risk, Risky};
+    pub use crate::auth::sso::check::{tenant_providers, tenant_risks, Refusal, Stranded};
+    pub use crate::auth::sso::check::{Risk, Risky};
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
     pub use crate::tenancy::sso::SharedSsoProvider;
 }
@@ -528,7 +528,7 @@ pub mod sso_check {
 /// The `SsoLink` unlink and re-link admin actions, reachable from integration tests.
 #[cfg(all(feature = "sso", feature = "tenancy"))]
 pub mod sso_admin {
-    pub use crate::sso::policy::admin::{relink, unlink};
+    pub use crate::auth::sso::policy::admin::{relink, unlink};
 }
 
 #[cfg(all(test, feature = "tenancy"))]

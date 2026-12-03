@@ -14,7 +14,7 @@ use cookbook_blog::apps::blog::models::Author;
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::sqlx;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use std::sync::Arc;
 use tera::Tera;
 use tower::ServiceExt;

@@ -4,7 +4,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::Model as _;
-use rustango::fixtures::{Fixture, FixtureError};
+use rustango::orm::fixtures::{Fixture, FixtureError};
 use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::testkit::db::{truncate_tables, with_rollback, with_truncate_after};
 use rustango::{tri_dialect_test, Model};

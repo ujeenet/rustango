@@ -10,7 +10,7 @@
 //! **HTTP handlers.** [`agent_token`] trades a `{name, secret}` pair
 //! for a scoped JWT, and [`post_authed`] is the JSON-RPC endpoint
 //! behind such a token. Both resolve the tenant with the
-//! [`TenantScope`](crate::extractors::TenantScope) extractor (any mounted
+//! [`TenantScope`](crate::tenancy::extractors::TenantScope) extractor (any mounted
 //! backend) and work on that tenant's pool, so a token minted for
 //! one tenant is refused on another.
 
@@ -24,8 +24,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::extractors::TenantScope;
-use crate::login_throttle::{ClientIp, LoginRefused, LoginScope};
+use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
+use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError, TenantSlug};
 
@@ -112,7 +112,7 @@ pub fn issue_agent_token(
 /// the wrong tenant.
 ///
 /// It is async because the revocation check may read a durable
-/// [`crate::jti_store::JtiStore`].
+/// [`crate::auth::jti_store::JtiStore`].
 ///
 /// Skills and tools are as at mint time, and the secret is not checked for
 /// rotation; the live path re-checks both via [`crate::tenancy::agent_token_still_valid_pool`].
@@ -200,7 +200,7 @@ async fn gated<T>(
     check: impl std::future::Future<Output = Result<Option<T>, AgentError>>,
 ) -> Result<Result<Option<T>, AgentError>, LoginRefused> {
     let scope = LoginScope::TenantAgent(tenant.clone());
-    let attempt = crate::login_throttle::shared()
+    let attempt = crate::auth::login_throttle::shared()
         .begin(&scope, ip, "")
         .await?;
     let checked = check.await;
@@ -520,7 +520,7 @@ async fn post_authed_in(
 /// nothing away.
 ///
 /// It does not count failures: the MCP routes do, per client IP, through
-/// [`crate::login_throttle`].
+/// [`crate::auth::login_throttle`].
 ///
 /// # Errors
 /// [`crate::tenancy::AgentError`] when a lookup or the hash check fails.
@@ -696,7 +696,7 @@ pub(crate) fn raw_key_cache_test_lock() -> &'static tokio::sync::Mutex<()> {
 // across processes.
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    crate::bearer::token(headers)
+    crate::auth::bearer::token(headers)
 }
 
 /// The request's origin, `scheme://host`, read from the headers. It
@@ -791,8 +791,8 @@ pub(crate) fn default_jwt() -> Arc<JwtLifecycle> {
 pub(crate) fn jwt_secret() -> Vec<u8> {
     agent_secret(
         std::env::var("RUSTANGO_SESSION_SECRET").ok().as_deref(),
-        &crate::session::tier_from_env(),
-        std::path::Path::new(crate::session::TENANT_SESSION_KEY_PATH),
+        &crate::auth::signed_cookie::tier_from_env(),
+        std::path::Path::new(crate::auth::signed_cookie::TENANT_SESSION_KEY_PATH),
     )
 }
 
@@ -804,9 +804,9 @@ fn agent_secret(raw: Option<&str>, tier: &str, disk: &std::path::Path) -> Vec<u8
         AgentKey::Unusable(e) => Some(e),
         AgentKey::Missing => None,
     };
-    if !crate::session::is_prod_tier(tier) {
+    if !crate::auth::signed_cookie::is_prod_tier(tier) {
         // Warns itself when `raw` is set but unusable.
-        return crate::session::SessionSecret::from_raw_or_disk(raw, disk)
+        return crate::auth::signed_cookie::SessionSecret::from_raw_or_disk(raw, disk)
             .key()
             .to_vec();
     }
@@ -831,11 +831,11 @@ fn agent_secret(raw: Option<&str>, tier: &str, disk: &std::path::Path) -> Vec<u8
 
 /// What `RUSTANGO_SESSION_SECRET` gives the agent-token key.
 enum AgentKey {
-    /// A secret [`crate::session::SessionSecret::from_b64`] accepts. The
+    /// A secret [`crate::auth::signed_cookie::SessionSecret::from_b64`] accepts. The
     /// key stays its text, which issued tokens were signed with.
     Valid(Vec<u8>),
     /// 32 bytes or more, but not a valid secret: refused.
-    Unusable(crate::session::SessionSecretError),
+    Unusable(crate::auth::signed_cookie::SessionSecretError),
     /// Unset, or shorter than 32 bytes.
     Missing,
 }
@@ -844,7 +844,7 @@ fn agent_key(raw: Option<&str>) -> AgentKey {
     let Some(raw) = raw.filter(|r| r.len() >= 32) else {
         return AgentKey::Missing;
     };
-    match crate::session::SessionSecret::from_b64(raw) {
+    match crate::auth::signed_cookie::SessionSecret::from_b64(raw) {
         Ok(_) => AgentKey::Valid(raw.as_bytes().to_vec()),
         Err(e) => AgentKey::Unusable(e),
     }
@@ -1085,7 +1085,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn wrong_agent_secrets_are_limited_per_ip() {
-        use crate::login_throttle::{with_test_gate, LoginLimits, LoginThrottle};
+        use crate::auth::login_throttle::{with_test_gate, LoginLimits, LoginThrottle};
         let _g = super::raw_key_cache_test_lock().lock().await;
         // This task's own gate: other tests swap the shared one, and a
         // decade window cannot refill or roll over however slow Argon2 is.

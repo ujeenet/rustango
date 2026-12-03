@@ -189,7 +189,7 @@ When exhausted: `429 Too Many Requests` with `Retry-After` header. Every success
 
 ### Built-in login limits
 
-Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. A refused login gets `429` with `Retry-After`, and the same answer whether or not the account exists.
+Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::auth::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. A refused login gets `429` with `Retry-After`, and the same answer whether or not the account exists.
 
 Behind a reverse proxy, mount `RealIpLayer` with your proxies as shown above; a `Cli` app calls `Cli::with_trusted_proxies(["127.0.0.1/32"])?` or sets `[server] trusted_proxies = ["127.0.0.1/32"]` instead (code wins; an invalid entry stops boot). Without it every client has the proxy's address and shares one per-IP bucket; a warning is logged once when forwarding headers arrive.
 
@@ -312,7 +312,7 @@ it on your own routes, not around the admin, whose forms carry cookie tokens.
 
 ```rust
 use rustango::forms::csrf::CsrfConfig;
-use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
 
 let api = Router::new()
     .route("/api/csrf", get(|s: CurrentSession| async move { s.csrf_token() }))
@@ -447,7 +447,7 @@ impl AuthBackend for OAuthBackend {
 Never store passwords as plain text. Hash them on signup with `hash`, and on login compare the attempt with `verify`. Use `strength_score` to reject weak passwords before you ever hash them.
 
 ```rust
-use rustango::passwords::{hash, verify, strength_score, StrengthIssue};
+use rustango::auth::passwords::{hash, verify, strength_score, StrengthIssue};
 
 // Signup
 let issues = strength_score(&new_password);
@@ -548,7 +548,7 @@ By default the blacklist is a `DbJtiStore`: one `rustango_used_jti` table in the
 API keys let scripts and services authenticate without a username, password, or session — handy for machine-to-machine access. You generate a key, show it to the user once, and store only its prefix and hash.
 
 ```rust
-use rustango::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
 
 // Issuance
 let (full_token, prefix, hash) = generate_key_async().await?;
@@ -573,7 +573,7 @@ These keys work directly with the multi-tenancy `ApiKeyBackend` — both use the
 TOTP is the 6-digit code from an authenticator app — a second factor on top of the password. You generate a secret per user, show it as a QR code to enroll, then verify the code they type on each login. It follows the RFC 6238 standard.
 
 ```rust
-use rustango::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
@@ -881,7 +881,7 @@ A couple of end-to-end flows still need gluing together from the primitives belo
 Already shipped (don't reach for a workaround):
 
 - **OAuth2 / OIDC social login** — `oauth2::providers` ships Google, GitHub, Microsoft, GitLab, and Discord helpers (plus `OAuth2Provider::from_discovery` for any OIDC provider), and `oauth2::router::oauth2_router` mounts the login + callback routes; your `OnAuthSuccess` hook finds the user by `AuthSuccess::identity_key()` and sets the session cookie.
-- **Per-account lockout** — `rustango::account_lockout::Lockout` (cache-backed; `is_locked` / `record_failure` / `clear`, configurable `max_attempts` + `lockout_duration`).
+- **Per-account lockout** — `rustango::auth::account_lockout::Lockout` (cache-backed; `is_locked` / `record_failure` / `clear`, configurable `max_attempts` + `lockout_duration`).
 - **CSP report endpoint** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Distributed rate limiting** — `rate_limit_cache::CacheRateLimitLayer` (see [Rate limiting requests](#rate-limiting-requests)).
 

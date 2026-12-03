@@ -29,8 +29,8 @@ use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt a
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::viewset::ViewSet;
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::api::viewset::ViewSet;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -214,7 +214,7 @@ fn storefront(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/shop/products", get(views::storefront))
         .layer(
-            rustango::cache_page::CachePageLayer::new(cache)
+            rustango::cache::page::CachePageLayer::new(cache)
                 .timeout(std::time::Duration::from_secs(30))
                 .key_prefix(&cache_namespace())
                 .vary_on(["host"]),

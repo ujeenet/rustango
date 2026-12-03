@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
-use rustango::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::media::{MediaManager, MediaTag, SaveOpts};
 use rustango::notifications::{
     notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
 };
+use rustango::orm::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use rustango::tenancy::permissions::{assign_role_pool, create_role_pool, user_roles_qs_pool};

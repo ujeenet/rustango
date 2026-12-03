@@ -188,7 +188,7 @@ where
         return Ok(());
     }
     // SIGTERM or Ctrl-C: each tenant finishes its unit in flight, then it stops (6.11).
-    let on_signal = crate::shutdown::StopOnSignal::listen();
+    let on_signal = crate::server::shutdown::StopOnSignal::listen();
     fo.stop = Some(on_signal.flag());
     let report = fleet::run_fleet(f.pools, dir, f.registry_url, &fo).await?;
     drop(on_signal);

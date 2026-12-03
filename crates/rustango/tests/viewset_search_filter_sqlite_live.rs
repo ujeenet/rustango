@@ -43,7 +43,7 @@ async fn make_router_searching_title() -> axum::Router {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    rustango::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .search_fields(&["title"])
@@ -64,7 +64,7 @@ async fn make_router_searching_title_and_body() -> axum::Router {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    rustango::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .search_fields(&["title", "body"])

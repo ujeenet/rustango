@@ -15,9 +15,9 @@
 //! `rustango::x` and `super::` chains that reach the crate root.
 //! Not seen: paths inside derive output and `lib.rs` itself.
 //!
-//! A module moved under a group in [`GROUPS`] is its own unit,
-//! `group::name` (`src/<group>/<name>`), so a group root never swallows
-//! leaves of a lower layer. Old root paths in `src/moved_modules.rs`
+//! A module moved under a group in [`GROUPS`], or folded into another
+//! root, is its own unit, `group::name` (`src/<group>/<name>`), so a
+//! group root never swallows leaves of a lower layer. Old root paths in `src/moved_modules.rs`
 //! resolve to their new unit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +28,17 @@ use std::path::{Path, PathBuf};
 mod module_moves;
 
 /// Root modules whose children are units of their own.
-const GROUPS: &[&str] = &["testkit", "text", "crypto", "middleware", "http"];
+const GROUPS: &[&str] = &[
+    "testkit",
+    "text",
+    "crypto",
+    "middleware",
+    "http",
+    "templates",
+    "api",
+    "orm",
+    "auth",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -47,6 +57,10 @@ use Layer::*;
 
 /// One layer per root module of `src/lib.rs`, grouped by the 1.0 tree.
 const LAYERS: &[(&str, Layer)] = &[
+    ("auth", L3),
+    ("orm", L1),
+    ("api", L3),
+    ("templates", L3),
     // text
     ("text", L0),
     ("text::numberformat", L0),
@@ -81,7 +95,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
-    ("clock", L0),
+    ("core::clock", L0),
     // ORM heart
     ("core", L1),
     ("sql", L1),
@@ -90,71 +104,71 @@ const LAYERS: &[(&str, Layer)] = &[
     ("cli_args", L1),
     ("cli_verbs", L1),
     // orm::
-    ("audit", L1),
-    ("contenttypes", L1),
-    ("soft_delete", L1),
-    ("composite_pk", L1),
-    ("inheritance", L1),
-    ("manager", L1),
-    ("casts", L1),
-    ("prunable", L1),
-    ("fixtures", L1),
-    ("databases", L1),
-    ("signals", L1),
-    ("validators", L1),
+    ("orm::audit", L1),
+    ("orm::contenttypes", L1),
+    ("orm::soft_delete", L1),
+    ("orm::composite_pk", L1),
+    ("orm::inheritance", L1),
+    ("orm::manager", L1),
+    ("orm::casts", L1),
+    ("orm::prunable", L1),
+    ("orm::fixtures", L1),
+    ("orm::databases", L1),
+    ("orm::signals", L1),
+    ("core::validators", L1),
     // macros emit `list_params`
-    ("list_params", L1),
+    ("query::list_params", L1),
     // snapshots audit/signals task-locals for spawned work; not a leaf
-    ("task_context", L1),
+    ("core::task_context", L1),
     // services
     ("cache", L2),
-    ("cache_fragment", L2),
-    ("feature_flags", L2),
-    ("distributed_lock", L2),
+    ("cache::fragment", L2),
+    ("cache::feature_flags", L2),
+    ("cache::distributed_lock", L2),
     ("email", L2),
-    ("email_jobs", L2),
-    ("mailable", L2),
+    ("email::jobs", L2),
+    ("email::mailable", L2),
     ("notifications", L2),
     ("events", L2),
     ("jobs", L2),
     ("scheduler", L2),
-    ("webhook_delivery", L2),
+    ("jobs::webhook_delivery", L2),
     ("storage", L2),
-    ("uploads", L2),
+    ("storage::uploads", L2),
     ("file_name", L2),
     ("media", L2),
     ("i18n", L2),
     // forms, api::
     ("forms", L3),
-    ("serializer", L3),
-    ("openapi", L3),
-    ("jsonapi", L3),
-    ("api_version", L3),
-    ("pagination", L3),
-    ("access", L3),
-    ("viewset", L3),
+    ("api::serializer", L3),
+    ("api::openapi", L3),
+    ("api::jsonapi", L3),
+    ("api::api_version", L3),
+    ("api::pagination", L3),
+    ("auth::access", L3),
+    ("api::viewset", L3),
     ("fk_target", L3),
     // auth::
-    ("passwords", L3),
-    ("password_hashers", L3),
-    ("password_validators", L3),
-    ("jwt", L3),
-    ("jti_store", L3),
-    ("totp", L3),
-    ("passkey", L3),
-    ("hmac_auth", L3),
-    ("api_keys", L3),
-    ("bearer", L3),
-    ("auth_decorators", L3),
-    ("auth_flows", L3),
-    ("permissions", L3),
-    ("object_permissions", L3),
-    ("account_lockout", L3),
-    ("login_field", L3),
-    ("login_throttle", L3),
-    ("oauth2", L3),
-    ("session", L3),
-    ("sessions", L3),
+    ("auth::passwords", L3),
+    ("auth::password_hashers", L3),
+    ("auth::password_validators", L3),
+    ("auth::jwt", L3),
+    ("auth::jti_store", L3),
+    ("auth::totp", L3),
+    ("auth::passkey", L3),
+    ("auth::hmac_auth", L3),
+    ("auth::api_keys", L3),
+    ("auth::bearer", L3),
+    ("auth::decorators", L3),
+    ("auth::flows", L3),
+    ("auth::permissions", L3),
+    ("auth::object_permissions", L3),
+    ("auth::account_lockout", L3),
+    ("auth::login_field", L3),
+    ("auth::login_throttle", L3),
+    ("auth::oauth2", L3),
+    ("auth::signed_cookie", L3),
+    ("auth::session_store", L3),
     // http::
     ("http", L3),
     ("http::error_pages", L3),
@@ -201,28 +215,28 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::tenant_log", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
-    ("cache_page", L3),
+    ("cache::page", L3),
     ("metrics", L3),
     // templates::
-    ("template_views", L3),
-    ("template_debug", L3),
-    ("template_context_processors", L3),
-    ("template_extensions", L3),
-    ("default_filters", L3),
-    ("humanize", L3),
-    ("sitemaps", L3),
-    ("syndication", L3),
-    ("flatpages", L3),
-    ("email_templates", L3),
+    ("templates::views", L3),
+    ("templates::debug", L3),
+    ("templates::context_processors", L3),
+    ("templates::extensions", L3),
+    ("templates::default_filters", L3),
+    ("templates::humanize", L3),
+    ("templates::sitemaps", L3),
+    ("templates::syndication", L3),
+    ("templates::flatpages", L3),
+    ("email::templates", L3),
     // app layer
     ("admin", L4),
     ("tenancy", L4),
-    ("extractors", L4),
-    ("sso", L4),
+    ("tenancy::extractors", L4),
+    ("auth::sso", L4),
     ("mcp", L4),
     ("server", L4),
-    ("shutdown", L4),
-    ("welcome", L4),
+    ("server::shutdown", L4),
+    ("server::welcome", L4),
     ("manage", L4),
     ("manage_interactive", L4),
     ("dbshell", L4),
@@ -473,8 +487,14 @@ struct Tree {
 }
 
 impl Tree {
+    /// A group root, or a root that a moved module was folded into.
     fn is_group(&self, name: &str) -> bool {
-        GROUPS.contains(&name) && self.roots.contains(name)
+        self.roots.contains(name)
+            && (GROUPS.contains(&name)
+                || self
+                    .moved
+                    .values()
+                    .any(|t| t.split("::").next() == Some(name)))
     }
 
     /// `group::name` if that is a unit, else the group itself.
@@ -705,6 +725,7 @@ fn tree(src: &Path) -> Tree {
     }
     if src.join("moved_modules.rs").exists() {
         for m in module_moves::moves(src) {
+            tree.children.insert(m.target());
             tree.moved.insert(m.old.clone(), m.target());
         }
     }

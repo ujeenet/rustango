@@ -735,10 +735,10 @@ async fn generic_fk_schema_and_content_type_lookup() {
 
     // ContentType lookup against an arbitrary registered model — Author
     // is registered by this binary's inventory.
-    rustango::contenttypes::ensure_seeded(&pool.clone().into())
+    rustango::orm::contenttypes::ensure_seeded(&pool.clone().into())
         .await
         .expect("seed contenttypes");
-    let ct = rustango::contenttypes::ContentType::for_model::<Author>(&pool.clone().into())
+    let ct = rustango::orm::contenttypes::ContentType::for_model::<Author>(&pool.clone().into())
         .await
         .expect("ContentType lookup")
         .expect("ContentType row should exist after ensure_seeded");

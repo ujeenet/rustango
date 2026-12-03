@@ -43,10 +43,10 @@ struct NoteInput {
     note: String,
 }
 
-impl rustango::openapi::OpenApiSchema for NoteInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("note", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for NoteInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("note", rustango::api::openapi::Schema::string())
             .required(["note"])
     }
 }
@@ -181,7 +181,7 @@ async fn permission_grants_flow_into_a_user_key() {
     // Token carries the owner + the resolved tools.
     let jwt = Arc::new(
         JwtLifecycle::new(b"user-keys-secret-at-least-32-bytes!!".to_vec())
-            .with_jti_store(Arc::new(rustango::jti_store::InMemoryJtiStore::new())),
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

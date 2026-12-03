@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::Router;
 
 use rustango::core::Column as _;
-use rustango::extractors::{SessionUser, Tenant};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 
 use crate::models::AppUser;
 

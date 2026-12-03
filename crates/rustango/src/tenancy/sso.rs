@@ -4,7 +4,7 @@
 //! Reuses the shared handshake core in [`crate::admin::sso`]
 //! ([`build_provider`], flow sealing) and mints the tenant session
 //! (`rustango_tenant_session`) for the tenant user linked to the IdP
-//! subject ([`crate::sso::link`]). Sign-up follows the provider's `signup_mode` (default closed).
+//! subject ([`crate::auth::sso::link`]). Sign-up follows the provider's `signup_mode` (default closed).
 //!
 //! Providers are rows, managed from the admin UI: each tenant's own
 //! [`crate::admin::sso_provider::SsoProvider`] table (per-tenant, granular)
@@ -23,18 +23,18 @@ use crate::admin::sso::{
     open_flow, seal_flow, FlowPurpose, FlowScope, ProviderButton, SsoError, SSO_FLOW_COOKIE,
 };
 use crate::admin::sso_provider::SsoProvider;
-use crate::query::QuerySet;
-use crate::signals::auth::{
-    meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
-};
-use crate::sql::Pool;
-use crate::sso::build_provider_for;
-use crate::sso::link::{signal_refused, LinkSource, ProviderKey};
-use crate::sso::policy::{
+use crate::auth::sso::build_provider_for;
+use crate::auth::sso::link::{signal_refused, LinkSource, ProviderKey};
+use crate::auth::sso::policy::{
     admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, RefusalContext,
     SharedOverride, Surface, TenantSettings,
 };
-use crate::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
+use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
+use crate::orm::signals::auth::{
+    meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
+};
+use crate::query::QuerySet;
+use crate::sql::Pool;
 
 /// The auth-signal `source` for a tenant console SSO sign-in.
 const SIGNAL_SOURCE: &str = "tenant_admin_sso";
@@ -121,7 +121,7 @@ pub struct SharedSsoProvider {
         help_text = "Client secret from the same app registration. Stored encrypted with `RUSTANGO_SECRET_KEY`."
     )]
     #[rustango(verbose_name = "Client secret")]
-    pub client_secret: crate::casts::Cast<crate::casts::EncryptedString>,
+    pub client_secret: crate::orm::casts::Cast<crate::orm::casts::EncryptedString>,
     #[rustango(default = "true")]
     #[rustango(help_text = "Show this provider's button on the sign-in page.")]
     #[rustango(verbose_name = "Enabled")]
@@ -271,30 +271,30 @@ pub struct SharedSsoProvider {
 inventory::submit! {
     crate::admin::derived_fields::AdminDerivedField {
         table: "rustango_shared_sso_providers",
-        derive: crate::sso::policy::admin_normalise,
+        derive: crate::auth::sso::policy::admin_normalise,
     }
 }
 
 // A shared row decides sign-in for every tenant.
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "add",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "change",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "delete",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_shared_sso_providers",
     "view",
-    crate::object_permissions::superuser_only
+    crate::auth::object_permissions::superuser_only
 );
 
 /// Enabled providers for this tenant's login page: the tenant's own
@@ -497,7 +497,7 @@ fn login_error(routes: &RouteConfig, code: &str) -> Response {
 /// works — the framework's session-cookie posture (audit H2), same as
 /// the tenant login cookie.
 fn secure_suffix() -> &'static str {
-    if crate::session::secure_cookies() {
+    if crate::auth::signed_cookie::secure_cookies() {
         "; Secure"
     } else {
         ""
@@ -506,11 +506,11 @@ fn secure_suffix() -> &'static str {
 
 /// The tenant console's flow cookie under `cookie_path`: `__Host-` on the
 /// tenant's own host over HTTPS, the plain name under a path prefix.
-fn flow_cookie(cookie_path: &str) -> crate::sso::FlowCookie<'_> {
-    crate::sso::FlowCookie::new(
+fn flow_cookie(cookie_path: &str) -> crate::auth::sso::FlowCookie<'_> {
+    crate::auth::sso::FlowCookie::new(
         SSO_FLOW_COOKIE,
         cookie_path,
-        crate::session::secure_cookies(),
+        crate::auth::signed_cookie::secure_cookies(),
     )
 }
 
@@ -532,9 +532,9 @@ pub(super) async fn tenant_sso_begin(
     cookie_path: &str,
     parts: &Parts,
 ) -> Response {
-    let scope = crate::sso::policy::org_throttle_scope(org);
+    let scope = crate::auth::sso::policy::org_throttle_scope(org);
     if let Err(refused) =
-        crate::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
+        crate::auth::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
     {
         return refused;
     }
@@ -607,14 +607,16 @@ pub(super) async fn tenant_sso_callback(
         Ok(f) => f,
         Err(_) => return login_error(routes, "expired"),
     };
-    let scope = crate::sso::policy::org_throttle_scope(org);
+    let scope = crate::auth::sso::policy::org_throttle_scope(org);
     let attempt =
-        match crate::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers).await {
+        match crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
+            .await
+        {
             Ok(a) => a,
             Err(refused) => return refused,
         };
     // Claimed only past the throttle, so a throttled callback can be retried.
-    if !crate::sso::claim_flow(&flow) {
+    if !crate::auth::sso::claim_flow(&flow) {
         return login_error(routes, "expired");
     }
     let Some(redirect_uri) = derive_redirect(parts, routes, slug) else {
@@ -699,7 +701,7 @@ pub(super) async fn tenant_sso_callback(
         ttl,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
     );
-    payload.iat = crate::session::issued_at(user.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
     let cookie_value = tenant_console::encode(secret, &payload);
     let session_cookie = format!(
         "{}={cookie_value}; Path={cookie_path}; HttpOnly; SameSite=Lax; Max-Age={ttl}{}",
@@ -784,7 +786,7 @@ mod tests {
     /// hidden; never with `?local=1`, an SSO error or a flash.
     #[test]
     fn auto_redirect_picks_and_never_loops() {
-        use crate::sso::policy::{PasswordLogin, TenantSettings};
+        use crate::auth::sso::policy::{PasswordLogin, TenantSettings};
         let one = merge_provider_buttons("/login", vec![row("corp", "C", 0, true)], vec![]);
         let two = merge_provider_buttons(
             "/login",

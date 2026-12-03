@@ -68,7 +68,7 @@ use super::error::TenancyError;
 /// own admin codenames following the same convention:
 /// `auth.access_<crate>_admin`. They seed the row at their own
 /// migration time and check it with
-/// [`crate::auth_decorators::permission_required`].
+/// [`crate::auth::decorators::permission_required`].
 pub const ACCESS_ADMIN_CODENAME: &str = "auth.access_admin";
 
 /// Logical "table" prefix used when seeding non-model-bound codenames
@@ -1017,8 +1017,11 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
     )
     .await?;
     for (codename, name) in [
-        (crate::audit::VIEW_CODENAME, "Can view the audit log"),
-        (crate::audit::DELETE_CODENAME, "Can clean up the audit log"),
+        (crate::orm::audit::VIEW_CODENAME, "Can view the audit log"),
+        (
+            crate::orm::audit::DELETE_CODENAME,
+            "Can clean up the audit log",
+        ),
     ] {
         // Listed under the audit table; `AuditLog` seeds no CRUD rows.
         seed_reserved_codename_pool(pool, "rustango_audit_log", codename, name).await?;

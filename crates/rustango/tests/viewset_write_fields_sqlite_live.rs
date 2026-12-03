@@ -6,10 +6,10 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::tenancy::Principal;
-use rustango::viewset::{OwnedBy, ViewSet};
 use rustango::{Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -277,7 +277,7 @@ async fn owned_by_refuses_an_unauthenticated_update() {
 /// A second backend that pins `owner_id` to a fixed value.
 struct PinOwner(i64);
 
-impl rustango::viewset::ViewSetFilter for PinOwner {
+impl rustango::api::viewset::ViewSetFilter for PinOwner {
     fn filter(
         &self,
         _p: &std::collections::HashMap<String, String>,
@@ -290,8 +290,8 @@ impl rustango::viewset::ViewSetFilter for PinOwner {
         &self,
         _parts: &axum::http::request::Parts,
         _s: &'static rustango::core::ModelSchema,
-    ) -> Vec<rustango::viewset::WritePin> {
-        vec![rustango::viewset::WritePin::field("owner_id", self.0)]
+    ) -> Vec<rustango::api::viewset::WritePin> {
+        vec![rustango::api::viewset::WritePin::field("owner_id", self.0)]
     }
 }
 

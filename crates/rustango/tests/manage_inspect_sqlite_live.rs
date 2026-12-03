@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use rustango::audit::AuditLog;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::tenancy::TenantPools;
 

@@ -349,7 +349,7 @@ impl PasswordVerified<User> {
         if let Some(new) = upgrade {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_rehash(
                         pool,
                         <User as crate::core::Model>::SCHEMA,
                         id,
@@ -358,7 +358,7 @@ impl PasswordVerified<User> {
                     )
                     .await;
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -373,10 +373,15 @@ impl PasswordVerified<User> {
             let model = <User as crate::core::Model>::SCHEMA;
             match row.id.require() {
                 Ok(id) => {
-                    let q =
-                        crate::passwords::rehash_update(model, id, &row.password_hash, &new, None);
+                    let q = crate::auth::passwords::rehash_update(
+                        model,
+                        id,
+                        &row.password_hash,
+                        &new,
+                        None,
+                    );
                     let applied = crate::sql::update_on(&mut *conn, &q).await;
-                    row.password_hash = crate::passwords::rehash_applied(
+                    row.password_hash = crate::auth::passwords::rehash_applied(
                         applied,
                         model,
                         id,
@@ -384,7 +389,7 @@ impl PasswordVerified<User> {
                         new,
                     );
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -399,7 +404,7 @@ impl PasswordVerified<Operator> {
         if let Some(new) = upgrade {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_rehash(
                         registry,
                         <Operator as crate::core::Model>::SCHEMA,
                         id,
@@ -408,7 +413,7 @@ impl PasswordVerified<Operator> {
                     )
                     .await;
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -463,7 +468,7 @@ pub(crate) async fn check_operator_password(
     if !op.active || !password_ok {
         return Ok(None);
     }
-    let upgrade = crate::passwords::rehash_async(password, &op.password_hash).await;
+    let upgrade = crate::auth::passwords::rehash_async(password, &op.password_hash).await;
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
@@ -510,7 +515,7 @@ pub(crate) async fn password_login_allowed(
 ) -> bool {
     #[cfg(feature = "sso")]
     {
-        crate::sso::lifecycle::password_login_allowed(pool, registry, user).await
+        crate::auth::sso::lifecycle::password_login_allowed(pool, registry, user).await
     }
     #[cfg(not(feature = "sso"))]
     {
@@ -540,7 +545,7 @@ async fn check_user_password(
             return Ok(None);
         }
     }
-    let upgrade = crate::passwords::rehash_async(password, &user.password_hash).await;
+    let upgrade = crate::auth::passwords::rehash_async(password, &user.password_hash).await;
     Ok(Some(PasswordVerified { row: user, upgrade }))
 }
 

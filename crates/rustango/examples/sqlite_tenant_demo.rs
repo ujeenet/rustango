@@ -30,8 +30,8 @@ use axum::extract::Request;
 use axum::middleware;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{DatabaseTenantContext, TenantScope};
 use rustango::sql::{sqlx, Auto, CounterPool as _};
+use rustango::tenancy::extractors::{DatabaseTenantContext, TenantScope};
 use rustango::tenancy::{
     operator_console::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     TenancyError,

@@ -1736,7 +1736,7 @@ async fn post_migrate_receiver_can_migrate() {
     std::fs::create_dir_all(&dir).unwrap();
     let seen: Arc<Mutex<Option<Result<(), String>>>> = Arc::default();
     let (pool, boot, out) = (registry.clone(), boot.clone(), seen.clone());
-    let id = rustango::signals::migrate::connect_post_migrate(move |_| {
+    let id = rustango::orm::signals::migrate::connect_post_migrate(move |_| {
         let (pool, boot, out) = (pool.clone(), boot.clone(), out.clone());
         async move {
             let r = rustango::migrate::migrate_pool(&pool, &boot).await;
@@ -1747,7 +1747,7 @@ async fn post_migrate_receiver_can_migrate() {
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
     let run = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url);
     let report = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
-    rustango::signals::migrate::disconnect_post_migrate(id);
+    rustango::orm::signals::migrate::disconnect_post_migrate(id);
     let report = report.expect("no hang").expect("tenants");
     assert!(report.all_ok(), "{report:?}");
     let seen = seen.lock().unwrap().clone();

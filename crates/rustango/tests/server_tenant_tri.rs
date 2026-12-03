@@ -313,7 +313,7 @@ impl Env {
                 out.push_str(&format!("{} {} {:?}\n", e.step, e.status, e.message));
             }
         }
-        let audit = rustango::audit::list(&self.registry, &Default::default(), 500, 0)
+        let audit = rustango::orm::audit::list(&self.registry, &Default::default(), 500, 0)
             .await
             .unwrap();
         out.push_str(&format!(

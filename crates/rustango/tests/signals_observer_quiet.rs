@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rustango::signals::{
+use rustango::orm::signals::{
     clear_all, connect_post_save, connect_pre_save, disconnect_observer, observe, receiver_count,
     save_quietly, send_post_delete, send_post_save, send_pre_delete, send_pre_save,
     without_signals, Observer, PostSaveContext, ReceiverFuture,
@@ -42,7 +42,7 @@ fn signal_lock() -> &'static Mutex<()> {
 /// `clear_all` empties the m2m and admin receivers too.
 #[tokio::test]
 async fn clear_all_removes_m2m_and_admin_receivers() {
-    use rustango::signals::{admin, m2m};
+    use rustango::orm::signals::{admin, m2m};
     let _g = signal_lock().lock().await;
     m2m::connect_m2m_changed(|_| async {});
     admin::connect_admin_post_save(|_| async {});

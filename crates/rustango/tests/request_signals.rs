@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::signals::request::{
+use rustango::orm::signals::request::{
     clear_all, connect_request_finished, connect_request_started, disconnect_request_started,
     receiver_count, send_got_request_exception, send_request_finished, send_request_started,
     RequestExceptionContext, RequestFinishedContext, RequestSignalsLayer, RequestStartedContext,
@@ -107,7 +107,7 @@ async fn exception_dispatch_works() {
     clear_all();
     let captured: Arc<Mutex<Option<RequestExceptionContext>>> = Arc::new(Mutex::new(None));
     let c = captured.clone();
-    rustango::signals::request::connect_got_request_exception(move |ctx| {
+    rustango::orm::signals::request::connect_got_request_exception(move |ctx| {
         let c = c.clone();
         Box::pin(async move {
             *c.lock().unwrap() = Some(ctx);

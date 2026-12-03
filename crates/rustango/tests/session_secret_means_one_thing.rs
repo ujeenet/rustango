@@ -32,7 +32,7 @@
 
 #![cfg(feature = "admin")]
 
-use rustango::session::{SessionSecret, SessionSecretError};
+use rustango::auth::signed_cookie::{SessionSecret, SessionSecretError};
 
 /// The headline value. 32 base64 characters, 24 bytes of key.
 const THIRTY_TWO_CHARS_TWENTY_FOUR_BYTES: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

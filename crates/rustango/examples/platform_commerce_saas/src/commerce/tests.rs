@@ -200,7 +200,7 @@ impl rustango::tenancy::OrgResolver for OneTenant {
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};
@@ -409,7 +409,7 @@ async fn order_writes_need_the_change_codename() {
         );
     }
 
-    let codename = rustango::permissions::codename_for::<super::models::Order>("change");
+    let codename = rustango::auth::permissions::codename_for::<super::models::Order>("change");
     permissions::set_user_perm_pool(uid, &codename, true, &pool)
         .await
         .expect("grant");

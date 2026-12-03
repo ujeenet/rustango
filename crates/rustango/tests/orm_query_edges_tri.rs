@@ -236,7 +236,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Ev>(pool).await;
     fresh_table::<Renamed>(pool).await;
     fresh_table::<Code>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }
@@ -395,9 +395,11 @@ async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     .await
     .expect("pet");
     let grouped =
-        rustango::contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| p.owner.pk())
-            .await
-            .expect("prefetch_soft by column");
+        rustango::orm::contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| {
+            p.owner.pk()
+        })
+        .await
+        .expect("prefetch_soft by column");
     assert_eq!(grouped.get(&1).map(Vec::len), Some(1));
 }
 
@@ -545,7 +547,7 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
 
 /// Reverse generic prefetch groups by the PK column's row key.
 async fn prefetch_reverse_generic_by_a_renamed_column(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType};
+    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -571,7 +573,7 @@ async fn prefetch_reverse_generic_by_a_renamed_column(pool: &Pool) {
 /// Every generic-relation read applies the target's global scopes, as
 /// `prefetch_generic` does: a row a `QuerySet` hides is hidden by each path.
 async fn generic_reads_apply_global_scopes(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType, GenericForeignKey};
+    use rustango::orm::contenttypes::{self, ContentType, GenericForeignKey};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -665,7 +667,7 @@ async fn f32_json_is_not_widened(pool: &Pool) {
         .await
         .expect("json rows");
     assert_eq!(rows[0]["ratio"], serde_json::json!(0.1), "{rows:?}");
-    let audit = rustango::audit::fetch_for_entity_pool(pool, Gauge::SCHEMA.table, "1")
+    let audit = rustango::orm::audit::fetch_for_entity_pool(pool, Gauge::SCHEMA.table, "1")
         .await
         .expect("audit");
     assert_eq!(

@@ -1,7 +1,7 @@
 //! Backing test for `docs/files.md` — the `Storage` trait (in-memory + local
 //! disk), public URLs, and the upload guards (`UploadConfig`,
 //! `sanitize_filename`). The multipart `save_uploads` path is dogfooded by the
-//! in-file tests in `src/uploads.rs` and by `media_sqlite_live.rs`; the
+//! in-file tests in `src/storage/uploads.rs` and by `media_sqlite_live.rs`; the
 //! avatar example compiles and runs here on SQLite.
 //!
 //! Run: `cargo test -p rustango --test files_doc`
@@ -11,8 +11,8 @@
 #[path = "support/doc_snippet.rs"]
 mod doc_snippet;
 
+use rustango::storage::uploads::{sanitize_filename, UploadConfig};
 use rustango::storage::{InMemoryStorage, LocalStorage, Storage};
-use rustango::uploads::{sanitize_filename, UploadConfig};
 
 #[tokio::test]
 async fn in_memory_storage_roundtrip() {
@@ -147,7 +147,7 @@ mod step3 {
     use axum::http::StatusCode;
     use axum::Json;
     use rustango::storage::BoxedStorage;
-    use rustango::uploads::{save_uploads, UploadConfig};
+    use rustango::storage::uploads::{save_uploads, UploadConfig};
 
     async fn upload(
         State(storage): State<BoxedStorage>,             // router state, see below
@@ -198,7 +198,7 @@ mod blog {
         use axum::Json;
         use rustango::sql::Pool;
         use rustango::storage::BoxedStorage;
-        use rustango::uploads::{save_uploads, UploadConfig};
+        use rustango::storage::uploads::{save_uploads, UploadConfig};
 
         use crate::blog::models::Profile;
 

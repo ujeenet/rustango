@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use rustango::signals::migrate::{
+use rustango::orm::signals::migrate::{
     clear_all, connect_post_migrate, connect_pre_migrate, receiver_count, PostMigrateContext,
     PreMigrateContext,
 };
@@ -155,7 +155,9 @@ async fn disconnect_removes_only_named_receiver() {
     }
     assert_eq!(receiver_count(), 3);
 
-    assert!(rustango::signals::migrate::disconnect_pre_migrate(ids[1]));
+    assert!(rustango::orm::signals::migrate::disconnect_pre_migrate(
+        ids[1]
+    ));
     assert_eq!(receiver_count(), 2);
 
     let pool = fresh_pool().await;
@@ -172,7 +174,7 @@ async fn target_receivers_get_the_migrated_pool() {
     clear_all();
     let seen: Arc<Mutex<Vec<(bool, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let id = rustango::signals::migrate::connect_post_migrate(move |target| {
+    let id = rustango::orm::signals::migrate::connect_post_migrate(move |target| {
         let s = s.clone();
         async move {
             // The bootstrap walk has just made the widget table here.
@@ -189,7 +191,7 @@ async fn target_receivers_get_the_migrated_pool() {
     let pool = fresh_pool().await;
     rustango::migrate::apply_all_pool(&pool).await.unwrap();
     assert_eq!(*seen.lock().await, vec![(true, None)]);
-    assert!(rustango::signals::migrate::disconnect_post_migrate(id));
+    assert!(rustango::orm::signals::migrate::disconnect_post_migrate(id));
     assert_eq!(receiver_count(), 0);
 }
 
@@ -201,14 +203,14 @@ async fn migrate_verb_fires_pre_and_post_migrate() {
     let trace: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     {
         let trace = trace.clone();
-        rustango::signals::migrate::connect_pre_migrate(move |target| {
+        rustango::orm::signals::migrate::connect_pre_migrate(move |target| {
             let trace = trace.clone();
             async move { trace.lock().await.push(("pre", target.tenant.is_none())) }
         });
     }
     {
         let trace = trace.clone();
-        rustango::signals::migrate::connect_post_migrate(move |target| {
+        rustango::orm::signals::migrate::connect_post_migrate(move |target| {
             let trace = trace.clone();
             async move { trace.lock().await.push(("post", target.tenant.is_none())) }
         });

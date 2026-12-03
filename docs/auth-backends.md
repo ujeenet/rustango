@@ -99,7 +99,7 @@ through this backend until it expires on its own. Share one store between the
 lifecycle and the backend to make logout take effect:
 
 ```rust
-use rustango::jti_store::JtiStore;
+use rustango::auth::jti_store::JtiStore;
 use rustango::tenancy::DbJtiStore;
 
 let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));

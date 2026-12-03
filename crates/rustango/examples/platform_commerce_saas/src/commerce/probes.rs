@@ -156,7 +156,7 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 /// write one audit row carrying the real PK (#1675).
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .map_err(internal)?;
     let mut row = Promotion {
@@ -172,7 +172,7 @@ pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     let deleted = row.soft_delete(pool).await.map_err(internal)?;
     let restored = row.restore(pool).await.map_err(internal)?;
     let entries =
-        rustango::audit::fetch_for_entity_pool(pool, Promotion::SCHEMA.table, &pk.to_string())
+        rustango::orm::audit::fetch_for_entity_pool(pool, Promotion::SCHEMA.table, &pk.to_string())
             .await
             .map_err(internal)?;
     let ops: Vec<Value> = entries
@@ -339,7 +339,7 @@ pub async fn webhook_probe(body: Value) -> ProbeResult {
     use rustango::jobs::Job as _;
     gate()?;
     let url = body["url"].as_str().unwrap_or_default().to_owned();
-    let event = rustango::webhook_delivery::WebhookEvent {
+    let event = rustango::jobs::webhook_delivery::WebhookEvent {
         id: nonce(),
         event: "soak.probe".into(),
         target_url: url,
@@ -430,7 +430,7 @@ pub async fn service_token(headers: HeaderMap) -> ProbeResult {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
-    match rustango::jwt::decode(token, secret.as_bytes()) {
+    match rustango::auth::jwt::decode(token, secret.as_bytes()) {
         Ok(c) => Ok(Json(json!({ "sub": c.subject() }))),
         Err(e) => Err((StatusCode::UNAUTHORIZED, e.to_string())),
     }

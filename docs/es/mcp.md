@@ -98,11 +98,11 @@ rustango::register_mcp_tool!(
 #[derive(serde::Deserialize)]
 struct AddInput { a: i64, b: i64 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }

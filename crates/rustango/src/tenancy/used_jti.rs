@@ -1,10 +1,10 @@
 //! A [`JtiStore`] in the registry database, so a spent handoff token or an
 //! ended impersonation stays spent across restarts and replicas.
 //!
-//! [`JtiStore`]: crate::jti_store::JtiStore
+//! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
+use crate::auth::jti_store::{JtiFuture, JtiStore};
 use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
-use crate::jti_store::{JtiFuture, JtiStore};
 use crate::sql::{ExistsPool as _, Pool};
 
 /// One spent id; the row can go once `exp` has passed.
@@ -69,7 +69,7 @@ impl DbJtiStore {
     /// per [`PRUNE_EVERY_SECS`]. Pruning never decides whether an id is spent.
     async fn prune(&self) {
         use std::sync::atomic::Ordering;
-        let Ok(now) = crate::clock::unix_now_i64() else {
+        let Ok(now) = crate::core::clock::unix_now_i64() else {
             return;
         };
         let last = self.last_prune.load(Ordering::Relaxed);

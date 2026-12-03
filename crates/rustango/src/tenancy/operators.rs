@@ -228,7 +228,7 @@ async fn deactivate_unless_last(
     }
     // Only these two columns, so a concurrent password reset stands; the
     // stamp is read under the lock, so it only moves forward.
-    let cutoff = crate::session::logout_cutoff_at(current.sessions_revoked_at, 0);
+    let cutoff = crate::auth::signed_cookie::logout_cutoff_at(current.sessions_revoked_at, 0);
     let update = Operator::objects()
         .where_(Operator::id.eq(id))
         .update()

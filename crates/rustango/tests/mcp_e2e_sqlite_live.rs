@@ -40,10 +40,10 @@ struct EchoInput {
     message: String,
 }
 
-impl rustango::openapi::OpenApiSchema for EchoInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("message", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for EchoInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("message", rustango::api::openapi::Schema::string())
             .required(["message"])
     }
 }
@@ -128,7 +128,7 @@ async fn full_agent_loop() {
     assert_eq!(tools, vec!["echo"]);
     let jwt = Arc::new(
         JwtLifecycle::new(b"e2e-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::jti_store::InMemoryJtiStore::new())),
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

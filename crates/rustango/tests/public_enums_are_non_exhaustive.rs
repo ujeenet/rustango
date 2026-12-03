@@ -18,7 +18,7 @@ const CLOSED: &[(&str, &str)] = &[
         "value wrapper the derive and users match on",
     ),
     (
-        "src/casts/encrypted.rs:EncryptedString",
+        "src/orm/casts/encrypted.rs:EncryptedString",
         "uninhabited marker type",
     ),
     (
@@ -45,13 +45,22 @@ const CLOSED: &[(&str, &str)] = &[
         "src/sql/executor/mod.rs:InsertReturningPool",
         "hidden derive plumbing, matched exhaustively by generated code",
     ),
-    ("src/viewset/openapi.rs:Stage", "enum inside a test module"),
+    (
+        "src/api/viewset/openapi.rs:Stage",
+        "enum inside a test module",
+    ),
     ("src/http/cookies.rs:SameSite", "closed by the cookie spec"),
-    ("src/pagination.rs:CursorDirection", "forward or backward"),
-    ("src/sitemaps.rs:ChangeFreq", "closed by the sitemap spec"),
+    (
+        "src/api/pagination.rs:CursorDirection",
+        "forward or backward",
+    ),
+    (
+        "src/templates/sitemaps.rs:ChangeFreq",
+        "closed by the sitemap spec",
+    ),
     ("src/core/fts.rs:Weight", "A to D, closed by Postgres"),
     (
-        "src/openapi/mod.rs:ParameterIn",
+        "src/api/openapi/mod.rs:ParameterIn",
         "closed by the OpenAPI spec",
     ),
     (

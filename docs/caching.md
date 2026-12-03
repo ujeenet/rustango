@@ -305,7 +305,7 @@ that holds them. The purge deletes every area there
 
 ## Caching whole pages
 
-`CachePageLayer::new(cache)` (in `rustango::cache_page`) stores GET responses
+`CachePageLayer::new(cache)` (in `rustango::cache::page`) stores GET responses
 in any `BoxedCache`; `.timeout(dur)` sets how long (default 60 s). It is safe
 by default:
 

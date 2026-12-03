@@ -36,9 +36,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 
-use crate::extractors::MountedTenantContext;
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
+use crate::tenancy::extractors::MountedTenantContext;
 
 use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
 use super::permissions;
@@ -205,7 +205,8 @@ async fn auth_middleware(
     }
     // Scope the Basic and API-key limits to this tenant and client, for the
     // backends only: both are put back once they have run.
-    let client_ip = crate::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let client_ip =
+        crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
     let outer_tenant = parts.extensions.insert(tenant.clone());
     let outer_ip = parts.extensions.insert(client_ip);
 
@@ -242,11 +243,11 @@ async fn auth_middleware(
     }
     restore(&mut parts.extensions, outer_tenant);
     restore(&mut parts.extensions, outer_ip);
-    let sent = crate::bearer::Sent::of(&parts.headers);
+    let sent = crate::auth::bearer::Sent::of(&parts.headers);
     let mut req = Request::from_parts(parts, body);
 
     if let Some(resp) = error_response {
-        return crate::bearer::challenge(resp, sent);
+        return crate::auth::bearer::challenge(resp, sent);
     }
 
     match authenticated {
@@ -255,7 +256,7 @@ async fn auth_middleware(
             req.extensions_mut().insert(tenant);
             next.run(req).await
         }
-        None if state.required => crate::bearer::challenge(
+        None if state.required => crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
@@ -278,9 +279,9 @@ async fn perm_middleware(
 ) -> Response {
     let user = req.extensions().get::<AuthenticatedUser>().cloned();
     let Some(user) = user else {
-        return crate::bearer::challenge(
+        return crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
-            crate::bearer::Sent::of(req.headers()),
+            crate::auth::bearer::Sent::of(req.headers()),
         );
     };
     // Same tenant as the credential was checked against —

@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::access::RouteAccess;
+//! use rustango::auth::access::RouteAccess;
 //! use rustango::metrics::{MetricsRegistry, metrics_router};
 //!
 //! let reg = MetricsRegistry::new();
@@ -337,7 +337,10 @@ impl Histogram {
 
 /// The `/metrics` scrape route, served to the callers `access` admits.
 #[cfg(feature = "admin")]
-pub fn metrics_router(reg: MetricsRegistry, access: crate::access::RouteAccess) -> axum::Router {
+pub fn metrics_router(
+    reg: MetricsRegistry,
+    access: crate::auth::access::RouteAccess,
+) -> axum::Router {
     use axum::extract::State;
     use axum::http::header;
     use axum::response::Response;
@@ -371,7 +374,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn the_scrape_route_checks_its_access() {
-        use crate::access::RouteAccess;
+        use crate::auth::access::RouteAccess;
         use tower::ServiceExt as _;
         let status = |access: RouteAccess| async move {
             let req = axum::http::Request::builder()
@@ -533,7 +536,7 @@ mod tests {
 
         let r = MetricsRegistry::new();
         r.counter("hits", &[]).inc_by(7);
-        let app = metrics_router(r, crate::access::RouteAccess::allow_anonymous());
+        let app = metrics_router(r, crate::auth::access::RouteAccess::allow_anonymous());
         let resp = app
             .oneshot(
                 Request::builder()

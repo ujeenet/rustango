@@ -1101,7 +1101,7 @@ fn generic_pivots(
             by_through.entry(e.through).or_default().push(e);
         }
     }
-    let ct_ty = crate::contenttypes::ContentType::SCHEMA
+    let ct_ty = crate::orm::contenttypes::ContentType::SCHEMA
         .primary_key()
         .map_or("i64".into(), |f| {
             crate::migrate::snapshot::field_type_name(f.ty).into_owned()

@@ -14,7 +14,7 @@ como una única capa tower.
 > **¿Nuevo en algún término de aquí?** *HMAC*, *secreto compartido*, *replay*,
 > *comparación en tiempo constante* — consulta el [glosario](glossary.md).
 
-> **Fuente:** `rustango::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
+> **Fuente:** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
 > `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — detrás de la feature `hmac-auth` (activa por defecto; la
 > protección contra replay además necesita `cache`, y `bind_tenants` /
 > `KeyTenantResolver` necesitan `tenancy`).
@@ -91,7 +91,7 @@ capa tower normal delante de las rutas que quieras proteger:
 
 ```rust
 use std::sync::Arc;
-use rustango::hmac_auth::{HmacAuthLayer, KeyResolver};
+use rustango::auth::hmac_auth::{HmacAuthLayer, KeyResolver};
 use tower::Layer;
 
 // Resolve key ids to secrets — back this with your DB / secret store.
@@ -131,7 +131,7 @@ firma con una clave desconocida y será un `401`:
 adjuntar (`sign_request` es la variante que toma una fecha RFC 3339 explícita):
 
 ```rust
-use rustango::hmac_auth::sign_now;
+use rustango::auth::hmac_auth::sign_now;
 
 let body = br#"{"amount": 100}"#;
 let (x_date, authorization) =

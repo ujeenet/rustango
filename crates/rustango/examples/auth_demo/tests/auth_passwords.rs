@@ -2,7 +2,7 @@
 //!
 //! Run: `cargo test -p auth_demo --test auth_passwords`
 
-use rustango::passwords::{hash, strength_score, verify, verify_dummy, StrengthIssue};
+use rustango::auth::passwords::{hash, strength_score, verify, verify_dummy, StrengthIssue};
 
 #[test]
 fn hash_is_argon2id_phc_and_verifies() {

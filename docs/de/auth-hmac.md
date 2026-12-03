@@ -15,7 +15,7 @@ Tower-Layer.
 > **Ein Begriff hier neu für Sie?** *HMAC*, *gemeinsames Secret*, *Replay*, *Vergleich in konstanter Zeit* —
 > siehe das [Glossar](glossary.md).
 
-> **Quelle:** `rustango::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
+> **Quelle:** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
 > `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — hinter dem Feature `hmac-auth` (standardmäßig aktiviert; der
 > Replay-Schutz benötigt zusätzlich `cache`, und `bind_tenants` /
 > `KeyTenantResolver` brauchen `tenancy`).
@@ -93,7 +93,7 @@ Sie ihn als normalen Tower-Layer vor die Routen, die Sie schützen wollen:
 
 ```rust
 use std::sync::Arc;
-use rustango::hmac_auth::{HmacAuthLayer, KeyResolver};
+use rustango::auth::hmac_auth::{HmacAuthLayer, KeyResolver};
 use tower::Layer;
 
 // Schlüssel-IDs auf Secrets auflösen — hinterlegen Sie dies mit Ihrer DB / Ihrem Secret-Store.
@@ -136,7 +136,7 @@ Header-Werte (`sign_request` ist die Variante, die ein explizites
 RFC-3339-Datum nimmt):
 
 ```rust
-use rustango::hmac_auth::sign_now;
+use rustango::auth::hmac_auth::sign_now;
 
 let body = br#"{"amount": 100}"#;
 let (x_date, authorization) =

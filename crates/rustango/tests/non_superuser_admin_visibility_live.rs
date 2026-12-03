@@ -119,7 +119,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
     // #2061: the reserved codenames too, as `auto_create_permissions_pool` seeds.
     for codename in [
         rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME,
-        rustango::audit::VIEW_CODENAME,
+        rustango::orm::audit::VIEW_CODENAME,
     ] {
         let n: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM rustango_permissions WHERE codename = $1")

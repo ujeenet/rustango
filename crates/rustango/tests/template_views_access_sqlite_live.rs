@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::Model;
 use tower::ServiceExt as _;
 
@@ -151,7 +151,7 @@ async fn allow_anonymous_serves_anyone() {
 /// A page past the shared offset cap is a 400, not a deep OFFSET scan.
 #[tokio::test]
 async fn list_view_refuses_a_page_past_the_offset_cap() {
-    let max = rustango::list_params::DEFAULT_MAX_OFFSET;
+    let max = rustango::query::list_params::DEFAULT_MAX_OFFSET;
     let status = |app: axum::Router, page: usize| async move {
         let req = Request::get(format!("/posts?page={page}"))
             .body(Body::empty())
@@ -413,7 +413,7 @@ mod gated {
 mod tenant {
     use super::gated::{of_acme, signed_in};
     use super::*;
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::{
         session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
     };

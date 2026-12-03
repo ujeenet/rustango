@@ -10,7 +10,7 @@ petición.
 
 [![Sesiones en Rustango: la cookie solo contiene un id opaco, el SessionStore guarda los datos en Redis, y destroy() la revoca en todas partes](../img/auth-sessions.png)](../img/auth-sessions.png)
 
-> **Fuente:** `rustango::sessions` (`Session`, `SessionStore`) +
+> **Fuente:** `rustango::auth::session_store` (`Session`, `SessionStore`) +
 > `rustango::cache` (`BoxedCache`, `InMemoryCache`) — detrás de la característica
 > `sessions` (activada por defecto; arrastra `cache`). Para un almacén respaldado
 > por Redis en producción, añade la característica `cache-redis` (desactivada por
@@ -46,7 +46,7 @@ petición.
 ## Inicio rápido
 
 ```rust
-use rustango::sessions::{Session, SessionStore};
+use rustango::auth::session_store::{Session, SessionStore};
 use rustango::cache::{BoxedCache, RedisCache};
 use std::sync::Arc;
 
@@ -85,7 +85,7 @@ el handler termina. La cookie es siempre `HttpOnly`, y por defecto `Secure` +
 `SameSite=Lax`; vive tanto como el TTL del store.
 
 ```rust
-use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
 
 let app = Router::new()
     .route("/login", post(login))

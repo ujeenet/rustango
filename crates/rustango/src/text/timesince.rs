@@ -12,7 +12,7 @@
 //! * A delta that is zero, negative or under a minute gives
 //!   `"0 minutes"`.
 //!
-//! [`crate::humanize`] has Tera filters with a simpler one-unit
+//! [`crate::templates::humanize`] has Tera filters with a simpler one-unit
 //! format; this module is the Rust API.
 //!
 //! # Example

@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
+use rustango::auth::session_store::{Session, SessionStore};
 use rustango::cache::{BoxedCache, FileCache};
-use rustango::sessions::{Session, SessionStore};
 
 fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()

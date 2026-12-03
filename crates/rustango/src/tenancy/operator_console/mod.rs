@@ -698,8 +698,8 @@ fn router_unlogged(
     tenant_login_url: String,
     operator_session_ttl: std::time::Duration,
 ) -> Router {
-    let mut tera = crate::template_extensions::html_tera();
-    crate::template_extensions::register_help_filter(&mut tera);
+    let mut tera = crate::templates::extensions::html_tera();
+    crate::templates::extensions::register_help_filter(&mut tera);
     tera.add_raw_templates([
         (
             "_theme_tokens.html",
@@ -821,7 +821,7 @@ fn router_unlogged(
         // Browsers ask for it whatever the page links; the admin's icon.
         .route(
             at("/favicon.ico"),
-            get(|| async { crate::welcome::icon_png_response() }),
+            get(|| async { crate::server::welcome::icon_png_response() }),
         )
         .route(
             at(&format!(
@@ -1093,7 +1093,7 @@ pub(super) const PAGE_SIZE: usize = 50;
 
 /// One page of a console list.
 ///
-/// A thin adapter over [`crate::pagination::Paginator`]: it counts the
+/// A thin adapter over [`crate::api::pagination::Paginator`]: it counts the
 /// rows, asks the paginator for the page, and flattens the result into
 /// template context.
 ///
@@ -1115,7 +1115,7 @@ impl Paged {
     /// From a total the caller already knows — a filtered count, say.
     pub(super) fn from_total(total: i64, requested: Option<i64>) -> Self {
         let total = usize::try_from(total).unwrap_or(0);
-        let paginator = crate::pagination::Paginator::new(total, PAGE_SIZE);
+        let paginator = crate::api::pagination::Paginator::new(total, PAGE_SIZE);
         // `get_page` clamps rather than erroring: a page number out of
         // range is a stale link, not something to show a 500 for.
         let page = paginator.get_page(requested.unwrap_or(1));
@@ -1123,8 +1123,8 @@ impl Paged {
             .get_elided_page_range(page.number, 3, 2)
             .into_iter()
             .map(|mark| match mark {
-                crate::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-                crate::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+                crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
+                crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
             })
             .collect();
         Self {
@@ -1310,7 +1310,7 @@ async fn require_session(
                 chrome.insert("edit_enabled", &state.pools.is_some());
                 chrome.insert("provisioning_enabled", &state.provisioner.is_some());
                 req.extensions_mut()
-                    .insert(crate::template_views::ExtraContext(chrome));
+                    .insert(crate::templates::views::ExtraContext(chrome));
             }
             req.extensions_mut().insert(op);
             let mut resp = next.run(req).await;
@@ -1495,20 +1495,20 @@ struct LoginSubmit {
 
 async fn login_submit(
     State(state): State<ConsoleState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginSubmit>,
 ) -> Response<Body> {
-    use crate::login_throttle::{LoginRefused, LoginScope};
-    use crate::signals::auth::{
+    use crate::auth::login_throttle::{LoginRefused, LoginScope};
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
     let meta = meta_from_parts(&extensions, &headers, Some("/login"));
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
-    let mut attempt = match crate::login_throttle::shared()
+    let mut attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Operator, &ip, &form.username)
         .await
     {
@@ -1582,9 +1582,9 @@ async fn start_session(
     state: &ConsoleState,
     op: &auth::Operator,
     next: &str,
-    meta: crate::signals::auth::AuthRequestMeta,
+    meta: crate::orm::signals::auth::AuthRequestMeta,
 ) -> Response<Body> {
-    use crate::signals::auth::{send_user_logged_in, UserLoggedInContext};
+    use crate::orm::signals::auth::{send_user_logged_in, UserLoggedInContext};
     let oid = match operator_id(op) {
         Ok(id) => id,
         Err(resp) => return resp,
@@ -1613,7 +1613,7 @@ async fn logout(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Response<Body> {
-    use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     // Best-effort: decode the session cookie so the signal carries
     // operator_id. Receivers tolerate `None`.
     let oid = decode_operator_session(&headers, &state.session_secret);
@@ -1622,7 +1622,7 @@ async fn logout(
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
-                crate::session::revoke_sessions::<auth::Operator>(
+                crate::auth::signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
                     op.sessions_revoked_at,
@@ -1646,7 +1646,7 @@ async fn logout(
         .same_site(SameSite::Lax)
         // Match the Secure attribute used when the cookie was set so the
         // browser reliably clears it (audit H2).
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(0))
         .build();
     let mut resp = Redirect::to("/login").into_response();
@@ -1673,7 +1673,7 @@ fn new_session_cookie(state: &ConsoleState, id: i64, op: &auth::Operator) -> Hea
         SESSION_IDLE_SECS.min(state.session_lifetime),
         session::PasswordFingerprint::of(&state.session_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     session_cookie(&state.session_secret, &payload)
 }
 
@@ -1686,7 +1686,7 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
         .same_site(SameSite::Lax)
         // Audit H2 — Secure on the prod tier (HTTPS); off in dev so
         // local plain-HTTP login still works.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(left.max(0)))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -1772,7 +1772,7 @@ async fn change_password_form(
     ctx.insert("operator_username", &op.username);
     ctx.insert(
         "password_min_length",
-        &crate::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     ctx.insert("error", &messages.error);
     ctx.insert("success", &messages.ok);
@@ -1793,7 +1793,7 @@ struct OpChangePasswordForm {
 async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
@@ -1810,7 +1810,9 @@ async fn change_password_submit(
     if form.new_password == form.current_password {
         return redir_err("New password must differ from the current password.");
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&form.new_password) {
+    if let Err(e) =
+        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
+    {
         return redir_err(&e.message);
     }
 
@@ -1839,13 +1841,13 @@ async fn change_password_submit(
     let verify = async {
         match super::password::verify_async(&form.current_password, &op_row.password_hash).await {
             Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::login_throttle::LoginRefused::Busy),
+            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
             Err(_) => Ok(false),
         }
     };
-    let ok = match crate::login_throttle::shared()
+    let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
-            &crate::login_throttle::LoginScope::Operator,
+            &crate::auth::login_throttle::LoginScope::Operator,
             &ip,
             &op_row.username,
             verify,
@@ -1861,7 +1863,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
         }
         Err(e) => {
             return redir_err(&withheld_in(
@@ -1872,7 +1874,7 @@ async fn change_password_submit(
             ))
         }
     };
-    match crate::passwords::store_password_change(
+    match crate::auth::passwords::store_password_change(
         &state.registry,
         <auth::Operator as crate::core::Model>::SCHEMA,
         &op_row.id,
@@ -2354,14 +2356,14 @@ async fn record_registry_audit(
         "operator action",
     );
 
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table,
         entity_pk: entity_pk.to_owned(),
-        operation: crate::audit::AuditOp::Action,
-        source: crate::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
+        operation: crate::orm::audit::AuditOp::Action,
+        source: crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
         changes: serde_json::Value::Object(changes),
     };
-    if let Err(e) = crate::audit::emit_one(registry, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         // The action happened but was not recorded. Loud on purpose: a
         // trail with a silent hole in it is worse than a short one.
         tracing::error!(
@@ -2598,10 +2600,10 @@ use crate::http::url_codec::url_encode as urlencoding_lite;
 ///
 /// Only same-origin relative paths pass, so a post-login redirect
 /// cannot be pointed at another site. The check itself lives in
-/// [`crate::auth_decorators::safe_next`]. Message keys are dropped, so
+/// [`crate::auth::decorators::safe_next`]. Message keys are dropped, so
 /// `next` cannot carry text onto the page.
 fn sanitize_next(next: Option<&str>) -> String {
-    next.and_then(crate::auth_decorators::safe_next)
+    next.and_then(crate::auth::decorators::safe_next)
         .map_or_else(|| "/".to_owned(), flash::strip_from_next)
 }
 
@@ -2665,7 +2667,7 @@ async fn org_impersonate(
         handoff::HANDOFF_TTL_SECS,
         handoff::PasswordFingerprint::of(&tenant_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     let token = handoff::mint(&tenant_secret, &payload);
 
     // Build the redirect: tenant host, the handoff path, and the token.
@@ -3276,7 +3278,7 @@ mod unsaved_operator_tests {
 
     async fn audit_rows(pool: &crate::sql::Pool) -> usize {
         use crate::sql::FetcherPool as _;
-        crate::audit::AuditLog::objects()
+        crate::orm::audit::AuditLog::objects()
             .fetch(pool)
             .await
             .unwrap()
@@ -3287,7 +3289,7 @@ mod unsaved_operator_tests {
     #[tokio::test]
     async fn an_unsaved_operator_writes_no_audit_row() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::audit::AuditLog>(&pool)
+        crate::testkit::create_tables_for::<crate::orm::audit::AuditLog>(&pool)
             .await
             .unwrap();
         let r = record_registry_audit(

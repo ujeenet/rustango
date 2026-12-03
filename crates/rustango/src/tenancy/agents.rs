@@ -3,7 +3,7 @@
 //! An `Agent` is a first-class machine identity that lives in a tenant's
 //! database (modeled like [`crate::tenancy::User`], not owned by one).
 //! It authenticates with a `prefix.secret` credential — generated +
-//! verified by [`crate::api_keys`] — and exchanges it for a short-lived
+//! verified by [`crate::auth::api_keys`] — and exchanges it for a short-lived
 //! scoped JWT (see [`crate::mcp::auth`]).
 //!
 //! Every model here is `#[derive(Model)]`, `managed`, and lives on a
@@ -106,7 +106,7 @@ impl Agent {
 // An agent is minted by `create_agent_pool`, which shows the secret once;
 // an admin form could only store a row nobody can use (#1763).
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_agents",
     "add",
     |_, _| false

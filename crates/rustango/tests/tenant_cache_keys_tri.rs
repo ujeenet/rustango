@@ -18,8 +18,8 @@ use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
+use rustango::cache::page::{CachePageLayer, PageKey};
 use rustango::cache::{BoxedCache, Cache, CacheError, CacheScope, DatabaseCache};
-use rustango::cache_page::{CachePageLayer, PageKey};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
@@ -129,7 +129,7 @@ fn app(root: BoxedCache, pages: CachePageLayer) -> Router {
                 .await
                 .expect("a tenant");
             scope.app().set("stats", "1", None).await.unwrap();
-            let session = rustango::sessions::Session::new();
+            let session = rustango::auth::session_store::Session::new();
             scope.sessions().save(&session).await.unwrap();
             scope.flags().enable_for_user("beta", "5").await.unwrap();
             let locks = scope.locks();

@@ -22,8 +22,8 @@ Issue [#141](https://github.com/ujeenet/rustango/issues/141). File list + public
 | [`sql/`](../crates/rustango/src/sql) | 26 | 15,266 | writers + executor + dialect-specific (Postgres / MySql / Sqlite gated) |
 | [`query/`](../crates/rustango/src/query) | 2 | 3,400 | `QuerySet` builder + `Q` expression |
 | [`migrate/`](../crates/rustango/src/migrate) | 13 | 15,961 | migration runner + scaffolder + diff + manage CLI verbs |
-| [`soft_delete.rs`](../crates/rustango/src/soft_delete.rs) | 1 | 457 | `active_filter` / `compose_with_active` / `trashed_filter` |
-| [`contenttypes.rs`](../crates/rustango/src/contenttypes.rs) | 1 | 1,034 | `ContentType` model + lookup cache |
+| [`soft_delete.rs`](../crates/rustango/src/orm/soft_delete.rs) | 1 | 457 | `active_filter` / `compose_with_active` / `trashed_filter` |
+| [`contenttypes.rs`](../crates/rustango/src/orm/contenttypes.rs) | 1 | 1,034 | `ContentType` model + lookup cache |
 
 **Total: 59 files, ~43k LOC.**
 

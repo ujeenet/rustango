@@ -1584,8 +1584,14 @@ async fn the_escape_guard_refuses_pools(b: B) {
                         refused(crate::sql::transaction_pool(&pool).await.map(drop)),
                     ),
                     ("acquire", refused(pool.acquire().await.map(drop))),
-                    ("databases::get", crate::databases::get("default").is_none()),
-                    ("databases::default", crate::databases::default().is_none()),
+                    (
+                        "databases::get",
+                        crate::orm::databases::get("default").is_none(),
+                    ),
+                    (
+                        "databases::default",
+                        crate::orm::databases::default().is_none(),
+                    ),
                 ];
                 match checks.iter().find(|(_, ok)| !ok) {
                     None => Ok(()),
@@ -2564,7 +2570,7 @@ impl TruncateV1 {
 #[crate::data_step(app = "steps", id = "escape_v1")]
 impl EscapeV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        match crate::databases::default() {
+        match crate::orm::databases::default() {
             None => Err(StepError::Message(
                 "databases::default() is refused in a step".into(),
             )),
@@ -2716,7 +2722,7 @@ async fn rust_step_guards(b: B) {
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         // A registered default pool, so only the guard can refuse it.
-        crate::databases::register("default", pool.clone());
+        crate::orm::databases::register("default", pool.clone());
         let (_root, dir) = st_project(pool, json!([rust_op(id, json!({"noop": "test"}))])).await;
         let e = migrate(pool, &dir, &opts()).await.expect_err(id);
         assert!(e.to_string().contains(want), "{id}: {e}");
@@ -7003,7 +7009,7 @@ async fn every_database_and_database_targets(b: B) {
     let Some(db) = fresh(b).await else { return };
     let other = fresh(b).await.unwrap();
     let alias = format!("mv2_other_{b:?}").to_lowercase();
-    crate::databases::register(alias.clone(), other.pool.clone());
+    crate::orm::databases::register(alias.clone(), other.pool.clone());
     let table = |name: &str, target: &str| {
         json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": target,
             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
@@ -7104,7 +7110,7 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     crate::migrate::manage::ensure_tenant_bootstrap_tables(pool)
         .await
         .unwrap();
-    crate::contenttypes::ensure_table(pool).await.unwrap();
+    crate::orm::contenttypes::ensure_table(pool).await.unwrap();
     v1_project(dir);
     crate::migrate::migrate_pool(pool, dir).await.unwrap();
 }

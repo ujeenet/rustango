@@ -110,12 +110,12 @@ fn field_names(body: &str) -> BTreeSet<String> {
 
 fn access_log_fields() -> BTreeSet<String> {
     let s = src("middleware/access_log.rs");
-    // `tracing::$level!` too: the three emit sites share one field list
+    // `tracing::event!` too: the three emit sites share one field list
     // in a local `macro_rules! emit`. Without this needle the scan finds
     // nothing, which the `parsed 0 fields` assertion below catches.
     field_names(&macro_bodies(
         &s,
-        &["tracing::info!", "tracing::warn!", "tracing::$level!"],
+        &["tracing::info!", "tracing::warn!", "tracing::event!"],
     ))
 }
 

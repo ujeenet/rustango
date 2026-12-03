@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 
 fn jwt() -> JwtLifecycle {

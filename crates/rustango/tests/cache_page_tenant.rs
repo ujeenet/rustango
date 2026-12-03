@@ -13,10 +13,10 @@ use axum::http::{HeaderMap, Request};
 use axum::routing::get;
 use axum::{Extension, Router};
 use http_body_util::BodyExt as _;
+use rustango::cache::page::CachePageLayer;
 use rustango::cache::InMemoryCache;
-use rustango::cache_page::CachePageLayer;
-use rustango::extractors::DatabaseTenantContext;
 use rustango::sql::{sqlx, Pool};
+use rustango::tenancy::extractors::DatabaseTenantContext;
 use rustango::tenancy::{
     session::SessionSecret, BackendKind, ChainResolver, DatabasePools, HeaderResolver, Org,
     OrgResolver, TenancyError,
@@ -292,7 +292,7 @@ async fn server_builder_keys_the_page_on_the_tenant() {
 /// `invalidate` with the tenant purges only that tenant's page (#2252).
 #[tokio::test]
 async fn invalidate_purges_one_tenants_page() {
-    use rustango::cache_page::PageKey;
+    use rustango::cache::page::PageKey;
     let hits = Arc::new(AtomicU32::new(0));
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new()));
     let app = page(hits.clone())

@@ -13,7 +13,7 @@ use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::template_views::CreateView;
+use rustango::templates::views::CreateView;
 use rustango::Model;
 use tower::ServiceExt as _;
 
@@ -105,7 +105,7 @@ async fn the_documented_create_view_inserts_and_shows_a_refusal() {
             fields.contains(&"author_id"),
             "{locale}: the docs' Post needs author_id: {fields:?}"
         );
-        let mut tera = rustango::template_extensions::html_tera();
+        let mut tera = rustango::templates::extensions::html_tera();
         tera.add_raw_template("posts_form.html", &form_template(&md))
             .unwrap();
         let app = CreateView::for_model(Post::SCHEMA, &fields)

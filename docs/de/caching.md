@@ -325,7 +325,7 @@ der sie hält. Der Purge löscht dort jeden Bereich
 
 ## Ganze Seiten cachen
 
-`CachePageLayer::new(cache)` (in `rustango::cache_page`) speichert GET-Antworten
+`CachePageLayer::new(cache)` (in `rustango::cache::page`) speichert GET-Antworten
 in einem beliebigen `BoxedCache`; `.timeout(dur)` legt fest, wie lange (Standard
 60 s). Es ist standardmäßig sicher:
 

@@ -24,14 +24,14 @@ use axum::extract::Query;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
+use rustango::auth::session_store::Session;
+use rustango::cache::page::CachePageLayer;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
-use rustango::cache_page::CachePageLayer;
-use rustango::extractors::TenantScope;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
-use rustango::sessions::Session;
 use rustango::sql::sqlx;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::{Org, RequestTenant, TenantPathPrefix, TenantPools, TenantSlug};
 use tower::ServiceExt as _;
 
@@ -118,7 +118,7 @@ fn api(root: BoxedCache) -> Router {
     let rl = rl.merge(
         Router::new()
             .route("/signed", post(|| async { "signed" }))
-            .layer(rustango::hmac_auth::HmacAuthLayer::new(Arc::new(
+            .layer(rustango::auth::hmac_auth::HmacAuthLayer::new(Arc::new(
                 |k: &str| (k == HMAC_KEY).then(|| HMAC_SECRET.to_vec()),
             ))),
     );
@@ -176,8 +176,15 @@ const HMAC_SECRET: &[u8] = b"hmac-secret-for-the-prefix-test!";
 fn signed_post(routing: Routing, slug: &str, path: &str, signed_path: &str) -> Request<Body> {
     let req = routing.request(slug, path, None);
     let host = req.headers()["host"].to_str().unwrap().to_owned();
-    let (date, auth) =
-        rustango::hmac_auth::sign_now(HMAC_KEY, HMAC_SECRET, "POST", &host, signed_path, "", b"");
+    let (date, auth) = rustango::auth::hmac_auth::sign_now(
+        HMAC_KEY,
+        HMAC_SECRET,
+        "POST",
+        &host,
+        signed_path,
+        "",
+        b"",
+    );
     routing
         .builder(slug, path, None)
         .method("POST")

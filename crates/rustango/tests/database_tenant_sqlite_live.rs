@@ -21,8 +21,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::sql::sqlx::{self, Row};
+use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::tenancy::{BackendKind, ChainResolver, DatabasePools, Org, OrgResolver};
 use tower::ServiceExt;
 
@@ -158,7 +158,7 @@ pub struct Post {
 }
 
 /// The `sqlite_tenant_demo` handler: ORM writes and reads on the tenant pool.
-async fn orm_handler(t: rustango::extractors::TenantScope) -> String {
+async fn orm_handler(t: rustango::tenancy::extractors::TenantScope) -> String {
     use rustango::core::Model as _;
     use rustango::sql::CounterPool as _;
     let pool = t.pool();

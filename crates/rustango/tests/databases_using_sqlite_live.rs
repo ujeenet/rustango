@@ -8,7 +8,7 @@
 //! never calls `databases::clear()`, so it stays independent of any
 //! other test touching the registry.
 
-use rustango::databases;
+use rustango::orm::databases;
 use rustango::sql::{sqlx, Pool};
 use rustango::Model;
 

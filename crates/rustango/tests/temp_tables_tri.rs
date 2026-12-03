@@ -845,7 +845,9 @@ async fn pg_schema_tenants_with_and_without_roles() {
                 schema_tenant_roles: roles,
                 ..TenantPoolsConfig::default()
             })
-            .tenant_role_secret(rustango::session::SessionSecret::from_bytes(vec![42; 32]))
+            .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+                vec![42; 32],
+            ))
     };
     let run = |pools: TenantPools<sqlx::Postgres>, args: Vec<&'static str>| {
         let (url, path) = (db.url().to_owned(), dir.path().to_owned());

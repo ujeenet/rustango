@@ -88,3 +88,92 @@ mod http {
         unimplemented!()
     }
 }
+
+mod templates {
+    use rustango::sitemaps::*;
+    use rustango::syndication::Feed;
+
+    struct Pages;
+
+    impl rustango::sitemaps::Sitemap for Pages {
+        fn entries(&self) -> Vec<SitemapEntry> {
+            Vec::new()
+        }
+    }
+
+    fn item(f: Feed) -> Feed {
+        f
+    }
+}
+
+mod api {
+    use rustango::pagination::*;
+
+    fn glob(p: PageInfo) -> PageInfo {
+        p
+    }
+
+    #[cfg(feature = "openapi")]
+    struct Thing;
+
+    #[cfg(feature = "openapi")]
+    impl rustango::openapi::OpenApiSchema for Thing {
+        fn openapi_schema() -> rustango::openapi::Schema {
+            unimplemented!()
+        }
+    }
+}
+
+mod orm {
+    use rustango::audit::*;
+    use rustango::contenttypes::ContentType;
+
+    fn item(c: ContentType) -> ContentType {
+        c
+    }
+
+    fn sub_path() -> Option<rustango::contenttypes::ContentType> {
+        None
+    }
+}
+
+mod auth {
+    use rustango::password_hashers::*;
+
+    fn glob(h: Argon2idHasher) -> Argon2idHasher {
+        h
+    }
+
+    #[cfg(feature = "tenancy")]
+    fn renamed(
+        s: rustango::session::SessionSecret,
+    ) -> rustango::auth::signed_cookie::SessionSecret {
+        s
+    }
+
+    #[cfg(feature = "sessions")]
+    fn renamed_store(
+        s: rustango::sessions::SessionStore,
+    ) -> rustango::auth::session_store::SessionStore {
+        s
+    }
+}
+
+mod folds {
+    use rustango::clock::*;
+
+    fn glob(e: ClockError) -> ClockError {
+        e
+    }
+
+    fn moved(e: rustango::clock::ClockError) -> rustango::core::clock::ClockError {
+        e
+    }
+
+    #[cfg(feature = "tenancy")]
+    fn into_tenancy(
+        t: rustango::extractors::TenantScope,
+    ) -> rustango::tenancy::extractors::TenantScope {
+        t
+    }
+}

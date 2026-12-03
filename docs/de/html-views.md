@@ -16,7 +16,7 @@ Die einzelnen View-Typen (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 > **Neu bei einem Begriff hier?** Falls *Modell*, *Template*, *Router* oder *serverseitig gerendert*
 > unbekannt sind, erklärt das [Glossar](glossary.md) jeden in einfacher Sprache.
 
-> **Quelle:** `rustango::template_views` (`ListView`, `DetailView`, `CreateView`,
+> **Quelle:** `rustango::templates::views` (`ListView`, `DetailView`, `CreateView`,
 > `UpdateView`, `DeleteView`, `TemplateView`, `RedirectView`) — hinter dem
 > `template_views`-Feature (standardmäßig aktiviert).
 >
@@ -49,7 +49,7 @@ darin, *was herauskommt* und *wer aufruft*.
 
 | | **API-View** — [ViewSet](viewsets.md) | **HTML-View** — dieser Leitfaden |
 |---|---|---|
-| Modul | `rustango::viewset` | `rustango::template_views` |
+| Modul | `rustango::api::viewset` | `rustango::templates::views` |
 | Gibt zurück | **JSON-Daten** | eine **serverseitig gerenderte HTML-Seite** |
 | Gebaut für | SPAs, Mobile-Apps, andere Services | Browser, serverseitig gerenderte Sites, CRUD im Admin-Stil |
 | Ein „Erstellen" | `POST` JSON → `201` + das neue Objekt | `POST` eines Formulars → `303`-Redirect zu einer Erfolgsseite |
@@ -126,11 +126,11 @@ Eine paginierte Listenseite. Du stellst ein Template bereit, das über `object_l
 der View übernimmt Paginierung, Sortierung, Filterung und Suche aus den Query-Parametern.
 
 ```rust
-use rustango::template_views::ListView;
+use rustango::templates::views::ListView;
 use std::sync::Arc;
 
 // Escapes every template, not only `.html` ones.
-let tera = rustango::template_extensions::html_tera_from_glob("templates/**/*")?;
+let tera = rustango::templates::extensions::html_tera_from_glob("templates/**/*")?;
 let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)                       // rows per page (?page=N to navigate)
     .order_by("published_at", true)      // default sort, true = DESC
@@ -194,7 +194,7 @@ Eine Zeile, anhand der URL nachgeschlagen. Standardmäßig passt sie zum Primär
 erhalten (`/posts/my-first-post`). Eine fehlende Zeile ist ein `404`.
 
 ```rust
-use rustango::template_views::DetailView;
+use rustango::templates::views::DetailView;
 
 let app = DetailView::for_model(Post::SCHEMA)
     .lookup_field("slug")          // GET /posts/{slug} instead of /posts/{id}
@@ -222,7 +222,7 @@ Standardmuster **Post/Redirect/Get** — es verhindert, dass ein Browser-Refresh
 fügt die Zeile ein und `303`t zu `success_url`:
 
 ```rust
-use rustango::template_views::CreateView;
+use rustango::templates::views::CreateView;
 
 let app = CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
     .success_url("/posts")         // where to send the browser after a save
@@ -299,7 +299,7 @@ Du kannst auch die Validatoren einer `#[derive(Form)]`-Struktur mit `.form::<F>(
 Zeile (`object` ist befüllt, `is_update` ist `true`); `POST` aktualisiert und `303`t.
 
 ```rust
-use rustango::template_views::UpdateView;
+use rustango::templates::views::UpdateView;
 
 UpdateView::for_model(Post::SCHEMA, &["title", "body"])
     .success_url("/posts")
@@ -311,7 +311,7 @@ UpdateView::for_model(Post::SCHEMA, &["title", "body"])
 (`posts_confirm_delete.html`, mit `object`); `POST` löscht und `303`t.
 
 ```rust
-use rustango::template_views::DeleteView;
+use rustango::templates::views::DeleteView;
 
 DeleteView::for_model(Post::SCHEMA)
     .success_url("/posts")
@@ -370,7 +370,7 @@ Zwei modellfreie Helfer für die Seiten, die jede Site hat:
 eine Landingpage). Kein Modell, keine Datenbank:
 
 ```rust
-use rustango::template_views::TemplateView;
+use rustango::templates::views::TemplateView;
 
 let app = TemplateView::new("about.html")
     .context_value("title", "About us")
@@ -380,7 +380,7 @@ let app = TemplateView::new("about.html")
 **RedirectView** — eine permanente oder temporäre Weiterleitung an einer URL (für verschobene Seiten):
 
 ```rust
-use rustango::template_views::RedirectView;
+use rustango::templates::views::RedirectView;
 
 let app = RedirectView::to("/posts").router("/old-posts");
 ```
@@ -418,8 +418,8 @@ Modell und denselben Pool ein — eine öffentliche API für Clients, serverseit
 für Menschen:
 
 ```rust
-use rustango::viewset::ViewSet;
-use rustango::template_views::{ListView, DetailView};
+use rustango::api::viewset::ViewSet;
+use rustango::templates::views::{ListView, DetailView};
 
 let app = axum::Router::new()
     // JSON for API clients:
@@ -452,7 +452,7 @@ Frameworks.
 use std::sync::Arc;
 use rustango::http::error_pages::ErrorPagesLayer;
 
-let tera = Arc::new(rustango::template_extensions::html_tera_from_glob("templates/**/*.html")?);
+let tera = Arc::new(rustango::templates::extensions::html_tera_from_glob("templates/**/*.html")?);
 let app = rustango::server::Builder::from_env().await?
     .api(my_app::urls::api())
     .error_pages(ErrorPagesLayer::new().templates(tera));

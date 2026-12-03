@@ -21,7 +21,9 @@ static UNIQ: AtomicU64 = AtomicU64::new(0);
 const MAC: &str = "hmac-sha256v2$";
 
 async fn setup(pool: &Pool) {
-    set_api_key_secret(rustango::session::SessionSecret::from_bytes(vec![7; 32]));
+    set_api_key_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        vec![7; 32],
+    ));
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
         .await
@@ -92,7 +94,7 @@ async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
         "the key was not stored as an HMAC"
     );
 
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     let wrong = ok(pool, &format!("{prefix}.{}", "0".repeat(32))).await;
     drop(held);
@@ -135,7 +137,7 @@ async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
         row(pool, &prefix).await.key_hash.starts_with(MAC),
         "the legacy key was not upgraded"
     );
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     drop(held);
     assert!(hit, "the upgraded key ran argon2");
@@ -156,9 +158,9 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
     let uid = seed_user(pool, &unique(pool, "rawmac")).await;
     let prefix = random_prefix();
     let secret = "fedcba9876543210fedcba9876543210";
-    let raw = rustango::session::SessionSecret::from_bytes(vec![7; 32]);
+    let raw = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
     let msg = [b"rustango-apikey-v1.".as_slice(), secret.as_bytes()].concat();
-    let hex: String = rustango::session::sign(&raw, &msg)
+    let hex: String = rustango::auth::signed_cookie::sign(&raw, &msg)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -176,7 +178,7 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
 
     assert!(!ok(pool, &format!("{prefix}.{}", "0".repeat(32))).await);
     let token = format!("{prefix}.{secret}");
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &token).await;
     drop(held);
     assert!(hit, "the raw-secret key was refused");
@@ -194,7 +196,7 @@ async fn parallel_calls_from_one_ip_all_pass(pool: &Pool) {
     let uid = seed_user(pool, &unique(pool, "parallel")).await;
     let token = create_api_key(uid, "t", None, pool).await.unwrap();
     let addr: std::net::SocketAddr = "10.63.0.1:1".parse().unwrap();
-    let n = rustango::login_throttle::DEFAULT_IP_LIMIT as usize + 5;
+    let n = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize + 5;
     let runs = (0..n).map(|_| {
         let parts = parts_at(&token, addr);
         async move { ApiKeyBackend.authenticate(&parts, pool).await }

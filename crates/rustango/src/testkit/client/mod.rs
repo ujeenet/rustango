@@ -150,7 +150,7 @@ impl TestClient {
 
     /// Mint a tenant session cookie directly into the jar. Bypasses
     /// the login form entirely: subsequent requests look authenticated to
-    /// the [`crate::extractors::SessionUser`] extractor as long as
+    /// the [`crate::tenancy::extractors::SessionUser`] extractor as long as
     /// `user`'s row is `active = true` and its password hash is unchanged.
     ///
     /// Useful when the login flow is incidental to what's being tested
@@ -182,7 +182,7 @@ impl TestClient {
             ttl_secs,
             tenant_console::PasswordFingerprint::of(secret, &user.password_hash),
         );
-        payload.iat = crate::session::issued_at(user.sessions_revoked_at);
+        payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
         let cookie = tenant_console::encode(secret, &payload);
         self.set_cookie(tenant_console::COOKIE_NAME, cookie);
         self
@@ -191,7 +191,7 @@ impl TestClient {
     /// Mint an operator-console session cookie directly into the jar
     /// — `force_login` for the operator stack. Same shape as
     /// [`Self::force_login_tenant_user`] but for the operator
-    /// (control-plane) cookie that [`crate::extractors::SessionOperator`]
+    /// (control-plane) cookie that [`crate::tenancy::extractors::SessionOperator`]
     /// reads.
     ///
     /// Operator sessions aren't slug-bound — operators span all
@@ -215,7 +215,7 @@ impl TestClient {
             ttl_secs,
             session::PasswordFingerprint::of(secret, &operator.password_hash),
         );
-        payload.iat = crate::session::issued_at(operator.sessions_revoked_at);
+        payload.iat = crate::auth::signed_cookie::issued_at(operator.sessions_revoked_at);
         let cookie = session::encode(secret, &payload);
         self.set_cookie(session::COOKIE_NAME, cookie);
         self

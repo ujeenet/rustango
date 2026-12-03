@@ -516,7 +516,7 @@ fn signals_lock() -> &'static tokio::sync::Mutex<()> {
 /// A tenant's run sends `pre_migrate` and `post_migrate` with its slug on
 /// every backend; MySQL and SQLite tenants sent neither.
 async fn tenant_migrate_sends_migrate_signals(pool: &Pool) {
-    use rustango::signals::migrate as sig;
+    use rustango::orm::signals::migrate as sig;
     use std::sync::{Arc, Mutex};
     let _g = signals_lock().lock().await;
     let mut env = Env::new(pool).await;
@@ -1332,7 +1332,7 @@ async fn reseal_seals_a_plain_password_url(pool: &Pool) {
 pub struct Patient {
     #[rustango(primary_key)]
     pub id: rustango::sql::Auto<i64>,
-    pub ssn: rustango::casts::Cast<rustango::casts::EncryptedString>,
+    pub ssn: rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>,
 }
 
 /// A registry model with a sealed cast.
@@ -1342,14 +1342,14 @@ pub struct Patient {
 pub struct Vault {
     #[rustango(primary_key, max_length = 16)]
     pub name: String,
-    pub token: Option<rustango::casts::Cast<rustango::casts::EncryptedString>>,
+    pub token: Option<rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>>,
 }
 
 /// After a key rotation, app models' sealed casts are re-sealed under the
 /// new key, on the registry and in each tenant; a re-run changes nothing.
 #[cfg(feature = "casts")]
 async fn reseal_covers_sealed_casts(pool: &Pool) {
-    use rustango::casts::Cast;
+    use rustango::orm::casts::Cast;
     use rustango::sql::Auto;
     use rustango::testkit::matrix::fresh_table;
     const OLD: &str = "reseal-cast-old-key-0123456789abcdef";
@@ -1372,9 +1372,9 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     let id = *patient.id.get().expect("pk");
     // More rows than one page, then one sealed under a key nobody has.
     let sealed = |key: &str, text: &str| {
-        use rustango::casts::CastValue as _;
+        use rustango::orm::casts::CastValue as _;
         std::env::set_var("RUSTANGO_SECRET_KEY", key);
-        let v = rustango::casts::EncryptedString::to_db(&text.to_owned());
+        let v = rustango::orm::casts::EncryptedString::to_db(&text.to_owned());
         std::env::set_var("RUSTANGO_SECRET_KEY", OLD);
         rustango::core::SqlValue::String(v)
     };

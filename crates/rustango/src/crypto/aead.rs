@@ -147,7 +147,7 @@ fn dev_key_tier(tier: &str) -> bool {
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
 fn load_dev_key(path: &std::path::Path) -> Option<String> {
     use base64::Engine as _;
-    match crate::session::load_or_create_key_file(path, "secret key", KEY_VAR) {
+    match crate::auth::signed_cookie::load_or_create_key_file(path, "secret key", KEY_VAR) {
         Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
         Err(e) => {
             tracing::warn!(

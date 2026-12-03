@@ -16,7 +16,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::contenttypes::{self, ContentType};
+use rustango::orm::contenttypes::{self, ContentType};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use tokio::sync::Mutex;

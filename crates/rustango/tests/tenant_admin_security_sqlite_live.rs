@@ -7,10 +7,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::audit::{
+use rustango::core::{Filter, Op, SqlValue};
+use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
 };
-use rustango::core::{Filter, Op, SqlValue};
 use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::permissions::{
     auto_create_permissions_pool, set_user_perm_pool, Permission,
@@ -321,7 +321,7 @@ impl Env {
     }
 
     async fn audit(&self, table: &'static str, pk: &str) {
-        rustango::audit::emit_one(
+        rustango::orm::audit::emit_one(
             &self.tenant,
             &PendingEntry {
                 entity_table: table,
@@ -336,7 +336,7 @@ impl Env {
     }
 
     async fn audit_rows(&self) -> i64 {
-        rustango::audit::count(&self.tenant, &rustango::audit::AuditFilter::default())
+        rustango::orm::audit::count(&self.tenant, &rustango::orm::audit::AuditFilter::default())
             .await
             .expect("count audit")
     }
@@ -576,7 +576,7 @@ async fn admin_signals<F: std::future::Future<Output = ()>>(
     slug: &str,
     run: impl FnOnce() -> F,
 ) -> Vec<String> {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let push = |kind: &'static str| {
         let (seen, slug) = (seen.clone(), slug.to_owned());

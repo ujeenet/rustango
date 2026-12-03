@@ -16,8 +16,8 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
 use http_body_util::BodyExt as _;
+use rustango::cache::page::{never_cache, vary_on, CacheControl, CachePageLayer};
 use rustango::cache::InMemoryCache;
-use rustango::cache_page::{never_cache, vary_on, CacheControl, CachePageLayer};
 use tower::ServiceExt as _;
 
 async fn body_to_string(body: Body) -> String {
@@ -1177,7 +1177,7 @@ async fn vary_star_is_not_cached() {
 /// vary value. Other paths and hosts keep theirs.
 #[tokio::test]
 async fn invalidate_purges_every_variant_of_the_path() {
-    use rustango::cache_page::PageKey;
+    use rustango::cache::page::PageKey;
     let hits = Arc::new(AtomicU32::new(0));
     let h = hits.clone();
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new()))
@@ -1242,7 +1242,7 @@ async fn invalidate_purges_every_variant_of_the_path() {
 #[tokio::test]
 async fn nested_routers_do_not_share_pages() {
     use axum::extract::OriginalUri;
-    use rustango::cache_page::PageKey;
+    use rustango::cache::page::PageKey;
     let layer = CachePageLayer::new(Arc::new(InMemoryCache::new())).tenant_agnostic(true);
     let inner: Router = Router::new()
         .route(
@@ -1606,7 +1606,7 @@ async fn a_non_utf8_vary_value_does_not_fill_the_missing_entry() {
 /// variant does not come back when that default runs out.
 #[tokio::test]
 async fn a_short_default_ttl_does_not_resurrect_purged_pages() {
-    use rustango::cache_page::PageKey;
+    use rustango::cache::page::PageKey;
     let hits = Arc::new(AtomicU32::new(0));
     let h = hits.clone();
     let cache = Arc::new(InMemoryCache::with_default_ttl(Duration::from_millis(200)));
@@ -1733,8 +1733,8 @@ async fn a_locale_layer_outside_the_cache_keys_the_page_by_language() {
 #[cfg(all(feature = "sessions", feature = "csrf"))]
 #[tokio::test]
 async fn a_page_that_mints_a_session_token_is_not_stored() {
+    use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
     use rustango::cache::BoxedCache;
-    use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
     let store = SessionStore::new(Arc::new(InMemoryCache::new()) as BoxedCache);
     let app: Router = Router::new()
         .route(

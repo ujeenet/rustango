@@ -515,7 +515,7 @@ pub fn is_absolute_url(url: &str) -> bool {
 /// path-shaped". It ignores control characters, which a browser
 /// strips while parsing: `/<TAB>/evil.example` looks relative here and
 /// is protocol-relative by the time it is fetched. For a `?next=`
-/// target use [`crate::auth_decorators::safe_next`], which the login
+/// target use [`crate::auth::decorators::safe_next`], which the login
 /// handlers call.
 #[must_use]
 pub fn is_relative_url(url: &str) -> bool {

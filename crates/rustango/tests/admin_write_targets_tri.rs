@@ -142,10 +142,10 @@ async fn setup(pool: &Pool) {
     fresh_table::<Shop>(pool).await;
     fresh_table::<Visit>(pool).await;
     fresh_table::<Note>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
-    rustango::audit::AuditLog::delete_where("entity_table", "wt_note", pool)
+    rustango::orm::audit::AuditLog::delete_where("entity_table", "wt_note", pool)
         .await
         .expect("clear audit rows");
 }
@@ -449,7 +449,7 @@ async fn fk_on_code_links_the_target_pk(pool: &Pool) {
 }
 
 async fn note_entries(pool: &Pool, pk: &str) -> Vec<String> {
-    rustango::audit::fetch_for_entity_pool(pool, "wt_note", pk)
+    rustango::orm::audit::fetch_for_entity_pool(pool, "wt_note", pk)
         .await
         .expect("audit entries")
         .into_iter()
@@ -472,7 +472,7 @@ async fn audit_files_the_canonical_key(pool: &Pool) {
     // The detail page finds it whichever way the URL spells the key.
     let viewer = || {
         rustango::admin::Builder::new(pool.clone()).with_user_perms([
-            rustango::audit::VIEW_CODENAME.to_owned(),
+            rustango::orm::audit::VIEW_CODENAME.to_owned(),
             "wt_note.view".to_owned(),
         ])
     };

@@ -1268,7 +1268,7 @@ Para precargar por campo FK en lugar de por nombre de relación, `fetch_with_pre
 
 ### Réplicas de lectura y enrutamiento
 
-Registra cada pool con un nombre una vez al arrancar: `rustango::databases::register("default", primary)` y `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` se ejecuta en ese pool. `.routed()` pregunta en cambio a los routers: implementa `DatabaseRouter` (`db_for_read` / `db_for_write` devuelven un alias o `None`), añádelo con `databases::register_router`, y gana el primer router que responde; sin respuesta se usa `"default"`. Ambos ofrecen solo terminales de lectura (`fetch`, `first`, `count`, `exists`), para que una escritura nunca acabe en una réplica por accidente; escribe con `&rustango::databases::write_pool_for(Post::SCHEMA)`. Una lectura con bloqueo (`select_for_update`) a través de `.routed()` va al pool de escritura, donde el bloqueo se mantiene.
+Registra cada pool con un nombre una vez al arrancar: `rustango::orm::databases::register("default", primary)` y `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` se ejecuta en ese pool. `.routed()` pregunta en cambio a los routers: implementa `DatabaseRouter` (`db_for_read` / `db_for_write` devuelven un alias o `None`), añádelo con `databases::register_router`, y gana el primer router que responde; sin respuesta se usa `"default"`. Ambos ofrecen solo terminales de lectura (`fetch`, `first`, `count`, `exists`), para que una escritura nunca acabe en una réplica por accidente; escribe con `&rustango::orm::databases::write_pool_for(Post::SCHEMA)`. Una lectura con bloqueo (`select_for_update`) a través de `.routed()` va al pool de escritura, donde el bloqueo se mantiene.
 
 ### Joins personalizados
 
@@ -1556,7 +1556,7 @@ La tabla de unión (`post_tags`) es auto-creada por `dbmigrate make` con una PK 
 
 ### Muchos-a-muchos polimórfico
 
-`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` permite que varios modelos (`Post`, `Video`) compartan una tabla pivote y un conjunto relacionado. `post.labels_m2m()` tiene los mismos `all` / `add` / `remove` / `set` / `clear` / `contains` de arriba, limitados al content type del dueño, y borrar un dueño borra sus filas del pivote. `dbmigrate make` crea el pivote: las tres columnas, todas NOT NULL y juntas la clave primaria; `to` (la tabla relacionada) da a `related_column` el tipo de clave de esa tabla y una FK `CASCADE`, si no es un `BIGINT`. Los dueños que comparten un pivote deben declarar las mismas columnas y tener el mismo tipo de clave. Si la tabla es tuya (un modelo propio, o SQL crudo), pon `auto_create = false`. Los content types deben estar sembrados: llama a `rustango::contenttypes::ensure_seeded(&pool)` al arrancar (`migrate-tenants` lo hace por tenant), o `add` falla con `ExecError::ContentTypeNotRegistered`.
+`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` permite que varios modelos (`Post`, `Video`) compartan una tabla pivote y un conjunto relacionado. `post.labels_m2m()` tiene los mismos `all` / `add` / `remove` / `set` / `clear` / `contains` de arriba, limitados al content type del dueño, y borrar un dueño borra sus filas del pivote. `dbmigrate make` crea el pivote: las tres columnas, todas NOT NULL y juntas la clave primaria; `to` (la tabla relacionada) da a `related_column` el tipo de clave de esa tabla y una FK `CASCADE`, si no es un `BIGINT`. Los dueños que comparten un pivote deben declarar las mismas columnas y tener el mismo tipo de clave. Si la tabla es tuya (un modelo propio, o SQL crudo), pon `auto_create = false`. Los content types deben estar sembrados: llama a `rustango::orm::contenttypes::ensure_seeded(&pool)` al arrancar (`migrate-tenants` lo hace por tenant), o `add` falla con `ExecError::ContentTypeNotRegistered`.
 
 ### Modelos proxy
 
@@ -1564,7 +1564,7 @@ La tabla de unión (`post_tags`) es auto-creada por `dbmigrate make` con una PK 
 
 ### Relaciones genéricas
 
-Un hijo que puede apuntar a cualquier modelo lleva un id de content type y una clave: `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` en un struct con los campos `content_type_id: i64` y `object_pk: i64`. Un padre declara el lado inverso con `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, que usan `where_has` y `annotate_count`. El content type de un modelo viene de `rustango_content_types`; siémbralo al arrancar con `rustango::contenttypes::ensure_seeded(&pool)` (idempotente; `migrate-tenants` lo ejecuta por tenant) y lee uno con `ContentType::get_for_model::<Post>(&pool)`.
+Un hijo que puede apuntar a cualquier modelo lleva un id de content type y una clave: `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` en un struct con los campos `content_type_id: i64` y `object_pk: i64`. Un padre declara el lado inverso con `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, que usan `where_has` y `annotate_count`. El content type de un modelo viene de `rustango_content_types`; siémbralo al arrancar con `rustango::orm::contenttypes::ensure_seeded(&pool)` (idempotente; `migrate-tenants` lo ejecuta por tenant) y lee uno con `ContentType::get_for_model::<Post>(&pool)`.
 
 ---
 
@@ -1660,7 +1660,7 @@ pub struct Post { ... }
 Cada save/delete escribe una fila en `rustango_audit_log` con un diff JSONB `before / after` para los campos listados. Establece la fuente por petición:
 
 ```rust
-use rustango::audit::{with_source, AuditSource};
+use rustango::orm::audit::{with_source, AuditSource};
 
 with_source(
     AuditSource::User { id: user_id.to_string() },
@@ -1677,8 +1677,8 @@ Las filas auditadas que elimina una FK `on_delete = "cascade"` reciben una entra
 Limpieza:
 
 ```rust
-rustango::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
-rustango::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
+rustango::orm::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
+rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
 
 // CLI
 manage audit-cleanup --days 90
@@ -1813,7 +1813,7 @@ Cada llamada de filtro se une con AND a cualquier anterior; mezcla la forma de s
 En una app multi-tenant, ejecuta cada consulta contra la conexión del tenant actual en lugar del pool compartido. Toma una conexión por petición y pásala a `fetch_on` (que acepta cualquier executor de base de datos) en lugar de `fetch` (que siempre usa `&pool`).
 
 ```rust
-use rustango::extractors::Tenant;
+use rustango::tenancy::extractors::Tenant;
 
 async fn handler(mut t: Tenant) -> Result<...> {
     let conn = t.conn().await?; // &mut PgConnection for this tenant
@@ -1884,7 +1884,7 @@ Dispara un hook antes o después de que un modelo se guarde o elimine: `pre_save
 Guardar no las envía: ninguna escritura del ORM dispara estas señales, así que llama tú a `send_post_save(&post, PostSaveContext { created })` (y las demás) después de escribir.
 
 ```rust
-use rustango::signals::{connect_post_save, PostSaveContext};
+use rustango::orm::signals::{connect_post_save, PostSaveContext};
 
 connect_post_save::<Post, _, _>(|post, ctx| async move {
     if ctx.created {
@@ -1893,7 +1893,7 @@ connect_post_save::<Post, _, _>(|post, ctx| async move {
 });
 ```
 
-Se requiere `T: Clone + 'static` (el dispatcher entrega a cada receptor un clon `Arc<T>`). Los receptores se ejecutan secuencialmente en orden de registro. Desconecta vía el `ReceiverId` devuelto por `connect_*`. Los cuatro tipos de señal + sus formas de contexto están documentados inline en `rustango::signals`.
+Se requiere `T: Clone + 'static` (el dispatcher entrega a cada receptor un clon `Arc<T>`). Los receptores se ejecutan secuencialmente en orden de registro. Desconecta vía el `ReceiverId` devuelto por `connect_*`. Los cuatro tipos de señal + sus formas de contexto están documentados inline en `rustango::orm::signals`.
 
 ### Ciclo de vida de la petición
 
@@ -1901,7 +1901,7 @@ Dispara un hook alrededor de cada petición HTTP: `request_started`, `request_fi
 
 ```rust
 use axum::Router;
-use rustango::signals::request::{
+use rustango::orm::signals::request::{
     connect_request_started, connect_request_finished, RequestSignalsLayer,
 };
 

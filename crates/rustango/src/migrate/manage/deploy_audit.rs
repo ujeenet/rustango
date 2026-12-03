@@ -166,7 +166,7 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
         // a value the cookie layer then refused, so a green check meant
         // nothing about whether the app would come up with sessions.
         #[cfg(any(feature = "admin", feature = "tenancy"))]
-        Some(s) => match crate::session::SessionSecret::from_b64(s) {
+        Some(s) => match crate::auth::signed_cookie::SessionSecret::from_b64(s) {
             Ok(_) => out
                 .info
                 .push("RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key".into()),
@@ -231,19 +231,19 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
 /// Login security state that each replica keeps to itself (#1534).
 #[cfg(feature = "cache")]
 pub(crate) fn login_store_audit(
-    lockout: &crate::account_lockout::Lockout,
+    lockout: &crate::auth::account_lockout::Lockout,
     out: &mut DeployAuditFindings,
 ) {
     if lockout.stores_nothing() {
         out.warnings
-            .push(crate::account_lockout::NULL_STORE_WARNING.into());
+            .push(crate::auth::account_lockout::NULL_STORE_WARNING.into());
     } else if lockout.is_process_local() {
         out.info
-            .push(crate::account_lockout::CHECK_DEPLOY_NOTE.into());
+            .push(crate::auth::account_lockout::CHECK_DEPLOY_NOTE.into());
     }
     #[cfg(feature = "admin")]
     out.info
-        .push(crate::login_throttle::PROCESS_LOCAL_NOTE.into());
+        .push(crate::auth::login_throttle::PROCESS_LOCAL_NOTE.into());
 }
 
 /// `manage check --deploy` settings-side audit (#87 slice 4) —

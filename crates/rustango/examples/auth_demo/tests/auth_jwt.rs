@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use rustango::jwt::{decode, decode_at, encode, Claims, JwtError};
+use rustango::auth::jwt::{decode, decode_at, encode, Claims, JwtError};
 
 // HS256 is symmetric: the same secret signs and verifies. Must be >= 32 bytes.
 const SECRET: &[u8] = b"a-shared-signing-secret-at-least-32-bytes!!";

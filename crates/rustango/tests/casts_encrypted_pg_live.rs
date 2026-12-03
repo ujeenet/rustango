@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::casts::{Cast, EncryptedString};
+use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use tokio::sync::Mutex;

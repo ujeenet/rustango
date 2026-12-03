@@ -401,7 +401,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<VaultGem>(pool).await;
     fresh_table::<Dated>(pool).await;
     fresh_table::<DatedKid>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     rustango::testkit::create_tables(pool, &[TAGGABLES])
@@ -1386,7 +1386,7 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
     }
     let keys: Vec<i64> = (0..70_000).collect();
     let grouped =
-        rustango::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| c.row.pk())
+        rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| c.row.pk())
             .await
             .expect("prefetch_soft batches its IN list");
     assert_eq!(grouped.get(&9).map(Vec::len), Some(1));
@@ -1538,10 +1538,10 @@ async fn m2m_set_ignores_repeated_ids(pool: &Pool) {
 }
 
 async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
-    rustango::contenttypes::ensure_seeded(pool)
+    rustango::orm::contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::clear_cache();
     let post = Gpost { id: 1 };
     post.tags_m2m()
         .set(&[3_i64, 3, 4], pool)
@@ -1554,10 +1554,10 @@ async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
 
 /// The pivot has no unique key, so `add` itself keeps a link from being stored twice.
 async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
-    rustango::contenttypes::ensure_seeded(pool)
+    rustango::orm::contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::clear_cache();
     let post = Gpost { id: 1 };
     post.tags_m2m().add(7_i64, pool).await.expect("first add");
     post.tags_m2m().add(7_i64, pool).await.expect("second add");
@@ -1568,10 +1568,10 @@ async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
 /// Every delete path takes the owner's generic M2M rows with it, and only its own.
 async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     use rustango::core::{CountQuery, SelectQuery};
-    rustango::contenttypes::ensure_seeded(pool)
+    rustango::orm::contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::clear_cache();
     // Posts 1-7 are deleted below; post 8 stays.
     for id in 1..=8 {
         Gpost { id }.insert(pool).await.expect("post");
@@ -1677,10 +1677,10 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
 
 /// `truncate` clears the owner's generic M2M rows, so a reused id starts bare.
 async fn generic_m2m_rows_go_with_truncate(pool: &Pool) {
-    rustango::contenttypes::ensure_seeded(pool)
+    rustango::orm::contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::clear_cache();
     let video = Gvideo { id: 1 };
     video.insert(pool).await.expect("video");
     video
@@ -1725,7 +1725,7 @@ async fn generic_m2m_rows_go_with_truncate(pool: &Pool) {
 }
 
 async fn prefetch_generic_keeps_i32_pks(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType};
+    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -1768,7 +1768,7 @@ async fn prefetch_generic_keeps_i32_pks(pool: &Pool) {
 
 /// A generic-FK prefetch filters by the PK field, not its renamed column.
 async fn prefetch_generic_on_a_renamed_pk_column(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType};
+    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");
@@ -1795,7 +1795,7 @@ async fn prefetch_generic_on_a_renamed_pk_column(pool: &Pool) {
 
 /// `prefetch_reverse_generic_for` splits its parent keys too (#2318).
 async fn prefetch_reverse_generic_past_the_bind_cap(pool: &Pool) {
-    use rustango::contenttypes::{self, ContentType};
+    use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)
         .await
         .expect("seed content types");

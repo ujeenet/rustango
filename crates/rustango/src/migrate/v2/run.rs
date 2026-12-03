@@ -882,13 +882,13 @@ async fn migrate_project(
     // Each configured database's chain, once, after this database's run.
     if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
         for db in super::load::databases(project) {
-            let Some(other) = crate::databases::get(db) else {
+            let Some(other) = crate::orm::databases::get(db) else {
                 return Err(refused(
                     Code::State,
                     db,
                     format!(
                         "database `{db}` is not configured: register it with \
-                         `rustango::databases::register(\"{db}\", pool)` before migrating"
+                         `rustango::orm::databases::register(\"{db}\", pool)` before migrating"
                     ),
                 ));
             };

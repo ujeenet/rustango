@@ -6,7 +6,7 @@
 //!
 //! `max_connections(1)` keeps DDL + writes + reads on one in-memory DB.
 
-use rustango::passkey;
+use rustango::auth::passkey;
 use rustango::sql::{sqlx, Pool};
 
 async fn pool() -> Pool {

@@ -6,7 +6,7 @@
 //! `JwtBackend`, the route is `jwt_router`, and `/api/auth/login`
 //! returned them. Nothing outside rustango could read one: not jwt.io,
 //! not any language's standard library, not an API gateway asked to
-//! validate a JWT — and not `rustango::jwt::decode`, which rejected the
+//! validate a JWT — and not `rustango::auth::jwt::decode`, which rejected the
 //! framework's own tokens as malformed.
 //!
 //! The decisive test is `rustangos_own_decoder_accepts_the_token`. Two
@@ -26,7 +26,7 @@ fn secret() -> Vec<u8> {
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
     JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
-        rustango::jti_store::InMemoryJtiStore::new(),
+        rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
 
@@ -87,7 +87,7 @@ fn rustangos_own_decoder_accepts_the_token() {
     let life = in_memory();
     let pair = life.issue_pair(42);
 
-    let claims = rustango::jwt::decode(&pair.access, &secret())
+    let claims = rustango::auth::jwt::decode(&pair.access, &secret())
         .expect("rustango::jwt::decode must accept a token rustango issued");
 
     assert_eq!(
@@ -184,7 +184,7 @@ async fn alg_none_is_refused() {
 /// actually needs.
 ///
 /// Changing the envelope must not change the contents. Asserting through
-/// `rustango::jwt::decode` rather than the issuer's own verifier is the
+/// `rustango::auth::jwt::decode` rather than the issuer's own verifier is the
 /// point: it is the standard reader that had never been able to see any
 /// of this.
 #[cfg(feature = "jwt")]
@@ -204,7 +204,7 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
         .issue_access_with(42, custom)
         .expect("non-reserved claims are accepted");
 
-    let claims = rustango::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
+    let claims = rustango::auth::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
 
     assert_eq!(claims.get::<i64>("sub"), Some(42));
     assert_eq!(claims.get::<String>("tenant").as_deref(), Some("acme"));
@@ -295,7 +295,7 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
 }
 
 /// And every one of those claims is readable by a standard decoder —
-/// the half that needs `rustango::jwt`.
+/// the half that needs `rustango::auth::jwt`.
 #[cfg(all(feature = "mcp", feature = "jwt"))]
 #[test]
 fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
@@ -315,7 +315,7 @@ fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
     )
     .expect("agent token issues");
 
-    let std_claims = rustango::jwt::decode(&token, &secret()).expect("standard decode");
+    let std_claims = rustango::auth::jwt::decode(&token, &secret()).expect("standard decode");
     assert_eq!(std_claims.get::<String>("kind").as_deref(), Some("agent"));
     assert_eq!(std_claims.get::<String>("tenant").as_deref(), Some("acme"));
     assert_eq!(std_claims.get::<Vec<String>>("skills"), Some(skills));

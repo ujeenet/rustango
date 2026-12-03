@@ -80,11 +80,11 @@ pub(super) async fn audit_cleanup_cmd<W: Write>(
         }
     }
     let configured = if days.is_none() && keep_last.is_none() {
-        crate::audit::Retention::configured_days().map_err(MigrateError::Validation)?
+        crate::orm::audit::Retention::configured_days().map_err(MigrateError::Validation)?
     } else {
         None
     };
-    let rule = crate::audit::Retention::from_flags(days, keep_last, yes, configured)
+    let rule = crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
         .map_err(MigrateError::Validation)?;
     let deleted = rule.prune(pool).await?;
     writeln!(w, "audit-cleanup done: deleted={deleted}")?;
@@ -93,7 +93,7 @@ pub(super) async fn audit_cleanup_cmd<W: Write>(
 
 /// `manage prune [--model <name>] [--except <name>] [--pretend]` —
 /// bulk-delete rows from every model implementing
-/// [`crate::prunable::Prunable`] + registered via
+/// [`crate::orm::prunable::Prunable`] + registered via
 /// `register_prunable!`. Issue #822 (Eloquent `Prunable` /
 /// `model:prune` parity).
 ///
@@ -132,7 +132,7 @@ pub(super) async fn prune_cmd<W: Write>(
             w,
             "  --pretend        Count matching rows; skip the DELETE."
         )?;
-        let names = crate::prunable::registered_names();
+        let names = crate::orm::prunable::registered_names();
         if names.is_empty() {
             writeln!(w)?;
             writeln!(w, "  (no prunable models currently registered)")?;
@@ -142,7 +142,7 @@ pub(super) async fn prune_cmd<W: Write>(
         }
         return Ok(());
     }
-    let opts = crate::prunable::PruneOptions {
+    let opts = crate::orm::prunable::PruneOptions {
         only: parsed.only,
         except: parsed.except,
     };
@@ -152,12 +152,12 @@ pub(super) async fn prune_cmd<W: Write>(
 /// Prune (or with `pretend` count) what `opts` selects on `pool`, and report it.
 pub(crate) async fn run_prune<W: Write>(
     pool: &Pool,
-    opts: &crate::prunable::PruneOptions,
+    opts: &crate::orm::prunable::PruneOptions,
     pretend: bool,
     w: &mut W,
 ) -> Result<(), MigrateError> {
     if pretend {
-        let reports = crate::prunable::prune_pretend(pool, opts)
+        let reports = crate::orm::prunable::prune_pretend(pool, opts)
             .await
             .map_err(|e| MigrateError::Validation(format!("prune --pretend: {e}")))?;
         if reports.is_empty() {
@@ -169,7 +169,7 @@ pub(crate) async fn run_prune<W: Write>(
             }
         }
     } else {
-        let reports = crate::prunable::prune_all(pool, opts)
+        let reports = crate::orm::prunable::prune_all(pool, opts)
             .await
             .map_err(|e| MigrateError::Validation(format!("prune: {e}")))?;
         if reports.is_empty() {

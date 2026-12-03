@@ -518,6 +518,6 @@ fn new_password_inputs(html: &str) -> Vec<&str> {
 fn min_length_attr() -> String {
     format!(
         r#"minlength="{}""#,
-        rustango::password_validators::BUILTIN_FORM_MIN_LENGTH
+        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     )
 }
