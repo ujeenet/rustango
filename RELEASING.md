@@ -52,7 +52,7 @@ hand anyway, run it:
 
 ```bash
 cargo metadata --no-deps >/dev/null   # the manifests still resolve
-cargo test -p rustango --no-default-features --features sqlite,tenancy --test docs_versions
+cargo test -p rustango --no-default-features --features sqlite,tenancy --test guards docs_versions::
 ```
 
 That second one is the point of `docs_versions`: sample output in the
@@ -138,7 +138,7 @@ Do not add these to a checklist; they are already handled:
 - **`cargo install cargo-rustango`** is unpinned everywhere it appears
   in the docs, so it always resolves to the newest published version.
 - **Doc transcripts** are guarded by
-  `crates/rustango/tests/docs_versions.rs`, in all four locales.
+  `crates/rustango/tests/guards/docs_versions.rs`, in all four locales.
 - **Version-labelled doc headings** cannot go stale unnoticed: a heading
   like `## What's new (v0.41 / v0.42)` fails
   `docs_links::no_standing_heading_pins_itself_to_a_release`. It sat

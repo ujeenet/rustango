@@ -13,7 +13,7 @@ use rustango::sql::{Auto, Pool};
 use rustango::Model;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 const ROUNDS: usize = 20;

@@ -18,7 +18,7 @@
 //! Hence the inverted gate below: this file exists only in the build the other
 //! suites cannot see. Run it with
 //! `cargo test -p rustango --no-default-features --features sqlite,testkit
-//! --test soft_delete_without_postgres`.
+//! --test extra_sqlite_live soft_delete_without_postgres::`.
 
 #![cfg(all(feature = "sqlite", not(feature = "postgres")))]
 

@@ -21,11 +21,11 @@ vollständig in Rust.
 > `jobs-postgres` (beide standardmäßig aktiv).
 >
 > **Ausführbare Version:** die In-Memory-, Retry- und Dead-Letter-Snippets sind
-> aus [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs) kopiert
-> (`cargo test -p rustango --test jobs_doc`); die persistente Queue wird per
+> aus [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/jobs_doc.rs) kopiert
+> (`cargo test -p rustango --test docs jobs_doc::`); die persistente Queue wird per
 > Dogfooding auf SQLite durch
-> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_sqlite_live.rs)
-> erprobt (`cargo test -p rustango --features sqlite,jobs-postgres --test jobs_sqlite_live`).
+> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/jobs_sqlite_live.rs)
+> erprobt (`cargo test -p rustango --features sqlite,jobs-postgres --test misc_sqlite_live jobs_sqlite_live::`).
 
 ## Inhaltsverzeichnis
 

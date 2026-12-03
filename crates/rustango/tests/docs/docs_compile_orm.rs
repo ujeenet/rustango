@@ -72,7 +72,7 @@ mod prelude {
 }
 
 #[rustfmt::skip]
-#[path = "docs_compile/orm_blocks.rs"]
+#[path = "../docs_compile/orm_blocks.rs"]
 mod blocks;
 
 #[test]

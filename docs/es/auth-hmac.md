@@ -20,8 +20,8 @@ como una única capa tower.
 > `KeyTenantResolver` necesitan `tenancy`).
 >
 > **Versión ejecutable:** cada fragmento está copiado de
-> [`auth_hmac_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_hmac_doc.rs)
-> (`cargo test -p rustango --test auth_hmac_doc`).
+> [`auth_hmac_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_hmac_doc.rs)
+> (`cargo test -p rustango --test docs auth_hmac_doc::`).
 
 ## Tabla de contenidos
 

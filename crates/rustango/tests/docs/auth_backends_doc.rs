@@ -4,7 +4,7 @@
 //! with `require_auth` / `require_perm`, and reads the user via `CurrentUser`.
 //! In-memory SQLite, no external services.
 //!
-//! Run: `cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`
+//! Run: `cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 #![allow(irrefutable_let_patterns)]

@@ -18,7 +18,7 @@
 //! combo that compiles this test is roughly:
 //!   cargo test -p rustango --no-default-features \
 //!     --features "oauth2 manage template_views csrf forms serializer sqlite" \
-//!     --test oauth2_router_standalone
+//!     --test no_admin oauth2_router_standalone::
 //! The A1 cfg fix itself is verified on the admin path: `auth_demo` builds green
 //! with `oauth2` + `manage` + `admin`, exercising `oauth2::router`.
 #![cfg(all(feature = "oauth2", feature = "manage", not(feature = "admin")))]

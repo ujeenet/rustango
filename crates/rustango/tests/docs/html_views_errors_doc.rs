@@ -2,7 +2,7 @@
 //! router example, the `Message` / `PageError` handlers with `?`, the two
 //! example override templates and the `[errors]` settings.
 //!
-//! Run: `cargo test -p rustango --test html_views_errors_doc`
+//! Run: `cargo test -p rustango --test docs html_views_errors_doc::`
 
 #![cfg(feature = "template_views")]
 

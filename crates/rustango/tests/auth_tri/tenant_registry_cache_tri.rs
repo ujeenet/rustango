@@ -20,7 +20,7 @@ use rustango::tenancy::{BackendKind, Org, StorageMode, TenantPools, TenantSlug};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 /// Run `$body` with `$p` bound to a typed `TenantPools` over `$pool`.

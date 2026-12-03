@@ -21,8 +21,8 @@ consulta el [recetario del ORM](orm.md).
 >
 > **Versión ejecutable:** los round-trips de tipos de campo, la PK personalizada y los
 > fragmentos de SCHEMA están copiados de
-> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/models_doc.rs)
-> (`cargo test -p rustango --features sqlite --test models_doc`).
+> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/models_doc.rs)
+> (`cargo test -p rustango --features sqlite --test docs models_doc::`).
 
 ## Tabla de contenidos
 

@@ -1,7 +1,7 @@
 //! Static files, security headers and the test client build and work
 //! without the `admin` feature. Only compiles with `admin` off:
 //!   cargo test -p rustango --no-default-features \
-//!     --features sqlite,static-files,security-headers,test-client --test http_without_admin
+//!     --features sqlite,static-files,security-headers,test-client --test no_admin http_without_admin::
 #![cfg(all(
     feature = "static-files",
     feature = "security-headers",

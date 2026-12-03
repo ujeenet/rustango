@@ -327,7 +327,7 @@ echo "  clean"
 echo
 echo "running the docs_versions guard"
 cargo test -p rustango --no-default-features --features sqlite,tenancy \
-  --test docs_versions 2>&1 | tail -3
+  --test guards docs_versions:: 2>&1 | tail -3
 
 echo
 echo "bumped to $NEW. Still to do by hand:"

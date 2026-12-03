@@ -21,8 +21,8 @@ d'intégration complet sans quitter le processus.
 > `admin` ou `manage`.
 >
 > **Version exécutable :** les snippets ci-dessous *sont* un test qui passe —
-> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/testing_doc.rs)
-> (`cargo test -p rustango --test testing_doc`). Presque tous les autres `*_doc.rs`
+> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/testing_doc.rs)
+> (`cargo test -p rustango --test docs testing_doc::`). Presque tous les autres `*_doc.rs`
 > de ce dépôt utilisent `TestClient` de la même manière.
 
 ## Table des matières

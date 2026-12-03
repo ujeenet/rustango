@@ -22,11 +22,11 @@ backend clé en main qui stocke les clés et authentifie les requêtes
 > fonctionnalité `tenancy`.
 >
 > **Version exécutable :** les extraits de l'utilitaire sont copiés depuis
-> [`auth_api_keys_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_api_keys_doc.rs)
-> (`cargo test -p rustango --test auth_api_keys_doc`) ; le flux du middleware
+> [`auth_api_keys_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_api_keys_doc.rs)
+> (`cargo test -p rustango --test docs auth_api_keys_doc::`) ; le flux du middleware
 > `ApiKeyBackend` depuis
-> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_backends_doc.rs)
-> (`cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`).
+> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_backends_doc.rs)
+> (`cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`).
 
 ## Table des matières
 

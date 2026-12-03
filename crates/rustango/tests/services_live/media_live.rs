@@ -29,7 +29,7 @@
 //!     RUSTANGO_S3_TEST_SECRET=rustango-test-secret \
 //!     RUSTANGO_S3_TEST_BUCKET=rustango-test \
 //!     RUSTANGO_S3_TEST_ENDPOINT=http://127.0.0.1:9100 \
-//!     cargo test -p rustango --test media_live -- --test-threads=1
+//!     cargo test -p rustango --test services_live media_live:: -- --test-threads=1
 //! ```
 
 use std::sync::Arc;

@@ -326,7 +326,7 @@ Wenn Sie ein neues Feature hinzufügen, befolgen Sie diese Schritte:
 6. **Platzieren Sie Integrationstests in `crates/rustango/tests/<name>.rs`** für die End-to-End-Geschichte.
 7. **Fügen Sie keinen neuen Fehlertyp hinzu, es sei denn, die bestehenden passen nicht** — erweitern Sie zuerst eine bestehende Enum.
 8. **Folgen Sie dem [Rückgabetyp-Leitfaden](#rückgabetypen)** bei der Wahl zwischen `Result`, `Option` oder `bool`.
-9. **Fügen Sie einen `manage`-Unterbefehl hinzu?** Verdrahten Sie ihn in den `match cmd`-Dispatcher und `print_help`, fügen Sie einen Test in `crates/rustango/tests/migrate_manage.rs` hinzu und dokumentieren Sie eine Zeile in `docs/manage.md`.
+9. **Fügen Sie einen `manage`-Unterbefehl hinzu?** Verdrahten Sie ihn in den `match cmd`-Dispatcher und `print_help`, fügen Sie einen Test in `crates/rustango/tests/migrate/migrate_manage.rs` hinzu und dokumentieren Sie eine Zeile in `docs/manage.md`.
 10. **Aktualisieren Sie `CHANGELOG.md`** mit einem `Added`-Eintrag unter der nächsten Version.
 
 Wenn Sie die API brechen:

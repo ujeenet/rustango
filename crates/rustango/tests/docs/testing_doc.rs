@@ -2,7 +2,7 @@
 //! router over real HTTP semantics without binding a socket or booting a server.
 //! (This test *is* the example.)
 //!
-//! Run: `cargo test -p rustango --test testing_doc`
+//! Run: `cargo test -p rustango --test docs testing_doc::`
 
 #![cfg(feature = "admin")]
 

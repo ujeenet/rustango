@@ -2,7 +2,7 @@
 //! `posts_form.html`, read from every locale: the documented field list
 //! can insert the docs' `Post`, and a write the database refuses is shown.
 //!
-//! Run: `cargo test -p rustango --features sqlite --test html_views_create_doc`
+//! Run: `cargo test -p rustango --features sqlite --test docs html_views_create_doc::`
 
 #![cfg(all(feature = "template_views", feature = "sqlite"))]
 

@@ -20,8 +20,8 @@ attribute. For *querying* models once they're declared, see the
 >
 > **Runnable version:** the field-type round-trips, custom-PK, and SCHEMA
 > snippets are copied from
-> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/models_doc.rs)
-> (`cargo test -p rustango --features sqlite --test models_doc`).
+> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/models_doc.rs)
+> (`cargo test -p rustango --features sqlite --test docs models_doc::`).
 
 ## Table of contents
 

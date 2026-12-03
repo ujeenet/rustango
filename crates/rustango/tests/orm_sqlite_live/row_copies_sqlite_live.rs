@@ -9,7 +9,7 @@
     feature = "serializer"
 ))]
 
-#[path = "support/row_copies.rs"]
+#[path = "../support/row_copies.rs"]
 mod fixture;
 
 use std::fmt::Write as _;

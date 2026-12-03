@@ -150,7 +150,7 @@ def _fence_lang(line: str) -> str | None:
     """The language tag if this line opens or closes a fence, else None.
 
     Must agree exactly with `rust_fences` in
-    `crates/rustango/tests/docs_contract.rs`, which is the gate. An earlier
+    `crates/rustango/tests/guards/docs_contract.rs`, which is the gate. An earlier
     version anchored the pattern at column 0 and so missed indented fences
     (`docs/orm.md:512` is one), reporting 56 where the gate counted 57 —
     i.e. reporting headroom that did not exist, on the page a writer is

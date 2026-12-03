@@ -21,7 +21,7 @@ use rustango::tenancy::{Org, TenancyError, TenantPools, TenantPoolsConfig};
 use tower::ServiceExt as _;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 /// The org cache is process-global.

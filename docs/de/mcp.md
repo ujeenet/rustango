@@ -21,8 +21,8 @@ eingebautem OAuth 2.1.
 > (standardmäßig AUS; zieht `tenancy, sse, serializer, openapi, jwt` mit).
 >
 > **Lauffähige Version:** Jeder Ausschnitt ist aus
-> [`mcp_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/mcp_doc.rs) kopiert
-> (`cargo test -p rustango --features sqlite,mcp --test mcp_doc`); die gesamte
+> [`mcp_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/mcp_doc.rs) kopiert
+> (`cargo test -p rustango --features sqlite,mcp --test docs mcp_doc::`); die gesamte
 > Protokolloberfläche wird von der Suite `crates/rustango/tests/mcp_*.rs` im
 > Realbetrieb erprobt, und ein lauffähiger Server liegt in
 > [`examples/mcp_demo`](https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples/mcp_demo).
@@ -425,7 +425,7 @@ aus:
 
 ```bash
 # The doc's headline flow (register → initialize → grant → list → call → fail-closed):
-cargo test -p rustango --features sqlite,mcp --test mcp_doc
+cargo test -p rustango --features sqlite,mcp --test docs mcp_doc::
 
 # Slices + end-to-end + OAuth + settings:
 cargo test -p rustango --features sqlite,mcp,config --test 'mcp_*'

@@ -13,7 +13,7 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 //!
-//! Run: `DATABASE_URL=... cargo test --test template_views_bulk_actions_live`
+//! Run: `DATABASE_URL=... cargo test --test admin_live template_views_bulk_actions_live::`
 
 use std::sync::Arc;
 

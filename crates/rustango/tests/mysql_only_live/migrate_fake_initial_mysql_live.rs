@@ -16,7 +16,7 @@ use rustango::migrate::{
 use rustango::sql::sqlx::{self, Row};
 use rustango::sql::Pool;
 
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
 

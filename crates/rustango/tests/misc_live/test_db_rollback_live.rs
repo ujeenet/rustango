@@ -8,7 +8,7 @@
 //! of the `_live` suite). Run with:
 //!
 //! ```text
-//! DATABASE_URL=postgres://... cargo test --test test_db_rollback_live
+//! DATABASE_URL=postgres://... cargo test --test misc_live test_db_rollback_live::
 //! ```
 
 #![cfg(feature = "postgres")]

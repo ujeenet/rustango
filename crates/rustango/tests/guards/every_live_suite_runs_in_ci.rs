@@ -64,6 +64,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[path = "../support/suites.rs"]
+mod suites;
+
 /// Repository root, derived from this crate rather than the working
 /// directory — `cargo test` and an IDE runner disagree about CWD.
 fn repo_root() -> PathBuf {
@@ -231,7 +234,7 @@ fn listed_features(cmd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every `--test <target>` in the block, and whether the command naming
+/// Every suite the block's commands run, and whether the command running
 /// it actually builds with MySQL.
 ///
 /// The `bool` is the point. An earlier version of this guard collected
@@ -240,27 +243,22 @@ fn listed_features(cmd: &str) -> Vec<String> {
 /// and running no MySQL arm — the guard's own failure mode, one level
 /// down. Checking the name is checking a proxy; checking the name
 /// alongside the feature set is checking the thing.
-fn named_test_targets(block: &str) -> BTreeMap<String, bool> {
+fn named_test_targets(block: &str, bins: &suites::Binaries) -> BTreeMap<String, bool> {
     let mut out: BTreeMap<String, bool> = BTreeMap::new();
     for cmd in run_commands(block) {
         let mysql = enables_mysql(&cmd);
-        let flagged = cmd.match_indices("--test ");
-        let filtered = cmd.match_indices("binary(=");
-        for (i, m) in flagged.chain(filtered) {
-            let name: String = cmd[i + m.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if name.is_empty() {
-                continue;
-            }
-            // A target run more than once counts as covered if any one
+        for name in suites::selected(&cmd, bins) {
+            // A suite run more than once counts as covered if any one
             // of those runs builds MySQL in.
             let e = out.entry(name).or_insert(false);
             *e = *e || mysql;
         }
     }
     out
+}
+
+fn tests_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
 }
 
 /// Does a suite with this target name have a MySQL arm to run?
@@ -327,23 +325,17 @@ fn gates_on_pg_extension(src: &str, name: &str) -> bool {
     })
 }
 
-/// Every integration-test target that has a MySQL arm.
-///
-/// Only top-level `.rs` files, which is exactly Cargo's auto-target rule.
+/// Every integration-test suite that has a MySQL arm.
 fn suites_with_a_mysql_arm() -> BTreeSet<String> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
-        .map(|e| e.expect("directory entry").path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
-        .filter_map(|p| {
-            let stem = p.file_stem()?.to_str()?.to_owned();
+    suites::all(&tests_dir())
+        .into_iter()
+        .filter_map(|s| {
             // This file names the pattern in order to look for it.
-            if stem == "every_live_suite_runs_in_ci" {
+            if s.name == "every_live_suite_runs_in_ci" {
                 return None;
             }
-            let src = std::fs::read_to_string(&p).unwrap_or_default();
-            (has_a_mysql_arm(&stem) || calls_the_mysql_backend(&src)).then_some(stem)
+            let src = std::fs::read_to_string(&s.path).unwrap_or_default();
+            (has_a_mysql_arm(&s.name) || calls_the_mysql_backend(&src)).then_some(s.name)
         })
         .collect()
 }
@@ -360,13 +352,13 @@ fn mysql_live_job() -> String {
 fn every_suite_with_a_mysql_arm_is_named_in_the_ci_job() {
     let on_disk = suites_with_a_mysql_arm();
     let block = mysql_live_job();
-    let named = named_test_targets(&block);
+    let named = named_test_targets(&block, &suites::binaries(&tests_dir()));
 
     // Both sides must be non-empty, or the comparison below is vacuous
     // and this file becomes the thing it exists to prevent.
     assert!(
         !on_disk.is_empty(),
-        "found no `tests/*mysql_live.rs` or `tests/*_tri.rs` files — the directory \
+        "found no `*mysql_live.rs` or `*_tri.rs` suites — the directory \
          scan is broken, so a pass here would mean nothing"
     );
     assert!(
@@ -383,8 +375,8 @@ fn every_suite_with_a_mysql_arm_is_named_in_the_ci_job() {
          \n\n  {}\n\nA `*_mysql_live` suite does nothing at all without the URL; a \
          `*_tri` suite still runs its PostgreSQL and SQLite arms in `postgres_test`, \
          which is what makes a missing line here so easy to overlook — the suite \
-         looks covered.\n\nAdd `binary(=<name>)` to the `-E` filterset of the \
-         `mysql_live` job in .github/workflows/ci.yml.",
+         looks covered.\n\nAdd `(binary(=<binary>) & test(/^<suite>::/))` to the `-E` \
+         filterset of the `mysql_live` job in .github/workflows/ci.yml.",
         missing
             .iter()
             .map(|s| s.as_str())
@@ -422,20 +414,18 @@ fn every_suite_with_a_mysql_arm_is_named_in_the_ci_job() {
 /// a rename obvious at the point it happens.
 #[test]
 fn every_named_target_with_a_mysql_arm_still_exists() {
-    let on_disk = suites_with_a_mysql_arm();
+    let bins = suites::binaries(&tests_dir());
     let block = mysql_live_job();
-    let named = named_test_targets(&block);
-
-    let dangling: Vec<&String> = named
-        .keys()
-        .filter(|n| has_a_mysql_arm(n))
-        .filter(|n| !on_disk.contains(*n))
+    let mut dangling: Vec<String> = run_commands(&block)
+        .iter()
+        .flat_map(|c| suites::unknown(c, &bins))
         .collect();
+    dangling.sort();
+    dangling.dedup();
     assert!(
         dangling.is_empty(),
-        "the `mysql_live` job names targets with no matching \
-         `tests/<name>.rs`:\n\n  {}\n\nThe file was renamed or deleted; update \
-         .github/workflows/ci.yml to match.",
+        "the `mysql_live` job names binaries or suites that do not exist:\n\n  {}\n\n\
+         The file was renamed or deleted; update .github/workflows/ci.yml to match.",
         dangling
             .iter()
             .map(|s| s.as_str())
@@ -791,6 +781,21 @@ fn partition_problems(job: &str, compile_job: &str, filtered: bool) -> Vec<Strin
 mod parser_tests {
     use super::*;
 
+    /// Every name the sample runs, as a one-suite binary of that name.
+    fn sample_bins(text: &str) -> suites::Binaries {
+        let mut out = suites::Binaries::new();
+        for key in ["--test ", "binary(="] {
+            for (i, m) in text.match_indices(key) {
+                let name: String = text[i + m.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                out.insert(name.clone(), [name].into());
+            }
+        }
+        out
+    }
+
     const SAMPLE: &str = "\
 name: CI
 on:
@@ -850,7 +855,7 @@ jobs:
 
     #[test]
     fn targets_are_found_in_every_run_shape() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
         assert!(
             found.contains_key("alpha_mysql_live"),
             "plain `- run:`: {found:?}"
@@ -869,7 +874,7 @@ jobs:
     /// something.
     #[test]
     fn a_target_is_only_covered_when_its_step_builds_mysql() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
 
         assert_eq!(
             found.get("alpha_mysql_live"),
@@ -902,7 +907,7 @@ jobs:
     /// same end state as one that misses.
     #[test]
     fn every_spelling_of_the_feature_flag_is_understood() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
         for (target, how) in [
             ("theta_mysql_live", "a quoted feature list"),
             ("iota_mysql_live", "the short `-F` form"),
@@ -927,7 +932,7 @@ jobs:
     /// blind spot, in the same family as the one it exists to catch.
     #[test]
     fn a_step_with_run_on_its_own_line_counts() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
         assert_eq!(
             found.get("eta_mysql_live"),
             Some(&true),
@@ -943,7 +948,7 @@ jobs:
     /// a step that does not exist.
     #[test]
     fn a_commented_out_step_does_not_count() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
         assert!(
             !found.contains_key("zeta_mysql_live"),
             "a commented-out `- run:` was counted as covering the suite: {found:?}"
@@ -1038,7 +1043,7 @@ jobs:
     /// `cargo nextest run` lines are read exactly like `cargo test` ones.
     #[test]
     fn nextest_steps_are_read_like_cargo_test() {
-        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"));
+        let found = named_test_targets(&job_block(SAMPLE, "mysql_live"), &sample_bins(SAMPLE));
         assert_eq!(found.get("lambda_tri"), Some(&true), "{found:?}");
         assert_eq!(
             found.get("mu_tri"),
@@ -1121,7 +1126,7 @@ jobs:
     /// Suites named in an archive run's filterset build with MySQL.
     #[test]
     fn filterset_names_count_as_mysql_runs() {
-        let found = named_test_targets(&job_block(MY, "mysql_live"));
+        let found = named_test_targets(&job_block(MY, "mysql_live"), &sample_bins(MY));
         for t in ["alpha_tri", "beta_mysql_live", "gamma_tri"] {
             assert_eq!(found.get(t), Some(&true), "{t}: {found:?}");
         }
@@ -1264,7 +1269,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
         ),
     ];
 
-    let dir = root.join("crates/rustango/tests");
+    let bins = suites::binaries(&tests_dir());
     let mut problems: Vec<String> = Vec::new();
 
     for (job, detect, need) in families {
@@ -1273,20 +1278,12 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
         let cmds = run_commands(&job_block(&yaml, job));
         let runs = |stem: &str| {
             cmds.iter().any(|c| {
-                let words: Vec<&str> = c.split_whitespace().collect();
-                let named = words.windows(2).any(|w| w == ["--test", stem])
-                    || c.contains(&format!("binary(={stem})"));
-                named && (job != "mysql_live" || enables_mysql(c))
+                suites::selected(c, &bins).contains(stem)
+                    && (job != "mysql_live" || enables_mysql(c))
             })
         };
-        for entry in std::fs::read_dir(&dir).expect("tests/ is readable") {
-            let p = entry.expect("dir entry").path();
-            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if p.extension().and_then(|e| e.to_str()) != Some("rs") {
-                continue;
-            }
+        for suite in suites::all(&tests_dir()) {
+            let (stem, p) = (suite.name.as_str(), &suite.path);
             // `*_seed.rs` helpers are `#[ignore]`d on purpose — they
             // populate a bucket for manual inspection and are not tests.
             if stem.ends_with("_seed") {
@@ -1310,7 +1307,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
             };
             if needs && !runs(stem) {
                 problems.push(format!(
-                    "  {stem} needs {need}, but `{job}` does not name `--test {stem}`"
+                    "  {stem} needs {need}, but `{job}` does not run it"
                 ));
             }
         }
@@ -1324,7 +1321,8 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
          prints `ok` — so it runs in `postgres_test` (which sets `DATABASE_URL` and \
          nothing else), returns early, and reports green having exercised nothing \
          (#1437, #1592).\n\n\
-         Add the `--test <name>` line to the job that provides the service.",
+         Select the suite (`--test <binary>` plus `-E 'test(/^<suite>::/)'`) in the job \
+         that provides the service.",
         problems.join("\n")
     );
 }

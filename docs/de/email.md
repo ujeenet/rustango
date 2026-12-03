@@ -19,8 +19,8 @@ in dein Terminal zu echtem SMTP mit einer einzeiligen Änderung — der Aufrufco
 > Eingereihter Versand: `rustango::email_jobs`.
 >
 > **Lauffähige Version:** Die Snippets zu Bauen, Senden, Validierung und Tests sind kopiert aus
-> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/email_doc.rs)
-> (`cargo test -p rustango --test email_doc`); die Send-Helfer und Anhänge
+> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/email_doc.rs)
+> (`cargo test -p rustango --test docs email_doc::`); die Send-Helfer und Anhänge
 > werden von `email_send_helpers.rs` und `email_attachments.rs` selbst erprobt.
 
 ## Inhaltsverzeichnis

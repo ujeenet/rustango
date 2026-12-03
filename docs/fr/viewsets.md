@@ -1035,9 +1035,9 @@ Ils s'exécutent sur SQLite en mémoire mais nécessitent les feature flags corr
 
 ```bash
 cd crates/rustango
-cargo test --features sqlite,tenancy --test viewset_serializer_render_sqlite_live
-cargo test --features sqlite,tenancy --test viewset_serializer_input_sqlite_live
-cargo test --features sqlite,tenancy --test viewset_sqlite_live
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_serializer_render_sqlite_live::
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_serializer_input_sqlite_live::
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_sqlite_live::
 ```
 
 ---

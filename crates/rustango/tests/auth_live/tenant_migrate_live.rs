@@ -24,7 +24,7 @@ use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{migrate_registry, migrate_tenants, StorageMode, TenantPools};
 
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
 

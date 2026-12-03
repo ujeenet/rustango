@@ -14,6 +14,9 @@ categories.workspace = true
 # tarball. `src/admin/templates/` and `src/tenancy/{templates,static}/`
 # stay — they're baked into the binary via include_str! / include_bytes!.
 exclude = ["examples/", "tests/"]
+# One test binary per `tests/<group>/main.rs`, each suite a module: linking
+# rustango into ~770 binaries dominated build time and disk.
+autotests = false
 
 # docs.rs builds with **default features only** unless told otherwise, and
 # several headline modules are not in `default`: `tenancy`, `sso`, `mcp`,
@@ -742,3 +745,115 @@ required-features = ["sqlite"]
 name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]
+
+[[test]]
+name = "admin"
+path = "tests/admin/main.rs"
+
+[[test]]
+name = "admin_live"
+path = "tests/admin_live/main.rs"
+
+[[test]]
+name = "admin_sqlite_live"
+path = "tests/admin_sqlite_live/main.rs"
+
+[[test]]
+name = "admin_tri"
+path = "tests/admin_tri/main.rs"
+
+[[test]]
+name = "auth"
+path = "tests/auth/main.rs"
+
+[[test]]
+name = "auth_live"
+path = "tests/auth_live/main.rs"
+
+[[test]]
+name = "auth_sqlite_live"
+path = "tests/auth_sqlite_live/main.rs"
+
+[[test]]
+name = "auth_tri"
+path = "tests/auth_tri/main.rs"
+
+[[test]]
+name = "docs"
+path = "tests/docs/main.rs"
+
+[[test]]
+name = "extra_sqlite_live"
+path = "tests/extra_sqlite_live/main.rs"
+
+[[test]]
+name = "guards"
+path = "tests/guards/main.rs"
+
+[[test]]
+name = "macro"
+path = "tests/macro/main.rs"
+
+[[test]]
+name = "migrate"
+path = "tests/migrate/main.rs"
+
+[[test]]
+name = "migrate_tri"
+path = "tests/migrate_tri/main.rs"
+
+[[test]]
+name = "misc"
+path = "tests/misc/main.rs"
+
+[[test]]
+name = "misc_live"
+path = "tests/misc_live/main.rs"
+
+[[test]]
+name = "misc_sqlite_live"
+path = "tests/misc_sqlite_live/main.rs"
+
+[[test]]
+name = "model_sqlite_live"
+path = "tests/model_sqlite_live/main.rs"
+
+[[test]]
+name = "mysql_only_live"
+path = "tests/mysql_only_live/main.rs"
+
+[[test]]
+name = "no_admin"
+path = "tests/no_admin/main.rs"
+
+[[test]]
+name = "orm"
+path = "tests/orm/main.rs"
+
+[[test]]
+name = "orm_live"
+path = "tests/orm_live/main.rs"
+
+[[test]]
+name = "orm_sqlite_live"
+path = "tests/orm_sqlite_live/main.rs"
+
+[[test]]
+name = "orm_tri"
+path = "tests/orm_tri/main.rs"
+
+[[test]]
+name = "query"
+path = "tests/query/main.rs"
+
+[[test]]
+name = "query_live"
+path = "tests/query_live/main.rs"
+
+[[test]]
+name = "query_sqlite_live"
+path = "tests/query_sqlite_live/main.rs"
+
+[[test]]
+name = "services_live"
+path = "tests/services_live/main.rs"

@@ -340,7 +340,7 @@ async fn a_bare_date_column_is_not_rewritten() {
 #[tokio::test]
 async fn a_framework_table_is_swept() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    crate::audit_table(&pool).await;
+    self::audit_table(&pool).await;
     rustango::sql::raw_execute_pool(
         &pool,
         "INSERT INTO rustango_audit_log (occurred_at) VALUES ('2026-09-19 12:00:00')",

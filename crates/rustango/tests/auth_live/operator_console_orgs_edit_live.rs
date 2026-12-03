@@ -16,7 +16,7 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
-#[path = "support/field_text.rs"]
+#[path = "../support/field_text.rs"]
 mod field_text;
 
 use std::sync::atomic::{AtomicU64, Ordering};

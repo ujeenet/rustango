@@ -20,11 +20,11 @@ tenant's traffic from another's.
 > and `rustango::request_id` need `manage`, `admin` or `tenancy`.
 >
 > **Runnable version:** the settings and defaults here are pinned by
-> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_doc.rs)
-> (`cargo test -p rustango --test logging_doc`), the file sink by
-> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_file_appender_live.rs),
+> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/logging_doc.rs)
+> (`cargo test -p rustango --test docs logging_doc::`), the file sink by
+> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_live/logging_file_appender_live.rs),
 > and the access log's tenant field by
-> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/access_log_tenant_sqlite_live.rs).
+> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/orm_sqlite_live/access_log_tenant_sqlite_live.rs).
 
 ## Table of contents
 
@@ -189,7 +189,7 @@ the rows above.
 > **A target is a string, not a path.** `target: "crate::cache"` compiles
 > happily and then sits in a namespace no filter matches. Forty-eight call
 > sites had drifted that way before
-> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/tracing_targets.rs)
+> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/guards/tracing_targets.rs)
 > started failing the build over it. If you add targets in your own code, use
 > your crate's real name.
 

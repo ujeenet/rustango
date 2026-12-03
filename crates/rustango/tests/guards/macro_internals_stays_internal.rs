@@ -30,7 +30,7 @@
 use std::fs;
 use std::path::Path;
 
-#[path = "support/rust_files.rs"]
+#[path = "../support/rust_files.rs"]
 mod rust_files;
 use rust_files::rust_files;
 
@@ -49,8 +49,8 @@ fn nothing_outside_the_macro_imports_macro_internals() {
         let rel = path.strip_prefix(crate_root).unwrap_or(&path);
         if [
             "src/sql/mod.rs",
-            "tests/macro_internals_stays_internal.rs",
-            "tests/soft_delete_without_postgres.rs",
+            "tests/guards/macro_internals_stays_internal.rs",
+            "tests/extra_sqlite_live/soft_delete_without_postgres.rs",
         ]
         .iter()
         .any(|allowed| rel == Path::new(allowed))

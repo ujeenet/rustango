@@ -3,11 +3,11 @@
 //! separately by `jobs_sqlite_live.rs` / `jobs_pg_live.rs`. The Step 1 and
 //! Step 4 files, the `main.rs` and the worker examples compile here.
 //!
-//! Run: `cargo test -p rustango --test jobs_doc`
+//! Run: `cargo test -p rustango --test docs jobs_doc::`
 
 #![cfg(feature = "jobs")]
 
-#[path = "support/doc_snippet.rs"]
+#[path = "../support/doc_snippet.rs"]
 mod doc_snippet;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -238,7 +238,7 @@ mod step1 {
 mod app {
     /// `use myblog::urls;` in `main.rs`.
     #[cfg(feature = "batteries")]
-    pub(crate) use crate::urls;
+    pub(super) use super::urls;
 
     pub mod welcome_email {
         // doc-snippet:start
@@ -340,7 +340,7 @@ mod app {
 }
 
 #[cfg(feature = "batteries")]
-#[path = "support/scaffold_urls.rs"]
+#[path = "../support/scaffold_urls.rs"]
 mod urls;
 
 /// Step 4's `src/main.rs`.

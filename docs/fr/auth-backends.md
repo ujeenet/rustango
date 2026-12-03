@@ -20,8 +20,8 @@ liste de configuration, câblée à axum. Associez-la à
 > `tenancy`.
 >
 > **Version exécutable :** chaque extrait est copié depuis
-> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_backends_doc.rs)
-> (`cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`).
+> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_backends_doc.rs)
+> (`cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`).
 
 ## Table des matières
 

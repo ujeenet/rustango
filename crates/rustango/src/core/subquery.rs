@@ -393,8 +393,8 @@ mod tests {
     use super::*;
 
     // The SelectQuery-shaped builders need a real `Model`-derived
-    // schema, so they are covered by `tests/subquery_expressions.rs`
-    // and `tests/subquery_expressions_live.rs`. Only the builder that
+    // schema, so they are covered by `tests/query/subquery_expressions.rs`
+    // and `tests/query_live/subquery_expressions_live.rs`. Only the builder that
     // needs no schema is tested here.
 
     #[test]

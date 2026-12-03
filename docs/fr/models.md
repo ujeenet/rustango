@@ -20,8 +20,8 @@ le [cookbook ORM](orm.md).
 >
 > **Version exécutable :** les allers-retours de types de champs, la PK personnalisée, et les
 > extraits SCHEMA sont copiés depuis
-> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/models_doc.rs)
-> (`cargo test -p rustango --features sqlite --test models_doc`).
+> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/models_doc.rs)
+> (`cargo test -p rustango --features sqlite --test docs models_doc::`).
 
 ## Table des matières
 

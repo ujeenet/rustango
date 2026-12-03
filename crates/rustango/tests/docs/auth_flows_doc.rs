@@ -2,7 +2,7 @@
 //! password-reset confirm flow. Pure sign/verify + an in-memory SQLite
 //! reset-confirm round-trip.
 //!
-//! Run: `cargo test -p rustango --features sqlite --test auth_flows_doc`
+//! Run: `cargo test -p rustango --features sqlite --test docs auth_flows_doc::`
 
 #![cfg(all(feature = "sqlite", feature = "passwords", feature = "auth_flows"))]
 

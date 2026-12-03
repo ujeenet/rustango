@@ -26,7 +26,7 @@ fn name(tag: &str) -> String {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 /// A tenant database on the registry's backend, and the guard that drops it.

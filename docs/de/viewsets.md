@@ -1014,9 +1014,9 @@ Sie laufen auf In-Memory-SQLite, brauchen aber die passenden Feature-Flags, z. B
 
 ```bash
 cd crates/rustango
-cargo test --features sqlite,tenancy --test viewset_serializer_render_sqlite_live
-cargo test --features sqlite,tenancy --test viewset_serializer_input_sqlite_live
-cargo test --features sqlite,tenancy --test viewset_sqlite_live
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_serializer_render_sqlite_live::
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_serializer_input_sqlite_live::
+cargo test --features sqlite,tenancy --test admin_sqlite_live viewset_sqlite_live::
 ```
 
 ---

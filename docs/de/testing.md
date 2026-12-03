@@ -20,8 +20,8 @@ Socket testbar.
 > `assert_cookie_set`, …) brauchen ein HTTP-Feature wie `admin` oder `manage`.
 >
 > **Lauffähige Version:** die untenstehenden Snippets *sind* ein bestehender Test —
-> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/testing_doc.rs)
-> (`cargo test -p rustango --test testing_doc`). Nahezu jede andere `*_doc.rs`
+> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/testing_doc.rs)
+> (`cargo test -p rustango --test docs testing_doc::`). Nahezu jede andere `*_doc.rs`
 > in diesem Repo verwendet `TestClient` auf dieselbe Weise.
 
 ## Inhaltsverzeichnis

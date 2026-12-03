@@ -18,7 +18,7 @@ Refresh und **Widerruf** für das Abmelden. **Rustango** liefert das als
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_jwt_api.rs)
 > abgedeckt — `cargo test -p auth_demo --test auth_jwt_api`. Die HTTP-Endpunkte
 > sind tenant-bezogen und werden durchgängig durch das eigene
-> `crates/rustango/tests/tenant_auth_live.rs` des Frameworks geprüft.
+> `crates/rustango/tests/auth_live/tenant_auth_live.rs` des Frameworks geprüft.
 
 > **Ein Begriff hier neu für Sie?** *Access-/Refresh-Token*, *Rotation*,
 > *Widerruf* — siehe das [Glossar](glossary.md).

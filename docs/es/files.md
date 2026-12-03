@@ -20,11 +20,11 @@ cambio de una línea.
 > `storage-azure` / `media` (todas activadas por defecto).
 >
 > **Versión ejecutable:** los snippets de Storage + guardas de subida se copian de
-> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
-> (`cargo test -p rustango --test files_doc`); el flujo multipart `save_uploads` de
+> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/files_doc.rs)
+> (`cargo test -p rustango --test docs files_doc::`); el flujo multipart `save_uploads` de
 > extremo a extremo se somete a prueba mediante los tests internos en
 > `crates/rustango/src/uploads.rs`, y la biblioteca de medios mediante
-> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
+> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/media_sqlite_live.rs).
 
 ## Tabla de contenidos
 

@@ -19,10 +19,10 @@ seule la configuration change.
 > `cache-redis` (désactivée par défaut).
 >
 > **Version exécutable :** chaque extrait est copié depuis
-> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_doc.rs)
-> (`cargo test -p rustango --test cache_doc`) ; le backend base de données est
+> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/cache_doc.rs)
+> (`cargo test -p rustango --test docs cache_doc::`) ; le backend base de données est
 > éprouvé en dogfooding sur SQLite par
-> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_db_backend_sqlite_live.rs).
+> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/cache_db_backend_sqlite_live.rs).
 
 ## Table des matières
 

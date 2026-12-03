@@ -1,7 +1,7 @@
 //! Backing test for `docs/tenancy.md` — the multi-tenancy guide. Compiles the
 //! page's Rust examples and checks the `TenantSlug` binding it describes. No DB.
 //!
-//! Run: `cargo test -p rustango --test tenancy_guide_doc`
+//! Run: `cargo test -p rustango --test docs tenancy_guide_doc::`
 
 #![cfg(all(feature = "tenancy", feature = "cache"))]
 #![allow(dead_code)]

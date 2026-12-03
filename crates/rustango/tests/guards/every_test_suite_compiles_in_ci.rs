@@ -63,6 +63,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../support/suites.rs"]
+mod suites;
+
 /// Repository root, derived from this crate rather than the working
 /// directory — `cargo test` and an IDE runner disagree about CWD.
 fn repo_root() -> PathBuf {
@@ -284,6 +287,124 @@ fn some_ungated_job_compiles_every_test_suite() {
             .map(|(n, body)| format!("{n} (gated by {:?})", gating_keys(body)))
             .collect::<Vec<_>>()
     );
+}
+
+/// `autotests = false`: a file reaches a test binary only through a
+/// `[[test]]` entry and a `mod` line, so a missing one compiles nothing.
+#[test]
+fn every_test_file_is_a_suite_of_a_declared_binary() {
+    let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tests = krate.join("tests");
+    let manifest = std::fs::read_to_string(krate.join("Cargo.toml")).expect("read Cargo.toml");
+    let declared: Vec<PathBuf> = suites::all(&tests).into_iter().map(|s| s.path).collect();
+    assert!(
+        declared.len() > 100,
+        "found {} suites — the scan is broken",
+        declared.len()
+    );
+
+    let mut problems = Vec::new();
+    for entry in std::fs::read_dir(&tests).expect("read tests/").flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.extension().is_some_and(|e| e == "rs") {
+            problems.push(format!(
+                "tests/{name} is in no binary; move it into a `tests/<binary>/`"
+            ));
+        }
+        if !path.join("main.rs").exists() {
+            continue;
+        }
+        let entry = format!("[[test]]\nname = \"{name}\"\npath = \"tests/{name}/main.rs\"\n");
+        if !manifest.contains(&entry) {
+            problems.push(format!(
+                "tests/{name}/main.rs has no `[[test]]` entry in Cargo.toml"
+            ));
+        }
+        for file in std::fs::read_dir(&path).expect("read binary dir").flatten() {
+            let f = file.path();
+            if f.extension().is_some_and(|e| e == "rs")
+                && f.file_name().is_some_and(|n| n != "main.rs")
+                && !declared.contains(&f)
+            {
+                problems.push(format!("{} has no `mod` line in its main.rs", f.display()));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "test files that compile into nothing:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
+/// How a CI command's binaries and filters pick suites.
+mod selection_tests {
+    use super::suites::{selected, unknown, Binaries};
+    use std::collections::BTreeSet;
+
+    fn bins() -> Binaries {
+        [
+            ("orm_tri", &["a_tri", "b_tri"][..]),
+            ("guards", &["g"][..]),
+            ("x_sqlite_live", &["s"][..]),
+        ]
+        .into_iter()
+        .map(|(b, s)| (b.to_owned(), s.iter().map(|n| (*n).to_owned()).collect()))
+        .collect()
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_binary_alone_runs_every_suite_in_it() {
+        assert_eq!(
+            selected("cargo nextest run --test orm_tri", &bins()),
+            set(&["a_tri", "b_tri"])
+        );
+    }
+
+    #[test]
+    fn a_test_filter_narrows_the_binaries() {
+        let cmd =
+            "cargo nextest run --test orm_tri --test guards -E 'test(/^a_tri::/) & test(decimal)'";
+        assert_eq!(selected(cmd, &bins()), set(&["a_tri"]));
+    }
+
+    #[test]
+    fn a_binary_clause_narrows_only_its_own_binary() {
+        let cmd =
+            "cargo nextest run -E '(binary(=orm_tri) & test(/^(b_tri)::/)) |\n binary(=guards)'";
+        assert_eq!(selected(cmd, &bins()), set(&["b_tri", "g"]));
+    }
+
+    #[test]
+    fn globs_and_libtest_filters_select_too() {
+        assert_eq!(
+            selected("cargo nextest run --test '*_sqlite_live'", &bins()),
+            set(&["s"])
+        );
+        assert_eq!(
+            selected("cargo test --test orm_tri b_tri::", &bins()),
+            set(&["b_tri"])
+        );
+    }
+
+    #[test]
+    fn unknown_names_are_reported_but_lib_clauses_are_not() {
+        let cmd = "cargo nextest run --test gone -E 'test(/^nope::/) | (binary(=rustango) & test(/^migrate::v2::x::/))'";
+        assert_eq!(
+            unknown(cmd, &bins()),
+            vec!["gone".to_owned(), "nope".to_owned()]
+        );
+        assert!(unknown(
+            "cargo nextest run --test orm_tri -E 'test(/^a_tri::/)'",
+            &bins()
+        )
+        .is_empty());
+    }
 }
 
 mod parser_tests {

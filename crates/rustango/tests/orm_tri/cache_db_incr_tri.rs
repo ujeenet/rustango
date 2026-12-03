@@ -18,7 +18,7 @@ use rustango::sql::{raw_execute_pool, raw_query_pool, Pool};
 use rustango::test_assertions::QueryCounter;
 use rustango::tri_dialect_test;
 
-#[path = "support/cache_incr_parity.rs"]
+#[path = "../support/cache_incr_parity.rs"]
 mod cache_incr_parity;
 
 async fn noop(_: &Pool) {}

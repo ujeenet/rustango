@@ -21,7 +21,7 @@ enum Backend {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 /// The server database's guard; dropping it drops the database (#2222).

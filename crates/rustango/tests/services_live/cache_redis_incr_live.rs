@@ -17,7 +17,7 @@
 //! ```bash
 //! docker run -d -p 6398:6379 redis:6
 //! REDIS_TEST_URL=redis://127.0.0.1:6398/ \
-//!   cargo test -p rustango --features cache,cache-redis --test cache_redis_incr_live
+//!   cargo test -p rustango --features cache,cache-redis --test services_live cache_redis_incr_live::
 //! ```
 //!
 //! Reads `REDIS_TEST_URL`; skips silently when unset.
@@ -38,7 +38,7 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-#[path = "support/cache_incr_parity.rs"]
+#[path = "../support/cache_incr_parity.rs"]
 mod cache_incr_parity;
 
 /// Counter and text rules match the memory, file and database backends.

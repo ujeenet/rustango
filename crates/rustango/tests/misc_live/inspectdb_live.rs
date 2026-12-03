@@ -7,7 +7,7 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 //!
-//! Run: `DATABASE_URL=... cargo test --test inspectdb_live -- --test-threads=1`
+//! Run: `DATABASE_URL=... cargo test --test misc_live inspectdb_live:: -- --test-threads=1`
 
 use rustango::sql::sqlx;
 

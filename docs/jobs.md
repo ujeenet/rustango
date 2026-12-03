@@ -18,11 +18,11 @@ failures.
 > `DatabaseJobQueue` and `make:worker` also need `jobs-postgres` (both on by default).
 >
 > **Runnable version:** the in-memory, retry, and dead-letter snippets are
-> copied from [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs)
-> (`cargo test -p rustango --test jobs_doc`); the persistent queue is dogfooded
+> copied from [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/jobs_doc.rs)
+> (`cargo test -p rustango --test docs jobs_doc::`); the persistent queue is dogfooded
 > on SQLite by
-> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_sqlite_live.rs)
-> (`cargo test -p rustango --features sqlite,jobs-postgres --test jobs_sqlite_live`).
+> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/jobs_sqlite_live.rs)
+> (`cargo test -p rustango --features sqlite,jobs-postgres --test misc_sqlite_live jobs_sqlite_live::`).
 
 ## Table of contents
 

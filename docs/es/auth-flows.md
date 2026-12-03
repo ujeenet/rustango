@@ -17,8 +17,8 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 > (activadas por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
 >
 > **Versión ejecutable:** cada fragmento está copiado de
-> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs)
-> (`cargo test -p rustango --features sqlite --test auth_flows_doc`).
+> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_flows_doc.rs)
+> (`cargo test -p rustango --features sqlite --test docs auth_flows_doc::`).
 
 ## Tabla de contenidos
 

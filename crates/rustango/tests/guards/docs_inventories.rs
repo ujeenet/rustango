@@ -14,7 +14,7 @@
 // No feature gate, deliberately. This reads files off disk and calls
 // nothing from the crate, so gating it only decides whether it runs —
 // and it was `#![cfg(feature = "sqlite")]`, which is not in the default
-// feature set, so `cargo test -p rustango --test docs_inventories`
+// feature set, so `cargo test -p rustango --test guards docs_inventories::`
 // reported `ok. 0 passed` while proving nothing.
 
 use std::collections::BTreeSet;

@@ -12,7 +12,7 @@
 //! ```bash
 //! DATABASE_URL=postgres://rustango:rustango@127.0.0.1:5433/rustango_test \
 //! MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test \
-//!   cargo test -p rustango --all-features --test cache_db_backend_add_live
+//!   cargo test -p rustango --all-features --test misc_live cache_db_backend_add_live::
 //! ```
 //!
 //! Each backend skips when its env var is unset and fails when unreachable.

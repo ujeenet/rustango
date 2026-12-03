@@ -20,11 +20,11 @@ backend that stores keys and authenticates `Authorization: Bearer` requests.
 > feature.
 >
 > **Runnable version:** the helper snippets are copied from
-> [`auth_api_keys_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_api_keys_doc.rs)
-> (`cargo test -p rustango --test auth_api_keys_doc`); the `ApiKeyBackend`
+> [`auth_api_keys_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_api_keys_doc.rs)
+> (`cargo test -p rustango --test docs auth_api_keys_doc::`); the `ApiKeyBackend`
 > middleware flow from
-> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_backends_doc.rs)
-> (`cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`).
+> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_backends_doc.rs)
+> (`cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`).
 
 ## Table of contents
 

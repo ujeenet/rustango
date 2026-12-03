@@ -4,7 +4,7 @@
 //!
 //! SQLite, because the console is tri-dialect and this needs no server.
 
-#[path = "support/field_text.rs"]
+#[path = "../support/field_text.rs"]
 mod field_text;
 
 use std::sync::atomic::{AtomicU64, Ordering};

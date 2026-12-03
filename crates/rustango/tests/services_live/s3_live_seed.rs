@@ -8,7 +8,7 @@
 //! ```text
 //! env RUSTANGO_S3_TEST_KEY=… RUSTANGO_S3_TEST_SECRET=… RUSTANGO_S3_TEST_BUCKET=… \
 //!     RUSTANGO_S3_TEST_ENDPOINT=http://127.0.0.1:9100 \
-//!     cargo test -p rustango --test s3_live_seed -- --ignored --nocapture
+//!     cargo test -p rustango --test services_live s3_live_seed:: -- --ignored --nocapture
 //! ```
 //!
 //! The other live tests (`live_round_trip`, `presigned_*`) clean up

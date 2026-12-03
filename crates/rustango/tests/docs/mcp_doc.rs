@@ -3,7 +3,7 @@
 //!   grant → issue a token → `tools/list` (only granted) → `tools/call` →
 //!   fail-closed for an ungranted agent.
 //!
-//! Run: `cargo test -p rustango --features sqlite,mcp --test mcp_doc`
+//! Run: `cargo test -p rustango --features sqlite,mcp --test docs mcp_doc::`
 
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)]

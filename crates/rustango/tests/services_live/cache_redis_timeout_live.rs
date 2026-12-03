@@ -4,7 +4,7 @@
 //! server, so other Redis suites can run alongside:
 //!
 //! ```bash
-//! cargo test -p rustango --features cache,cache-redis --test cache_redis_timeout_live
+//! cargo test -p rustango --features cache,cache-redis --test services_live cache_redis_timeout_live::
 //! ```
 
 #![cfg(feature = "cache-redis")]

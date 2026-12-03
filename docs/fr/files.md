@@ -20,11 +20,11 @@ d'une ligne.
 > `storage-azure` / `media` (toutes activées par défaut).
 >
 > **Version exécutable :** les snippets Storage + garde-fous de téléversement sont copiés depuis
-> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
-> (`cargo test -p rustango --test files_doc`) ; le flux multipart `save_uploads` de bout
+> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/files_doc.rs)
+> (`cargo test -p rustango --test docs files_doc::`) ; le flux multipart `save_uploads` de bout
 > en bout est mis à l'épreuve par les tests intégrés dans
 > `crates/rustango/src/uploads.rs`, et la médiathèque par
-> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
+> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/media_sqlite_live.rs).
 
 ## Table des matières
 

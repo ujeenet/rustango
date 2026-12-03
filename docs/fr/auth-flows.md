@@ -17,8 +17,8 @@ de sorte que le serveur peut faire confiance à ses paramètres sans rien stocke
 > (activées par défaut ; la confirmation de réinitialisation nécessite en plus `passwords` + un backend BD).
 >
 > **Version exécutable :** chaque extrait est copié depuis
-> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs)
-> (`cargo test -p rustango --features sqlite --test auth_flows_doc`).
+> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_flows_doc.rs)
+> (`cargo test -p rustango --features sqlite --test docs auth_flows_doc::`).
 
 ## Table des matières
 

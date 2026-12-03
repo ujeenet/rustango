@@ -27,7 +27,7 @@ travers* lui.
 > **Versions exécutables :** le serializer minimal est fourni dans l'exemple testé
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/src/post_serializer.rs),
 > et le comportement complet du derive est couvert par les tests unitaires du
-> framework lui-même — `crates/rustango/tests/serializer_derive.rs` et
+> framework lui-même — `crates/rustango/tests/admin/serializer_derive.rs` et
 > `serializer_cross_validate.rs`. Si un extrait semble incorrect, comparer avec
 > eux.
 
@@ -579,8 +579,8 @@ base de données requise) :
 
 ```bash
 cd crates/rustango
-cargo test --test serializer_derive          # field attrs, method, nested, many, slug, OpenAPI
-cargo test --test serializer_cross_validate  # per-field + cross-field validation aggregation
+cargo test --test admin serializer_derive::          # field attrs, method, nested, many, slug, OpenAPI
+cargo test --test admin serializer_cross_validate::  # per-field + cross-field validation aggregation
 ```
 
 ---

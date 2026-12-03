@@ -8,7 +8,7 @@ use rustango::cache::{
     get_json, get_or_set, set_json, BoxedCache, Cache, InMemoryCache, NullCache,
 };
 
-#[path = "support/cache_incr_parity.rs"]
+#[path = "../support/cache_incr_parity.rs"]
 mod cache_incr_parity;
 
 /// Counter and text rules match the database and Redis backends.

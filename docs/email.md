@@ -19,8 +19,8 @@ terminal to real SMTP with a one-line change.
 > Queued sending: `rustango::email_jobs`.
 >
 > **Runnable version:** the build, send, validation and testing snippets are copied from
-> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/email_doc.rs)
-> (`cargo test -p rustango --test email_doc`); the send helpers and attachments
+> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/email_doc.rs)
+> (`cargo test -p rustango --test docs email_doc::`); the send helpers and attachments
 > are dogfooded by `email_send_helpers.rs` and `email_attachments.rs`.
 
 ## Table of contents

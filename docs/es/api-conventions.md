@@ -326,7 +326,7 @@ Cuando añadas una nueva funcionalidad, sigue estos pasos:
 6. **Pon los tests de integración en `crates/rustango/tests/<name>.rs`** para la historia de extremo a extremo.
 7. **No añadas un nuevo tipo de error a menos que los existentes no encajen** — extiende primero un enum existente.
 8. **Sigue la [guía de tipos de retorno](#tipos-de-retorno)** al elegir entre `Result`, `Option` o `bool`.
-9. **¿Añades un subcomando de `manage`?** Conéctalo en el dispatcher `match cmd` y en `print_help`, añade un test en `crates/rustango/tests/migrate_manage.rs`, y documenta una fila en `docs/manage.md`.
+9. **¿Añades un subcomando de `manage`?** Conéctalo en el dispatcher `match cmd` y en `print_help`, añade un test en `crates/rustango/tests/migrate/migrate_manage.rs`, y documenta una fila en `docs/manage.md`.
 10. **Actualiza `CHANGELOG.md`** con una entrada `Added` bajo la próxima versión.
 
 Cuando rompas la API:

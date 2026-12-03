@@ -23,11 +23,11 @@ unterscheiden.
 > `admin` **oder** `tenancy`.
 >
 > **Ausführbare Version:** die Settings und Defaults hier sind abgesichert durch
-> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_doc.rs)
-> (`cargo test -p rustango --test logging_doc`), die Datei-Senke durch
-> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_file_appender_live.rs)
+> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/logging_doc.rs)
+> (`cargo test -p rustango --test docs logging_doc::`), die Datei-Senke durch
+> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_live/logging_file_appender_live.rs)
 > und das Mandantenfeld des Access-Logs durch
-> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/access_log_tenant_sqlite_live.rs).
+> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/orm_sqlite_live/access_log_tenant_sqlite_live.rs).
 
 ## Inhaltsverzeichnis
 
@@ -191,7 +191,7 @@ die Zeilen oben.
 > **Ein Target ist ein String, kein Pfad.** `target: "crate::cache"` kompiliert
 > anstandslos und liegt dann in einem Namensraum, auf den kein Filter passt.
 > Achtundvierzig Aufrufstellen waren so abgedriftet, bevor
-> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/tracing_targets.rs)
+> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/guards/tracing_targets.rs)
 > anfing, den Build daran scheitern zu lassen. Wenn Sie in eigenem Code Targets
 > vergeben, nehmen Sie den echten Namen Ihres Crates.
 

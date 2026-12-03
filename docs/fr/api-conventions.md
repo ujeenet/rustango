@@ -326,7 +326,7 @@ Lorsque vous ajoutez une nouvelle fonctionnalité, suivez ces étapes :
 6. **Placez les tests d'intégration dans `crates/rustango/tests/<name>.rs`** pour le scénario de bout en bout.
 7. **N'ajoutez pas de nouveau type d'erreur à moins que les existants ne conviennent pas** — étendez d'abord une enum existante.
 8. **Suivez le [guide des types de retour](#types-de-retour)** au moment de choisir entre `Result`, `Option` ou `bool`.
-9. **Vous ajoutez une sous-commande `manage` ?** Câblez-la dans le dispatcher `match cmd` et `print_help`, ajoutez un test dans `crates/rustango/tests/migrate_manage.rs`, et documentez une ligne dans `docs/manage.md`.
+9. **Vous ajoutez une sous-commande `manage` ?** Câblez-la dans le dispatcher `match cmd` et `print_help`, ajoutez un test dans `crates/rustango/tests/migrate/migrate_manage.rs`, et documentez une ligne dans `docs/manage.md`.
 10. **Mettez à jour `CHANGELOG.md`** avec une entrée `Added` sous la prochaine version.
 
 Lorsque vous cassez l'API :

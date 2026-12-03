@@ -17,10 +17,10 @@ JSON helpers. Swap the backend without touching a single call site.
 > feature (off by default).
 >
 > **Runnable version:** every snippet is copied from
-> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_doc.rs)
-> (`cargo test -p rustango --test cache_doc`); the database backend is dogfooded
+> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/cache_doc.rs)
+> (`cargo test -p rustango --test docs cache_doc::`); the database backend is dogfooded
 > on SQLite by
-> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_db_backend_sqlite_live.rs).
+> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/cache_db_backend_sqlite_live.rs).
 
 ## Table of contents
 

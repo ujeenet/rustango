@@ -1253,7 +1253,7 @@ let author_posts = author.post_set(&pool).await?;
 
 For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(name = "tags", ...)`) or reverse-FK (`reverse_has(name = "items", ...)`) relation by name. It runs one query for the parents and one for the relation (more only past the bind limit, see below).
 
-`rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` returns `Vec<(Post, Vec<Tag>)>`. To filter or order the related rows, pass a queryset to `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; a limit on it applies to all parents together. `crates/rustango/tests/prefetch_related_tri.rs` runs both on PostgreSQL, MySQL and SQLite.
+`rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` returns `Vec<(Post, Vec<Tag>)>`. To filter or order the related rows, pass a queryset to `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; a limit on it applies to all parents together. `crates/rustango/tests/orm_tri/prefetch_related_tri.rs` runs both on PostgreSQL, MySQL and SQLite.
 
 - The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
 - A many-to-many joins its through table, so a tag shared by many posts comes back once under each post. Integer, `String` and `Uuid` keys all work.

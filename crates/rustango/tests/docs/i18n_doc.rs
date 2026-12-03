@@ -2,7 +2,7 @@
 //! `{name}` placeholders, pluralization) and Accept-Language negotiation.
 //! Pure, no DB. (The locale/timezone *middleware* is covered in middleware.md.)
 //!
-//! Run: `cargo test -p rustango --test i18n_doc`
+//! Run: `cargo test -p rustango --test docs i18n_doc::`
 
 use std::collections::HashMap;
 

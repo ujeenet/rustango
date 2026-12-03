@@ -21,11 +21,14 @@
 // No feature gate, deliberately. This reads files off disk and calls
 // nothing from the crate, so gating it only decides whether it runs —
 // and it was `#![cfg(feature = "sqlite")]`, which is not in the default
-// feature set, so `cargo test -p rustango --test docs_live_suite_counts`
+// feature set, so `cargo test -p rustango --test guards docs_live_suite_counts::`
 // reported `ok. 0 passed` while proving nothing.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+#[path = "../support/suites.rs"]
+mod suites;
 
 /// Variables a live suite reads to decide whether it can run.
 ///
@@ -56,8 +59,8 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
     let dir = root.join("crates/rustango/tests");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
 
-    for entry in std::fs::read_dir(&dir).expect("read tests dir").flatten() {
-        let name = entry.file_name().into_string().unwrap_or_default();
+    for suite in suites::all(&dir) {
+        let name = format!("{}.rs", suite.name);
         // `_live` is the old per-dialect suffix; `_tri` is a suite that
         // runs its body on every configured backend (#1461). Both are
         // counted, or a converted file drops out of the accounting
@@ -67,7 +70,7 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
         if !name.ends_with("_live.rs") && !name.ends_with("_tri.rs") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+        let Ok(text) = std::fs::read_to_string(&suite.path) else {
             continue;
         };
 
@@ -245,16 +248,16 @@ fn the_matrix_header_counts_match_the_test_tree() {
     let root = repo_root();
     let dir = root.join("crates/rustango/tests");
 
-    let stems: Vec<String> = std::fs::read_dir(&dir)
-        .expect("read tests dir")
-        .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().into_string().ok()?;
-            n.strip_suffix("_sqlite_live.rs").map(str::to_owned)
-        })
+    let all = suites::all(&dir);
+    let stems: Vec<String> = all
+        .iter()
+        .filter_map(|s| s.name.strip_suffix("_sqlite_live").map(str::to_owned))
         .collect();
 
-    let has = |s: &str, suffix: &str| dir.join(format!("{s}{suffix}")).exists();
+    let has = |s: &str, suffix: &str| {
+        let want = format!("{s}{suffix}");
+        all.iter().any(|x| format!("{}.rs", x.name) == want)
+    };
     // `_live.rs` counts as a PostgreSQL sibling, and it is the repo's
     // *dominant* PG naming — `admin_live.rs`, `foreign_key_live.rs`,
     // `media_live.rs` and two others all read `DATABASE_URL`. Matching
@@ -312,8 +315,12 @@ fn the_matrix_header_counts_match_the_test_tree() {
     // gained leading digit cannot satisfy it — `contains("188 …")` is
     // true of a header saying 1188, which is the exact shape the
     // `claims` array above anchors against (#1606 review, tests).
-    let forms = std::fs::read_to_string(dir.join("testkit_matrix_forms_tri.rs"))
-        .expect("read testkit_matrix_forms_tri.rs");
+    let forms_path = &all
+        .iter()
+        .find(|s| s.name == "testkit_matrix_forms_tri")
+        .expect("testkit_matrix_forms_tri is a suite")
+        .path;
+    let forms = std::fs::read_to_string(forms_path).expect("read testkit_matrix_forms_tri.rs");
     let squashed: String = forms
         .replace("//!", " ")
         .split_whitespace()

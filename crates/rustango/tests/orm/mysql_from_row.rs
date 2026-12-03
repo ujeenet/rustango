@@ -6,7 +6,7 @@
 //! breaks, this test fails to compile.
 //!
 //! Skipped under PG-only builds via `#![cfg(feature = "mysql")]`. The
-//! existing `tests/derive_model.rs` covers the `FromRow<PgRow>` side
+//! existing `tests/macro/derive_model.rs` covers the `FromRow<PgRow>` side
 //! end-to-end.
 
 #![cfg(feature = "mysql")]

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[path = "support/test_mods.rs"]
+#[path = "../support/test_mods.rs"]
 mod test_mods;
 use test_mods::{block_end, without_test_mods};
 

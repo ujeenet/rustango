@@ -15,7 +15,7 @@
 //!     -p 3406:3306 mysql:8.0
 //!
 //!   export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test
-//!   cargo test -p rustango --features mysql --test mysql_live -- --nocapture
+//!   cargo test -p rustango --features mysql --test mysql_only_live mysql_live:: -- --nocapture
 //!
 //! Tests target a fresh schema each run — they `DROP TABLE IF EXISTS`
 //! at the top of every test so re-running is idempotent.

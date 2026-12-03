@@ -24,11 +24,11 @@ comment distinguer le trafic d'un locataire de celui d'un autre.
 >
 > **Version exécutable :** les réglages et valeurs par défaut présentés ici sont
 > figés par
-> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_doc.rs)
-> (`cargo test -p rustango --test logging_doc`), le puits fichier par
-> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_file_appender_live.rs),
+> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/logging_doc.rs)
+> (`cargo test -p rustango --test docs logging_doc::`), le puits fichier par
+> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_live/logging_file_appender_live.rs),
 > et le champ locataire du journal d'accès par
-> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/access_log_tenant_sqlite_live.rs).
+> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/orm_sqlite_live/access_log_tenant_sqlite_live.rs).
 
 ## Table des matières
 
@@ -196,7 +196,7 @@ comme les lignes ci-dessus.
 > **Un target est une chaîne, pas un chemin.** `target: "crate::cache"` compile
 > sans broncher puis se retrouve dans un espace de noms qu'aucun filtre ne
 > touche. Quarante-huit sites d'appel avaient dérivé ainsi avant que
-> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/tracing_targets.rs)
+> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/guards/tracing_targets.rs)
 > ne commence à faire échouer le build là-dessus. Si vous ajoutez des targets
 > dans votre propre code, utilisez le vrai nom de votre crate.
 

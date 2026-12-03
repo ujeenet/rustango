@@ -19,11 +19,11 @@ einmal gegen das Trait; wechsle von lokaler Festplatte zu S3 mit einer einzeilig
 > `storage-azure` / `media` (alle standardmäßig aktiviert).
 >
 > **Lauffähige Version:** Die Storage- + Upload-Schutzvorkehrungs-Snippets sind kopiert aus
-> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
-> (`cargo test -p rustango --test files_doc`); der End-to-End-Multipart-`save_uploads`-Ablauf
+> [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/files_doc.rs)
+> (`cargo test -p rustango --test docs files_doc::`); der End-to-End-Multipart-`save_uploads`-Ablauf
 > wird von den In-File-Tests in
 > `crates/rustango/src/uploads.rs` selbst erprobt, und die Mediathek von
-> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
+> [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/media_sqlite_live.rs).
 
 ## Inhaltsverzeichnis
 

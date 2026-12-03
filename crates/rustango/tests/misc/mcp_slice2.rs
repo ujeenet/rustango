@@ -8,7 +8,7 @@
 //!   4. a revoked JTI is refused                          → `revoke` → verify None
 //! plus the `rustango_agents` data layer (create / authenticate / rotate).
 //!
-//! Run: `cargo test -p rustango --no-default-features --features sqlite,mcp --test mcp_slice2`.
+//! Run: `cargo test -p rustango --no-default-features --features sqlite,mcp --test misc mcp_slice2::`.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 

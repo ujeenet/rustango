@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-#[path = "support/rust_files.rs"]
+#[path = "../support/rust_files.rs"]
 mod rust_files;
 use rust_files::rust_files;
 

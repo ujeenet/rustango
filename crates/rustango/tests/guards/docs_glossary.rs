@@ -6,7 +6,7 @@
 //! not explain the word. Applies to the English pages; a glossary entry is
 //! a line that starts with `**Term**`.
 //!
-//! Run: `cargo test -p rustango --test docs_glossary`
+//! Run: `cargo test -p rustango --test guards docs_glossary::`
 
 use std::path::{Path, PathBuf};
 

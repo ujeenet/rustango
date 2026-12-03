@@ -4,11 +4,11 @@
 //! template and queued-sending examples compile here, and the `[mail]` block
 //! is loaded from the page.
 //!
-//! Run: `cargo test -p rustango --test email_doc`
+//! Run: `cargo test -p rustango --test docs email_doc::`
 
 #![cfg(feature = "email")]
 
-#[path = "support/doc_snippet.rs"]
+#[path = "../support/doc_snippet.rs"]
 mod doc_snippet;
 
 use rustango::email::{send_mail, Email, InMemoryMailer, MailError};
@@ -185,7 +185,7 @@ mod queued_app {
 }
 
 #[cfg(feature = "batteries")]
-#[path = "support/scaffold_urls.rs"]
+#[path = "../support/scaffold_urls.rs"]
 mod urls;
 
 #[cfg(feature = "batteries")]

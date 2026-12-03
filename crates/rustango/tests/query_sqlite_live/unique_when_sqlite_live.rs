@@ -18,7 +18,7 @@ async fn partial_unique_index_blocks_active_duplicates_on_sqlite() {
 
     // Materialize a schema with the partial unique index. We emit
     // the DDL directly here rather than going through the migration
-    // runner; the emission tests (`tests/unique_when_emission.rs`)
+    // runner; the emission tests (`tests/query/unique_when_emission.rs`)
     // pin that the migration writer produces this same SQL.
     sqlx::query(
         "CREATE TABLE uw_live_user (

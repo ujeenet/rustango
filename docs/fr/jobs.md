@@ -21,11 +21,11 @@ en Rust.
 > deux activées par défaut).
 >
 > **Version exécutable :** les extraits in-memory, nouvelle tentative et
-> dead-letter sont copiés depuis [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs)
-> (`cargo test -p rustango --test jobs_doc`) ; la file persistante est
+> dead-letter sont copiés depuis [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/jobs_doc.rs)
+> (`cargo test -p rustango --test docs jobs_doc::`) ; la file persistante est
 > éprouvée en dogfooding sur SQLite par
-> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_sqlite_live.rs)
-> (`cargo test -p rustango --features sqlite,jobs-postgres --test jobs_sqlite_live`).
+> [`jobs_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/jobs_sqlite_live.rs)
+> (`cargo test -p rustango --features sqlite,jobs-postgres --test misc_sqlite_live jobs_sqlite_live::`).
 
 ## Table des matières
 

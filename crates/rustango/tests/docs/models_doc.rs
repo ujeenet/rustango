@@ -4,7 +4,7 @@
 //! name, choices/defaults/auto_now_add/soft-delete, and `Model::SCHEMA`
 //! introspection.
 //!
-//! Run: `cargo test -p rustango --features sqlite --test models_doc`
+//! Run: `cargo test -p rustango --features sqlite --test docs models_doc::`
 
 #![cfg(feature = "sqlite")]
 #![allow(irrefutable_let_patterns)]

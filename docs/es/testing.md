@@ -22,8 +22,8 @@ sin salir del proceso.
 > `admin` o `manage`.
 >
 > **Versión ejecutable:** los fragmentos de abajo *son* una prueba que pasa —
-> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/testing_doc.rs)
-> (`cargo test -p rustango --test testing_doc`). Casi cualquier otro `*_doc.rs`
+> [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/testing_doc.rs)
+> (`cargo test -p rustango --test docs testing_doc::`). Casi cualquier otro `*_doc.rs`
 > de este repositorio usa `TestClient` de la misma manera.
 
 ## Tabla de contenidos

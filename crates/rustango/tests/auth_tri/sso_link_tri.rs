@@ -12,7 +12,7 @@ use rustango::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoP
 use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
 
-#[path = "support/member_sign_in.rs"]
+#[path = "../support/member_sign_in.rs"]
 mod member_sign_in;
 use member_sign_in::{find_or_provision_app_member, MemberSignIn};
 

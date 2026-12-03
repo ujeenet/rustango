@@ -1375,7 +1375,7 @@ mod tests {
     }
 
     // Rotation and cross-tenant redemption are checked in
-    // `tests/mcp_raw_key.rs`, which has a `Pool` and can call
+    // `tests/misc/mcp_raw_key.rs`, which has a `Pool` and can call
     // `verify_raw_agent_credential`. They cannot be checked here:
     // an earlier attempt only asserted `chrono`'s `>` operator, and
     // stayed green even with the whole rotation check deleted. What

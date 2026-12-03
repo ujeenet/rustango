@@ -943,7 +943,7 @@ def report_uncoverable(live_single, live_saas):
     REPORT.add(
         "make:job scaffolds a real Job", "#1455", "NOT-COVERED",
         "scaffolder-only — no runtime surface. Covered by "
-        "crates/rustango/tests/make_job_scaffolds_a_real_job.rs",
+        "crates/rustango/tests/orm/make_job_scaffolds_a_real_job.rs",
     )
 
     # #1450 on the two dialects that were never changed.

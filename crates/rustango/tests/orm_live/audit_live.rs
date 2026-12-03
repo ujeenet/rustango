@@ -17,7 +17,7 @@ use rustango::Model;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
 

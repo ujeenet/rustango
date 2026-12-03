@@ -14,7 +14,7 @@ mod prelude {
 }
 
 #[rustfmt::skip]
-#[path = "docs_compile/cookbook_blocks.rs"]
+#[path = "../docs_compile/cookbook_blocks.rs"]
 mod blocks;
 
 #[test]

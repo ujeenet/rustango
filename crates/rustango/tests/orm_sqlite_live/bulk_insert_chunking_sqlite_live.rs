@@ -13,7 +13,7 @@
 //!
 //! ```bash
 //! cargo test -p rustango --no-default-features --features sqlite \
-//!   --test bulk_insert_chunking_sqlite_live
+//!   --test orm_sqlite_live bulk_insert_chunking_sqlite_live::
 //! ```
 
 #![cfg(feature = "sqlite")]

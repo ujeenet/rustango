@@ -2,7 +2,7 @@
 //! (method + host + path + sorted query + X-Date + body-hash), the `HmacAuthLayer`
 //! verifies. Tamper with anything and it's a 401.
 //!
-//! Run: `cargo test -p rustango --test auth_hmac_doc`
+//! Run: `cargo test -p rustango --test docs auth_hmac_doc::`
 
 #![cfg(feature = "hmac-auth")]
 

@@ -79,7 +79,7 @@ async fn sign_executes_via_case_expansion_on_sqlite() {
 // POWER and SQRT are intentionally not exercised here — sqlx-sqlite's
 // default build does not enable `SQLITE_ENABLE_MATH_FUNCTIONS`, so the
 // writer rejects them at emit time. Coverage of the error path lives in
-// `tests/funcs_batch1.rs` (`power_native_on_pg_mysql_sqlite_errors`,
+// `tests/query/funcs_batch1.rs` (`power_native_on_pg_mysql_sqlite_errors`,
 // `sqrt_native_on_pg_mysql_sqlite_errors`).
 
 #[tokio::test]

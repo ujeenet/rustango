@@ -22,8 +22,8 @@ Chaque type de vue (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 >
 > **Version exécutable :** l'exemple API-vs-HTML ci-dessous est fixé par le
 > test du framework
-> [`html_and_api_contrast_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/html_and_api_contrast_sqlite_live.rs)
-> (`cargo test -p rustango --features sqlite --test html_and_api_contrast_sqlite_live`).
+> [`html_and_api_contrast_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/admin_sqlite_live/html_and_api_contrast_sqlite_live.rs)
+> (`cargo test -p rustango --features sqlite --test admin_sqlite_live html_and_api_contrast_sqlite_live::`).
 > Les vues individuelles sont couvertes par `template_view.rs` et
 > `template_views_context_object_name_sqlite_live.rs`.
 
@@ -437,7 +437,7 @@ let app = axum::Router::new()
 
 Maintenant `GET /api/posts` renvoie l'enveloppe JSON paginée et `GET /posts`
 renvoie une liste HTML rendue — mêmes lignes, même pool, deux formes. Cette configuration exacte est
-ce qu'affirme le [test de support](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/html_and_api_contrast_sqlite_live.rs).
+ce qu'affirme le [test de support](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/admin_sqlite_live/html_and_api_contrast_sqlite_live.rs).
 
 ---
 

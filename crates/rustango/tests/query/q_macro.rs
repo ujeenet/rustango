@@ -13,7 +13,7 @@
 //! on the macro itself in `crates/rustango-macros/src/lib.rs`; the
 //! project intentionally avoids `trybuild` per the team's "don't pull
 //! in a dep for one-off compile checks" convention (see comment in
-//! `tests/save_partial_typed.rs`).
+//! `tests/orm/save_partial_typed.rs`).
 
 use rustango::core::Column as _;
 use rustango::query::QuerySet;

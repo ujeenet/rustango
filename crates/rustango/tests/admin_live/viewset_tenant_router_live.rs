@@ -15,7 +15,7 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 //!
-//! Run: `DATABASE_URL=... cargo test --test viewset_tenant_router_live -- --test-threads=1`
+//! Run: `DATABASE_URL=... cargo test --test admin_live viewset_tenant_router_live:: -- --test-threads=1`
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

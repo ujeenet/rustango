@@ -17,8 +17,8 @@ der Server ihren Parametern vertrauen kann, ohne irgendetwas zu speichern.
 > (standardmäßig aktiv; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
 >
 > **Ausführbare Version:** jeder Ausschnitt ist aus
-> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs) kopiert
-> (`cargo test -p rustango --features sqlite --test auth_flows_doc`).
+> [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_flows_doc.rs) kopiert
+> (`cargo test -p rustango --features sqlite --test docs auth_flows_doc::`).
 
 ## Inhaltsverzeichnis
 

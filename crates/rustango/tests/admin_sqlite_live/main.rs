@@ -1,0 +1,52 @@
+//! `admin_sqlite_live` test binary: one module per suite file in this directory.
+//! `pub`, so a suite's public items stay exempt from dead-code as when
+//! each file was its own crate root.
+
+pub mod admin_actions_position_sqlite_live;
+pub mod admin_autocomplete_sqlite_live;
+pub mod admin_computed_field_link_sqlite_live;
+pub mod admin_csrf_sqlite_live;
+pub mod admin_custom_views_sqlite_live;
+pub mod admin_date_hierarchy_sqlite_live;
+pub mod admin_docs_sqlite_live;
+pub mod admin_formfield_overrides_sqlite_live;
+pub mod admin_inline_parent_scope_sqlite_live;
+pub mod admin_list_display_jsonpath_sqlite_live;
+pub mod admin_list_display_links_sqlite_live;
+pub mod admin_list_select_related_sqlite_live;
+pub mod admin_object_permissions_sqlite_live;
+pub mod admin_prepopulated_sqlite_live;
+pub mod admin_queryset_hooks_sqlite_live;
+pub mod admin_raw_id_fields_sqlite_live;
+pub mod admin_recent_actions_sqlite_live;
+pub mod admin_save_hook_sqlite_live;
+pub mod admin_search_help_text_sqlite_live;
+pub mod admin_simple_list_filter_sqlite_live;
+pub mod admin_sqlite_live;
+pub mod admin_totp_2fa_sqlite_live;
+pub mod brand_assets_sqlite_live;
+pub mod forms_prepare_save_sqlite_live;
+pub mod html_and_api_contrast_sqlite_live;
+pub mod i18n_admin_editor_sqlite_live;
+pub mod template_views_access_sqlite_live;
+pub mod template_views_context_object_name_sqlite_live;
+pub mod template_views_extra_context_sqlite_live;
+pub mod view_global_scopes_tenant_sqlite_live;
+pub mod viewset_401_vs_403_sqlite_live;
+pub mod viewset_bulk_create_sqlite_live;
+pub mod viewset_cursor_pagination_sqlite_live;
+pub mod viewset_derive_filter_backend_sqlite_live;
+pub mod viewset_filter_backend_sqlite_live;
+pub mod viewset_limit_offset_pagination_sqlite_live;
+pub mod viewset_max_page_size_sqlite_live;
+pub mod viewset_object_permissions_tenancy_sqlite_live;
+pub mod viewset_ordering_filter_sqlite_live;
+pub mod viewset_pk_param_sqlite_live;
+pub mod viewset_principal_filter_sqlite_live;
+pub mod viewset_query_action_sqlite_live;
+pub mod viewset_search_filter_sqlite_live;
+pub mod viewset_serializer_input_sqlite_live;
+pub mod viewset_serializer_render_sqlite_live;
+pub mod viewset_sqlite_live;
+pub mod viewset_throttle_sqlite_live;
+pub mod viewset_write_fields_sqlite_live;

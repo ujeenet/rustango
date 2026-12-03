@@ -4,7 +4,7 @@
 //! in every locale of the page, so the published code is the tested code.
 #![cfg(feature = "webhook")]
 
-#[path = "support/doc_snippet.rs"]
+#[path = "../support/doc_snippet.rs"]
 mod doc_snippet;
 
 // doc-snippet:start

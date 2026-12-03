@@ -1,0 +1,53 @@
+//! `orm` test binary: one module per suite file in this directory.
+//! `pub`, so a suite's public items stay exempt from dead-code as when
+//! each file was its own crate root.
+
+pub mod adhoc_joins;
+pub mod base_manager_name;
+pub mod casts_field;
+pub mod composite_pk_pattern;
+pub mod contenttypes_batch_cache;
+pub mod custom_tenant_user_model;
+pub mod default_order_derive;
+pub mod default_related_name;
+pub mod dev_secret_key;
+pub mod empty_default_ddl;
+pub mod ensure_rerun_pg_quiet;
+pub mod ensure_table_survives_concurrent_boot;
+pub mod every_framework_model_declares_access;
+pub mod factories;
+pub mod fetch_decodes_row_by_row;
+pub mod generated_worker_drains_on_sigterm;
+pub mod generic_fk;
+pub mod gfk_typed_accessors;
+pub mod got_request_exception_signal;
+pub mod inheritance_patterns;
+pub mod listview_tenant_action_pool;
+pub mod live_pg;
+pub mod m2m_through_model;
+pub mod main_macro_loads_dotenv;
+pub mod main_macro_log_format;
+pub mod main_stack;
+pub mod make_job_scaffolds_a_real_job;
+pub mod meta_proxy;
+pub mod mysql_from_row;
+pub mod non_default_tenant_backend;
+pub mod null_binds_into_any_column_type;
+pub mod offset_without_limit;
+pub mod positive_int_field;
+pub mod real_ip_actually_keys_the_rate_limiter;
+pub mod request_path_allocs;
+pub mod request_signals;
+pub mod required_db_features;
+pub mod required_db_vendor;
+pub mod reverse_generic_relation;
+pub mod rgo_attribute_alias;
+pub mod save_partial;
+pub mod save_partial_typed;
+pub mod shutdown_handles_sigterm;
+pub mod smoke;
+pub mod sql;
+pub mod typed_columns;
+pub mod typed_self_fk_and_decimal_sum;
+pub mod validation;
+pub mod with_health_works_on_every_backend;

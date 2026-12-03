@@ -9,7 +9,7 @@ use rustango::sql::sqlx;
 use rustango::sql::{CounterPool as _, FetcherPool as _};
 use rustango::tenancy::{manage, Org, TenantPools};
 
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
 

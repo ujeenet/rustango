@@ -375,46 +375,7 @@ jobs:
       # gated on `sso`, so its sanitizer tests compile to nothing
       # without it. No database — these are unit tests.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,sso --lib
-      - run: |
-          cargo nextest run --profile ci -p rustango --features tenancy \
-            --test branding_urls_are_escaped \
-            --test database_url_one_resolver \
-            --test dialect_branches_use_kind \
-            --test docs_links \
-            --test docs_contract \
-            --test doctest_ignore_budget \
-            --test docs_compile \
-            --test docs_versions \
-            --test docs_inventories \
-            --test docs_live_suite_counts \
-            --test docs_glossary \
-            --test env_override_spelling \
-            --test every_ci_job_is_deduped \
-            --test every_example_crate_is_built \
-            --test every_live_suite_runs_in_ci \
-            --test every_matches_is_asserted \
-            --test every_serve_shuts_down_gracefully \
-            --test every_serving_path_is_observable \
-            --test every_migrate_path_normalises_datetimes \
-            --test every_router_builder_declares_access \
-            --test every_structural_guard_runs_in_ci \
-            --test live_profile_stays_serial \
-            --test live_suites_fail_loudly \
-            --test macro_internals_stays_internal \
-            --test macro_no_backend_cfg \
-            --test no_orphaned_doc_comments \
-            --test one_redirect_sanitizer \
-            --test one_html_escaper \
-            --test pool_construction \
-            --test public_errors_are_non_exhaustive \
-            --test sqlite_datetime_ddl_is_consistent \
-            --test system_migration_scopes \
-            --test tracing_targets \
-            --test tenant_routers_serve_any_backend \
-            --test every_test_suite_compiles_in_ci \
-            --test framework_tables_are_never_hand_built \
-            --test logging_fields_agree \
-            --test sql_writer_golden
+      - run: cargo nextest run --profile ci -p rustango --features tenancy --test guards
       # The #1464 datetime suites, which the list above cannot run.
       #
       # That list uses `--features tenancy`, i.e. **default features**
@@ -427,12 +388,9 @@ jobs:
       # #1464 (#1616 review, tests-001).
       #
       # They need no database: in-memory and temp-file SQLite only.
-      - run: |
-          cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy \
-            --test auto_now_add_sqlite_format \
-            --test sqlite_datetime_normalise \
-            --test tenant_datetime_sweep_sqlite_file_live \
-            --test cursor_pagination_on_a_timestamp
+      - run: >-
+          cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy
+          --test guards -E 'test(/^(auto_now_add_sqlite_format|cursor_pagination_on_a_timestamp|sqlite_datetime_normalise|tenant_datetime_sweep_sqlite_file_live)::/)'
       # Lib tests on feature sets WITHOUT tenancy, which nothing here
       # compiled. `src/` is mostly ungated, so an ungated reference to a
       # `#[cfg]`-gated module is a hard error on these sets and a silent
@@ -511,13 +469,13 @@ jobs:
     if: needs.already_green.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Strip symbols: ~690 test binaries each link rustango statically, and
+    # Strip symbols: ~28 test binaries each link rustango statically, and
     # the archive every partition downloads is mostly their symbol tables.
     # `postgres_doctest` sets the same, so the shared cache key matches.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
-      # lld links the ~690 test binaries faster than GNU ld.
+      # lld links the test binaries faster than GNU ld.
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       # The archive sits next to target/, so make room first. SHA-pinned for
@@ -563,7 +521,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # As `tests_compile`: hundreds of test links.
+      # As `tests_compile`: many large test links.
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v7
@@ -587,13 +545,13 @@ jobs:
       # surface under this narrow feature set is not a gate this job owns.
       # Under-gated suites (e.g. `forms_prepare_save_sqlite_live`, now
       # `sqlite` + `forms`) were fixed in #1594 and #2313.
-      - run: cargo test -p rustango --no-default-features --features oauth2,manage,sqlite --test oauth2_router_standalone
+      - run: cargo test -p rustango --no-default-features --features oauth2,manage,sqlite --test no_admin oauth2_router_standalone::
       # The small HTTP features without `admin`; the file is gated on `not(admin)`.
-      - run: cargo test -p rustango --no-default-features --features sqlite,static-files,security-headers,test-client --test http_without_admin
+      - run: cargo test -p rustango --no-default-features --features sqlite,static-files,security-headers,test-client --test no_admin http_without_admin::
       # The `not(feature = "tenancy")` half; `guards` runs the tenancy half.
-      - run: cargo test -p rustango --no-default-features --features sqlite --test system_migration_scopes
+      - run: cargo test -p rustango --no-default-features --features sqlite --test guards system_migration_scopes::
       # `sso` without `admin-sso`: literals gated on the wrong one broke here (#1737).
-      - run: cargo test -p rustango --features tenancy,sso --no-run --test non_superuser_admin_visibility_live --test permissions_upsert_live --test admin_user_roles_panel_live
+      - run: cargo test -p rustango --features tenancy,sso --no-run --test admin_live --test auth_live --test orm_live
 
   # Primary PG test job — runs the full workspace with `--all-features`
   # against a real PostgreSQL service. Covers every PG-typed live test
@@ -728,8 +686,8 @@ jobs:
       # The derive under a renamed dependency (`orm`, and `rgo` with `#[rgo(...)]`), on the smokes' own features.
       - run: cargo nextest run --profile ci -p rustango-renamed-smoke -p rustango-rgo-smoke
       # A `Decimal` model needs a build without `sqlite`.
-      - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test orm_core_counts_tri --test macro_decimal_time_binary decimal
-      - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test values_tri decimal
+      - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test macro --test orm_tri -E 'test(/^(macro_decimal_time_binary|orm_core_counts_tri)::/) & test(decimal)'
+      - run: cargo nextest run --profile live -p rustango --no-default-features --features postgres,testkit --test orm_tri -E 'test(/^values_tri::/) & test(decimal)'
 
   # Ungated too. At ~62s it is two billed minutes, and the reasoning that
   # ungated `fmt` and `clippy` applies unchanged: a broken intra-doc link
@@ -1173,7 +1131,7 @@ jobs:
       # build break is reported as itself rather than as a missing test.
       - run: cargo test -p rustango --no-default-features --features sqlite,tenancy --no-run
       # The migration suites are the ones that could have caught #1271.
-      - run: cargo nextest run --profile live -p rustango --no-default-features --features sqlite,tenancy --test sqlite_pragmas_live --test macro_fk_no_postgres
+      - run: cargo nextest run --profile live -p rustango --no-default-features --features sqlite,tenancy --test extra_sqlite_live --test macro -E 'test(/^(macro_fk_no_postgres|sqlite_pragmas_live)::/)'
       # A new project's first commands, as a user runs them on Windows: the
       # main-stack crash showed only here. Each verb runs on its own process.
       - name: A scaffolded project builds and runs its first commands
@@ -1276,47 +1234,47 @@ jobs:
       # `*_sqlite_live` and `*_tri` suites run in `sqlite_live`, not here.
       # The `rust` fences of `docs/orm.md` and the cookbook, generated by the
       # `docs_compile` guard, must compile without Postgres.
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs --test guards -E 'test(/^(docs_compile|docs_compile_cookbook|docs_compile_orm)::/)'
       # Gated `not(postgres)`: only the narrow build compiled it; nothing ran it.
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_choices
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_signals
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_db_comment
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_verbose_name
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_meta_verbose_name
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_editable
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_blank
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_validators
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test got_request_exception_signal
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_reverse
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_contains
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test setting_changed_signal
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_ipaddress_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_filepath_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,serializer --test serializer_cross_validate
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_none
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test sqlmigrate
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth -E 'test(/^auth_decorators_non_pg_build::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_fk_no_postgres::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_choices::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth -E 'test(/^auth_signals::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_db_comment::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_verbose_name::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_meta_verbose_name::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_editable::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_blank::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_validators::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test orm -E 'test(/^got_request_exception_signal::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^queryset_reverse::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^queryset_contains::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test misc -E 'test(/^setting_changed_signal::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_ipaddress_field::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro -E 'test(/^macro_filepath_field::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,serializer --test admin -E 'test(/^serializer_cross_validate::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^queryset_none::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test migrate -E 'test(/^sqlmigrate::/)'
       # #1273 — derive(ViewSet) must compile with no postgres feature.
-      - run: cargo test -p rustango --no-default-features --features sqlite,admin --test viewset_derive_pool_tridialect_compile --no-run
-      - run: cargo test -p rustango --no-default-features --features mysql,admin --test viewset_derive_pool_tridialect_compile --no-run
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_set_ops
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test set_algebra_emission
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test positive_int_field
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test queryset_dates
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test mail_admins_managers
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test form_clean_methods
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test m2m_through_model
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,passwords,auth_flows --test password_reset_confirm
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,config --test file_cache_backend
+      - run: cargo test -p rustango --no-default-features --features sqlite,admin --test admin --no-run
+      - run: cargo test -p rustango --no-default-features --features mysql,admin --test admin --no-run
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^queryset_set_ops::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^set_algebra_emission::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test orm -E 'test(/^positive_int_field::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test query -E 'test(/^queryset_dates::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test misc -E 'test(/^mail_admins_managers::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test admin -E 'test(/^form_clean_methods::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test orm -E 'test(/^m2m_through_model::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,passwords,auth_flows --test auth -E 'test(/^password_reset_confirm::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,config --test misc -E 'test(/^file_cache_backend::/)'
       # No `tenancy`: the default page cache layer still caches (#1674).
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,cache-page --test cache_page
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test factories
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test file_email_backend
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,sessions --test file_backed_sessions
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,template_views --test template_view
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test locale_middleware
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,notifications,http-client --test slack_notification
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,cache-page --test misc -E 'test(/^cache_page::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test orm -E 'test(/^factories::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,config,email --test misc -E 'test(/^file_email_backend::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,cache,sessions --test misc -E 'test(/^file_backed_sessions::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,template_views --test admin -E 'test(/^template_view::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test misc -E 'test(/^locale_middleware::/)'
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,notifications,http-client --test misc -E 'test(/^slack_notification::/)'
 
   # Per-dialect SQLite live suite: every `*_sqlite_live` and `*_tri`
   # target, by glob, on every feature but the PG/MySQL backends. That is
@@ -1362,21 +1320,7 @@ jobs:
             --no-default-features \
             --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils \
             --test '*_sqlite_live' \
-            --test '*_tri' \
-            --test sqlite_pragmas_live \
-            --test database_pools_sqlite_file_live \
-            --test auth_binds_to_the_request_tenant \
-            --test soft_delete_without_postgres \
-            --test lock_sqlite_warning \
-            --test admin_totp_2fa_e2e \
-            --test orm_aggregation \
-            --test orm_subquery \
-            --test orm_window \
-            --test orm_joins \
-            --test orm_setops \
-            --test orm_json_dates \
-            --test orm_writes \
-            --test orm_delta
+            --test '*_tri'
 
   # Redis live suite. `cache-redis` is off by default, so until #1280
   # there was no Redis service here at all and nothing exercised
@@ -1425,9 +1369,7 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest@0.9.114
-      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
-      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_prefix_live
-      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_timeout_live
+      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test services_live -E 'test(/^(cache_redis_incr_live|cache_redis_prefix_live|cache_redis_timeout_live)::/)'
 
   # The S3 live suites gate on `RUSTANGO_S3_TEST_*`, which appeared
   # nowhere in `.github/` and were `#[ignore]`d nowhere either — so they
@@ -1531,7 +1473,7 @@ jobs:
           echo "MinIO did not become healthy" >&2
           docker logs minio >&2 || true
           exit 1
-      - run: cargo nextest run --profile live -p rustango --features postgres --test s3_live_presign
+      - run: cargo nextest run --profile live -p rustango --features postgres --test services_live -E 'test(/^s3_live_presign::/)'
       # Again with STS temporary keys, so the session token is signed and sent.
       - name: s3_live_presign with STS keys
         run: |
@@ -1541,16 +1483,16 @@ jobs:
           export RUSTANGO_S3_TEST_SECRET=$(echo "$X" | sed -n 's:.*<SecretAccessKey>\(.*\)</SecretAccessKey>.*:\1:p')
           export RUSTANGO_S3_TEST_SESSION_TOKEN=$(echo "$X" | sed -n 's:.*<SessionToken>\(.*\)</SessionToken>.*:\1:p')
           test -n "$RUSTANGO_S3_TEST_SESSION_TOKEN"
-          cargo nextest run --profile live -p rustango --features postgres --test s3_live_presign
+          cargo nextest run --profile live -p rustango --features postgres --test services_live -E 'test(/^s3_live_presign::/)'
       # These 22 were the ones that exposed #1450 the first time they ran
       # against a real database. `--test-threads=1`: the setup helper
       # truncates the shared media tables, so they must not overlap.
       - run: >-
           cargo nextest run --profile live -p rustango --features postgres,media,testkit
-          --test media_live
+          --test services_live -E 'test(/^media_live::/)'
       - run: >-
           cargo nextest run --profile live -p rustango --features postgres,media,testkit
-          --test media_collections_tags_live
+          --test services_live -E 'test(/^media_collections_tags_live::/)'
 
   # v0.41 MySQL parity — the marketing claim is tri-dialect end-to-end
   # since v0.38, but every MySQL `_live.rs` test was skipped silently
@@ -1641,163 +1583,24 @@ jobs:
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
           --partition count:${{ matrix.partition }}/3
-          -E '(binary(=jobs_mysql_live) |
-          binary(=jobs_worker_survives_tri) |
-          binary(=mysql_live) |
-          binary(=explain_pool_tri) |
-          binary(=pool_acquire_ping_tri) |
-          binary(=bulk_upsert_tri) |
-          binary(=save_if_tri) |
-          binary(=temp_tables_tri) |
-          binary(=write_edges_tri) |
-          binary(=values_tri) |
-          binary(=decimal_places_tri) |
-          binary(=model_shortcut_scopes_tri) |
-          binary(=audit_pool_writes_tri) |
-          binary(=audit_bulk_writes_tri) |
-          binary(=audit_view_writes_tri) |
-          binary(=admin_audit_scope_tri) |
-          binary(=admin_row_scope_tri) |
-          binary(=admin_list_state_tri) |
-          binary(=used_jti_store_tri) |
-          binary(=admin_write_errors_tri) |
-          binary(=admin_write_targets_tri) |
-          binary(=admin_inline_blank_rows_tri) |
-          binary(=sealed_writers_tri) |
-          binary(=template_views_fk_targets_tri) |
-          binary(=admin_edit_tri) |
-          binary(=crud_refusals_tri) |
-          binary(=admin_audit_writes_tri) |
-          binary(=orm_bounded_dml_tri) |
-          binary(=orm_relations_tri) |
-          binary(=prefetch_related_tri) |
-          binary(=orm_relation_edges_tri) |
-          binary(=orm_query_edges_tri) |
-          binary(=orm_query_shapes_tri) |
-          binary(=orm_claim_lock_tri) |
-          binary(=orm_core_counts_tri) |
-          binary(=pool_conn_tri) |
-          binary(=orm_dialect_tri) |
-          binary(=atomic_savepoints_tri) |
-          binary(=atomic_joined_reads_tri) |
-          binary(=atomic_sites_tri) |
-          binary(=on_commit_tri) |
-          binary(=atomic_options_tri) |
-          binary(=atomic_request_tri) |
-          binary(=atomic_request_tenant_tri) |
-          binary(=executor_on_forms_tri) |
-          binary(=get_or_create_atomic_tri) |
-          binary(=regex_tri) |
-          binary(=testkit_matrix_forms_tri) |
-          binary(=viewset_natural_pk_tri) |
-          binary(=viewset_write_allowlist_tri) |
-          binary(=viewset_json_values_tri) |
-          binary(=viewset_filters_tri) |
-          binary(=viewset_serializer_patch_tri) |
-          binary(=unique_together_validator_tri) |
-          binary(=inserted_pk_readback_tri) |
-          binary(=sso_link_tri) |
-          binary(=sso_policy_tri) |
-          binary(=sso_shared_console_tri) |
-          binary(=tenant_purge_tri) |
-          binary(=resolver_per_registry_tri) |
-          binary(=org_host_claims_tri) |
-          binary(=org_admin_claims_tri) |
-          binary(=tenancy_manage_tri) |
-          binary(=manage_commands_tri) |
-          binary(=db_servers_tri) |
-          binary(=admin_create_users_tri) |
-          binary(=logout_revokes_sessions_tri) |
-          binary(=tenant_admin_state_tri) |
-          binary(=operator_last_active_tri) |
-          binary(=basic_auth_cache_tri) |
-          binary(=tenant_login_field_tri) |
-          binary(=api_key_hmac_tri) |
-          binary(=system_chain_order_tri) |
-          binary(=migrate_engine_v2_refusal_tri) |
-          binary(=migrate_v2_hist_tri) |
+          -E '((binary(=admin) & test(/^viewset_bulk_create_is_atomic::/)) |
+          (binary(=admin_tri) & test(/^(admin_audit_scope_tri|admin_audit_writes_tri|admin_authz_edges_tri|admin_create_defaults_tri|admin_create_users_tri|admin_edit_tri|admin_inline_blank_rows_tri|admin_list_state_tri|admin_row_scope_tri|admin_self_deactivate_tri|admin_totp_replay_tri|admin_write_errors_tri|admin_write_targets_tri|crud_refusals_tri|single_db_admin_tri|template_views_fk_targets_tri|template_views_object_permissions_tri|template_views_typed_binds_tri|view_global_scopes_tri|viewset_filters_tri|viewset_json_values_tri|viewset_natural_pk_tri|viewset_object_permissions_tri|viewset_serializer_patch_tri|viewset_superuser_fields_tri|viewset_write_allowlist_tri)::/)) |
+          (binary(=auth) & test(/^sso_provider_ddl::/)) |
+          (binary(=auth_live) & test(/^tenant_request_scope_live::/)) |
+          (binary(=auth_tri) & test(/^(agent_grants_unique_tri|api_key_hmac_tri|basic_auth_cache_tri|boot_races_tri|db_servers_tri|login_throttle_cache_tri|logout_revokes_sessions_tri|operator_console_totp_tri|operator_last_active_tri|org_admin_claims_tri|org_host_claims_tri|password_reset_links_tri|permissions_inactive_tri|resolver_per_registry_tri|sso_link_tri|sso_policy_tri|sso_shared_console_tri|tenancy_manage_tri|tenant_admin_state_tri|tenant_admin_tables_tri|tenant_cache_keys_tri|tenant_login_field_tri|tenant_purge_tri|tenant_registry_cache_tri|used_jti_store_tri)::/)) |
+          (binary(=extra_sqlite_live) & test(/^(orm_aggregation|orm_delta|orm_joins|orm_json_dates|orm_setops|orm_subquery|orm_window|orm_writes)::/)) |
+          binary(=migrate_tri) |
+          (binary(=misc_live) & test(/^(cache_db_backend_add_live|cache_delete_prefix_live|migrate_progress_live)::/)) |
+          binary(=mysql_only_live) |
+          (binary(=orm_live) & test(/^preflight_live::/)) |
+          binary(=orm_tri) |
+          (binary(=query) & test(/^select_related_multihop::/)) |
+          (binary(=query_live) & test(/^(like_escape_live|queryset_annotate_relation_live|queryset_rel_m2m_gfk_live)::/)) |
           (binary(=rustango) & test(/^migrate::v2::render_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
-          (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
-          binary(=agent_grants_unique_tri) |
-          binary(=mcp_resources_order_tri) |
-          binary(=admin_totp_replay_tri) |
-          binary(=operator_console_totp_tri) |
-          binary(=tenant_admin_tables_tri) |
-          binary(=password_reset_links_tri) |
-          binary(=admin_authz_edges_tri) |
-          binary(=admin_create_defaults_tri) |
-          binary(=admin_self_deactivate_tri) |
-          binary(=single_db_admin_tri) |
-          binary(=permissions_inactive_tri) |
-          binary(=viewset_superuser_fields_tri) |
-          binary(=viewset_object_permissions_tri) |
-          binary(=login_throttle_mysql_live) |
-          binary(=view_global_scopes_tri) |
-          binary(=template_views_typed_binds_tri) |
-          binary(=template_views_object_permissions_tri) |
-          binary(=row_to_json_nulls_tri) |
-          binary(=column_types_tri) |
-          binary(=text_enum_tri) |
-          binary(=m2m_non_int_pk_tri) |
-          binary(=m2m_changed_noop_tri) |
-          binary(=update_validation_tri) |
-          binary(=uuid_v7_pk_writes_tri) |
-          binary(=orm_hunt_fixes_tri) |
-          binary(=orm_tx_helpers_tri) |
-          binary(=orm_save_state_tri) |
-          binary(=fk_on_delete_tri) |
-          binary(=apply_all_index_tri) |
-          binary(=manage_data_verbs_tri) |
-          binary(=boot_races_tri) |
-          binary(=test_db_tri) |
-          binary(=migrate_ddl_tri) |
-          binary(=migrate_autodetect_tri) |
-          binary(=migrate_runner_tri) |
-          binary(=media_tags_mysql_live) |
-          binary(=media_collection_race_tri) |
-          binary(=media_purge_tri) |
-          binary(=media_listing_bounds_tri) |
-          binary(=framework_orm_reads_tri) |
-          binary(=viewset_bulk_create_is_atomic) |
-          binary(=tenancy_manage_mysql_live) |
-          binary(=permissions_mysql_live) |
-          binary(=database_pools_mysql_live) |
-          binary(=migrate_fake_initial_mysql_live) |
-          binary(=migrate_reconcile_mysql_live) |
-          binary(=migrate_drop_index_mysql_live) |
-          binary(=migrate_partial_apply_mysql_live) |
-          binary(=cache_db_backend_add_live) |
-          binary(=cache_delete_prefix_live) |
-          binary(=cache_db_long_keys_tri) |
-          binary(=cache_db_incr_tri) |
-          binary(=tenant_cache_keys_tri) |
-          binary(=tenant_registry_cache_tri) |
-          binary(=login_throttle_cache_tri) |
-          binary(=tenant_request_scope_live) |
-          binary(=like_escape_live) |
-          binary(=migrate_progress_live) |
-          binary(=preflight_live) |
-          binary(=queryset_annotate_relation_live) |
-          binary(=queryset_rel_m2m_gfk_live) |
-          binary(=select_related_multihop) |
-          binary(=sso_provider_ddl) |
-          binary(=mcp_user_keys_mysql_live) |
-          binary(=audit_mysql_live) |
-          binary(=fixtures_mysql_live) |
-          binary(=inspectdb_mysql_live) |
-          binary(=funcs_batch1_mysql_live) |
-          binary(=json_path_tri) |
-          binary(=orm_aggregation) |
-          binary(=orm_subquery) |
-          binary(=orm_window) |
-          binary(=orm_joins) |
-          binary(=orm_setops) |
-          binary(=orm_json_dates) |
-          binary(=orm_writes) |
-          binary(=orm_delta))${{ matrix.v2_skip }}'
+          (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)))${{ matrix.v2_skip }}'
       # These create databases and users, so they run as root. The archive
       # is already extracted by the step above.
       - run: >-
@@ -1807,10 +1610,8 @@ jobs:
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }} --extract-overwrite
           --partition count:${{ matrix.partition }}/3
-          -E 'binary(=server_tenant_tri) |
-          binary(=tenant_database_tri) |
-          binary(=tenant_provision_tri) |
-          binary(=i18n_admin_editor_tri)'
+          -E '(binary(=admin_tri) & test(/^i18n_admin_editor_tri::/)) |
+          (binary(=auth_tri) & test(/^(server_tenant_tri|tenant_database_tri|tenant_provision_tri)::/))'
       # Builds the archive cannot stand in for, once per run. `--features
       # mysql` alone is the common config (#1277 needs both it and
       # `--all-features`), and the `decimal` modules compile only without
@@ -1825,11 +1626,11 @@ jobs:
       - if: matrix.partition == 1
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target-narrow
-        run: cargo nextest run --profile live -p rustango --features mysql --test mysql_live
+        run: cargo nextest run --profile live -p rustango --features mysql --test mysql_only_live -E 'test(/^mysql_live::/)'
       - if: matrix.partition == 1
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target-narrow
-        run: cargo nextest run --profile live -p rustango --features mysql,testkit --test orm_core_counts_tri --test values_tri decimal
+        run: cargo nextest run --profile live -p rustango --features mysql,testkit --test orm_tri -E 'test(/^(orm_core_counts_tri|values_tri)::/) & test(decimal)'
 
   # The other server jobs run one test at a time, so every test lands on
   # slot 0. This one runs suites on `Backend::pool` in parallel, so the
@@ -1911,11 +1712,8 @@ jobs:
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
-          -E 'binary(=bulk_upsert_tri) |
-          binary(=values_tri) |
-          binary(=explain_pool_tri) |
-          binary(=fixtures_mysql_live) |
-          binary(=audit_mysql_live)'
+          -E '(binary(=mysql_only_live) & test(/^(audit_mysql_live|fixtures_mysql_live)::/)) |
+          (binary(=orm_tri) & test(/^(bulk_upsert_tri|explain_pool_tri|values_tri)::/))'
 
   # PostGIS geometry live suite (#443). The regular `postgres_test` runs
   # against `pgvector/pgvector:pg16`, which has no PostGIS, so the
@@ -1960,8 +1758,8 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest@0.9.114
-      - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_geometry_postgis_live
-      - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_spatial_queries_postgis_live
+      - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test query_live -E 'test(/^gis_geometry_postgis_live::/)'
+      - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test query_live -E 'test(/^gis_spatial_queries_postgis_live::/)'
 
   # End-to-end playwright suite for the multi-app rustango showcase.
   # The showcase is a severed workspace under examples/showcase/ that

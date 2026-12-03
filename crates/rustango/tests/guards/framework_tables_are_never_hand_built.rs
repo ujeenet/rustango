@@ -55,7 +55,7 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-#[path = "support/rust_files.rs"]
+#[path = "../support/rust_files.rs"]
 mod rust_files;
 use rust_files::rust_files;
 

@@ -7,12 +7,12 @@
 //! That side-by-side mount is the whole point: one model, one pool, two front
 //! doors. In-memory SQLite, no external services.
 //!
-//! Run: `cargo test -p rustango --features sqlite --test html_and_api_contrast_sqlite_live`
+//! Run: `cargo test -p rustango --features sqlite --test admin_sqlite_live html_and_api_contrast_sqlite_live::`
 
 // The ViewSet half needs `admin`.
 #![cfg(all(feature = "template_views", feature = "admin", feature = "sqlite"))]
 
-#[path = "support/doc_snippet.rs"]
+#[path = "../support/doc_snippet.rs"]
 mod doc_snippet;
 
 use std::sync::Arc;

@@ -18,7 +18,7 @@ forme de `JwtLifecycle` — et un routeur clé en main qui monte pour vous
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_jwt_api.rs) —
 > `cargo test -p auth_demo --test auth_jwt_api`. Les endpoints HTTP sont
 > cloisonnés par tenant et éprouvés de bout en bout par le propre
-> `crates/rustango/tests/tenant_auth_live.rs` du framework.
+> `crates/rustango/tests/auth_live/tenant_auth_live.rs` du framework.
 
 > **Un terme vous est inconnu ?** *token d'accès/de rafraîchissement*,
 > *rotation*, *révocation* — voir le [glossaire](glossary.md).

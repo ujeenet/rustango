@@ -54,7 +54,7 @@
 //! which is wired into the `sqlite_litmus` CI job and so also catches a
 //! Postgres-only method presented as portable.
 //!
-//! Run: `cargo test -p rustango --test docs_contract`
+//! Run: `cargo test -p rustango --test guards docs_contract::`
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

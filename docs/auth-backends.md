@@ -19,8 +19,8 @@ result.
 > feature.
 >
 > **Runnable version:** every snippet is copied from
-> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_backends_doc.rs)
-> (`cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`).
+> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_backends_doc.rs)
+> (`cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`).
 
 ## Table of contents
 

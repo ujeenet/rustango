@@ -1,7 +1,7 @@
 //! Tri-dialect parity for `.values().annotate()` — closes #292 / T2.8.
 //!
 //! The GROUP BY auto-inference rules (issue #75) are already exercised
-//! by `tests/groupby_inference.rs` on Postgres alone. This file
+//! by `tests/query/groupby_inference.rs` on Postgres alone. This file
 //! confirms the **same** IR produces structurally-correct SQL on
 //! Postgres, MySQL, and SQLite, plus that filtering by an `.annotate()`
 //! alias lands in HAVING (not WHERE) on every backend.

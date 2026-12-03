@@ -20,8 +20,8 @@ toucher au code appelant.
 > Envoi en file : `rustango::email_jobs`.
 >
 > **Version exécutable :** les snippets de construction, d'envoi, de validation et de test sont copiés depuis
-> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/email_doc.rs)
-> (`cargo test -p rustango --test email_doc`) ; les helpers d'envoi et les pièces jointes
+> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/email_doc.rs)
+> (`cargo test -p rustango --test docs email_doc::`) ; les helpers d'envoi et les pièces jointes
 > sont mis à l'épreuve par `email_send_helpers.rs` et `email_attachments.rs`.
 
 ## Table des matières

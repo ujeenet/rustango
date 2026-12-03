@@ -4,11 +4,11 @@
 //! in-file tests in `src/uploads.rs` and by `media_sqlite_live.rs`; the
 //! avatar example compiles and runs here on SQLite.
 //!
-//! Run: `cargo test -p rustango --test files_doc`
+//! Run: `cargo test -p rustango --test docs files_doc::`
 
 #![cfg(all(feature = "storage", feature = "uploads"))]
 
-#[path = "support/doc_snippet.rs"]
+#[path = "../support/doc_snippet.rs"]
 mod doc_snippet;
 
 use rustango::storage::{InMemoryStorage, LocalStorage, Storage};
@@ -172,7 +172,7 @@ mod step3 {
 // `avatar_routes` is used only by the `main.rs` example, which needs `batteries`.
 #[allow(dead_code)]
 #[rustfmt::skip]
-mod blog {
+pub(crate) mod blog {
     pub mod models {
         use rustango::{Auto, Model};
 
@@ -290,7 +290,7 @@ mod blog {
     feature = "batteries",
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
-#[path = "support/scaffold_urls.rs"]
+#[path = "../support/scaffold_urls.rs"]
 mod urls;
 
 /// The avatar example's `Cli` chain in `main.rs`.
@@ -301,8 +301,8 @@ mod urls;
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod avatar_main {
-    use crate as myblog;
-    use crate::urls;
+    use crate::files_doc as myblog;
+    use super::urls;
 
     async fn run(
         loaded: Result<rustango::config::Settings, rustango::config::ConfigError>,

@@ -19,8 +19,8 @@ en tu terminal a SMTP real con un cambio de una línea — sin tocar el código 
 > Envío encolado: `rustango::email_jobs`.
 >
 > **Versión ejecutable:** los snippets de construir, enviar, validar y probar se copian de
-> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/email_doc.rs)
-> (`cargo test -p rustango --test email_doc`); los ayudantes de envío y los adjuntos
+> [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/email_doc.rs)
+> (`cargo test -p rustango --test docs email_doc::`); los ayudantes de envío y los adjuntos
 > se someten a prueba mediante `email_send_helpers.rs` y `email_attachments.rs`.
 
 ## Tabla de contenidos

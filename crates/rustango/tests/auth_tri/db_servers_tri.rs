@@ -3,7 +3,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
-#[path = "support/field_text.rs"]
+#[path = "../support/field_text.rs"]
 mod field_text;
 
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use rustango::tenancy::{
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 const KEY: &str = "db-servers-tri-key-0123456789abcdef0123";

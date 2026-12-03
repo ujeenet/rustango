@@ -326,7 +326,7 @@ When you add a new feature, follow these steps:
 6. **Put integration tests in `crates/rustango/tests/<name>.rs`** for the end-to-end story.
 7. **Don't add a new error type unless the existing ones don't fit** — extend an existing enum first.
 8. **Follow the [return-type guide](#return-types)** when choosing `Result`, `Option`, or `bool`.
-9. **Adding a `manage` subcommand?** Wire it into the `match cmd` dispatcher and `print_help`, add a test in `crates/rustango/tests/migrate_manage.rs`, and document a row in `docs/manage.md`.
+9. **Adding a `manage` subcommand?** Wire it into the `match cmd` dispatcher and `print_help`, add a test in `crates/rustango/tests/migrate/migrate_manage.rs`, and document a row in `docs/manage.md`.
 10. **Update `CHANGELOG.md`** with an `Added` entry under the next version.
 
 When you break the API:

@@ -15,6 +15,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
 - A pool statement outside any block no longer clones the pool to look for one.
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
+- Contributors: the crate's integration tests build as 28 binaries (`tests/<binary>/<suite>.rs`) instead of one per file; run one suite with `cargo test --test <binary> <suite>::`. The workspace dev/test profiles turn incremental back on with line-table debug info.
 
 ### Removed
 

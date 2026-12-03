@@ -21,7 +21,7 @@ use rustango::tenancy::{
 };
 use tower::ServiceExt as _;
 
-#[path = "support/member_sign_in.rs"]
+#[path = "../support/member_sign_in.rs"]
 mod member_sign_in;
 use member_sign_in::{find_or_provision_app_member, MemberSignIn};
 

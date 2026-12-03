@@ -238,7 +238,7 @@ mod tests {
         // and the dialect dispatch works end-to-end. We don't
         // bootstrap a model here (a Model derive inside a test mod
         // can't satisfy inventory's `super::` lookup); the live
-        // round-trip check is in `tests/sqlite_live.rs`.
+        // round-trip check is in `tests/orm_live/sqlite_live.rs`.
         let sqlx_pool = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")

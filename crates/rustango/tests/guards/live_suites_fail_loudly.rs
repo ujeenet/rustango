@@ -28,6 +28,9 @@
 use std::fs;
 use std::path::Path;
 
+#[path = "../support/suites.rs"]
+mod suites;
+
 /// `connect(<anything>).await.ok()` — the Result becomes an Option and
 /// the error is gone. Also catches `.ok()?`, which is the same discard.
 ///
@@ -104,11 +107,7 @@ fn no_test_swallows_an_unreachable_database() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut offenders = Vec::new();
 
-    for entry in fs::read_dir(&dir).expect("read tests/") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in suites::all(&dir).into_iter().map(|s| s.path) {
         // This file quotes the idiom in its own docs.
         if path.file_name().and_then(|n| n.to_str()) == Some("live_suites_fail_loudly.rs") {
             continue;
@@ -140,11 +139,7 @@ fn no_test_swallows_an_unreachable_database() {
 fn no_test_skips_a_missing_extension_in_ci() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut offenders = Vec::new();
-    for entry in fs::read_dir(&dir).expect("read tests/") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in suites::all(&dir).into_iter().map(|s| s.path) {
         if path.file_name().and_then(|n| n.to_str()) == Some("live_suites_fail_loudly.rs") {
             continue;
         }

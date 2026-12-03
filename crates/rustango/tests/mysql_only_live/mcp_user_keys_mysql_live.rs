@@ -5,7 +5,7 @@
 //! engine). Activated by `MYSQL_TEST_URL`; skips silently when unset.
 //!
 //!   export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test
-//!   cargo test -p rustango --features mysql,tenancy,mcp,testkit --test mcp_user_keys_mysql_live
+//!   cargo test -p rustango --features mysql,tenancy,mcp,testkit --test mysql_only_live mcp_user_keys_mysql_live::
 
 #![cfg(all(feature = "mysql", feature = "mcp", feature = "testkit"))]
 

@@ -17,7 +17,7 @@
 //! ```bash
 //! docker run -d -p 6399:6379 redis:7-alpine
 //! REDIS_TEST_URL=redis://127.0.0.1:6399/ \
-//!   cargo test -p rustango --features cache,cache-redis --test cache_redis_prefix_live
+//!   cargo test -p rustango --features cache,cache-redis --test services_live cache_redis_prefix_live::
 //! ```
 
 #![cfg(feature = "cache-redis")]

@@ -20,8 +20,8 @@ siehe das [ORM-Kochbuch](orm.md).
 >
 > **Lauffähige Version:** die Feldtyp-Round-Trips, der benutzerdefinierte PK und die
 > SCHEMA-Snippets sind aus
-> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/models_doc.rs) kopiert
-> (`cargo test -p rustango --features sqlite --test models_doc`).
+> [`models_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/models_doc.rs) kopiert
+> (`cargo test -p rustango --features sqlite --test docs models_doc::`).
 
 ## Inhaltsverzeichnis
 

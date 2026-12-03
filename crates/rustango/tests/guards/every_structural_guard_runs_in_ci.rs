@@ -53,6 +53,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../support/suites.rs"]
+mod suites;
+
 /// Repository root, derived from this crate rather than the working
 /// directory — `cargo test` and an IDE runner disagree about CWD.
 fn repo_root() -> PathBuf {
@@ -134,38 +137,33 @@ fn guards_job(yaml: &str) -> String {
     out
 }
 
-/// Is `target` named as a `--test` argument, as a whole word?
-///
-/// Whole word, not a prefix. `job.contains("--test every_serving")`
-/// was satisfied by the listed `--test every_serving_path_is_observable`,
-/// so a new `every_serving.rs` would have reported as covered. No pair
-/// collides today, but `every_serve_*` and `every_serving_*` show how
-/// crowded the namespace already is.
-fn names_target(job: &str, target: &str) -> bool {
-    job.split("--test ").skip(1).any(|chunk| {
-        let name: String = chunk
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        name == target
-    })
+/// The job's `run:` commands, one string each, so one step's `-E` filter
+/// cannot narrow another step's binaries.
+fn commands(job: &str) -> Vec<String> {
+    job.split("- run:").skip(1).map(str::to_owned).collect()
 }
 
-/// Every `tests/*.rs` that is a structural guard, by the property above.
+/// Is suite `target` run by one of the job's commands?
+///
+/// By suite, not by text: `job.contains("--test every_serving")` was
+/// satisfied by the listed `--test guards every_serving_path_is_observable::`.
+fn names_target(job: &str, bins: &suites::Binaries, target: &str) -> bool {
+    commands(job)
+        .iter()
+        .any(|c| suites::selected(c, bins).contains(target))
+}
+
+fn tests_dir(root: &Path) -> PathBuf {
+    root.join("crates/rustango/tests")
+}
+
+/// Every suite that is a structural guard, by the property above.
 fn structural_guards(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let dir = root.join("crates/rustango/tests");
-    for entry in std::fs::read_dir(&dir).expect("tests/ is readable") {
-        let path = entry.expect("dir entry").path();
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
-        let src = std::fs::read_to_string(&path).unwrap_or_default();
+    for suite in suites::all(&tests_dir(root)) {
+        let src = std::fs::read_to_string(&suite.path).unwrap_or_default();
         if reads_the_source_tree(&src) && !has_crate_gate(&src) && !every_test_ignored(&src) {
-            out.push(stem.to_owned());
+            out.push(suite.name);
         }
     }
     out.sort();
@@ -178,10 +176,11 @@ fn every_structural_guard_is_named_in_the_guards_job() {
     let yaml =
         std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = guards_job(&yaml);
+    let bins = suites::binaries(&tests_dir(&root));
 
     let missing: Vec<String> = structural_guards(&root)
         .into_iter()
-        .filter(|stem| !names_target(&job, stem))
+        .filter(|stem| !names_target(&job, &bins, stem))
         .collect();
 
     assert!(
@@ -192,7 +191,7 @@ fn every_structural_guard_is_named_in_the_guards_job() {
          (`needs: gate`) and therefore never run on an unlabelled pull request — the \
          state five of them were found in, and the failure mode #1437 / #1548 / #1572 \
          are all instances of.\n\n\
-         Add `--test <name>` to the `guards` job in .github/workflows/ci.yml."
+         Move the file into `tests/guards/` (and its `main.rs`), which the `guards` job runs."
     );
 }
 
@@ -248,31 +247,19 @@ fn every_guard_named_in_the_job_still_exists() {
     let yaml =
         std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml is readable");
     let job = guards_job(&yaml);
+    let bins = suites::binaries(&tests_dir(&root));
 
-    let mut absent: Vec<String> = Vec::new();
-    for chunk in job.split("--test ").skip(1) {
-        let name: String = chunk
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if name.is_empty() {
-            continue;
-        }
-        if !root
-            .join("crates/rustango/tests")
-            .join(format!("{name}.rs"))
-            .exists()
-        {
-            absent.push(name);
-        }
-    }
+    let mut absent: Vec<String> = commands(&job)
+        .iter()
+        .flat_map(|c| suites::unknown(c, &bins))
+        .collect();
     absent.sort();
     absent.dedup();
 
     assert!(
         absent.is_empty(),
-        "the `guards` job names target(s) with no file: {absent:?} — renamed, deleted, \
-         or mistyped in ci.yml"
+        "the `guards` job names binaries or suites that do not exist: {absent:?} — renamed, \
+         deleted, or mistyped in ci.yml"
     );
 }
 
@@ -280,26 +267,53 @@ fn every_guard_named_in_the_job_still_exists() {
 mod parser_tests {
     use super::*;
 
+    /// Each name below is a one-suite binary of the same name.
+    fn bins(names: &[&str]) -> suites::Binaries {
+        names
+            .iter()
+            .map(|n| ((*n).to_owned(), [(*n).to_owned()].into()))
+            .collect()
+    }
+
     #[test]
     fn a_trailing_comment_cannot_vouch_for_a_guard() {
         let yaml =
             "\n  guards:\n    steps:\n      - run: cargo fmt  # not --test sneaky\n\n  next:\n";
-        assert!(!names_target(&guards_job(yaml), "sneaky"));
+        assert!(!names_target(
+            &guards_job(yaml),
+            &bins(&["sneaky"]),
+            "sneaky"
+        ));
     }
 
     #[test]
     fn a_name_is_matched_whole_not_as_a_prefix() {
         let job = "      - run: cargo test --test every_serving_path_is_observable\n";
-        assert!(names_target(job, "every_serving_path_is_observable"));
-        assert!(!names_target(job, "every_serving"));
+        let b = bins(&["every_serving_path_is_observable", "every_serving"]);
+        assert!(names_target(job, &b, "every_serving_path_is_observable"));
+        assert!(!names_target(job, &b, "every_serving"));
+    }
+
+    #[test]
+    fn one_steps_filter_does_not_narrow_another_step() {
+        let job = "      - run: cargo nextest run --test g\n      - run: cargo nextest run --test g -E 'test(/^b::/)'\n";
+        let b: suites::Binaries =
+            [("g".to_owned(), ["a".to_owned(), "b".to_owned()].into())].into();
+        assert!(
+            names_target(job, &b, "a"),
+            "the second step's filter narrowed the first"
+        );
     }
 
     #[test]
     fn the_block_stops_at_the_next_job_including_hyphenated_ones() {
         let yaml = "\n  guards:\n      - run: cargo test --test a\n\n  deny-examples:\n      - run: cargo test --test b\n";
         let block = guards_job(yaml);
-        assert!(names_target(&block, "a"));
-        assert!(!names_target(&block, "b"), "read past `deny-examples:`");
+        assert!(names_target(&block, &bins(&["a", "b"]), "a"));
+        assert!(
+            !names_target(&block, &bins(&["a", "b"]), "b"),
+            "read past `deny-examples:`"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! MCP Slice 1 (#1014) acceptance — an MCP client completes `initialize` +
 //! `ping` over the Streamable-HTTP transport, and the router mounts.
 //!
-//! Run: `cargo test -p rustango --features mcp --test mcp_slice1`.
+//! Run: `cargo test -p rustango --features mcp --test misc mcp_slice1::`.
 #![cfg(feature = "mcp")]
 
 use axum::body::Body;

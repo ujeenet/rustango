@@ -1,8 +1,8 @@
 # cargo-nextest configuration.
 #
-# `cargo test` builds one binary per integration-test file and runs them
-# **one binary at a time**, threading only within each. With ~570 test
-# targets that leaves most cores idle: measured on this workspace,
+# `cargo test` runs the test binaries (one per `tests/<binary>/`) **one at
+# a time**, threading only within each. Measured when there were ~570
+# per-file targets,
 # `--features sqlite,tenancy` takes 49.7s at 266% CPU. nextest runs every
 # test as its own process across all cores — same suite, 18.1s at 882%.
 #
@@ -72,4 +72,5 @@ status-level = "retry"
 # variables. The suite-wide `tokio::sync::Mutex` guards that exist for
 # those remain correct and harmless under nextest, and are still required
 # for `cargo test`, which stays the fallback. Do not remove them on the
-# strength of nextest alone.
+# strength of nextest alone. Under `cargo test` every suite of a binary
+# shares one process, so a guard local to one suite file isolates nothing.

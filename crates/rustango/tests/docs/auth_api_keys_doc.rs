@@ -1,7 +1,7 @@
 //! Backing test for `docs/auth-api-keys.md` — the standalone `api_keys` helper
 //! (generate → store prefix+hash → verify). Pure, no DB.
 //!
-//! Run: `cargo test -p rustango --test auth_api_keys_doc`
+//! Run: `cargo test -p rustango --test docs auth_api_keys_doc::`
 
 #![cfg(feature = "api_keys")]
 

@@ -14,7 +14,7 @@
 //!     RUSTANGO_S3_TEST_SECRET=rustango-test-secret \
 //!     RUSTANGO_S3_TEST_BUCKET=rustango-test \
 //!     RUSTANGO_S3_TEST_ENDPOINT=http://127.0.0.1:9100 \
-//!     cargo test -p rustango --test media_live_seed -- --ignored --nocapture
+//!     cargo test -p rustango --test services_live media_live_seed:: -- --ignored --nocapture
 //! ```
 
 use std::sync::Arc;

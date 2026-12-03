@@ -21,7 +21,7 @@ use rustango::tenancy::{Org, StorageMode, TenantPools};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 /// What the crate-registered command saw: dialect and arguments.

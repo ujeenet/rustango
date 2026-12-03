@@ -77,4 +77,4 @@
 //! - **`inspectdb` on a legacy composite-PK table.** It warns, picks
 //!   one column, and you add the surrogate column by hand.
 
-// Doc-only module; the pattern is exercised in `tests/composite_pk_pattern.rs`.
+// Doc-only module; the pattern is exercised in `tests/orm/composite_pk_pattern.rs`.

@@ -1251,7 +1251,7 @@ let author_posts = author.post_set(&pool).await?;
 
 Für eine Liste von Eltern lädt `fetch_with_prefetch_related` eine Many-to-many- (`m2m(name = "tags", ...)`) oder Reverse-FK-Relation (`reverse_has(name = "items", ...)`) über ihren Namen. Es führt eine Abfrage für die Eltern und eine für die Relation aus, egal wie viele Eltern es sind.
 
-`rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` liefert `Vec<(Post, Vec<Tag>)>`. Um die verwandten Zeilen zu filtern oder zu sortieren, übergib ein Queryset an `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; ein Limit darauf gilt für alle Eltern zusammen. `crates/rustango/tests/prefetch_related_tri.rs` führt beides auf PostgreSQL, MySQL und SQLite aus.
+`rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` liefert `Vec<(Post, Vec<Tag>)>`. Um die verwandten Zeilen zu filtern oder zu sortieren, übergib ein Queryset an `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; ein Limit darauf gilt für alle Eltern zusammen. `crates/rustango/tests/orm_tri/prefetch_related_tri.rs` führt beides auf PostgreSQL, MySQL und SQLite aus.
 
 - Die Eltern-Keys gehen in eine `IN`-Liste, gebunden als ein Wert: ein PostgreSQL-Array, ein JSON-Array auf MySQL und SQLite. Keys, die eine solche Liste nicht trägt (Datumswerte, Dezimalzahlen, UUIDs auf SQLite), werden einzeln gebunden und jenseits des Bind-Limits in Chargen geteilt (65.535 auf MySQL, 32.766 auf SQLite).
 - Eine Many-to-many-Relation joint ihre Through-Tabelle, ein Tag, den viele Posts teilen, kommt also unter jedem Post einmal zurück. Integer-, `String`- und `Uuid`-Keys funktionieren alle.

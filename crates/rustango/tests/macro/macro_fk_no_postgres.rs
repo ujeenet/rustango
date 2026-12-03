@@ -13,7 +13,7 @@
 //! see the model derive but not the accessor. This file pins that
 //! invariant — if the cfg gate ever regresses, this file fails to
 //! compile under `cargo build -p rustango --no-default-features
-//! --features sqlite,tenancy --test macro_fk_no_postgres`, which the
+//! --features sqlite,tenancy --test macro macro_fk_no_postgres::`, which the
 //! `sqlite_litmus` CI job runs.
 
 use rustango::sql::{Auto, ForeignKey};

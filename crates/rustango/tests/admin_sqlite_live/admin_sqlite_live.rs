@@ -16,7 +16,7 @@
 //!
 //! Requires the `sqlite` + `admin` features (no postgres / tenancy).
 //! Run with: `cargo test --no-default-features --features sqlite,admin
-//!           --test admin_sqlite_live`.
+//!           --test admin_sqlite_live admin_sqlite_live::`.
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 

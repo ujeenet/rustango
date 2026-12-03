@@ -18,7 +18,7 @@ duración, un token de *refresco* de larga duración, rotación en el refresco, 
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_jwt_api.rs) —
 > `cargo test -p auth_demo --test auth_jwt_api`. Los endpoints HTTP están
 > delimitados por tenant y se ejercitan de extremo a extremo por el propio
-> `crates/rustango/tests/tenant_auth_live.rs` del framework.
+> `crates/rustango/tests/auth_live/tenant_auth_live.rs` del framework.
 
 > **¿Algún término te resulta nuevo?** *token de acceso/de refresco*,
 > *rotación*, *revocación* — consulta el [glosario](glossary.md).

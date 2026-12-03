@@ -19,7 +19,7 @@ use rustango::sql::{
 use rustango::{tri_dialect_test, Model};
 
 #[cfg(all(feature = "tenancy", any(feature = "postgres", feature = "mysql")))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 #[derive(Model, Debug, Clone, PartialEq)]

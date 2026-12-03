@@ -35,7 +35,7 @@ impl Backend {
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

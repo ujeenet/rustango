@@ -5,7 +5,7 @@
 //! `BEGIN IMMEDIATE` and cancellation. The per-backend differences are in the
 //! `atomic_*_tri` suites.
 //!
-//! Run: `cargo test -p rustango --features sqlite --test transactions_doc`
+//! Run: `cargo test -p rustango --features sqlite --test docs transactions_doc::`
 
 #![cfg(feature = "sqlite")]
 

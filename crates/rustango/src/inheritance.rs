@@ -103,4 +103,4 @@
 //! struct, and traits are more flexible: a model can implement many
 //! of them, but could only have one abstract parent.
 
-// Doc-only module; the patterns live in `tests/inheritance_patterns.rs`.
+// Doc-only module; the patterns live in `tests/orm/inheritance_patterns.rs`.

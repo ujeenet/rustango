@@ -21,7 +21,7 @@ use rustango::tenancy::{
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
+#[path = "../support/scratch_db.rs"]
 mod scratch_db;
 
 const KEY: &str = "server-tenant-tri-key-0123456789abcdefgh";

@@ -10,7 +10,7 @@
 //!     → create_user_key → verify raw credential → scope reflects RBAC
 //!     → permission change reflects immediately → revoke → refused
 //!
-//! Run: `cargo test -p rustango --no-default-features --features sqlite,mcp,testkit --test mcp_raw_key`.
+//! Run: `cargo test -p rustango --no-default-features --features sqlite,mcp,testkit --test misc mcp_raw_key::`.
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 

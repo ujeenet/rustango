@@ -5483,7 +5483,7 @@ mod cursor_tests {
     ///
     /// The tiebreaker is what stops a page boundary inside a run of
     /// equal cursor values from skipping the rest of the run — see
-    /// `tests/cursor_pagination_on_a_timestamp.rs` for the end-to-end
+    /// `tests/guards/cursor_pagination_on_a_timestamp.rs` for the end-to-end
     /// version.
     #[test]
     fn composite_tokens_round_trip_both_components() {

@@ -23,11 +23,11 @@ cómo distinguir el tráfico de un inquilino del de otro.
 >
 > **Versión ejecutable:** los ajustes y valores por defecto de aquí están
 > fijados por
-> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_doc.rs)
-> (`cargo test -p rustango --test logging_doc`), el sumidero a fichero por
-> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_file_appender_live.rs),
+> [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/logging_doc.rs)
+> (`cargo test -p rustango --test docs logging_doc::`), el sumidero a fichero por
+> [`logging_file_appender_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_live/logging_file_appender_live.rs),
 > y el campo de inquilino del log de acceso por
-> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/access_log_tenant_sqlite_live.rs).
+> [`access_log_tenant_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/orm_sqlite_live/access_log_tenant_sqlite_live.rs).
 
 ## Tabla de contenidos
 
@@ -194,7 +194,7 @@ filas de arriba.
 > **Un target es una cadena, no una ruta.** `target: "crate::cache"` compila sin
 > problema y luego se queda en un espacio de nombres que ningún filtro casa.
 > Cuarenta y ocho puntos de llamada habían derivado así antes de que
-> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/tracing_targets.rs)
+> [`tracing_targets.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/guards/tracing_targets.rs)
 > empezara a romper la compilación por ello. Si añades targets en tu propio
 > código, usa el nombre real de tu crate.
 

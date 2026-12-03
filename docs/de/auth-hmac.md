@@ -21,8 +21,8 @@ Tower-Layer.
 > `KeyTenantResolver` brauchen `tenancy`).
 >
 > **Lauffähige Version:** Jedes Snippet ist aus
-> [`auth_hmac_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_hmac_doc.rs) kopiert
-> (`cargo test -p rustango --test auth_hmac_doc`).
+> [`auth_hmac_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_hmac_doc.rs) kopiert
+> (`cargo test -p rustango --test docs auth_hmac_doc::`).
 
 ## Inhaltsverzeichnis
 

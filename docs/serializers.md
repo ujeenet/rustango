@@ -24,7 +24,7 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 > **Runnable versions:** the minimal serializer ships in the tested
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/src/post_serializer.rs)
 > example, and the derive's full behavior is covered by the framework's own
-> unit tests — `crates/rustango/tests/serializer_derive.rs` and
+> unit tests — `crates/rustango/tests/admin/serializer_derive.rs` and
 > `serializer_cross_validate.rs`. If a snippet looks off, diff against them.
 
 ---
@@ -557,8 +557,8 @@ covered by the framework's own unit tests (no database needed):
 
 ```bash
 cd crates/rustango
-cargo test --test serializer_derive          # field attrs, method, nested, many, slug, OpenAPI
-cargo test --test serializer_cross_validate  # per-field + cross-field validation aggregation
+cargo test --test admin serializer_derive::          # field attrs, method, nested, many, slug, OpenAPI
+cargo test --test admin serializer_cross_validate::  # per-field + cross-field validation aggregation
 ```
 
 ---

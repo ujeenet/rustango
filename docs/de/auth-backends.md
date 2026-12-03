@@ -19,8 +19,8 @@ abzusichern, und dem `CurrentUser`-Extraktor, um das Ergebnis zu lesen.
 > `tenancy`.
 >
 > **Ausführbare Version:** jeder Ausschnitt ist aus
-> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_backends_doc.rs)
-> kopiert (`cargo test -p rustango --features sqlite,tenancy --test auth_backends_doc`).
+> [`auth_backends_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/auth_backends_doc.rs)
+> kopiert (`cargo test -p rustango --features sqlite,tenancy --test docs auth_backends_doc::`).
 
 ## Inhaltsverzeichnis
 

@@ -14,7 +14,7 @@
 //!
 //!   docker compose up -d mysql
 //!   export MYSQL_TEST_URL=mysql://rustango:rustango@127.0.0.1:3406/rustango_test
-//!   cargo test -p rustango --features mysql,media,testkit --test media_tags_mysql_live
+//!   cargo test -p rustango --features mysql,media,testkit --test mysql_only_live media_tags_mysql_live::
 
 #![cfg(all(feature = "mysql", feature = "media", feature = "testkit"))]
 

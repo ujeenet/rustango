@@ -2,7 +2,7 @@
 //! JSON helpers, and TTL expiry, all on the dependency-free `InMemoryCache`.
 //! (The Redis and DB backends share this exact trait surface.)
 //!
-//! Run: `cargo test -p rustango --test cache_doc`
+//! Run: `cargo test -p rustango --test docs cache_doc::`
 
 #![cfg(feature = "cache")]
 

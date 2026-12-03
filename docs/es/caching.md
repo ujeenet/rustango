@@ -19,10 +19,10 @@ igual, solo cambia la configuración.
 > `cache-redis` (desactivada por defecto).
 >
 > **Versión ejecutable:** cada fragmento está copiado de
-> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_doc.rs)
-> (`cargo test -p rustango --test cache_doc`); el backend de base de datos se
+> [`cache_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs/cache_doc.rs)
+> (`cargo test -p rustango --test docs cache_doc::`); el backend de base de datos se
 > prueba con dogfooding sobre SQLite mediante
-> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/cache_db_backend_sqlite_live.rs).
+> [`cache_db_backend_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/misc_sqlite_live/cache_db_backend_sqlite_live.rs).
 
 ## Tabla de contenidos
 
