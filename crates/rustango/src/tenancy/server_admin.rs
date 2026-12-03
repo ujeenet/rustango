@@ -8,6 +8,7 @@
 //! Tenant databases need PostgreSQL 15 or later: before 15 every login may
 //! create tables in `public` of every shared database (registry, template1).
 
+use crate::sql::DialectKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -87,8 +88,7 @@ impl From<TenantDbError> for TenancyError {
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // one flag per right probed
 pub struct PrivilegeReport {
-    /// `"postgres"`, `"mysql"` or `"sqlite"`.
-    pub backend: &'static str,
+    pub backend: DialectKind,
     pub server_version: Option<String>,
     /// PostgreSQL's major version; `None` on other backends.
     pub pg_major: Option<u32>,
@@ -152,7 +152,7 @@ impl PrivilegeReport {
     /// discarded; MariaDB and Postgres have no dual passwords.
     #[must_use]
     pub fn dual_passwords(&self) -> bool {
-        self.backend == "mysql"
+        self.backend == DialectKind::Mysql
             && self
                 .server_version
                 .as_deref()
@@ -161,7 +161,7 @@ impl PrivilegeReport {
 
     /// Logged in, rights read, none held.
     #[cfg(test)]
-    pub(crate) fn for_tests(backend: &'static str) -> Self {
+    pub(crate) fn for_tests(backend: DialectKind) -> Self {
         Self {
             can_login: true,
             login_error: None,
@@ -177,7 +177,7 @@ impl PrivilegeReport {
         }
     }
 
-    fn refused(backend: &'static str, why: ConnectDiagnosis) -> Self {
+    fn refused(backend: DialectKind, why: ConnectDiagnosis) -> Self {
         Self {
             backend,
             server_version: None,
@@ -499,9 +499,9 @@ impl ServerAdmin {
             }
             Err(TenantDbError::Connect(d)) if d.fault == ConnectFault::AuthFailed => {
                 let backend = if url.starts_with("mysql") {
-                    "mysql"
+                    DialectKind::Mysql
                 } else {
-                    "postgres"
+                    DialectKind::Postgres
                 };
                 Ok(PrivilegeReport::refused(backend, d))
             }
@@ -523,7 +523,7 @@ impl ServerAdmin {
         };
         let d = pool.dialect();
         let mut report = PrivilegeReport {
-            backend: d.name(),
+            backend: d.kind(),
             server_version: None,
             pg_major: None,
             can_login: true,
@@ -1209,7 +1209,7 @@ fn probe_dir(dir: &Path) -> PrivilegeReport {
         let _ = std::fs::remove_file(&probe);
     }
     PrivilegeReport {
-        backend: "sqlite",
+        backend: DialectKind::Sqlite,
         server_version: None,
         pg_major: None,
         can_login: dir.is_dir(),
@@ -1281,12 +1281,12 @@ mod tests {
                 },
             )
         };
-        assert!(report("mysql", "8.0.14").dual_passwords());
-        assert!(report("mysql", "8.4.2-log").dual_passwords());
-        assert!(!report("mysql", "8.0.13").dual_passwords());
-        assert!(!report("mysql", "5.7.44").dual_passwords());
-        assert!(!report("mysql", "11.4.2-MariaDB-ubu2404").dual_passwords());
-        assert!(!report("postgres", "16.4").dual_passwords());
+        assert!(report(DialectKind::Mysql, "8.0.14").dual_passwords());
+        assert!(report(DialectKind::Mysql, "8.4.2-log").dual_passwords());
+        assert!(!report(DialectKind::Mysql, "8.0.13").dual_passwords());
+        assert!(!report(DialectKind::Mysql, "5.7.44").dual_passwords());
+        assert!(!report(DialectKind::Mysql, "11.4.2-MariaDB-ubu2404").dual_passwords());
+        assert!(!report(DialectKind::Postgres, "16.4").dual_passwords());
     }
 
     #[test]
@@ -1369,7 +1369,7 @@ mod tests {
     #[test]
     fn postgres_before_15_cannot_provision() {
         let mut r = PrivilegeReport {
-            backend: "postgres",
+            backend: DialectKind::Postgres,
             server_version: Some("14.9".into()),
             pg_major: pg_major("14.9 (Debian 14.9-1)"),
             can_login: true,

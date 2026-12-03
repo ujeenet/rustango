@@ -582,6 +582,31 @@ async fn new_servers_require_tls(pool: &Pool) {
     assert!(row.tls_warning().is_some(), "an old row with no mode warns");
 }
 
+/// The backend column keeps its plain text and reads back as the typed kind.
+async fn the_backend_column_stays_plain_text(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    db_server::add(&env.registry, &env.spec("plain"), None)
+        .await
+        .unwrap();
+    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT backend FROM rustango_db_servers WHERE name = 'plain'",
+        Vec::new(),
+        &env.registry,
+    )
+    .await
+    .unwrap();
+    let want = match env.backend() {
+        BackendKind::Postgres => "postgres",
+        BackendKind::MySql => "mysql",
+        BackendKind::Sqlite => "sqlite",
+    };
+    assert_eq!(rows[0].0, want);
+    let row = db_server::get(&env.registry, "plain").await.unwrap();
+    assert_eq!(row.backend, env.backend());
+}
+
 /// `reseal-tenant-secrets` re-seals server passwords under the new key.
 async fn reseal_covers_server_passwords(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -1161,6 +1186,7 @@ tri_dialect_test! {
         an_unknown_tenant_url_blocks_removal,
         a_stale_edit_is_refused,
         new_servers_require_tls,
+        the_backend_column_stays_plain_text,
         reseal_covers_server_passwords,
         reseal_covers_operator_totp,
         a_console_post_needs_csrf,

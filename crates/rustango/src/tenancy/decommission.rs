@@ -33,6 +33,7 @@ use super::server_admin::ServerAdmin;
 use super::server_tenant::ServerTenant;
 use super::SchemaName;
 use crate::core::Column as _;
+use crate::sql::DialectKind;
 use crate::sql::{FetcherPool as _, UpdaterPool as _};
 
 /// Caches whose tenant keys a purge deletes.
@@ -697,7 +698,7 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let id = org.id.require()?;
-    let backend = tenant.server.backend_kind()?;
+    let backend = tenant.server.backend;
     let others: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Database))
         .fetch(registry)
@@ -739,7 +740,9 @@ where
             )));
         }
         // MySQL has no per-object check: the global rights decide, before media goes.
-        if report.backend == "mysql" && !(report.can_create_database && report.can_create_user) {
+        if report.backend == DialectKind::Mysql
+            && !(report.can_create_database && report.can_create_user)
+        {
             return Err(TenancyError::Validation(format!(
                 "the admin login of server `{}` may not drop databases and logins (it needs \
                  global DROP and CREATE USER); grant them and purge again",

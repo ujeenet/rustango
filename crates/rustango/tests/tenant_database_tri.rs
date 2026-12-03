@@ -254,7 +254,7 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
         .server_version
         .as_deref()
         .is_some_and(|v| !v.is_empty()));
-    if report.backend == "postgres" {
+    if report.backend == rustango::sql::DialectKind::Postgres {
         assert!(report.pg_major.is_some_and(|m| m >= 15), "{report:?}");
     } else {
         assert_eq!(report.pg_major, None);

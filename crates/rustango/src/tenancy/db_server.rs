@@ -39,10 +39,10 @@ pub struct DbServer {
     #[rustango(verbose_name = "Name")]
     pub name: String,
     /// `postgres`, `mysql` or `sqlite`; always the registry's backend.
-    #[rustango(max_length = 16)]
+    #[rustango(text_enum, max_length = 16)]
     #[rustango(help_text = "`postgres`, `mysql` or `sqlite`. Always the registry's backend.")]
     #[rustango(verbose_name = "Backend")]
-    pub backend: String,
+    pub backend: BackendKind,
     #[rustango(max_length = 255)]
     #[rustango(
         help_text = "Hostname or IP of the database server, e.g. `db.internal`. Not used for SQLite."
@@ -347,16 +347,10 @@ impl DbServer {
     /// Set for a server row saved without a TLS mode.
     #[must_use]
     pub fn tls_warning(&self) -> Option<&'static str> {
-        (self.backend != BackendKind::Sqlite.as_str() && self.tls_mode.is_none()).then_some(
+        (self.backend != BackendKind::Sqlite && self.tls_mode.is_none()).then_some(
             "no TLS mode is saved, so the driver default applies and the password may travel \
              in clear; set one (require is the default for new servers)",
         )
-    }
-
-    /// # Errors
-    /// [`DbServerError::Invalid`] for a row holding an unknown backend.
-    pub fn backend_kind(&self) -> Result<BackendKind, DbServerError> {
-        BackendKind::from_db(&self.backend).map_err(|e| DbServerError::Invalid(e.to_string()))
     }
 
     /// The row as a spec, for an edit that changes some fields.
@@ -374,7 +368,7 @@ impl DbServer {
                 .transpose()?;
         Ok(DbServerSpec {
             name: self.name.clone(),
-            backend: self.backend_kind()?,
+            backend: self.backend,
             host: self.host.clone(),
             port,
             admin_user: self.admin_user.clone(),
@@ -520,7 +514,7 @@ impl DbServer {
         registry: &Pool,
         secrets: &TenantSecrets,
     ) -> Result<Vec<String>, DbServerError> {
-        let backend = self.backend_kind()?;
+        let backend = self.backend;
         let orgs: Vec<Org> = Org::objects()
             .where_(Org::storage_mode.eq(StorageMode::Database))
             .where_(Org::backend_kind.eq_any_spelling(backend))
@@ -571,7 +565,7 @@ impl DbServer {
     /// `Ok` when tenant `url` names exactly the database and login in
     /// `record` on this server; else what differs. Never echoes the URL.
     pub(crate) fn names_record(&self, url: &str, record: &TenantDatabase) -> Result<(), String> {
-        let backend = self.backend_kind().map_err(|e| e.to_string())?;
+        let backend = self.backend;
         self.names_database(backend, url, &record.database_name)?;
         let (_, user) = url_database_and_user(backend, url);
         if backend != BackendKind::Sqlite && user.as_deref() != record.login_name.as_deref() {
@@ -787,7 +781,7 @@ pub async fn add(
     spec: &DbServerSpec,
     password: Option<&LoginPassword>,
 ) -> Result<DbServer, DbServerError> {
-    let mut spec = validate(spec, registry.dialect().name())?;
+    let mut spec = validate(spec, BackendKind::of_pool(registry))?;
     // TLS unless the operator turned it off: the login can drop every database.
     if spec.backend != BackendKind::Sqlite && spec.tls.is_none() {
         spec.tls = Some(TlsMode::Require);
@@ -796,7 +790,7 @@ pub async fn add(
     let mut row = DbServer {
         id: crate::sql::Auto::Unset,
         name: spec.name.clone(),
-        backend: spec.backend.as_str().to_owned(),
+        backend: spec.backend,
         host: None,
         port: None,
         admin_user: None,
@@ -848,13 +842,13 @@ pub async fn update(
     if seen.is_some() && seen != read_at {
         return Err(DbServerError::Stale(row.name));
     }
-    let spec = validate(spec, registry.dialect().name())?;
+    let spec = validate(spec, BackendKind::of_pool(registry))?;
     if spec.name != row.name {
         return Err(DbServerError::Invalid(
             "a database server cannot be renamed; add a new one instead".into(),
         ));
     }
-    if spec.backend.as_str() != row.backend {
+    if spec.backend != row.backend {
         return Err(DbServerError::Invalid(
             "a database server cannot change backend".into(),
         ));
@@ -1075,7 +1069,7 @@ fn trimmed(v: Option<&String>) -> Option<String> {
 /// The spec with blanks dropped and every field checked.
 fn validate(
     spec: &DbServerSpec,
-    registry_backend: &'static str,
+    registry_backend: BackendKind,
 ) -> Result<DbServerSpec, DbServerError> {
     let bad = |m: &str| Err(DbServerError::Invalid(m.to_owned()));
     let name = spec.name.trim().to_owned();
@@ -1088,10 +1082,10 @@ fn validate(
     {
         return bad("a server name is 1 to 64 lowercase letters, digits and inner hyphens");
     }
-    if spec.backend.as_str() != registry_backend {
+    if spec.backend != registry_backend {
         return Err(DbServerError::BackendMismatch {
             server: spec.backend.as_str(),
-            registry: registry_backend,
+            registry: registry_backend.as_str(),
         });
     }
     let host = trimmed(spec.host.as_ref());
@@ -1178,7 +1172,7 @@ mod tests {
         DbServer {
             id: crate::sql::Auto::Unset,
             name: "main".into(),
-            backend: "postgres".into(),
+            backend: BackendKind::Postgres,
             host: Some(host.into()),
             port: Some(6543),
             admin_user: Some("ad min".into()),
@@ -1254,7 +1248,7 @@ mod tests {
     #[tokio::test]
     async fn mysql_spells_tls_its_own_way_and_brackets_ipv6() {
         let mut s = pg("::1");
-        s.backend = "mysql".into();
+        s.backend = BackendKind::MySql;
         s.maintenance_db = None;
         s.tls_mode = Some("verify-full".into());
         let url = s.admin_url().await.unwrap().unwrap();
@@ -1332,7 +1326,7 @@ mod tests {
     #[test]
     fn mysql_default_port_counts() {
         let mut s = pg("db");
-        s.backend = "mysql".into();
+        s.backend = BackendKind::MySql;
         s.port = Some(3306);
         assert_eq!(s.holds(BackendKind::MySql, "mysql://u@DB/t"), Uses::Yes);
         assert_eq!(s.holds(BackendKind::MySql, "mysql://u@db:3307/t"), Uses::No);
@@ -1348,10 +1342,16 @@ mod tests {
             ..DbServerSpec::default()
         };
         for bad in ["db%2Einternal", "db:5432", "db/x", "[::1]"] {
-            assert!(validate(&server(bad), "postgres").is_err(), "{bad}");
+            assert!(
+                validate(&server(bad), BackendKind::Postgres).is_err(),
+                "{bad}"
+            );
         }
         for good in ["db.internal", "::1", "fe80::1", "10.0.0.5"] {
-            assert!(validate(&server(good), "postgres").is_ok(), "{good}");
+            assert!(
+                validate(&server(good), BackendKind::Postgres).is_ok(),
+                "{good}"
+            );
         }
         let dir = |d: &str| DbServerSpec {
             name: "a".into(),
@@ -1366,9 +1366,9 @@ mod tests {
             ("/srv/tenants", "/srv/../etc")
         };
         for bad in ["tenants", "./tenants", up] {
-            assert!(validate(&dir(bad), "sqlite").is_err(), "{bad}");
+            assert!(validate(&dir(bad), BackendKind::Sqlite).is_err(), "{bad}");
         }
-        assert!(validate(&dir(root), "sqlite").is_ok());
+        assert!(validate(&dir(root), BackendKind::Sqlite).is_ok());
     }
 
     #[test]

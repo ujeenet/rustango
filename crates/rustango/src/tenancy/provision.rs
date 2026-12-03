@@ -1672,7 +1672,7 @@ async fn checked_server(
             server.name
         )));
     }
-    if server.backend_kind()? != backend {
+    if server.backend != backend {
         return Err(TenancyError::Validation(format!(
             "database server `{}` is a {} server, but the registry runs on {backend}",
             server.name, server.backend
