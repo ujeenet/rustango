@@ -10,7 +10,9 @@ use rustango::sql::Pool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn get_status(addr: &str, path: &str) -> Option<String> {
-    let mut s = tokio::net::TcpStream::connect(addr).await.ok()?;
+    // TCP to our own server while it boots (not a database): None = not up yet.
+    let conn = tokio::net::TcpStream::connect(addr).await;
+    let mut s = conn.ok()?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).await.ok()?;
     let mut out = String::new();

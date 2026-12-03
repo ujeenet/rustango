@@ -1159,7 +1159,7 @@ impl MediaManager {
     ///
     /// The subtree goes too. Leaving it would leave children pointing
     /// at a parent that no longer resolves: still listed by
-    /// [`Self::list_collections`], and [`Self::collection_path`] on
+    /// [`Self::list_collections_paged`], and [`Self::collection_path`] on
     /// any of them a permanent error.
     pub async fn delete_collection(&self, id: i64) -> Result<(), MediaError> {
         // Both statements in one transaction. Run separately, a
