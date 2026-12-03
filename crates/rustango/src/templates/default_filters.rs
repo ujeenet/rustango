@@ -747,7 +747,7 @@ fn wordwrap(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value>
 /// The first and last character of the local part stay and the middle
 /// becomes `***`. The domain is untouched. A string with no `@` passes
 /// through, and this does not check that the input is a valid address —
-/// use [`crate::validators::validate_email`] for that.
+/// use [`crate::core::validators::validate_email`] for that.
 ///
 /// - `alice@example.com` → `a***e@example.com`
 /// - `a@example.com` → `*@example.com`
@@ -774,7 +774,7 @@ fn mask_email(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> 
 /// - `"not a card"` → `"not a card"`
 ///
 /// Validate at intake with
-/// [`crate::validators::validate_creditcard_luhn`]; use this at render
+/// [`crate::core::validators::validate_creditcard_luhn`]; use this at render
 /// time, for example on a "card on file" line.
 fn mask_card(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
     let Some(s) = value.as_str() else {

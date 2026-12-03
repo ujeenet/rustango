@@ -49,7 +49,7 @@
 //! is not enough, and neither is ticking once per period: each pod ticks
 //! from its own start time.
 //!
-//! [`DistributedLock::once_per_period`]: crate::distributed_lock::DistributedLock::once_per_period
+//! [`DistributedLock::once_per_period`]: crate::cache::distributed_lock::DistributedLock::once_per_period
 
 use std::future::Future;
 use std::pin::Pin;
@@ -68,7 +68,7 @@ struct Task {
     period: Duration,
     factory: JobFactory,
     /// Captured at `every()`: a tick has no caller to inherit from.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
 }
 
 /// Scheduler configuration — register tasks, then `start()` to spawn the runner.
@@ -134,7 +134,7 @@ impl Scheduler {
                 name: name.to_owned(),
                 period,
                 factory,
-                context: crate::task_context::TaskContext::capture(),
+                context: crate::core::task_context::TaskContext::capture(),
             });
     }
 
@@ -458,8 +458,8 @@ mod tests {
     #[cfg(feature = "cache")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn staggered_pods_run_a_locked_job_once_per_window() {
+        use crate::cache::distributed_lock::DistributedLock;
         use crate::cache::{BoxedCache, InMemoryCache};
-        use crate::distributed_lock::DistributedLock;
         const PERIOD: Duration = Duration::from_millis(100);
         // Ticks well inside the window; ticking once per period skips windows.
         const TICK: Duration = Duration::from_millis(10);

@@ -517,7 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> { ... }
 
 **When**: First boot of a brand-new project — confirms the server is alive.
 
-**API**: [`welcome`](../../src/welcome.rs)
+**API**: [`welcome`](../../src/server/welcome.rs)
 
 **Recipe**: handled by `Builder::serve` automatically when no `/` route is mounted; replaced by the first user-defined `Router::route("/", ...)`.
 

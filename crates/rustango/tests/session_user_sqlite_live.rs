@@ -34,8 +34,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{SessionUser, TenantContext};
 use rustango::sql::sqlx;
+use rustango::tenancy::extractors::{SessionUser, TenantContext};
 use rustango::tenancy::{ChainResolver, Org, OrgResolver, TenantPools};
 use tower::ServiceExt;
 
@@ -266,7 +266,7 @@ async fn whoami_with(app: &Router, cookie: &str) -> String {
 /// password change in the login second.
 #[tokio::test]
 async fn session_operator_ends_on_a_same_second_password_change() {
-    use rustango::extractors::SessionOperator;
+    use rustango::tenancy::extractors::SessionOperator;
     use rustango::tenancy::session::{encode, PasswordFingerprint, SessionPayload, COOKIE_NAME};
 
     async fn whoop(SessionOperator(op): SessionOperator) -> String {
@@ -486,7 +486,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
 /// `SessionOperator` refuses a session issued at or before the logout cut-off (#1855).
 #[tokio::test]
 async fn session_operator_ends_at_the_logout_cutoff() {
-    use rustango::extractors::SessionOperator;
+    use rustango::tenancy::extractors::SessionOperator;
     use rustango::tenancy::session::{encode, PasswordFingerprint, SessionPayload, COOKIE_NAME};
 
     async fn whoop(SessionOperator(op): SessionOperator) -> String {

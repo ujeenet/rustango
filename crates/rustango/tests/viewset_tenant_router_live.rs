@@ -25,8 +25,8 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::extractors::TenantContext;
 use rustango::sql::{sqlx, Auto};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, HeaderResolver, StorageMode, TenantPools,
     TenantPoolsConfig,

@@ -8,7 +8,7 @@
 //! ```ignore
 //! use std::time::Duration;
 //! use rustango::cache::Cache;
-//! use rustango::cache_fragment::cached_render;
+//! use rustango::cache::fragment::cached_render;
 //!
 //! async fn render_sidebar(cache: &dyn Cache) -> String {
 //!     cached_render(
@@ -37,7 +37,7 @@
 //! per-tenant data, put the user or tenant id in the key, or one
 //! viewer's HTML will be served to another.
 //!
-//! [`cached_render`]: crate::cache_fragment::cached_render
+//! [`cached_render`]: crate::cache::fragment::cached_render
 
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ where
 /// Use it with [`cached_render`] to invalidate a fragment by hand:
 ///
 /// ```ignore
-/// use rustango::cache_fragment::make_template_fragment_key;
+/// use rustango::cache::fragment::make_template_fragment_key;
 ///
 /// // Build the key for the per-user sidebar fragment.
 /// let key = make_template_fragment_key("sidebar", &[&user_id.to_string()]);

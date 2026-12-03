@@ -262,3 +262,9 @@ pub use sweep::{
 };
 pub use unresolved::TenantRegistry;
 pub use used_jti::{DbJtiStore, UsedJti};
+
+/// Per-request extractors for handlers — tenancy-aware DI. Ships
+/// [`extractors::Tenant`], [`extractors::SessionUser`], and
+/// [`extractors::SessionOperator`].
+#[cfg(feature = "tenancy")]
+pub mod extractors;

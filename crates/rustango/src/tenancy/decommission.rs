@@ -1370,7 +1370,7 @@ mod forget_tests {
                 .await
                 .unwrap();
             assert!(!sid.is_empty());
-            crate::feature_flags::FeatureFlags::new(cache.clone())
+            crate::cache::feature_flags::FeatureFlags::new(cache.clone())
                 .for_tenant(t)
                 .enable_for_user("beta", "5")
                 .await
@@ -1394,7 +1394,7 @@ mod forget_tests {
             .try_acquire("job", std::time::Duration::from_secs(1))
             .await
             .is_none());
-        let flags = |t| crate::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
+        let flags = |t| crate::cache::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
         assert!(!flags(&old).is_enabled_for("beta", "5").await);
         assert!(flags(&heir).is_enabled_for("beta", "5").await);
     }

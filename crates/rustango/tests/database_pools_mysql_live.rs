@@ -75,8 +75,8 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use rustango::extractors::{DatabaseTenantContext, Tenant};
     use rustango::sql::Pool;
+    use rustango::tenancy::extractors::{DatabaseTenantContext, Tenant};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError};
     use tower::ServiceExt as _;

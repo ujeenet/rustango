@@ -489,7 +489,8 @@ async fn bound_tenant_matches(
     bound: &crate::tenancy::TenantSlug,
 ) -> Result<(), Response<Body>> {
     let refuse = || ApiError::forbidden("key is bound to another tenant").into_response();
-    let Some(mounted) = crate::extractors::MountedTenantContext::of(&parts.extensions) else {
+    let Some(mounted) = crate::tenancy::extractors::MountedTenantContext::of(&parts.extensions)
+    else {
         return Err(refuse());
     };
     match mounted.resolve(parts).await {
@@ -576,7 +577,7 @@ fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
     };
     let then = parsed.timestamp();
     // A clock that cannot be read accepts no date.
-    let Ok(now) = crate::clock::unix_now_i64() else {
+    let Ok(now) = crate::core::clock::unix_now_i64() else {
         return false;
     };
     let delta = (now - then).abs();
@@ -1029,7 +1030,7 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
-        use crate::extractors::DatabaseTenantContext;
+        use crate::tenancy::extractors::DatabaseTenantContext;
         use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
         let ctx = Arc::new(DatabaseTenantContext {
             pools: Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(

@@ -18,7 +18,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::distributed_lock::DistributedLock;
+//! use rustango::cache::distributed_lock::DistributedLock;
 //! use std::time::Duration;
 //! use std::sync::Arc;
 //!

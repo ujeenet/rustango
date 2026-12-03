@@ -487,7 +487,7 @@ where
         // wraps a non-square image and renders poorly.
         let static_icon_png_url = format!("{}/icon.png", routes.static_url);
         if path == static_icon_png_url {
-            return crate::welcome::icon_png_response();
+            return crate::server::welcome::icon_png_response();
         }
         // Impersonation handoff. Redeem the console's signed token,
         // set a host-scoped cookie, and redirect to the admin index.

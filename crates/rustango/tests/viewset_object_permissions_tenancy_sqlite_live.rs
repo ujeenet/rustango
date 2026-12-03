@@ -11,10 +11,10 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::extractors::DatabaseTenantContext;
 use rustango::sql::FetcherPool as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
+use rustango::tenancy::extractors::DatabaseTenantContext;
 use rustango::tenancy::middleware::AuthenticatedUser;
 use rustango::tenancy::User;
 use rustango::tenancy::{

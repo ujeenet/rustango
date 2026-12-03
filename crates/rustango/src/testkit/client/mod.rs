@@ -150,7 +150,7 @@ impl TestClient {
 
     /// Mint a tenant session cookie directly into the jar. Bypasses
     /// the login form entirely: subsequent requests look authenticated to
-    /// the [`crate::extractors::SessionUser`] extractor as long as
+    /// the [`crate::tenancy::extractors::SessionUser`] extractor as long as
     /// `user`'s row is `active = true` and its password hash is unchanged.
     ///
     /// Useful when the login flow is incidental to what's being tested
@@ -191,7 +191,7 @@ impl TestClient {
     /// Mint an operator-console session cookie directly into the jar
     /// — `force_login` for the operator stack. Same shape as
     /// [`Self::force_login_tenant_user`] but for the operator
-    /// (control-plane) cookie that [`crate::extractors::SessionOperator`]
+    /// (control-plane) cookie that [`crate::tenancy::extractors::SessionOperator`]
     /// reads.
     ///
     /// Operator sessions aren't slug-bound — operators span all

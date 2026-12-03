@@ -119,7 +119,7 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     ///
     /// **Which ambient context reaches here depends on the queue.**
     /// [`tokio::spawn`] inherits no `tokio::task_local!` state, so the
-    /// queue must carry it — see [`crate::task_context::TaskContext`].
+    /// queue must carry it — see [`crate::core::task_context::TaskContext`].
     ///
     /// Both queues carry the enqueuer's audit source and active
     /// timezone. `PgJobQueue` keeps them in `rustango_jobs.context`,
@@ -600,7 +600,7 @@ struct JobEnvelope {
     /// workers are spawned once at `start()` — by then the caller is
     /// long gone and there is nothing to inherit. The context has to
     /// travel with the job.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
     /// A parked retry's due time; it survives a shutdown and restart.
     not_before: Option<tokio::time::Instant>,
     unique: Option<UniqueKey>,
@@ -1093,7 +1093,7 @@ impl JobQueue for InMemoryJobQueue {
             max_attempts: max_attempts(payload),
             // Captured here, at the hand-off. A worker is spawned at
             // boot and has no caller to inherit from.
-            context: crate::task_context::TaskContext::capture(),
+            context: crate::core::task_context::TaskContext::capture(),
             not_before,
             unique: opts.unique,
         };
@@ -1390,6 +1390,12 @@ async fn dead_letter_job(
         tracing::error!(target: "rustango::jobs", job = job.name, attempts, error = %error, "job dead-lettered");
     }
 }
+
+/// Outbound webhook delivery — POSTs HMAC-signed JSON through the
+/// background job queue, so retries with backoff come for free. See
+/// [`webhook_delivery::WebhookSubscription`].
+#[cfg(feature = "webhook-delivery")]
+pub mod webhook_delivery;
 
 #[cfg(test)]
 mod tests {

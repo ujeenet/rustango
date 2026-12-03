@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::{middleware, Router};
-use rustango::extractors::TenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::mcp::{McpContext, McpError};
 use rustango::sql::sqlx::{self, SqlitePool};
 use rustango::sql::{Auto, Pool};

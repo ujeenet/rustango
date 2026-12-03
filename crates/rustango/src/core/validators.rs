@@ -5,7 +5,7 @@
 //! or any other input-validation flow.
 //!
 //! ```ignore
-//! use rustango::validators::{validate_email, validate_url, validate_slug};
+//! use rustango::core::validators::{validate_email, validate_url, validate_slug};
 //!
 //! pub fn clean_contact(email: &str, website: &str, handle: &str) -> Result<(), ValidationError> {
 //!     validate_email(email)?;
@@ -303,7 +303,7 @@ pub fn is_email(s: &str) -> bool {
 /// [`validate_email`].
 ///
 /// ```ignore
-/// use rustango::validators::validate_email_with_name;
+/// use rustango::core::validators::validate_email_with_name;
 /// assert!(validate_email_with_name("alice@example.com").is_ok());
 /// assert!(validate_email_with_name("Alice <alice@example.com>").is_ok());
 /// assert!(validate_email_with_name("\"Alice C.\" <alice@example.com>").is_ok());
@@ -1498,7 +1498,7 @@ pub fn validate_max_value_f64(n: f64, max: f64) -> Result<(), ValidationError> {
 /// step grid; `code: "invalid_step"` when `step <= 0`.
 ///
 /// ```ignore
-/// use rustango::validators::validate_step_value;
+/// use rustango::core::validators::validate_step_value;
 /// // step=0.5 from offset=0 → 0.0, 0.5, 1.0, 1.5, ... all valid
 /// assert!(validate_step_value(1.5, 0.5, 0.0).is_ok());
 /// assert!(validate_step_value(1.3, 0.5, 0.0).is_err());
@@ -1665,7 +1665,7 @@ pub fn validate_ipv6_address(s: &str) -> Result<(), ValidationError> {
 /// parses as neither IPv4 nor IPv6.
 ///
 /// ```ignore
-/// use rustango::validators::validate_ipv46_address;
+/// use rustango::core::validators::validate_ipv46_address;
 /// assert!(validate_ipv46_address("192.0.2.1").is_ok());
 /// assert!(validate_ipv46_address("2001:db8::1").is_ok());
 /// assert!(validate_ipv46_address("not an ip").is_err());
@@ -1690,7 +1690,7 @@ pub fn validate_ipv46_address(s: &str) -> Result<(), ValidationError> {
 /// When `false`, the IPv4-mapped form is preserved.
 ///
 /// ```ignore
-/// use rustango::validators::clean_ipv6_address;
+/// use rustango::core::validators::clean_ipv6_address;
 /// assert_eq!(
 ///     clean_ipv6_address("2001:0db8:0000:0000:0000:0000:0000:0001", false),
 ///     Some("2001:db8::1".to_owned())
@@ -1840,7 +1840,7 @@ pub fn validate_comma_separated_integer_list(s: &str) -> Result<(), ValidationEr
 /// * Negative integers permitted (`-1,2,-3`)
 ///
 /// ```
-/// use rustango::validators::int_list_validator;
+/// use rustango::core::validators::int_list_validator;
 /// assert!(int_list_validator("1,2,3",     ",", false).is_ok());
 /// assert!(int_list_validator("1 2 3",     " ", false).is_ok());
 /// assert!(int_list_validator("1|-2|3",    "|", true).is_ok());
@@ -1991,7 +1991,7 @@ pub fn validate_file_size_max(actual_bytes: u64, max_bytes: u64) -> Result<(), V
 /// bound is satisfied.
 ///
 /// ```
-/// use rustango::validators::validate_image_dimensions;
+/// use rustango::core::validators::validate_image_dimensions;
 /// // Avatar must be square-ish and at most 2000×2000.
 /// assert!(validate_image_dimensions(1024, 1024, Some(2000), Some(2000), None, None).is_ok());
 /// // Reject too wide.
@@ -2063,7 +2063,7 @@ pub fn validate_image_dimensions(
 /// `allowed_mimetypes` matches.
 ///
 /// ```ignore
-/// use rustango::validators::validate_file_mime_type;
+/// use rustango::core::validators::validate_file_mime_type;
 ///
 /// // Strict allowlist.
 /// assert!(validate_file_mime_type("image/png", &["image/png", "image/jpeg"]).is_ok());

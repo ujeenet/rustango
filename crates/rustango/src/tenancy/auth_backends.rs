@@ -949,7 +949,7 @@ impl JwtBackend {
                 .into_map(),
         );
         let exp = payload.get("exp")?.as_i64()?;
-        if crate::clock::unix_now_for_expiry() >= exp {
+        if crate::core::clock::unix_now_for_expiry() >= exp {
             return None; // expired
         }
         // Absent `typ` is a `JwtBackend::issue` token, which is an access

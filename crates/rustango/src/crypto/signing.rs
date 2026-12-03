@@ -184,7 +184,7 @@ impl TimestampSigner {
     /// stamps 1970, so the value fails any `max_age` check.
     #[must_use]
     pub fn sign(&self, value: &str) -> String {
-        self.sign_at(value, crate::clock::unix_now_or(0))
+        self.sign_at(value, crate::core::clock::unix_now_or(0))
     }
 
     /// [`Self::sign`] with an explicit `unix_seconds`. Used by tests
@@ -217,7 +217,7 @@ impl TimestampSigner {
     /// * [`SignError::Expired`] — value older than `max_age`.
     pub fn unsign(&self, signed: &str, max_age: Option<Duration>) -> Result<String, SignError> {
         // A clock that cannot be read makes every value too old.
-        self.unsign_at(signed, max_age, crate::clock::unix_now_or(u64::MAX))
+        self.unsign_at(signed, max_age, crate::core::clock::unix_now_or(u64::MAX))
     }
 
     /// [`Self::unsign`] with an explicit `now_secs`. Used by tests
@@ -458,7 +458,7 @@ mod tests {
         let signed = s.sign("user=42");
         let max = Some(Duration::from_secs(3600));
         assert!(s.unsign(&signed, max).is_ok());
-        let refused = crate::clock::with_broken_clock(|| s.unsign(&signed, max));
+        let refused = crate::core::clock::with_broken_clock(|| s.unsign(&signed, max));
         assert!(
             matches!(refused, Err(SignError::Expired { .. })),
             "{refused:?}"

@@ -25,13 +25,13 @@ use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::auth::session_store::Session;
+use rustango::cache::page::CachePageLayer;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
-use rustango::cache_page::CachePageLayer;
-use rustango::extractors::TenantScope;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
 use rustango::sql::sqlx;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::{Org, RequestTenant, TenantPathPrefix, TenantPools, TenantSlug};
 use tower::ServiceExt as _;
 

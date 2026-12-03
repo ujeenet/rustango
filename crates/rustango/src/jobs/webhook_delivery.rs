@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! use rustango::http::webhook::SignatureFormat;
-//! use rustango::webhook_delivery::WebhookSubscription;
+//! use rustango::jobs::webhook_delivery::WebhookSubscription;
 //!
 //! // Once per app — register the delivery handler.
 //! WebhookSubscription::register(&queue).await;
@@ -78,11 +78,11 @@
 //!
 //! [`SignatureFormat`]: crate::http::webhook::SignatureFormat
 //! [`verify_delivery`]: crate::http::webhook::verify_delivery
-//! [`WebhookSubscription::header`]: crate::webhook_delivery::WebhookSubscription::header
-//! [`WebhookSubscription::retry_status_codes`]: crate::webhook_delivery::WebhookSubscription::retry_status_codes
-//! [`WebhookSubscription::max_attempts`]: crate::webhook_delivery::WebhookSubscription::max_attempts
-//! [`WebhookSubscription::retry_backoff`]: crate::webhook_delivery::WebhookSubscription::retry_backoff
-//! [`WebhookSubscription::allow_private_targets`]: crate::webhook_delivery::WebhookSubscription::allow_private_targets
+//! [`WebhookSubscription::header`]: crate::jobs::webhook_delivery::WebhookSubscription::header
+//! [`WebhookSubscription::retry_status_codes`]: crate::jobs::webhook_delivery::WebhookSubscription::retry_status_codes
+//! [`WebhookSubscription::max_attempts`]: crate::jobs::webhook_delivery::WebhookSubscription::max_attempts
+//! [`WebhookSubscription::retry_backoff`]: crate::jobs::webhook_delivery::WebhookSubscription::retry_backoff
+//! [`WebhookSubscription::allow_private_targets`]: crate::jobs::webhook_delivery::WebhookSubscription::allow_private_targets
 
 use std::collections::HashMap;
 use std::sync::Arc;

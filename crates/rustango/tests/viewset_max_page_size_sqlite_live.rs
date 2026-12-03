@@ -216,7 +216,7 @@ async fn count_can_be_skipped() {
 /// An `__in` list over the cap is a 400; one at the cap still runs (#1865).
 #[tokio::test]
 async fn in_list_over_the_cap_is_a_400() {
-    let cap = rustango::list_params::MAX_IN_VALUES;
+    let cap = rustango::query::list_params::MAX_IN_VALUES;
     let ids = |n: usize| (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     let app = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()

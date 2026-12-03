@@ -13,7 +13,7 @@ once against the trait; switch from local disk to S3 with a one-line change.
 > *presigned URL* — see the [glossary](glossary.md).
 
 > **Source:** `rustango::storage` (`Storage`, `LocalStorage`, `InMemoryStorage`,
-> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::uploads` (`save_uploads`,
+> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`), and `rustango::media`
 > (`Media`, `MediaManager`) — behind the `storage` / `uploads` / `storage-s3` /
 > `storage-azure` / `media` features (all on by default).
@@ -22,7 +22,7 @@ once against the trait; switch from local disk to S3 with a one-line change.
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
 > (`cargo test -p rustango --test files_doc`); the end-to-end multipart
 > `save_uploads` flow is dogfooded by the in-file tests in
-> `crates/rustango/src/uploads.rs`, and the media library by
+> `crates/rustango/src/storage/uploads.rs`, and the media library by
 > [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
 
 ## Table of contents
@@ -108,7 +108,7 @@ use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 async fn upload(
     State(storage): State<BoxedStorage>,             // router state, see below
@@ -207,7 +207,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rustango::sql::Pool;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 use crate::blog::models::Profile;
 
@@ -404,7 +404,7 @@ basename — stripping directory components (path traversal) and replacing unsaf
 characters:
 
 ```rust
-use rustango::uploads::sanitize_filename;
+use rustango::storage::uploads::sanitize_filename;
 
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"

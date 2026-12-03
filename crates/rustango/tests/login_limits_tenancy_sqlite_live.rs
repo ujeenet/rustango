@@ -20,11 +20,11 @@ use axum::routing::get;
 use axum::Router;
 use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
 use rustango::core::Column as _;
-use rustango::extractors::TenantContext;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
 };
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -78,7 +78,7 @@ impl OrgResolver for FixedResolver {
 
 /// The env's tenant as the `Tenant` extractor builds it.
 #[cfg(feature = "sso")]
-fn tenant_of(env: &Env) -> rustango::extractors::Tenant<sqlx::Sqlite> {
+fn tenant_of(env: &Env) -> rustango::tenancy::extractors::Tenant<sqlx::Sqlite> {
     let sq = match &env.tenant {
         Pool::Sqlite(sq) => sq.clone(),
         #[allow(unreachable_patterns)]
@@ -88,7 +88,7 @@ fn tenant_of(env: &Env) -> rustango::extractors::Tenant<sqlx::Sqlite> {
         o.id = Auto::Set(env.org_id);
         o.slug = env.slug.clone();
     });
-    rustango::extractors::Tenant::for_test_sqlite(org, sq)
+    rustango::tenancy::extractors::Tenant::for_test_sqlite(org, sq)
 }
 
 struct Env {

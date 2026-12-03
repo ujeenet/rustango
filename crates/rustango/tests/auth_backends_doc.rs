@@ -178,7 +178,7 @@ fn app() -> Router {
     // The chain: HTTP Basic (ModelBackend) first, then Bearer API key.
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
 
-    let ctx = Arc::new(rustango::extractors::DatabaseTenantContext {
+    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext {
         pools: Arc::new(
             rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
                 rustango::tenancy::BackendKind::Sqlite,

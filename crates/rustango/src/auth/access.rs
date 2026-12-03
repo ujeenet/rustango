@@ -186,7 +186,7 @@ pub(crate) fn routed_to_tenant(ext: &axum::http::Extensions) -> bool {
     use crate::tenancy::RequestTenant;
     ext.get::<crate::tenancy::request_tenant::DispatchedOrg>()
         .is_some()
-        || crate::extractors::MountedTenantContext::of(ext).is_some()
+        || crate::tenancy::extractors::MountedTenantContext::of(ext).is_some()
         || RequestTenant::get(ext).is_some_and(|t| *t != RequestTenant::Global)
 }
 

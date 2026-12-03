@@ -200,7 +200,7 @@ impl rustango::tenancy::OrgResolver for OneTenant {
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};

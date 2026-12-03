@@ -75,7 +75,12 @@ impl TotpSecret {
 /// Generate the TOTP code for `secret` at the current time.
 #[must_use]
 pub fn generate(secret: &TotpSecret, step_secs: u64, digits: u32) -> String {
-    generate_at(secret, crate::clock::unix_now_or(0), step_secs, digits)
+    generate_at(
+        secret,
+        crate::core::clock::unix_now_or(0),
+        step_secs,
+        digits,
+    )
 }
 
 /// Generate the TOTP code for `secret` at a specific unix timestamp.
@@ -117,7 +122,7 @@ pub fn matched_step(
     window: i64,
 ) -> Option<u64> {
     // A clock that cannot be read accepts no code.
-    let now = crate::clock::unix_now().ok()?;
+    let now = crate::core::clock::unix_now().ok()?;
     matched_step_at(secret, code, now, step_secs, digits, window)
 }
 

@@ -311,7 +311,7 @@ pub struct Cli {
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the
     /// access log and every per-IP limit see the client.
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
-    /// When `true`, mounts [`crate::welcome::welcome_router`] at `/`
+    /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
     /// table silently rewritten by the framework. Set via
@@ -848,7 +848,7 @@ impl Cli {
         Ok(self)
     }
 
-    /// Auto-mount [`crate::welcome::welcome_router`] at `/` so a fresh
+    /// Auto-mount [`crate::server::welcome::welcome_router`] at `/` so a fresh
     /// project boots to a friendly "rustango — it works!" page
     /// instead of an empty-router 404. Default off — projects that
     /// already have a root handler shouldn't have their route table
@@ -1497,7 +1497,7 @@ impl Cli {
         if let Some(s) = &self.settings_for_layers {
             return s.server.drain_timeout();
         }
-        crate::shutdown::DEFAULT_DRAIN_TIMEOUT
+        crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT
     }
 
     /// The CSRF layer every serving path mounts, with the settings' trusted origins.
@@ -1905,19 +1905,19 @@ impl Cli {
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             let app = self.assemble_app(pool.clone())?;
-            let listener = crate::shutdown::bind_announced(&self.bind, None).await?;
-            crate::shutdown::serve_until_drained(listener, app, drain).await?;
+            let listener = crate::server::shutdown::bind_announced(&self.bind, None).await?;
+            crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
             run_shutdown_hook(self.on_shutdown).await;
             return Ok(());
         }
         let gate = boot_gate::BootGate::default();
-        let listener = crate::shutdown::bind_announced(&self.bind, None).await?;
-        let serving = tokio::spawn(crate::shutdown::serve_until_drained(
+        let listener = crate::server::shutdown::bind_announced(&self.bind, None).await?;
+        let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
             gate.router(),
             drain,
         ));
-        let on_signal = crate::shutdown::StopOnSignal::listen();
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let dir = self.migrations_dir.clone();
         let stale_after = self.boot_stale_after();
         let booted = async {
@@ -2205,7 +2205,7 @@ fn try_mount_welcome(api: Router) -> Router {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // suppress
     let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        api_for_probe.merge(crate::welcome::welcome_router())
+        api_for_probe.merge(crate::server::welcome::welcome_router())
     }));
     std::panic::set_hook(prev_hook);
     match merged {

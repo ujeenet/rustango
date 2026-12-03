@@ -521,7 +521,7 @@ impl OAuth2Provider {
         let pkce_verifier = random_token(64);
         let pkce_challenge = pkce_s256_challenge(&pkce_verifier);
         // A broken clock makes a flow that is already stale.
-        let now = crate::clock::unix_now_or(0);
+        let now = crate::core::clock::unix_now_or(0);
 
         let mut params: Vec<(&str, String)> = vec![
             ("response_type", "code".into()),
@@ -1777,7 +1777,7 @@ mod tests {
 
     /// A `created_at` inside the flow's age limit.
     fn fresh() -> u64 {
-        crate::clock::unix_now().unwrap()
+        crate::core::clock::unix_now().unwrap()
     }
 
     /// A sealed flow past its age limit does not open.

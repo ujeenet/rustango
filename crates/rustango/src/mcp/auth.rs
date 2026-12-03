@@ -10,7 +10,7 @@
 //! **HTTP handlers.** [`agent_token`] trades a `{name, secret}` pair
 //! for a scoped JWT, and [`post_authed`] is the JSON-RPC endpoint
 //! behind such a token. Both resolve the tenant with the
-//! [`TenantScope`](crate::extractors::TenantScope) extractor (any mounted
+//! [`TenantScope`](crate::tenancy::extractors::TenantScope) extractor (any mounted
 //! backend) and work on that tenant's pool, so a token minted for
 //! one tenant is refused on another.
 
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
-use crate::extractors::TenantScope;
+use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError, TenantSlug};
 

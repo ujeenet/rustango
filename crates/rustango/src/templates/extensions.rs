@@ -5,7 +5,7 @@
 //!
 //! Tera has no plugin API for block tags, so a custom
 //! `{% mytag %}…{% endmytag %}` is not available. See
-//! [`crate::cache_fragment`] for the same limit.
+//! [`crate::cache::fragment`] for the same limit.
 //!
 //! ## Usage
 //!

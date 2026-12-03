@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::welcome::welcome_router;
+//! use rustango::server::welcome::welcome_router;
 //! use axum::Router;
 //!
 //! let app = Router::new()
@@ -23,7 +23,7 @@ use axum::Router;
 /// Brand image built into the binary. The welcome page loads it from
 /// a sibling route, so the page works in a project with no
 /// static-file setup at all.
-const RUSTANGO_ICON_PNG: &[u8] = include_bytes!("tenancy/static/icon.png");
+const RUSTANGO_ICON_PNG: &[u8] = include_bytes!("../tenancy/static/icon.png");
 
 /// Router serving the welcome page at `/` and its icon at
 /// `/welcome_icon.png`. Both are built in, so the page needs no

@@ -11,12 +11,12 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
-use rustango::extractors::TenantContext;
 use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::templates::views::{
     DeleteView, DetailView, ListView, TenantBulkActionPoolFn, UpdateView,
 };
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
 };

@@ -14,9 +14,9 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use rustango::extractors::{Tenant, TenantScope};
 use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{in_atomic, raw_execute_pool, raw_query_pool, sqlx, ExecError, Pool};
+use rustango::tenancy::extractors::{Tenant, TenantScope};
 use rustango::tenancy::{Org, TenancyError, TenantPools, TenantPoolsConfig};
 use tower::ServiceExt as _;
 

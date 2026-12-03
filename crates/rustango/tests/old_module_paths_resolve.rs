@@ -158,3 +158,22 @@ mod auth {
         s
     }
 }
+
+mod folds {
+    use rustango::clock::*;
+
+    fn glob(e: ClockError) -> ClockError {
+        e
+    }
+
+    fn moved(e: rustango::clock::ClockError) -> rustango::core::clock::ClockError {
+        e
+    }
+
+    #[cfg(feature = "tenancy")]
+    fn into_tenancy(
+        t: rustango::extractors::TenantScope,
+    ) -> rustango::tenancy::extractors::TenantScope {
+        t
+    }
+}

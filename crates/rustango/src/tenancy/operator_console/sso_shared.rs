@@ -438,7 +438,7 @@ pub(super) async fn create(
 ) -> Response<Body> {
     let mut row = new_row(form.slug.trim().to_owned());
     let outcome = async {
-        if row.slug.len() > 64 || crate::validators::validate_slug(&row.slug).is_err() {
+        if row.slug.len() > 64 || crate::core::validators::validate_slug(&row.slug).is_err() {
             return Err("slug must be 1-64 letters, digits, `_` or `-`".to_owned());
         }
         form.apply(&mut row, true, crate::crypto::aead::env_key().is_some())?;

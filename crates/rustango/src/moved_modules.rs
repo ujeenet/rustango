@@ -233,4 +233,39 @@ moved_modules! {
     sessions => auth::session_store;
     #[cfg(feature = "sso")]
     sso => auth::sso;
+    // query
+    list_params => query::list_params;
+    // core
+    validators => core::validators;
+    task_context => core::task_context;
+    clock => core::clock;
+    // cache
+    #[cfg(feature = "cache")]
+    cache_fragment => cache::fragment;
+    #[cfg(feature = "cache-page")]
+    cache_page => cache::page;
+    #[cfg(feature = "cache")]
+    feature_flags => cache::feature_flags;
+    #[cfg(feature = "cache")]
+    distributed_lock => cache::distributed_lock;
+    // email
+    #[cfg(all(feature = "email", feature = "jobs"))]
+    email_jobs => email::jobs;
+    #[cfg(all(feature = "email", feature = "admin"))]
+    mailable => email::mailable;
+    #[cfg(all(feature = "email", feature = "admin"))]
+    email_templates => email::templates;
+    // jobs
+    #[cfg(feature = "webhook-delivery")]
+    webhook_delivery => jobs::webhook_delivery;
+    // storage
+    #[cfg(feature = "uploads")]
+    uploads => storage::uploads;
+    // server
+    shutdown => server::shutdown;
+    #[cfg(feature = "_http_layers")]
+    welcome => server::welcome;
+    // tenancy
+    #[cfg(feature = "tenancy")]
+    extractors => tenancy::extractors;
 }

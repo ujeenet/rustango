@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::email_jobs::{EmailJobConfig, register_email_job, dispatch_email};
+//! use rustango::email::jobs::{EmailJobConfig, register_email_job, dispatch_email};
 //! use rustango::jobs::JobQueue;
 //! use rustango::email::BoxedMailer;
 //! use std::sync::Arc;

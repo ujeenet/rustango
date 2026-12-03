@@ -594,7 +594,7 @@ impl ServerSettings {
     #[must_use]
     pub fn drain_timeout(&self) -> std::time::Duration {
         self.shutdown_timeout_secs.map_or(
-            crate::shutdown::DEFAULT_DRAIN_TIMEOUT,
+            crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             std::time::Duration::from_secs,
         )
     }

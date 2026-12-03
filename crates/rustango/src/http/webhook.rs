@@ -110,7 +110,7 @@ pub fn sign(
     })
 }
 
-/// The signed headers of a delivery from `rustango::webhook_delivery`,
+/// The signed headers of a delivery from `rustango::jobs::webhook_delivery`,
 /// as received.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -192,7 +192,7 @@ pub fn verify_delivery(
         return false;
     };
     // A clock that cannot be read accepts no delivery.
-    let Ok(now) = crate::clock::unix_now_i64() else {
+    let Ok(now) = crate::core::clock::unix_now_i64() else {
         return false;
     };
     let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);

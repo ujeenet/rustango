@@ -496,7 +496,7 @@ mod rejection_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod one_context_tests {
     use super::*;
-    use crate::extractors::{DatabaseTenant, DatabaseTenantContext};
+    use crate::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
     use crate::tenancy::{BackendKind, DatabasePools, OrgResolver};
 
     struct Fixed(Org);
@@ -593,7 +593,7 @@ mod one_context_tests {
         assert!(
             matches!(
                 got,
-                Err(crate::extractors::DatabaseTenantRejection::MissingContext)
+                Err(crate::tenancy::extractors::DatabaseTenantRejection::MissingContext)
             ),
             "auth resolved `full`, the handler got {got:?}"
         );

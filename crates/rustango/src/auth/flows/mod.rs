@@ -169,15 +169,15 @@ impl From<&crate::tenancy::Org> for LinkScope {
 }
 
 #[cfg(feature = "tenancy")]
-impl<DB: crate::sql::sqlx::Database> From<&crate::extractors::Tenant<DB>> for LinkScope {
-    fn from(tenant: &crate::extractors::Tenant<DB>) -> Self {
+impl<DB: crate::sql::sqlx::Database> From<&crate::tenancy::extractors::Tenant<DB>> for LinkScope {
+    fn from(tenant: &crate::tenancy::extractors::Tenant<DB>) -> Self {
         Self::from(&tenant.org)
     }
 }
 
 #[cfg(feature = "tenancy")]
-impl From<&crate::extractors::TenantScope> for LinkScope {
-    fn from(tenant: &crate::extractors::TenantScope) -> Self {
+impl From<&crate::tenancy::extractors::TenantScope> for LinkScope {
+    fn from(tenant: &crate::tenancy::extractors::TenantScope) -> Self {
         Self::from(&tenant.org)
     }
 }
@@ -258,10 +258,10 @@ impl<'a> LinkTarget<'a> {
 }
 
 #[cfg(all(feature = "passwords", feature = "tenancy"))]
-impl<'a, DB: crate::sql::sqlx::Database> From<&'a crate::extractors::Tenant<DB>>
+impl<'a, DB: crate::sql::sqlx::Database> From<&'a crate::tenancy::extractors::Tenant<DB>>
     for LinkTarget<'a>
 {
-    fn from(tenant: &'a crate::extractors::Tenant<DB>) -> Self {
+    fn from(tenant: &'a crate::tenancy::extractors::Tenant<DB>) -> Self {
         Self {
             pool: tenant.pool(),
             scope: LinkScope::from(tenant),
@@ -270,10 +270,10 @@ impl<'a, DB: crate::sql::sqlx::Database> From<&'a crate::extractors::Tenant<DB>>
     }
 }
 
-/// A [`crate::extractors::TenantScope`] handler's target: its pool and scope.
+/// A [`crate::tenancy::extractors::TenantScope`] handler's target: its pool and scope.
 #[cfg(all(feature = "passwords", feature = "tenancy"))]
-impl<'a> From<&'a crate::extractors::TenantScope> for LinkTarget<'a> {
-    fn from(tenant: &'a crate::extractors::TenantScope) -> Self {
+impl<'a> From<&'a crate::tenancy::extractors::TenantScope> for LinkTarget<'a> {
+    fn from(tenant: &'a crate::tenancy::extractors::TenantScope) -> Self {
         Self {
             pool: tenant.pool(),
             scope: LinkScope::from(tenant),
@@ -1174,7 +1174,7 @@ mod tests {
         };
         u.insert(&pool).await.unwrap();
         let id = *u.id.get().unwrap();
-        let tenant = crate::extractors::Tenant::for_test_sqlite(org("b", 2), sq);
+        let tenant = crate::tenancy::extractors::Tenant::for_test_sqlite(org("b", 2), sq);
         let ttl = Duration::from_secs(600);
         let strong = "brand-new-strong-password-7!";
 
@@ -1213,7 +1213,7 @@ mod tests {
         };
         u.insert(&pool).await.unwrap();
         let id = *u.id.get().unwrap();
-        let scope = crate::extractors::TenantScope::for_test(org("b", 2), pool);
+        let scope = crate::tenancy::extractors::TenantScope::for_test(org("b", 2), pool);
         let ttl = Duration::from_secs(600);
         let strong = "brand-new-strong-password-7!";
 

@@ -40,7 +40,7 @@ impl FirstAdmin {
     /// An operator-readable reason when the email or username is unusable.
     pub fn new(email: &str, username: Option<&str>) -> Result<Self, String> {
         let email = email.trim();
-        if !crate::validators::is_email(email) {
+        if !crate::core::validators::is_email(email) {
             return Err(format!("`{email}` is not a valid email address."));
         }
         let username = username
@@ -502,7 +502,7 @@ where
     #[cfg(feature = "sso")]
     let email = user.email.clone().unwrap_or_default();
     #[cfg(not(feature = "sso"))]
-    let email = if crate::validators::is_email(&user.username) {
+    let email = if crate::core::validators::is_email(&user.username) {
         user.username.clone()
     } else {
         String::new()

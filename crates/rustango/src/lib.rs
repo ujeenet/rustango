@@ -504,11 +504,6 @@ pub mod migrate;
 pub mod orm;
 pub mod query;
 pub mod sql;
-/// Context that follows work off the request thread — see
-/// [`task_context::TaskContext`]. `tokio::spawn` inherits no
-/// `task_local!`, so deferred work starts with none of its caller's
-/// ambient context unless it is carried deliberately.
-pub mod task_context;
 
 /// Test support: schema builders and factories (`testkit` feature), the
 /// test client and server, assertions, tags, fixtures and DB isolation.
@@ -532,18 +527,6 @@ pub mod forms;
 #[cfg(feature = "cache")]
 pub mod cache;
 
-/// Fragment caching — cache one rendered piece of a page.
-/// [`cache_fragment::cached_render`] checks the cache before it calls your
-/// compute closure. It is a handler-side helper rather than a Tera block
-/// tag, because Tera has no block-tag extension API.
-#[cfg(feature = "cache")]
-pub mod cache_fragment;
-
-/// Per-view caching tower layer + `Cache-Control` / `Vary` header
-/// builders. Caches a whole successful response and serves it again.
-#[cfg(feature = "cache-page")]
-pub mod cache_page;
-
 /// Domain event bus — typed pub-sub for application events, separate from
 /// the ORM. Use it for cross-component fan-out (`OrderPlaced` → mail +
 /// billing + audit). For per-model lifecycle hooks use [`signals`] instead.
@@ -553,26 +536,6 @@ pub mod events;
 /// Email backends — [`email::Mailer`] trait + console/in-memory/null backends.
 #[cfg(feature = "email")]
 pub mod email;
-
-/// Tera-rendered email helpers — bridge [`crate::email`] mailers and
-/// the Tera templating engine. Each email = `<name>.subject.txt` +
-/// `<name>.txt` + optional `<name>.html`. See
-/// [`email_templates::EmailRenderer`].
-#[cfg(all(feature = "email", feature = "admin"))]
-pub mod email_templates;
-
-/// Send email off the request path through the [`crate::jobs`] queue, so a
-/// temporary SMTP failure retries instead of failing the handler.
-/// See [`email_jobs::register_email_job`] + [`email_jobs::dispatch_email`].
-#[cfg(all(feature = "email", feature = "jobs"))]
-pub mod email_jobs;
-
-/// Laravel-shape `Mailable` trait — an email type as a struct that owns its
-/// template and recipient logic. Pairs with
-/// [`email_templates::EmailRenderer`] and [`email_jobs`].
-/// See [`mailable::Mailable`].
-#[cfg(all(feature = "email", feature = "admin"))]
-pub mod mailable;
 
 /// REST APIs — viewsets, serializers, OpenAPI, JSON:API, versioning, pagination.
 pub mod api;
@@ -603,12 +566,6 @@ pub(crate) mod text_file;
 
 /// The credential word list, and its matcher for log and audit redaction.
 pub(crate) mod secret_keys;
-
-/// Multipart file upload helper — wraps axum's multipart extractor +
-/// the [`storage::Storage`] trait. See [`uploads::save_uploads`] +
-/// [`uploads::UploadConfig`].
-#[cfg(feature = "uploads")]
-pub mod uploads;
 
 #[cfg(any(feature = "uploads", feature = "media"))]
 mod file_name;
@@ -661,28 +618,10 @@ pub mod scheduler;
 /// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
 
-/// Feature flags / killswitches backed by [`cache::Cache`] —
-/// boolean killswitch + per-user override + stable percentage rollout.
-/// See [`feature_flags::FeatureFlags`].
-#[cfg(feature = "cache")]
-pub mod feature_flags;
-
-/// Distributed locks backed by [`cache::Cache`] — only one worker runs a
-/// task at a time. A TTL recovers the lock after a crash, and release is
-/// token-checked. See [`distributed_lock::DistributedLock`].
-#[cfg(feature = "cache")]
-pub mod distributed_lock;
-
 /// Prometheus-format metrics — counters + histograms exposed at
 /// `/metrics`. Pure-Rust, no Prometheus client crate.
 /// See [`metrics::MetricsRegistry`] + [`metrics::metrics_router`].
 pub mod metrics;
-
-/// Outbound webhook delivery — POSTs HMAC-signed JSON through the
-/// background job queue, so retries with backoff come for free. See
-/// [`webhook_delivery::WebhookSubscription`].
-#[cfg(feature = "webhook-delivery")]
-pub mod webhook_delivery;
 
 #[cfg(any(
     feature = "_http_layers",
@@ -691,12 +630,6 @@ pub mod webhook_delivery;
     feature = "http-client"
 ))]
 mod cidr;
-
-/// First-run welcome page — confidence signal that rustango is wired up.
-/// Mount under `/` while bootstrapping; replace once you have content.
-/// See [`welcome::welcome_router`].
-#[cfg(feature = "_http_layers")]
-pub mod welcome;
 
 /// One-call tracing-subscriber setup. See [`logging::setup`] / [`logging::Setup`].
 pub mod logging;
@@ -713,39 +646,13 @@ pub mod mcp;
 #[cfg(feature = "tenancy")]
 pub mod tenancy;
 
-/// Per-request extractors for handlers — tenancy-aware DI. Ships
-/// [`extractors::Tenant`], [`extractors::SessionUser`], and
-/// [`extractors::SessionOperator`].
-#[cfg(feature = "tenancy")]
-pub mod extractors;
-
-/// Shared list-endpoint query-parameter helpers — one place that owns the
-/// reserved-key skip list, `?ordering=` parsing and `?page_size=` clamping,
-/// so `viewset::handle_list` and `template_views::ListView` cannot drift
-/// apart.
-pub mod list_params;
-
 /// Sitewide template context processors — see
 /// [`template_context_processors`].
 // Its hooks read request `Parts`, which come from axum.
 
-/// Standalone validators — `validate_email`,
-/// `validate_url`, `validate_slug`, `validate_min_length` /
-/// `validate_max_length`, `validate_min_value` / `validate_max_value`.
-/// See [`validators`].
-pub mod validators;
-
-/// The wall clock in unix seconds; a broken clock fails expiry checks closed.
-pub mod clock;
-
 /// Flash messages — `messages.success/info/warning/error/debug`
 /// stored in a signed cookie until the next page renders them.
 // Reads and writes cookies through axum, so `_signing` alone (webhook, oauth2) is not enough.
-
-/// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
-/// so no serve path handles only half of them. See
-/// [`shutdown::shutdown_signal`].
-pub mod shutdown;
 
 /// Interactive prompts for `manage` verbs — `ask(prompt)` reads a line and
 /// `ask_password(prompt)` reads one without echoing. On non-TTY stdin both
@@ -802,7 +709,8 @@ pub mod __rt {
         __text_column_impls,
     };
     pub use crate::{
-        core, list_params, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
+        core, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
+        query::list_params,
     };
     /// `crate::sql` plus the traits only derived code names:
     ///

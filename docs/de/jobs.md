@@ -361,7 +361,7 @@ Der Request antwortet sofort mit `201`. Mit dem Standard-Mail-Backend (Konsole)
 erscheint die E-Mail einen Moment später im Terminal des Servers.
 
 Um eine `Email` zu senden, die du im Handler baust, brauchst du keinen eigenen
-Job-Typ: `rustango::email_jobs::register_email_job` und `dispatch_email` erledigen
+Job-Typ: `rustango::email::jobs::register_email_job` und `dispatch_email` erledigen
 das mit zwei Aufrufen. Siehe
 [Sie außerhalb des Requests versenden](email.md#sie-außerhalb-des-requests-versenden).
 
@@ -462,7 +462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blocks until Ctrl-C (SIGINT) *or* SIGTERM. `tokio::signal::ctrl_c()`
     // alone is SIGINT-only on Unix, so a worker waiting on it is killed
     // outright by `docker stop` / a pod eviction and drains nothing.
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
     queue.shutdown().await;                     // drain in-flight, then exit
     Ok(())
 }

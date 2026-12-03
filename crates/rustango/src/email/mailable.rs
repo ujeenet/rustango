@@ -1,7 +1,7 @@
 //! The `Mailable` trait: one email kind, one struct, owning its own
 //! template and recipients. It renders with
-//! [`crate::email_templates::EmailRenderer`] and can be queued through
-//! [`crate::email_jobs`].
+//! [`crate::email::templates::EmailRenderer`] and can be queued through
+//! [`crate::email::jobs`].
 //!
 //! ## Why
 //!
@@ -19,9 +19,9 @@
 //! ## Defining a Mailable
 //!
 //! ```ignore
-//! use rustango::mailable::Mailable;
+//! use rustango::email::mailable::Mailable;
 //! use rustango::email::Email;
-//! use rustango::email_templates::EmailRenderer;
+//! use rustango::email::templates::EmailRenderer;
 //! use tera::Context;
 //!
 //! struct PasswordReset {
@@ -49,8 +49,8 @@
 
 use tera::Context;
 
+use crate::email::templates::{EmailRenderError, EmailRenderer};
 use crate::email::{BoxedMailer, Email, MailError};
-use crate::email_templates::{EmailRenderError, EmailRenderer};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -130,7 +130,7 @@ pub trait Mailable {
     {
         Box::pin(async move {
             let email = self.render(renderer)?;
-            crate::email_jobs::dispatch_email(queue, &email)
+            crate::email::jobs::dispatch_email(queue, &email)
                 .await
                 .map_err(|e| MailableError::Send(crate::email::MailError::Transport(e.to_string())))
         })

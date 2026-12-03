@@ -820,7 +820,7 @@ mod tests {
             ));
         }
         #[cfg(feature = "uploads")]
-        assert_each_cause_once(&crate::uploads::UploadError::Storage(
+        assert_each_cause_once(&crate::storage::uploads::UploadError::Storage(
             crate::storage::StorageError::NotFound("f".into()),
         ));
         #[cfg(feature = "_signing")]

@@ -358,7 +358,7 @@ La requête répond `201` tout de suite. Avec le backend mail par défaut (la
 console), l'e-mail s'affiche dans le terminal du serveur un instant plus tard.
 
 Pour envoyer un `Email` construit dans le handler, vous n'avez pas besoin de votre
-propre type de tâche : `rustango::email_jobs::register_email_job` et
+propre type de tâche : `rustango::email::jobs::register_email_job` et
 `dispatch_email` le font en deux appels. Voir
 [L'envoyer en dehors de la requête](email.md#lenvoyer-en-dehors-de-la-requête).
 
@@ -462,7 +462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blocks until Ctrl-C (SIGINT) *or* SIGTERM. `tokio::signal::ctrl_c()`
     // alone is SIGINT-only on Unix, so a worker waiting on it is killed
     // outright by `docker stop` / a pod eviction and drains nothing.
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
     queue.shutdown().await;                     // drain in-flight, then exit
     Ok(())
 }

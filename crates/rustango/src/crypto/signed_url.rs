@@ -75,7 +75,7 @@ const EXPIRES_PARAM: &str = "expires";
 #[must_use]
 pub fn sign(url: &str, secret: &[u8], ttl: Option<Duration>) -> String {
     // A broken clock stamps 1970, so the URL is born expired.
-    let expires = ttl.map(|d| crate::clock::unix_now_or(0).saturating_add(d.as_secs()));
+    let expires = ttl.map(|d| crate::core::clock::unix_now_or(0).saturating_add(d.as_secs()));
     sign_at(url, secret, expires)
 }
 
@@ -101,7 +101,7 @@ pub fn sign_at(url: &str, secret: &[u8], expires_at: Option<u64>) -> String {
 /// [`SignedUrlError`] variants describe the specific failure mode.
 pub fn verify(url: &str, secret: &[u8]) -> Result<(), SignedUrlError> {
     // A broken clock reads as the far future: every URL has expired.
-    verify_at(url, secret, crate::clock::unix_now_or(u64::MAX))
+    verify_at(url, secret, crate::core::clock::unix_now_or(u64::MAX))
 }
 
 /// Like [`verify`], but with the current time given in unix seconds.
@@ -322,7 +322,7 @@ mod tests {
         );
         assert_eq!(verify(&live, SECRET), Ok(()));
         assert_eq!(
-            crate::clock::with_broken_clock(|| verify(&live, SECRET)),
+            crate::core::clock::with_broken_clock(|| verify(&live, SECRET)),
             Err(SignedUrlError::Expired),
         );
 

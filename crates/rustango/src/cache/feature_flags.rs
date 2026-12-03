@@ -14,7 +14,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::feature_flags::FeatureFlags;
+//! use rustango::cache::feature_flags::FeatureFlags;
 //! use rustango::cache::{BoxedCache, InMemoryCache};
 //! use std::sync::Arc;
 //!
@@ -47,7 +47,7 @@
 //! expiry with [`FeatureFlags::ttl`]. Without a TTL flags are written with
 //! `set_forever`, which `InMemoryCache` never evicts; with one they can be.
 //!
-//! [`FeatureFlags::ttl`]: crate::feature_flags::FeatureFlags::ttl
+//! [`FeatureFlags::ttl`]: crate::cache::feature_flags::FeatureFlags::ttl
 
 use std::time::Duration;
 

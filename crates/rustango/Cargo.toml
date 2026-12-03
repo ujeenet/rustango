@@ -173,7 +173,7 @@ serializer = ["forms"]
 # backend is behind the separate `cache-redis` feature.
 cache = ["_async_trait", "dep:fs4", "dep:libc", "dep:bytes", "_base64"]
 
-# Per-view caching tower layer (`rustango::cache_page`) — caches a
+# Per-view caching tower layer (`rustango::cache::page`) — caches a
 # whole successful response, plus `Cache-Control` / `Vary` builders.
 # Implies `cache` (cache backend) + `admin` (axum types).
 cache-page = ["cache", "admin"]
@@ -286,7 +286,7 @@ hmac-auth = ["_signing", "_axum"]
 # for multi-instance deployments).
 jwt = ["_signing"]
 
-# Multipart file upload helper (`rustango::uploads`) — wraps
+# Multipart file upload helper (`rustango::storage::uploads`) — wraps
 # axum's multipart extractor + the `storage::Storage` trait so file
 # uploads are a one-call API with size + extension guards. Pulls
 # `multer` transitively via `axum/multipart`.
@@ -353,7 +353,7 @@ passkey = ["_rand", "cache", "_base64", "dep:hmac", "dep:ciborium", "dep:ring"]
 # constant-time verification for inbound webhooks (Stripe, GitHub, etc.).
 webhook = ["_signing"]
 
-# Outbound webhook delivery (`rustango::webhook_delivery`) — POSTs an
+# Outbound webhook delivery (`rustango::jobs::webhook_delivery`) — POSTs an
 # HMAC-signed JSON payload to a subscriber URL via the background job
 # queue (so retries with exponential backoff are free). Implies
 # `webhook` (signing format) + `jobs` (retry machinery) + reqwest.

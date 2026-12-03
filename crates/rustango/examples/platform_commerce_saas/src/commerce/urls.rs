@@ -31,7 +31,7 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::extractors::{SessionUser, Tenant};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::JobQueue as _;
@@ -410,7 +410,7 @@ fn storefront(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/shop/products", get(views::storefront))
         .layer(
-            rustango::cache_page::CachePageLayer::new(cache)
+            rustango::cache::page::CachePageLayer::new(cache)
                 .timeout(std::time::Duration::from_secs(30))
                 .key_prefix(&cache_namespace())
                 .vary_on(["host"]),

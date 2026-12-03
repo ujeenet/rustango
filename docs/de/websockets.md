@@ -89,7 +89,7 @@ Verdrahte den Bus mit einem SSE-Endpunkt über axums `Sse`-Response + einen
 use std::convert::Infallible;
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::get, Router};
 use futures::Stream;
-use rustango::{shutdown::Shutdown, http::sse::EventBus};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus};
 
 async fn events(
     shutdown: Shutdown,
@@ -138,7 +138,7 @@ Konsumenten; `ws_handler` betreibt eine Verbindung, bis der Client sich trennt.
 ```rust
 use std::time::Duration;
 use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
-use rustango::{shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -152,7 +152,7 @@ pub struct FieldSchema {
     /// them with `#[rustango(validators = "email,url")]`.
     ///
     /// Each name maps to a function in the `validators` module, such
-    /// as [`crate::validators::validate_email`], `validate_url`,
+    /// as [`crate::core::validators::validate_email`], `validate_url`,
     /// `validate_slug`, `validate_uuid`, `validate_ipv4` or
     /// `validate_filepath`. The derive refuses an unknown name, and
     /// `validators` on a non-`String` field, at compile time; a

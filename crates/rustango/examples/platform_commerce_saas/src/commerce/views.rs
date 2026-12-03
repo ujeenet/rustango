@@ -5,7 +5,7 @@
 //! one; here the `Tenant` extractor supplies the request's own.
 
 use axum::response::Html;
-use rustango::extractors::Tenant;
+use rustango::tenancy::extractors::Tenant;
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::DefaultTenantDb;
 

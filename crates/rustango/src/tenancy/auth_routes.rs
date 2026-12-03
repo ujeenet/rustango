@@ -45,9 +45,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extractors::{Tenant, TenantScope};
 use crate::sql::sqlx::Database;
 use crate::sql::FetcherPool as _;
+use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
 use crate::tenancy::TenantSlug;
 
@@ -332,7 +332,7 @@ impl JwtAuth {
         self.routes::<Tenant<DB>>()
     }
 
-    fn routes<T: crate::extractors::TenantArg<JwtAuth>>(&self) -> Router<()> {
+    fn routes<T: crate::tenancy::extractors::TenantArg<JwtAuth>>(&self) -> Router<()> {
         let p = &self.0.prefix;
         Router::new()
             .route(&format!("{p}/login"), post(login::<T>))

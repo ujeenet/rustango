@@ -70,7 +70,7 @@ pub fn seal_challenge(
     secret: &[u8],
 ) -> String {
     // A broken clock seals a challenge that is already expired.
-    let now = crate::clock::unix_now_i64().unwrap_or(0);
+    let now = crate::core::clock::unix_now_i64().unwrap_or(0);
     seal_at(challenge, purpose, context, secret, now)
 }
 
@@ -119,7 +119,12 @@ fn verify_at(
 
 /// [`verify_at`] on the shared clock; a broken clock opens nothing.
 fn verify_now(sealed: &str, purpose: CeremonyPurpose, secret: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    verify_at(sealed, purpose, secret, crate::clock::unix_now_for_expiry())
+    verify_at(
+        sealed,
+        purpose,
+        secret,
+        crate::core::clock::unix_now_for_expiry(),
+    )
 }
 
 /// Verify, open and consume a token sealed by [`seal_challenge`].
@@ -235,7 +240,8 @@ mod tests {
     fn a_broken_clock_refuses_a_fresh_challenge() {
         let token = seal_challenge(b"chal", Authentication, b"", b"s");
         assert!(verify_now(&token, Authentication, b"s").is_some());
-        let refused = crate::clock::with_broken_clock(|| verify_now(&token, Authentication, b"s"));
+        let refused =
+            crate::core::clock::with_broken_clock(|| verify_now(&token, Authentication, b"s"));
         assert!(refused.is_none());
     }
 

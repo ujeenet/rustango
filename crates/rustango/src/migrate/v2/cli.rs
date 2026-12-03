@@ -245,7 +245,7 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("make", _) => make(pool, matches!(route, Route::Fleet(_)), dir, rest, w),
         ("apply", Route::Single(pool)) => {
             // SIGTERM or Ctrl-C: the unit in flight finishes, then it stops (6.11).
-            let on_signal = crate::shutdown::StopOnSignal::listen();
+            let on_signal = crate::server::shutdown::StopOnSignal::listen();
             apply(pool, dir, rest, w, on_signal.flag()).await
         }
         ("down", Route::Single(pool)) => down(pool, dir, rest, w).await,

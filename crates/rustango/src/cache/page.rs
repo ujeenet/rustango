@@ -20,7 +20,7 @@
 //! ```ignore
 //! use std::time::Duration;
 //! use axum::{routing::get, Router};
-//! use rustango::cache_page::CachePageLayer;
+//! use rustango::cache::page::CachePageLayer;
 //! use rustango::cache::InMemoryCache;
 //! use std::sync::Arc;
 //!
@@ -78,15 +78,15 @@
 //!   [`CachePageLayer::tenant_agnostic`] is set. A
 //!   CDN in front must still vary on the tenant header itself.
 //!
-//! [`CachePageLayer`]: crate::cache_page::CachePageLayer
-//! [`CachePageLayer::cache_query`]: crate::cache_page::CachePageLayer::cache_query
-//! [`CachePageLayer::cache_authenticated`]: crate::cache_page::CachePageLayer::cache_authenticated
-//! [`CachePageLayer::tenant_agnostic`]: crate::cache_page::CachePageLayer::tenant_agnostic
-//! [`CachePageLayer::vary_on`]: crate::cache_page::CachePageLayer::vary_on
-//! [`CachePageLayer::invalidate`]: crate::cache_page::CachePageLayer::invalidate
-//! [`CacheControl`]: crate::cache_page::CacheControl
-//! [`never_cache`]: crate::cache_page::never_cache
-//! [`vary_on`]: crate::cache_page::vary_on
+//! [`CachePageLayer`]: crate::cache::page::CachePageLayer
+//! [`CachePageLayer::cache_query`]: crate::cache::page::CachePageLayer::cache_query
+//! [`CachePageLayer::cache_authenticated`]: crate::cache::page::CachePageLayer::cache_authenticated
+//! [`CachePageLayer::tenant_agnostic`]: crate::cache::page::CachePageLayer::tenant_agnostic
+//! [`CachePageLayer::vary_on`]: crate::cache::page::CachePageLayer::vary_on
+//! [`CachePageLayer::invalidate`]: crate::cache::page::CachePageLayer::invalidate
+//! [`CacheControl`]: crate::cache::page::CacheControl
+//! [`never_cache`]: crate::cache::page::never_cache
+//! [`vary_on`]: crate::cache::page::vary_on
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -1195,7 +1195,7 @@ impl CachedPage {
 /// Builder for the `Cache-Control` response header.
 ///
 /// ```ignore
-/// use rustango::cache_page::CacheControl;
+/// use rustango::cache::page::CacheControl;
 ///
 /// let header = CacheControl::new()
 ///     .max_age(60)
@@ -1302,7 +1302,7 @@ impl CacheControl {
 /// ```ignore
 /// response.headers_mut().insert(
 ///     axum::http::header::CACHE_CONTROL,
-///     rustango::cache_page::never_cache(),
+///     rustango::cache::page::never_cache(),
 /// );
 /// ```
 #[must_use]
@@ -1320,7 +1320,7 @@ pub fn never_cache() -> HeaderValue {
 /// ```ignore
 /// response.headers_mut().insert(
 ///     axum::http::header::VARY,
-///     rustango::cache_page::vary_on(["cookie", "accept-language"]),
+///     rustango::cache::page::vary_on(["cookie", "accept-language"]),
 /// );
 /// ```
 ///
@@ -1349,7 +1349,7 @@ where
 ///
 /// ```ignore
 /// use axum::http::HeaderMap;
-/// use rustango::cache_page::patch_vary_headers;
+/// use rustango::cache::page::patch_vary_headers;
 ///
 /// let mut headers = HeaderMap::new();
 /// patch_vary_headers(&mut headers, &["Cookie"]);

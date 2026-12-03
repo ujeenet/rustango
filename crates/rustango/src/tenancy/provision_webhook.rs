@@ -3,7 +3,7 @@
 //! A billing system fires `checkout.completed`; a tenant appears. The
 //! alternative today is that somebody notices and runs a CLI verb.
 //!
-//! Note the direction. [`crate::webhook_delivery`] is **outbound** —
+//! Note the direction. [`crate::jobs::webhook_delivery`] is **outbound** —
 //! rustango POSTs signed payloads to subscribers. This is the opposite
 //! way round, and it is the more dangerous one: it accepts input from
 //! outside and creates infrastructure from it.
@@ -47,7 +47,7 @@
 //! secret should not be an unbounded tenant-creation faucet — say so
 //! in the deployment docs and layer the middleware.
 //!
-//! **The completion callback.** [`crate::webhook_delivery`] needs a job
+//! **The completion callback.** [`crate::jobs::webhook_delivery`] needs a job
 //! queue handle, and reaching into the caller's would be guessing at
 //! their setup. The run is pollable and streamable in the meantime.
 //!

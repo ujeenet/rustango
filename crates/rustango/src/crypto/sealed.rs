@@ -18,7 +18,7 @@ pub trait Expiring {
     fn is_expired_at(&self, now: i64) -> bool;
 
     fn is_expired(&self) -> bool {
-        self.is_expired_at(crate::clock::unix_now_for_expiry())
+        self.is_expired_at(crate::core::clock::unix_now_for_expiry())
     }
 }
 
@@ -51,7 +51,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
     /// # Errors
     /// [`SealError`]: a bad shape, a signature mismatch, or an expired payload.
     pub fn open(key: &[u8], tag: &[u8], value: &str) -> Result<T, SealError> {
-        Self::open_at(key, tag, value, crate::clock::unix_now_for_expiry())
+        Self::open_at(key, tag, value, crate::core::clock::unix_now_for_expiry())
     }
 
     /// [`Self::open`] with expiry judged at `now`, Unix seconds.
@@ -109,9 +109,10 @@ mod tests {
     #[test]
     fn a_broken_clock_refuses_a_live_token() {
         let t = SealedToken::<P>::seal(b"k", b"a", &live());
-        let refused = crate::clock::with_broken_clock(|| SealedToken::<P>::open(b"k", b"a", &t));
+        let refused =
+            crate::core::clock::with_broken_clock(|| SealedToken::<P>::open(b"k", b"a", &t));
         assert_eq!(refused, Err(SealError::Expired));
-        assert!(crate::clock::with_broken_clock(|| live().is_expired()));
+        assert!(crate::core::clock::with_broken_clock(|| live().is_expired()));
     }
 
     #[test]

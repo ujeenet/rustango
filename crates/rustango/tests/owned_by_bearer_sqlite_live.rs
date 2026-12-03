@@ -26,10 +26,10 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
 use rustango::core::Model as _;
-use rustango::extractors::TenantContext;
 use rustango::sql::sqlx;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
 };

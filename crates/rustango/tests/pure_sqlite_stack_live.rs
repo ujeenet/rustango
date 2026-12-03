@@ -22,8 +22,8 @@ use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::sql::sqlx::{self, Row};
+use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::tenancy::{
     session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     TenancyError,

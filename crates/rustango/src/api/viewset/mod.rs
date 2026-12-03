@@ -710,7 +710,7 @@ where
     }
 }
 
-pub use crate::list_params::DEFAULT_MAX_OFFSET;
+pub use crate::query::list_params::DEFAULT_MAX_OFFSET;
 
 /// Builder for a set of REST CRUD endpoints over a single
 /// [`Model`](crate::core::Model) table.
@@ -815,7 +815,7 @@ impl ViewSet {
             pk_param: "pk".to_owned(),
             max_bulk_create: 1000,
             hooks: crate::auth::object_permissions::Hooks::All,
-            view_hook_scan_cap: crate::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
+            view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
@@ -1091,7 +1091,7 @@ impl ViewSet {
 
     /// The `400` for an `offset` past [`Self::max_offset`], if it is.
     fn offset_refused(&self, offset: i64) -> Option<Response> {
-        crate::list_params::check_offset(offset, self.max_offset)
+        crate::query::list_params::check_offset(offset, self.max_offset)
             .err()
             .map(|e| json_error(StatusCode::BAD_REQUEST, &e.to_string()))
     }
@@ -1118,7 +1118,7 @@ impl ViewSet {
     /// or offset list is a `400`; a queryset scope or cursor pagination scales.
     #[must_use]
     pub fn view_hook_scan_cap(mut self, rows: usize) -> Self {
-        self.view_hook_scan_cap = rows.clamp(1, crate::list_params::MAX_VIEW_HOOK_SCAN_CAP);
+        self.view_hook_scan_cap = rows.clamp(1, crate::query::list_params::MAX_VIEW_HOOK_SCAN_CAP);
         self
     }
 
@@ -1277,14 +1277,14 @@ impl ViewSet {
     }
 
     /// Build a router that resolves the database connection per
-    /// request via the [`crate::extractors::Tenant`] extractor. Use
+    /// request via the [`crate::tenancy::extractors::Tenant`] extractor. Use
     /// it for multi-tenant projects (subdomain, schema or per-tenant
     /// database): each handler runs against the connection for the
     /// tenant the request resolves to.
     ///
     /// Mount it on the API router that `Server::Builder` or
     /// `Cli::tenancy()` wires up; both inject the
-    /// [`TenantContext`](crate::extractors::TenantContext) extension
+    /// [`TenantContext`](crate::tenancy::extractors::TenantContext) extension
     /// the extractor reads.
     ///
     /// ```ignore
@@ -1376,7 +1376,7 @@ enum PoolSource {
     /// A static pool, from `router(prefix, pool)`.
     StaticPool(crate::sql::Pool),
     /// Each handler resolves a connection through the
-    /// [`crate::extractors::Tenant`] extractor at request time. A
+    /// [`crate::tenancy::extractors::Tenant`] extractor at request time. A
     /// pool cannot be baked in because schema-mode tenants need a
     /// per-connection `SET search_path`, which only
     /// `TenantPools::acquire` does.
@@ -1727,7 +1727,7 @@ impl ViewSetState {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
             #[cfg(feature = "tenancy")]
             PoolSource::Tenant => {
-                use crate::extractors::TenantRejection;
+                use crate::tenancy::extractors::TenantRejection;
                 match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
                     Some(Ok(Some(org))) => Ok(Scope::Tenant(org)),
                     Some(Ok(None)) => Ok(Scope::Unknown),
@@ -1750,7 +1750,7 @@ impl ViewSetState {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
             #[cfg(feature = "tenancy")]
             (PoolSource::Tenant, scope) => {
-                use crate::extractors::TenantRejection;
+                use crate::tenancy::extractors::TenantRejection;
                 let Scope::Tenant(org) = scope else {
                     return Err(TenantRejection::NotFound.into_response());
                 };
@@ -2619,7 +2619,7 @@ enum FilterError {
     UnknownLookup,
     /// The value does not parse, or the lookup does not fit the field.
     Invalid(String),
-    TooLong(crate::list_params::InListTooLong),
+    TooLong(crate::query::list_params::InListTooLong),
 }
 
 impl FilterError {
@@ -2657,7 +2657,7 @@ fn build_lookup_filter(
     if raw.is_empty() {
         return Ok(None);
     }
-    crate::list_params::reject_nul(raw).map_err(|e| FilterError::Invalid(e.to_string()))?;
+    crate::query::list_params::reject_nul(raw).map_err(|e| FilterError::Invalid(e.to_string()))?;
     let column = field.column;
     let predicate = |op: Op, value: SqlValue| WhereExpr::Predicate(Filter { column, op, value });
     let parse =
@@ -2692,7 +2692,7 @@ fn build_lookup_filter(
         };
     }
     let parse_list = || -> Result<Vec<SqlValue>, FilterError> {
-        crate::list_params::split_in_list(raw)
+        crate::query::list_params::split_in_list(raw)
             .map_err(FilterError::TooLong)?
             .into_iter()
             .map(parse)
@@ -2860,12 +2860,13 @@ async fn run_list(
     //   ?title__icontains=hello      — pattern lookups
     //   ?published_at__isnull=true   — IS NULL / IS NOT NULL
     let mut filters: Vec<WhereExpr> = Vec::new();
-    let in_budget = crate::list_params::in_values_budget(acq.pool.dialect().max_bind_params());
+    let in_budget =
+        crate::query::list_params::in_values_budget(acq.pool.dialect().max_bind_params());
     let mut in_values = 0_usize;
     for (param_key, raw_val) in &params {
         // `list_params::is_reserved_list_key` is the single source of
         // truth, shared with template_views.
-        if crate::list_params::is_reserved_list_key(param_key) {
+        if crate::query::list_params::is_reserved_list_key(param_key) {
             continue;
         }
         let (field_name, lookup) = match param_key.split_once("__") {
@@ -2901,7 +2902,7 @@ async fn run_list(
     }
     // Every list value is a bind, so the sum must fit the dialect too.
     if in_values > in_budget {
-        let e = crate::list_params::InListTooLong::Total(in_budget);
+        let e = crate::query::list_params::InListTooLong::Total(in_budget);
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
 
@@ -2921,7 +2922,7 @@ async fn run_list(
     // No `search_fields`: `?search=` is not a filter here.
     let search = match params
         .get("search")
-        .map(|s| crate::list_params::reject_nul(s))
+        .map(|s| crate::query::list_params::reject_nul(s))
         .transpose()
     {
         Ok(s) => s
@@ -2953,7 +2954,9 @@ async fn run_list(
     let ordering_allowlist = state.vs.ordering_allowlist();
     let order_by: Vec<crate::core::OrderItem> = params
         .get("ordering")
-        .map(|raw| crate::list_params::parse_ordering(raw, &ordering_allowlist, state.vs.schema))
+        .map(|raw| {
+            crate::query::list_params::parse_ordering(raw, &ordering_allowlist, state.vs.schema)
+        })
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_order_by(&state.vs));
     // The PK breaks ties so rows cannot repeat or vanish across pages (#2047).
@@ -3001,8 +3004,8 @@ async fn run_list(
 
     match &state.vs.pagination {
         PaginationStyle::PageNumber => {
-            let page = crate::list_params::parse_page(&params);
-            let offset = crate::list_params::page_offset(page, page_size);
+            let page = crate::query::list_params::parse_page(&params);
+            let offset = crate::query::list_params::page_offset(page, page_size);
             if let Some(refused) = state.vs.offset_refused(offset) {
                 return refused;
             }
@@ -5084,7 +5087,7 @@ pub(crate) async fn extract_create_body(
     if content_type.contains("application/json") {
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         // Postgres refuses NUL in text: a 400 on every backend, not its 500.
-        crate::list_params::reject_nul_json(&value).map_err(|e| e.to_string())?;
+        crate::query::list_params::reject_nul_json(&value).map_err(|e| e.to_string())?;
         // A Decimal number is read from its text; the Value holds an f64.
         let decimals =
             typed.is_some_and(|t| t.schema.scalar_fields().any(|f| f.ty == FieldType::Decimal));
@@ -5127,7 +5130,7 @@ pub(crate) async fn extract_create_body(
         // form-urlencoded (default) — single only, no typed JSON value.
         let form = serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
             .map_err(|e| e.to_string())?;
-        crate::list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
+        crate::query::list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
         let form = form
             .into_iter()
             .map(|(k, v)| (k, BodyValue::Text(v)))

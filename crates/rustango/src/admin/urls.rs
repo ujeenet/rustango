@@ -732,7 +732,10 @@ impl Builder {
         let mut assets = Router::new();
         if self.config.static_url.starts_with('/') {
             let icon = format!("{}/icon.png", self.config.static_url);
-            assets = assets.route(&icon, get(|| async { crate::welcome::icon_png_response() }));
+            assets = assets.route(
+                &icon,
+                get(|| async { crate::server::welcome::icon_png_response() }),
+            );
             self.config.static_url =
                 format!("{}{}", self.config.admin_prefix, self.config.static_url);
         }

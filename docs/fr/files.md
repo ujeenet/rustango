@@ -14,7 +14,7 @@ d'une ligne.
 > *URL présignée* — voir le [glossaire](glossary.md).
 
 > **Source :** `rustango::storage` (`Storage`, `LocalStorage`, `InMemoryStorage`,
-> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::uploads` (`save_uploads`,
+> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`), et `rustango::media`
 > (`Media`, `MediaManager`) — derrière les fonctionnalités `storage` / `uploads` / `storage-s3` /
 > `storage-azure` / `media` (toutes activées par défaut).
@@ -23,7 +23,7 @@ d'une ligne.
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
 > (`cargo test -p rustango --test files_doc`) ; le flux multipart `save_uploads` de bout
 > en bout est mis à l'épreuve par les tests intégrés dans
-> `crates/rustango/src/uploads.rs`, et la médiathèque par
+> `crates/rustango/src/storage/uploads.rs`, et la médiathèque par
 > [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
 
 ## Table des matières
@@ -109,7 +109,7 @@ use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 async fn upload(
     State(storage): State<BoxedStorage>,             // router state, see below
@@ -209,7 +209,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rustango::sql::Pool;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 use crate::blog::models::Profile;
 
@@ -391,7 +391,7 @@ Ne faites jamais confiance à un nom de fichier fourni par le client. `sanitize_
 remplaçant les caractères dangereux :
 
 ```rust
-use rustango::uploads::sanitize_filename;
+use rustango::storage::uploads::sanitize_filename;
 
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"

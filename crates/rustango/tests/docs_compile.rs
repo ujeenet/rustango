@@ -69,7 +69,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "3daac75f", "// Writer A — flips title."),
     ("orm.md", "4a77e5c5", "use rustango::sql::CounterPool as _;"),
     ("orm.md", "510a8b3d", "// Canonical \"claim next available row\" pattern. Worker A grabs the"),
-    ("orm.md", "5517956d", "use rustango::extractors::Tenant;"),
+    ("orm.md", "2418bde3", "use rustango::tenancy::extractors::Tenant;"),
     ("orm.md", "56c98699", "// Upsert on the PK — INSERT, or UPDATE every non-PK column if the"),
     ("orm.md", "5874077e", "#[rustango("),
     ("orm.md", "5d2abf75", "let author_posts = author.post_set(&pool).await?;"),

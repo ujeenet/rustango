@@ -884,6 +884,12 @@ impl Storage for InMemoryStorage {
     }
 }
 
+/// Multipart file upload helper — wraps axum's multipart extractor +
+/// the [`Storage`] trait. See [`uploads::save_uploads`] +
+/// [`uploads::UploadConfig`].
+#[cfg(feature = "uploads")]
+pub mod uploads;
+
 #[cfg(test)]
 mod tests {
     use super::*;

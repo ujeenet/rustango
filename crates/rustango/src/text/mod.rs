@@ -481,7 +481,7 @@ pub fn truncate_words(s: &str, max_words: usize, suffix: &str) -> String {
 ///
 /// Strings without an `@` pass through unchanged. Doesn't validate
 /// the input is a real email — pair with
-/// [`crate::validators::validate_email`] at intake.
+/// [`crate::core::validators::validate_email`] at intake.
 ///
 /// ```
 /// use rustango::text::mask_email;

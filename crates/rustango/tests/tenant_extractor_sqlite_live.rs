@@ -17,8 +17,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{Tenant, TenantContext};
 use rustango::sql::sqlx::{self, Row};
+use rustango::tenancy::extractors::{Tenant, TenantContext};
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
 };

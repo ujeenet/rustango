@@ -296,7 +296,7 @@ async fn a_jobs_payload_sets_its_cap_and_wait(pool: &Pool) {
 async fn a_retry_after_sets_a_webhooks_retry_time(pool: &Pool) {
     #[cfg(feature = "webhook-delivery")]
     {
-        use rustango::webhook_delivery::WebhookSubscription;
+        use rustango::jobs::webhook_delivery::WebhookSubscription;
         let hits = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let h = hits.clone();
         let app = axum::Router::new().route(
@@ -405,8 +405,8 @@ async fn a_jobs_backoff_hook_sets_its_retry_time(pool: &Pool) {
 async fn a_db_queue_sends_with_its_registered_mailer(pool: &Pool) {
     #[cfg(feature = "email")]
     {
+        use rustango::email::jobs::{dispatch_email, register_email_job, EmailJobConfig};
         use rustango::email::{Email, InMemoryMailer};
-        use rustango::email_jobs::{dispatch_email, register_email_job, EmailJobConfig};
         let (mine, other) = (
             Arc::new(InMemoryMailer::new()),
             Arc::new(InMemoryMailer::new()),

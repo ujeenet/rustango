@@ -1055,7 +1055,7 @@ pub(super) async fn provision_run_stream(
     Extension(_op): Extension<auth::Operator>,
     Path(run_id): Path<i64>,
     Query(q): Query<StreamQuery>,
-    shutdown: crate::shutdown::Shutdown,
+    shutdown: crate::server::shutdown::Shutdown,
     headers: HeaderMap,
     // `impl IntoResponse` rather than naming `Sse<impl Stream<…>>`:
     // the `Stream` trait lives in `futures-core`, which is in the tree

@@ -183,9 +183,9 @@ where
 {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::extractors::SessionUser::from_request_parts(&mut parts, &())
+    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
         .await
-        .unwrap_or(crate::extractors::SessionUser(None));
+        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
     if let Some(u) = user.0.as_ref() {
         if pred(u) {
             let req = Request::from_parts(parts, body);
@@ -243,9 +243,9 @@ where
 {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::extractors::SessionUser::from_request_parts(&mut parts, &())
+    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
         .await
-        .unwrap_or(crate::extractors::SessionUser(None));
+        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
     match user.0.as_ref() {
         None => Response::builder()
             .status(StatusCode::UNAUTHORIZED)
@@ -393,7 +393,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 ///     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 /// ```
 ///
-/// **Tenant resolution**: the gate extracts [`crate::extractors::TenantScope`]
+/// **Tenant resolution**: the gate extracts [`crate::tenancy::extractors::TenantScope`]
 /// for the pool that `has_perm_pool` queries, on any backend. Routes using this
 /// middleware MUST be mounted under the tenant context. A route
 /// without one gets a 500, never an allow.
@@ -466,9 +466,9 @@ async fn handle_permission_required(
 ) -> Response {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::extractors::SessionUser::from_request_parts(&mut parts, &())
+    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
         .await
-        .unwrap_or(crate::extractors::SessionUser(None));
+        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
     let Some(u) = user.0.as_ref() else {
         // Anonymous: redirect to login with ?next=.
         let original = next_target(&parts);
@@ -508,9 +508,9 @@ async fn handle_permission_required(
 #[cfg(feature = "tenancy")]
 async fn tenant_scope(
     parts: &mut axum::http::request::Parts,
-) -> Result<crate::extractors::TenantScope, Response> {
+) -> Result<crate::tenancy::extractors::TenantScope, Response> {
     use axum::extract::FromRequestParts as _;
-    crate::extractors::TenantScope::from_request_parts(parts, &())
+    crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
         .await
         .map_err(|_| {
             Response::builder()
@@ -539,9 +539,9 @@ async fn handle_permission_required_or_403(
 ) -> Response {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::extractors::SessionUser::from_request_parts(&mut parts, &())
+    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
         .await
-        .unwrap_or(crate::extractors::SessionUser(None));
+        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
     let Some(u) = user.0.as_ref() else {
         // Anonymous: 401 means "sign in first".
         return Response::builder()
@@ -588,9 +588,9 @@ async fn handle_login_required(
     // Run the SessionUser extractor by hand: as a `from_fn` argument
     // it would need `FromRequest`, not just `FromRequestParts`.
     let (mut parts, body) = req.into_parts();
-    let user = crate::extractors::SessionUser::from_request_parts(&mut parts, &())
+    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
         .await
-        .unwrap_or(crate::extractors::SessionUser(None));
+        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
     if user.0.is_some() {
         let req = Request::from_parts(parts, body);
         return next.run(req).await;

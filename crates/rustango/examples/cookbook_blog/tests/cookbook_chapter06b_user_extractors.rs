@@ -18,7 +18,7 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test cookbook_chapter06b_user_extractors -- --test-threads=1 --nocapture`
 //!
-//! [`SessionUser`]: rustango::extractors::SessionUser
+//! [`SessionUser`]: rustango::tenancy::extractors::SessionUser
 //! [`CurrentUser`]: rustango::tenancy::CurrentUser
 //! [`AuthenticatedUser`]: rustango::tenancy::AuthenticatedUser
 //! [`ApiKeyBackend`]: rustango::tenancy::auth_backends::ApiKeyBackend
@@ -386,7 +386,7 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     }
     // `require_auth` takes no pool as of 0.57.11. The tenant context
     // below is what it reads instead, per request.
-    let ctx = std::sync::Arc::new(rustango::extractors::TenantContext {
+    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext {
         pools: std::sync::Arc::new(rustango::tenancy::TenantPools::new(
             sqlx::PgPool::connect(&db).await.expect("registry pool"),
         )),

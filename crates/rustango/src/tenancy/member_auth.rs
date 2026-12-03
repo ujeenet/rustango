@@ -63,9 +63,9 @@ use crate::auth::sso::policy::{
 };
 use crate::auth::sso::provider::resolve_by_slug;
 use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
-use crate::extractors::{Tenant, TenantScope};
 use crate::sql::sqlx::Database;
 use crate::sql::Pool;
+use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::User;
 
 // ===================================================================
@@ -327,7 +327,7 @@ async fn revoke_member_sessions(
 /// / rotated-out sessions. Infallible (`Rejection = Infallible`) so it
 /// composes with public routes.
 ///
-/// Mirrors [`crate::extractors::SessionUser`] but on the member codec
+/// Mirrors [`crate::tenancy::extractors::SessionUser`] but on the member codec
 /// (slug-bound, audience-checked) and the member cookie. The resolved
 /// org's slug validates the tenant binding — a member cookie minted for
 /// `acme` never authenticates on `globex`.

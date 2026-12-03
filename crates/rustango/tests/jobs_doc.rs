@@ -451,7 +451,7 @@ mod worker {
         // Blocks until Ctrl-C (SIGINT) *or* SIGTERM. `tokio::signal::ctrl_c()`
         // alone is SIGINT-only on Unix, so a worker waiting on it is killed
         // outright by `docker stop` / a pod eviction and drains nothing.
-        rustango::shutdown::shutdown_signal().await;
+        rustango::server::shutdown::shutdown_signal().await;
         queue.shutdown().await;                     // drain in-flight, then exit
         Ok(())
     }

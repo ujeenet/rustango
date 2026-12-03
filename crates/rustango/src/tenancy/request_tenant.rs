@@ -79,7 +79,7 @@ impl RequestTenant {
     pub(crate) fn unmounted(extensions: &Extensions) -> bool {
         Self::get(extensions).is_none()
             && extensions.get::<TenantSlug>().is_none()
-            && crate::extractors::MountedTenantContext::of(extensions).is_none()
+            && crate::tenancy::extractors::MountedTenantContext::of(extensions).is_none()
     }
 
     /// The tenant, when there is one.

@@ -1813,7 +1813,7 @@ Cada llamada de filtro se une con AND a cualquier anterior; mezcla la forma de s
 En una app multi-tenant, ejecuta cada consulta contra la conexión del tenant actual en lugar del pool compartido. Toma una conexión por petición y pásala a `fetch_on` (que acepta cualquier executor de base de datos) en lugar de `fetch` (que siempre usa `&pool`).
 
 ```rust
-use rustango::extractors::Tenant;
+use rustango::tenancy::extractors::Tenant;
 
 async fn handler(mut t: Tenant) -> Result<...> {
     let conn = t.conn().await?; // &mut PgConnection for this tenant

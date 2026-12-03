@@ -64,7 +64,7 @@
 //!   `ViewSet::router`.
 //! - `.tenant_router(prefix, tera)` — multi-tenant, resolves a
 //!   per-request connection via the
-//!   [`crate::extractors::Tenant`] extractor. Mirrors
+//!   [`crate::tenancy::extractors::Tenant`] extractor. Mirrors
 //!   `viewset::ViewSet::tenant_router`. Available behind the
 //!   combined `template_views` + `tenancy` features.
 //!
@@ -306,7 +306,7 @@ async fn hide_from_list(
     #[cfg(feature = "admin")]
     {
         use crate::auth::object_permissions::{view_hook_rows, Hooks, ViewHookRows};
-        let budget = crate::list_params::in_values_budget(pool.dialect().max_bind_params());
+        let budget = crate::query::list_params::in_values_budget(pool.dialect().max_bind_params());
         let query = (where_clause.clone(), None);
         match view_hook_rows(pool, (parts, Hooks::All), model, query, (cap, budget)).await {
             Ok(ViewHookRows::All) => Ok(()),
@@ -358,7 +358,7 @@ pub type BulkActionTxFn = Arc<
 >;
 
 /// Tenant-mode counterpart — runs against the per-request tenant
-/// connection from [`crate::extractors::Tenant::conn`]. Wired via
+/// connection from [`crate::tenancy::extractors::Tenant::conn`]. Wired via
 /// [`ListView::tenant_action`].
 /// v0.38 — PG-only by signature (takes `&mut PgConnection`). Sqlite/
 /// MySQL tenants get the tri-dialect `Pool`-based variant
@@ -371,7 +371,7 @@ pub type TenantBulkActionFn = Arc<
 >;
 
 /// Tri-dialect tenant-mode bulk-action handler — runs against the
-/// per-request tenant `Pool` from [`crate::extractors::Tenant::pool`]
+/// per-request tenant `Pool` from [`crate::tenancy::extractors::Tenant::pool`]
 /// so the handler works on Postgres, MySQL, and SQLite tenants
 /// uniformly. Wired via [`ListView::tenant_action_pool`].
 ///
@@ -761,7 +761,7 @@ async fn view_outcome(
         // No cookie fallback: a session belongs to a tenant, this pool to none.
         Some(p) => (Caller::on_fixed(parts), p.clone()),
         None => {
-            let t = crate::extractors::TenantScope::from_request_parts(parts, &())
+            let t = crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
                 .await
                 .map_err(IntoResponse::into_response)?;
             let caller = match Caller::on_tenant(parts, &t.org) {
@@ -794,7 +794,7 @@ async fn view_outcome(
 async fn session_caller(
     parts: &Parts,
 ) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
-    let user = crate::extractors::SessionUser::read(parts)
+    let user = crate::tenancy::extractors::SessionUser::read(parts)
         .await
         .map_err(crate::auth::access::Outcome::Unavailable)?;
     Ok(user.and_then(|u| {
@@ -846,8 +846,8 @@ impl ListView {
             template: format!("{}_list.html", schema.table),
             page_size: 20,
             max_page_size: 100,
-            max_offset: crate::list_params::DEFAULT_MAX_OFFSET,
-            view_hook_scan_cap: crate::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
+            max_offset: crate::query::list_params::DEFAULT_MAX_OFFSET,
+            view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             fields: None,
             order_by: Vec::new(),
             filter_fields: Vec::new(),
@@ -888,7 +888,7 @@ impl ListView {
     }
 
     /// Deepest row `?page=N` may skip to (default
-    /// [`DEFAULT_MAX_OFFSET`](crate::list_params::DEFAULT_MAX_OFFSET)); past
+    /// [`DEFAULT_MAX_OFFSET`](crate::query::list_params::DEFAULT_MAX_OFFSET)); past
     /// it the view answers `400`. `0` lifts the cap.
     #[must_use]
     pub fn max_offset(mut self, n: usize) -> Self {
@@ -901,17 +901,17 @@ impl ListView {
     /// list is a `400`; a queryset scope scales.
     #[must_use]
     pub fn view_hook_scan_cap(mut self, rows: usize) -> Self {
-        self.view_hook_scan_cap = rows.clamp(1, crate::list_params::MAX_VIEW_HOOK_SCAN_CAP);
+        self.view_hook_scan_cap = rows.clamp(1, crate::query::list_params::MAX_VIEW_HOOK_SCAN_CAP);
         self
     }
 
     /// `(page, page_size, offset)` for `params`, or the `400` for a page
     /// past [`Self::max_offset`].
     fn page_window(&self, params: &HashMap<String, String>) -> Result<(i64, i64, i64), Response> {
-        let page = crate::list_params::parse_page(params);
+        let page = crate::query::list_params::parse_page(params);
         let page_size = resolve_page_size(self.page_size, self.max_page_size, params);
-        let offset = crate::list_params::page_offset(page, page_size);
-        crate::list_params::check_offset(offset, self.max_offset)
+        let offset = crate::query::list_params::page_offset(page, page_size);
+        crate::query::list_params::check_offset(offset, self.max_offset)
             .map(|offset| (page, page_size, offset))
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
     }
@@ -1162,7 +1162,7 @@ impl ListView {
 
     /// Tenancy counterpart to [`Self::action`] — handler runs
     /// against the per-request `&mut PgConnection` from the
-    /// [`crate::extractors::Tenant`] extractor instead of a captured
+    /// [`crate::tenancy::extractors::Tenant`] extractor instead of a captured
     /// pool. Pair with [`Self::tenant_router`]. PG-only by signature.
     #[cfg(all(feature = "tenancy", feature = "postgres"))]
     #[must_use]
@@ -1184,7 +1184,7 @@ impl ListView {
 
     /// Tri-dialect tenancy bulk-action handler — sibling to
     /// [`Self::tenant_action`] but takes the per-request `&Pool` from
-    /// [`crate::extractors::Tenant::pool`] instead of `&mut PgConnection`.
+    /// [`crate::tenancy::extractors::Tenant::pool`] instead of `&mut PgConnection`.
     /// Works on Postgres, MySQL, and SQLite tenants uniformly.
     /// Issue #560.
     ///
@@ -1239,7 +1239,7 @@ impl ListView {
     }
 
     /// Tenant-aware variant — each request resolves its own
-    /// connection via the [`crate::extractors::Tenant`] extractor
+    /// connection via the [`crate::tenancy::extractors::Tenant`] extractor
     /// instead of capturing a single pool at mount time.
     /// Required for multi-tenant projects (subdomain / schema /
     /// per-tenant database). Mirrors `viewset::ViewSet::tenant_router`.
@@ -1610,7 +1610,8 @@ async fn read_repeating_form(
         .map_err(|e| e.to_string())?;
     let pairs: Vec<(String, String)> =
         serde_urlencoded::from_bytes(&bytes).map_err(|e| e.to_string())?;
-    crate::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v)).map_err(|e| e.to_string())?;
+    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
+        .map_err(|e| e.to_string())?;
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for (k, v) in pairs {
         out.entry(k).or_default().push(v);
@@ -3529,9 +3530,9 @@ fn build_list_where(
     filter_fields: &[String],
     search_fields: &[String],
     params: &HashMap<String, String>,
-) -> Result<WhereExpr, crate::list_params::NulInValue> {
+) -> Result<WhereExpr, crate::query::list_params::NulInValue> {
     use crate::core::Filter;
-    use crate::list_params::reject_nul;
+    use crate::query::list_params::reject_nul;
 
     let mut predicates: Vec<WhereExpr> = Vec::new();
 
@@ -3543,7 +3544,7 @@ fn build_list_where(
         // `"cursor"`). Now sourced from the shared
         // `list_params::is_reserved_list_key` so any drift falls
         // out automatically.
-        if crate::list_params::is_reserved_list_key(key) {
+        if crate::query::list_params::is_reserved_list_key(key) {
             continue;
         }
         if !filter_fields.iter().any(|f| f == key) {
@@ -3855,7 +3856,7 @@ fn parse_bulk_action_form(
         return Err("no rows selected (_selected_action missing)".into());
     }
     // The selection becomes one `IN (...)`; past the cap it hits bind limits.
-    let max = crate::list_params::MAX_IN_VALUES;
+    let max = crate::query::list_params::MAX_IN_VALUES;
     if pks.len() > max {
         return Err(format!("too many rows selected (at most {max})"));
     }
@@ -4883,7 +4884,7 @@ where
 
 /// Tenant-aware state structs + handlers (#A5 follow-up). Each
 /// mirrors its single-tenant sibling but drops the captured pool —
-/// the [`crate::extractors::Tenant`] extractor resolves a per-
+/// the [`crate::tenancy::extractors::Tenant`] extractor resolves a per-
 /// request connection that handlers query via `t.conn()` against
 /// the `_on` SQL helpers.
 ///
@@ -4895,7 +4896,7 @@ where
 mod tenant {
     use super::*;
     // Any mounted backend: a SQLite tenant works in a build that also has Postgres.
-    use crate::extractors::TenantScope;
+    use crate::tenancy::extractors::TenantScope;
 
     // ---------- ListView ----------
 
@@ -7060,7 +7061,7 @@ mod tests {
         assert_eq!(pks, vec!["1", "2", "3"]);
 
         // A selection past the IN-list cap is refused before any SQL.
-        let max = crate::list_params::MAX_IN_VALUES;
+        let max = crate::query::list_params::MAX_IN_VALUES;
         f.insert(
             "_selected_action".into(),
             (0..=max).map(|n| n.to_string()).collect(),

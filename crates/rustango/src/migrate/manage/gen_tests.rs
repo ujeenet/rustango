@@ -1410,7 +1410,7 @@ fn api_routes_template_pool_threads_renamed_crate_root() {
 }
 
 /// `--tenant` template uses `ViewSet::for_model(...).tenant_router(...)`
-/// and pulls `crate::extractors::Tenant`-shape connections instead
+/// and pulls `crate::tenancy::extractors::Tenant`-shape connections instead
 /// of baking a pool at mount time. Required for tenancy projects
 /// (#80).
 #[test]

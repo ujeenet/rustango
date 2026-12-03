@@ -55,7 +55,7 @@ fn no_bare_axum_serve_in_the_crate() {
             }
             let rel = path.strip_prefix(&src).unwrap_or(path);
             // The wrapper itself, and the test harness that stops on its own signal.
-            if rel == Path::new("shutdown.rs") || rel == Path::new("testkit/server.rs") {
+            if rel == Path::new("server/shutdown.rs") || rel == Path::new("testkit/server.rs") {
                 continue;
             }
             let line = text[..idx].lines().count();

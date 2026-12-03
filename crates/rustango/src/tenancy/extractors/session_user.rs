@@ -8,7 +8,7 @@
 //! # Usage
 //!
 //! ```ignore
-//! use rustango::extractors::{SessionUser, SessionOperator, Tenant};
+//! use rustango::tenancy::extractors::{SessionUser, SessionOperator, Tenant};
 //!
 //! // Tenant route — identifies the browser-session user:
 //! pub async fn profile(

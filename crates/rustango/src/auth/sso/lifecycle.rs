@@ -305,7 +305,7 @@ pub async fn deactivate_idle(pool: &Pool, registry: Option<&Pool>) -> Result<Idl
     }
     let mut out = IdleSweep::default();
     let ids: Vec<i64> = idle.keys().copied().collect();
-    for chunk in ids.chunks(crate::list_params::MAX_IN_VALUES) {
+    for chunk in ids.chunks(crate::query::list_params::MAX_IN_VALUES) {
         let list = chunk.iter().copied().map(SqlValue::I64).collect();
         let users = match User::objects()
             .filter("id__in", SqlValue::List(list))

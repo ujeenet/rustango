@@ -17,7 +17,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::email_templates::EmailRenderer;
+//! use rustango::email::templates::EmailRenderer;
 //! use rustango::email::Mailer;
 //! use tera::Context;
 //!

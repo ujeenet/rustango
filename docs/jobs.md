@@ -343,7 +343,7 @@ The request returns `201` at once. With the default console mail backend, the
 email prints in the server's terminal a moment later.
 
 To send an `Email` you build in the handler, you do not need your own job type:
-`rustango::email_jobs::register_email_job` and `dispatch_email` do it in two
+`rustango::email::jobs::register_email_job` and `dispatch_email` do it in two
 calls. See [Send it off the request](email.md#send-it-off-the-request).
 
 > **Put the drain in `on_shutdown`, not after `run()`.** Earlier
@@ -441,7 +441,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blocks until Ctrl-C (SIGINT) *or* SIGTERM. `tokio::signal::ctrl_c()`
     // alone is SIGINT-only on Unix, so a worker waiting on it is killed
     // outright by `docker stop` / a pod eviction and drains nothing.
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
     queue.shutdown().await;                     // drain in-flight, then exit
     Ok(())
 }

@@ -1141,7 +1141,7 @@ pub(crate) fn check_provider_fields(
         None => before?.get(col)?.as_str().map(str::to_owned),
     };
     let slug = field("slug").unwrap_or_default();
-    if slug.len() > 64 || crate::validators::validate_slug(&slug).is_err() {
+    if slug.len() > 64 || crate::core::validators::validate_slug(&slug).is_err() {
         return Err("slug must be 1-64 letters, digits, `_` or `-`".into());
     }
     let issuer = field("issuer_url");

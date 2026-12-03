@@ -1283,17 +1283,17 @@ pub fn admin_router(pool: Pool, settings: &Settings) -> Result<Router, SessionSe
             // Multi-tenant: main.rs uses `rustango::server::Builder`,
             // which expects a stateless `Router<()>` and injects the
             // `TenantContext` extension itself so handlers can use
-            // `rustango::extractors::Tenant`. The user's routes mount
+            // `rustango::tenancy::extractors::Tenant`. The user's routes mount
             // on every tenant subdomain alongside the auto-admin.
             "//! Project URL routing (template: tenant).
 //!
 //! `Builder::api(...)` mounts these routes on every tenant
 //! subdomain alongside the auto-admin. Handlers can take
-//! `rustango::extractors::Tenant` to resolve the current tenant +
+//! `rustango::tenancy::extractors::Tenant` to resolve the current tenant +
 //! get a tenant-scoped `&mut PgConnection`. Example:
 //!
 //! ```ignore
-//! pub async fn list_items(mut t: rustango::extractors::Tenant)
+//! pub async fn list_items(mut t: rustango::tenancy::extractors::Tenant)
 //!     -> Result<axum::Json<Vec<crate::models::Item>>, axum::http::StatusCode> {
 //!     let conn = t.conn().await
 //!         .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;

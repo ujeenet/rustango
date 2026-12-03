@@ -828,12 +828,16 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     ok.close().await;
     assert_eq!(a.pools().tenants_in_maintenance(), ["bad"]);
     let app = a
-        .api(axum::Router::new().route(
-            "/who",
-            axum::routing::get(|t: crate::extractors::Tenant<sqlx::Sqlite>| async move {
-                t.org.slug.clone()
-            }),
-        ))
+        .api(
+            axum::Router::new().route(
+                "/who",
+                axum::routing::get(
+                    |t: crate::tenancy::extractors::Tenant<sqlx::Sqlite>| async move {
+                        t.org.slug.clone()
+                    },
+                ),
+            ),
+        )
         .into_router()
         .await
         .unwrap();

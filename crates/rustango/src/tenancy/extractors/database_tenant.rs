@@ -6,7 +6,7 @@
 //! whole process uses a single backend type for tenant data.
 //!
 //! ```ignore
-//! use rustango::extractors::DatabaseTenant;
+//! use rustango::tenancy::extractors::DatabaseTenant;
 //! use rustango::sql::sqlx;
 //!
 //! async fn list_posts(mut t: DatabaseTenant<sqlx::Sqlite>) -> impl IntoResponse {

@@ -372,7 +372,7 @@ struct Interrupt {
     #[cfg(unix)]
     signals: [tokio::signal::unix::Signal; 2],
     #[cfg(windows)]
-    stop: crate::shutdown::WindowsStop,
+    stop: crate::server::shutdown::WindowsStop,
 }
 
 impl Interrupt {
@@ -390,7 +390,7 @@ impl Interrupt {
         #[cfg(windows)]
         {
             Ok(Self {
-                stop: crate::shutdown::WindowsStop::listen().map_err(TenancyError::Io)?,
+                stop: crate::server::shutdown::WindowsStop::listen().map_err(TenancyError::Io)?,
             })
         }
         #[cfg(not(any(unix, windows)))]

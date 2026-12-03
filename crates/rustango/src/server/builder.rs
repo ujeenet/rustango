@@ -8,14 +8,14 @@ use axum::{Extension, Router};
 use sqlx::Database;
 use tower::ServiceExt as _;
 
-use crate::extractors::TenantContext;
+use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, DefaultTenantDb, HeaderResolver,
     ListenerPort, TenantPools,
 };
 
 /// Stateless API router that the user supplies. The Builder injects
-/// `Extension<Arc<TenantContext>>` at serve time so [`crate::extractors::Tenant`]
+/// `Extension<Arc<TenantContext>>` at serve time so [`crate::tenancy::extractors::Tenant`]
 /// works inside every handler.
 pub type ApiRouter = Router<()>;
 
@@ -197,7 +197,7 @@ impl<DB: Database> Builder<DB> {
             provisioning_dir: None,
             #[cfg(feature = "email")]
             first_admin_mail: None,
-            drain_timeout: crate::shutdown::DEFAULT_DRAIN_TIMEOUT,
+            drain_timeout: crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             fleet: crate::tenancy::migrate_v2::FleetOptions::default(),
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             static_dirs: Vec::new(),
@@ -660,7 +660,7 @@ impl<DB: Database> Builder<DB> {
 
     /// Mount user-supplied API routes on the tenant subdomain. The
     /// router must be stateless ([`Router<()>`]); the
-    /// [`crate::extractors::Tenant`] extractor reads from extensions,
+    /// [`crate::tenancy::extractors::Tenant`] extractor reads from extensions,
     /// not state. Users with their own state can call
     /// `.with_state(...)` on their router before passing it here.
     #[must_use]
@@ -1383,7 +1383,7 @@ impl<DB: Database> Builder<DB> {
     }
 
     /// How long [`Self::serve`] lets open connections finish after the
-    /// stop signal. Default [`crate::shutdown::DEFAULT_DRAIN_TIMEOUT`].
+    /// stop signal. Default [`crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT`].
     #[must_use]
     pub fn drain_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.drain_timeout = timeout;
@@ -1429,14 +1429,14 @@ impl<DB: Database> Builder<DB> {
     {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
-        let listener = crate::shutdown::bind_announced(addr, Some(&self.apex)).await?;
+        let listener = crate::server::shutdown::bind_announced(addr, Some(&self.apex)).await?;
         let port = listener.local_addr()?.port();
-        let serving = tokio::spawn(crate::shutdown::serve_until_drained(
+        let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
             gate.router(),
             drain,
         ));
-        let on_signal = crate::shutdown::StopOnSignal::listen();
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
         self.fleet.stop = Some(on_signal.flag());
         let booted = async {
             let b = self.migrate(dir).await?;
@@ -1485,9 +1485,9 @@ impl<DB: Database> Builder<DB> {
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let app = self.into_router().await?;
-        let listener = crate::shutdown::bind_announced(addr, Some(&apex)).await?;
+        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex)).await?;
         let app = tag_listener_port(app, &listener)?;
-        crate::shutdown::serve_until_drained(listener, app, drain).await?;
+        crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())
     }
 }

@@ -339,7 +339,7 @@ pub async fn webhook_probe(body: Value) -> ProbeResult {
     use rustango::jobs::Job as _;
     gate()?;
     let url = body["url"].as_str().unwrap_or_default().to_owned();
-    let event = rustango::webhook_delivery::WebhookEvent {
+    let event = rustango::jobs::webhook_delivery::WebhookEvent {
         id: nonce(),
         event: "soak.probe".into(),
         target_url: url,

@@ -250,7 +250,7 @@ const DEFAULT_PAGE_SIZE: i64 = 50;
 
 /// Deepest row the admin list may skip to: staff page deeper than a public
 /// list, but an unbounded `OFFSET` is still a full scan per request.
-pub(crate) const ADMIN_MAX_OFFSET: usize = 10 * crate::list_params::DEFAULT_MAX_OFFSET;
+pub(crate) const ADMIN_MAX_OFFSET: usize = 10 * crate::query::list_params::DEFAULT_MAX_OFFSET;
 
 /// Reserved query parameters; everything else is treated as a per-field filter.
 const RESERVED_PARAMS: &[&str] = &[
@@ -348,7 +348,7 @@ fn is_link_href(url: &str) -> bool {
 
 /// A search or filter value, refused as a 400 when it holds `\0`.
 fn nul_free(value: &str) -> Result<&str, AdminError> {
-    crate::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
+    crate::query::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
 }
 
 #[allow(clippy::too_many_lines)] // mostly linear HTML emission; splitting hurts readability
@@ -367,9 +367,9 @@ pub(crate) async fn table_view(
     } else {
         admin_cfg.list_per_page as i64
     };
-    let page = crate::list_params::parse_page(&params);
-    let offset = crate::list_params::check_offset(
-        crate::list_params::page_offset(page, page_size),
+    let page = crate::query::list_params::parse_page(&params);
+    let offset = crate::query::list_params::check_offset(
+        crate::query::list_params::page_offset(page, page_size),
         ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -1200,7 +1200,8 @@ async fn view_hook_rows(
     let hooks = (parts, crate::auth::object_permissions::Hooks::All);
     let query = (WhereExpr::and_predicates(filters.to_vec()), search.cloned());
     // The PK list shares the bind budget with the filters' own lists.
-    let budget = crate::list_params::in_values_budget(state.pool.dialect().max_bind_params());
+    let budget =
+        crate::query::list_params::in_values_budget(state.pool.dialect().max_bind_params());
     let used: usize = filters
         .iter()
         .map(|f| match &f.value {
@@ -3372,7 +3373,7 @@ pub(crate) async fn action_submit(
     // raw body into a `Vec` of pairs instead.
     let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&body)
         .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
-    crate::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
+    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
         .map_err(|e| AdminError::BadRequest(e.to_string()))?;
 
     // The bottom action bar posts `action_bottom` so it does not

@@ -821,7 +821,7 @@ fn router_unlogged(
         // Browsers ask for it whatever the page links; the admin's icon.
         .route(
             at("/favicon.ico"),
-            get(|| async { crate::welcome::icon_png_response() }),
+            get(|| async { crate::server::welcome::icon_png_response() }),
         )
         .route(
             at(&format!(

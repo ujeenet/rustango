@@ -4815,6 +4815,12 @@ fn project_every_branch(
     Ok(())
 }
 
+/// Shared list-endpoint query-parameter helpers — one place that owns the
+/// reserved-key skip list, `?ordering=` parsing and `?page_size=` clamping,
+/// so `viewset::handle_list` and `template_views::ListView` cannot drift
+/// apart.
+pub mod list_params;
+
 #[cfg(test)]
 mod tests {
     use super::*;

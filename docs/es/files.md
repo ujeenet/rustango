@@ -14,7 +14,7 @@ cambio de una línea.
 > objetos*, *URL prefirmada* — ver el [glosario](glossary.md).
 
 > **Fuente:** `rustango::storage` (`Storage`, `LocalStorage`, `InMemoryStorage`,
-> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::uploads` (`save_uploads`,
+> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`), y `rustango::media`
 > (`Media`, `MediaManager`) — tras las características `storage` / `uploads` / `storage-s3` /
 > `storage-azure` / `media` (todas activadas por defecto).
@@ -23,7 +23,7 @@ cambio de una línea.
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
 > (`cargo test -p rustango --test files_doc`); el flujo multipart `save_uploads` de
 > extremo a extremo se somete a prueba mediante los tests internos en
-> `crates/rustango/src/uploads.rs`, y la biblioteca de medios mediante
+> `crates/rustango/src/storage/uploads.rs`, y la biblioteca de medios mediante
 > [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
 
 ## Tabla de contenidos
@@ -109,7 +109,7 @@ use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 async fn upload(
     State(storage): State<BoxedStorage>,             // router state, see below
@@ -207,7 +207,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rustango::sql::Pool;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 use crate::blog::models::Profile;
 
@@ -385,7 +385,7 @@ un basename seguro — eliminando componentes de directorio (path traversal) y r
 caracteres inseguros:
 
 ```rust
-use rustango::uploads::sanitize_filename;
+use rustango::storage::uploads::sanitize_filename;
 
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"

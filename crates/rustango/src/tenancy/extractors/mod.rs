@@ -12,7 +12,7 @@
 //! up.
 //!
 //! ```ignore
-//! use rustango::extractors::{Tenant, SessionUser};
+//! use rustango::tenancy::extractors::{Tenant, SessionUser};
 //!
 //! pub async fn my_handler(
 //!     mut t: Tenant,
@@ -25,10 +25,10 @@
 //! }
 //! ```
 //!
-//! [`Tenant`]: crate::extractors::Tenant
-//! [`TenantScope`]: crate::extractors::TenantScope
-//! [`SessionUser`]: crate::extractors::SessionUser
-//! [`SessionOperator`]: crate::extractors::SessionOperator
+//! [`Tenant`]: crate::tenancy::extractors::Tenant
+//! [`TenantScope`]: crate::tenancy::extractors::TenantScope
+//! [`SessionUser`]: crate::tenancy::extractors::SessionUser
+//! [`SessionOperator`]: crate::tenancy::extractors::SessionOperator
 
 mod database_tenant;
 mod mounted;

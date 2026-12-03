@@ -1771,7 +1771,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
 /// The member flow applies the rules before it provisions anyone.
 #[tokio::test]
 async fn member_domain_rule_refuses_before_provisioning() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::member_sso_router_for;
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
@@ -1919,7 +1919,7 @@ async fn tenant_console_signs_up_an_invitee_only() {
 /// byte-identical error pages.
 #[tokio::test]
 async fn member_refusals_look_like_no_account() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::member_sso_router_for;
     use rustango::tenancy::MemberAuthConfig;
     let _g = SUITE.lock().await;
@@ -2599,7 +2599,7 @@ async fn member_sign_in_applies_the_provider_rules() {
 /// is on, so this runs in the SQLite-only build.
 #[tokio::test]
 async fn member_callback_signs_in_by_link_only() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::member_sso_router_for;
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
@@ -2670,7 +2670,7 @@ async fn member_callback_signs_in_by_link_only() {
 /// the IdP is sent back there.
 #[tokio::test]
 async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     use rustango::tenancy::{PathPrefixResolver, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
@@ -2743,8 +2743,8 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
 /// naming the tenant (`-` for none).
 #[tokio::test]
 async fn sso_sign_ins_fire_the_auth_signals() {
-    use rustango::extractors::TenantContext;
     use rustango::orm::signals::auth as sig;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     let _g = SUITE.lock().await;
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3089,7 +3089,7 @@ async fn an_operator_password_change_is_audited() {
 /// A failed member sign-in says so in its status and is never cached.
 #[tokio::test]
 async fn member_sso_failures_have_an_error_status_and_no_store() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     let _g = SUITE.lock().await;
     let env = boot().await;
@@ -3375,7 +3375,7 @@ async fn the_tenant_session_ttl_is_the_shortest() {
 /// The member session is capped by the provider's lifetime too.
 #[tokio::test]
 async fn the_member_session_ttl_is_the_shortest() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::member_sso_router_for;
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
@@ -3849,7 +3849,7 @@ async fn a_flow_completes_once_and_needs_its_nonce() {
 /// on the callback is ignored.
 #[tokio::test]
 async fn the_member_landing_is_sealed_at_begin() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     let _g = SUITE.lock().await;
     let env = boot().await;
@@ -3949,7 +3949,7 @@ async fn replayed(
 /// The member and bare-admin callbacks also complete a flow only once.
 #[tokio::test]
 async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::member_sso_router_for;
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
@@ -4520,7 +4520,7 @@ async fn a_signed_out_home_visit_lands_back_home_through_sso() {
 /// admin pages, while a member lands on the member flow's own landing.
 #[tokio::test]
 async fn member_sso_ignores_the_landing_rules() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::member_auth::{member_sso_router_for, MemberAuthConfig};
     use rustango::tenancy::MEMBER_COOKIE;
     let _g = SUITE.lock().await;
@@ -4554,7 +4554,7 @@ async fn member_sso_ignores_the_landing_rules() {
 /// on, so a SQLite tenant signs in even in a build that also has Postgres.
 #[tokio::test]
 async fn the_default_member_router_serves_a_sqlite_tenant() {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::{member_sso_router, MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
     let env = boot().await;

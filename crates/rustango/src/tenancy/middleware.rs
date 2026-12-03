@@ -36,9 +36,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 
-use crate::extractors::MountedTenantContext;
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
+use crate::tenancy::extractors::MountedTenantContext;
 
 use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
 use super::permissions;

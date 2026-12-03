@@ -20,18 +20,18 @@
 //! Each layer still builds its own WHERE clause, because viewset
 //! supports a richer filter syntax than the CBV.
 //!
-//! [`RESERVED_LIST_KEYS`]: crate::list_params::RESERVED_LIST_KEYS
-//! [`is_reserved_list_key`]: crate::list_params::is_reserved_list_key
-//! [`parse_ordering`]: crate::list_params::parse_ordering
-//! [`clamp_page_size`]: crate::list_params::clamp_page_size
-//! [`parse_page`]: crate::list_params::parse_page
-//! [`page_offset`]: crate::list_params::page_offset
-//! [`check_offset`]: crate::list_params::check_offset
-//! [`DEFAULT_MAX_OFFSET`]: crate::list_params::DEFAULT_MAX_OFFSET
-//! [`split_in_list`]: crate::list_params::split_in_list
-//! [`MAX_IN_VALUES`]: crate::list_params::MAX_IN_VALUES
-//! [`in_values_budget`]: crate::list_params::in_values_budget
-//! [`reject_nul`]: crate::list_params::reject_nul
+//! [`RESERVED_LIST_KEYS`]: crate::query::list_params::RESERVED_LIST_KEYS
+//! [`is_reserved_list_key`]: crate::query::list_params::is_reserved_list_key
+//! [`parse_ordering`]: crate::query::list_params::parse_ordering
+//! [`clamp_page_size`]: crate::query::list_params::clamp_page_size
+//! [`parse_page`]: crate::query::list_params::parse_page
+//! [`page_offset`]: crate::query::list_params::page_offset
+//! [`check_offset`]: crate::query::list_params::check_offset
+//! [`DEFAULT_MAX_OFFSET`]: crate::query::list_params::DEFAULT_MAX_OFFSET
+//! [`split_in_list`]: crate::query::list_params::split_in_list
+//! [`MAX_IN_VALUES`]: crate::query::list_params::MAX_IN_VALUES
+//! [`in_values_budget`]: crate::query::list_params::in_values_budget
+//! [`reject_nul`]: crate::query::list_params::reject_nul
 
 use std::collections::HashMap;
 
@@ -55,7 +55,7 @@ pub const RESERVED_LIST_KEYS: &[&str] = &[
 ///
 /// ```ignore
 /// for (k, v) in &params {
-///     if rustango::list_params::is_reserved_list_key(k) {
+///     if rustango::query::list_params::is_reserved_list_key(k) {
 ///         continue;
 ///     }
 ///     // ... treat as filter ...

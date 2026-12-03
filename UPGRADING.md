@@ -320,6 +320,22 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::session` | `rustango::auth::signed_cookie` |
 | `rustango::sessions` | `rustango::auth::session_store` |
 | `rustango::sso` | `rustango::auth::sso` |
+| `rustango::list_params` | `rustango::query::list_params` |
+| `rustango::validators` | `rustango::core::validators` |
+| `rustango::task_context` | `rustango::core::task_context` |
+| `rustango::clock` | `rustango::core::clock` |
+| `rustango::cache_fragment` | `rustango::cache::fragment` |
+| `rustango::cache_page` | `rustango::cache::page` |
+| `rustango::feature_flags` | `rustango::cache::feature_flags` |
+| `rustango::distributed_lock` | `rustango::cache::distributed_lock` |
+| `rustango::email_jobs` | `rustango::email::jobs` |
+| `rustango::mailable` | `rustango::email::mailable` |
+| `rustango::email_templates` | `rustango::email::templates` |
+| `rustango::webhook_delivery` | `rustango::jobs::webhook_delivery` |
+| `rustango::uploads` | `rustango::storage::uploads` |
+| `rustango::shutdown` | `rustango::server::shutdown` |
+| `rustango::welcome` | `rustango::server::welcome` |
+| `rustango::extractors` | `rustango::tenancy::extractors` |
 
 ---
 

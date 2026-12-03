@@ -273,7 +273,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "test helper that wraps the caller's router",
     ),
     (
-        "welcome.rs",
+        "server/welcome.rs",
         "",
         "welcome_router",
         "the static welcome page of a new project",

@@ -15,9 +15,9 @@
 //! `rustango::x` and `super::` chains that reach the crate root.
 //! Not seen: paths inside derive output and `lib.rs` itself.
 //!
-//! A module moved under a group in [`GROUPS`] is its own unit,
-//! `group::name` (`src/<group>/<name>`), so a group root never swallows
-//! leaves of a lower layer. Old root paths in `src/moved_modules.rs`
+//! A module moved under a group in [`GROUPS`], or folded into another
+//! root, is its own unit, `group::name` (`src/<group>/<name>`), so a
+//! group root never swallows leaves of a lower layer. Old root paths in `src/moved_modules.rs`
 //! resolve to their new unit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +95,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)
     ("http::url_codec", L0),
-    ("clock", L0),
+    ("core::clock", L0),
     // ORM heart
     ("core", L1),
     ("sql", L1),
@@ -115,26 +115,26 @@ const LAYERS: &[(&str, Layer)] = &[
     ("orm::fixtures", L1),
     ("orm::databases", L1),
     ("orm::signals", L1),
-    ("validators", L1),
+    ("core::validators", L1),
     // macros emit `list_params`
-    ("list_params", L1),
+    ("query::list_params", L1),
     // snapshots audit/signals task-locals for spawned work; not a leaf
-    ("task_context", L1),
+    ("core::task_context", L1),
     // services
     ("cache", L2),
-    ("cache_fragment", L2),
-    ("feature_flags", L2),
-    ("distributed_lock", L2),
+    ("cache::fragment", L2),
+    ("cache::feature_flags", L2),
+    ("cache::distributed_lock", L2),
     ("email", L2),
-    ("email_jobs", L2),
-    ("mailable", L2),
+    ("email::jobs", L2),
+    ("email::mailable", L2),
     ("notifications", L2),
     ("events", L2),
     ("jobs", L2),
     ("scheduler", L2),
-    ("webhook_delivery", L2),
+    ("jobs::webhook_delivery", L2),
     ("storage", L2),
-    ("uploads", L2),
+    ("storage::uploads", L2),
     ("file_name", L2),
     ("media", L2),
     ("i18n", L2),
@@ -215,7 +215,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::tenant_log", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
-    ("cache_page", L3),
+    ("cache::page", L3),
     ("metrics", L3),
     // templates::
     ("templates::views", L3),
@@ -227,16 +227,16 @@ const LAYERS: &[(&str, Layer)] = &[
     ("templates::sitemaps", L3),
     ("templates::syndication", L3),
     ("templates::flatpages", L3),
-    ("email_templates", L3),
+    ("email::templates", L3),
     // app layer
     ("admin", L4),
     ("tenancy", L4),
-    ("extractors", L4),
+    ("tenancy::extractors", L4),
     ("auth::sso", L4),
     ("mcp", L4),
     ("server", L4),
-    ("shutdown", L4),
-    ("welcome", L4),
+    ("server::shutdown", L4),
+    ("server::welcome", L4),
     ("manage", L4),
     ("manage_interactive", L4),
     ("dbshell", L4),
@@ -487,8 +487,14 @@ struct Tree {
 }
 
 impl Tree {
+    /// A group root, or a root that a moved module was folded into.
     fn is_group(&self, name: &str) -> bool {
-        GROUPS.contains(&name) && self.roots.contains(name)
+        self.roots.contains(name)
+            && (GROUPS.contains(&name)
+                || self
+                    .moved
+                    .values()
+                    .any(|t| t.split("::").next() == Some(name)))
     }
 
     /// `group::name` if that is a unit, else the group itself.
@@ -719,6 +725,7 @@ fn tree(src: &Path) -> Tree {
     }
     if src.join("moved_modules.rs").exists() {
         for m in module_moves::moves(src) {
+            tree.children.insert(m.target());
             tree.moved.insert(m.old.clone(), m.target());
         }
     }

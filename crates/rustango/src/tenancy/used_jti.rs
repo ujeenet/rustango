@@ -69,7 +69,7 @@ impl DbJtiStore {
     /// per [`PRUNE_EVERY_SECS`]. Pruning never decides whether an id is spent.
     async fn prune(&self) {
         use std::sync::atomic::Ordering;
-        let Ok(now) = crate::clock::unix_now_i64() else {
+        let Ok(now) = crate::core::clock::unix_now_i64() else {
             return;
         };
         let last = self.last_prune.load(Ordering::Relaxed);
