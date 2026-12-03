@@ -155,6 +155,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::request_timeout` | Timeout por petición |
 | `rustango::scheduler` | Cron / tareas programadas |
 | `rustango::server` | Arranque y apagado del servidor |
+| `rustango::session` | Archivos de clave de sesión y secretos: cargados, generados, permisos restringidos |
 | `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |
 | `rustango::shutdown` | Manejo de señales y hooks de apagado |
 | `rustango::sql` | Ejecución de consultas |

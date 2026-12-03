@@ -150,6 +150,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::request_timeout` | Per-request timeout |
 | `rustango::scheduler` | Cron / scheduled tasks |
 | `rustango::server` | Server boot and shutdown |
+| `rustango::session` | Session and secret key files: loaded, generated, permissions tightened |
 | `rustango::sessions` | Session store failures in `SessionLayer` |
 | `rustango::shutdown` | Signal handling and shutdown hooks |
 | `rustango::sql` | Query execution |

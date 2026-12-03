@@ -185,7 +185,7 @@ fn existing_tenant_secret_at(
             ))),
         },
         // A failed write is an error: a random fallback is a key no server holds.
-        DevKeyFile::LoadOrCreate => crate::auth::signed_cookie::load_or_create_key_file(
+        DevKeyFile::LoadOrCreate => crate::private_file::load_or_create_key_file(
             dev_file,
             "session secret",
             crate::auth::signed_cookie::SESSION_SECRET_ENV,

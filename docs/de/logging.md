@@ -152,6 +152,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::request_timeout` | Request-Timeout |
 | `rustango::scheduler` | Cron / geplante Tasks |
 | `rustango::server` | Serverstart und -shutdown |
+| `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |

@@ -58,7 +58,7 @@ pub(crate) fn load_secret() -> Result<RoleSecrets, String> {
                  derive from it ({HINT}), or turn off TenantPoolsConfig::schema_tenant_roles"
             ))
         }
-        Err(_) => crate::auth::signed_cookie::load_or_create_key_file(
+        Err(_) => crate::private_file::load_or_create_key_file(
             std::path::Path::new(ROLE_KEY_PATH),
             "tenant role secret",
             ROLE_SECRET_ENV,

@@ -2907,7 +2907,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "manage::tests::v2_boot_child",
+                "manage::cli::tests::v2_boot_child",
                 "--nocapture",
             ])
             .env(BOOT_CHILD, &dir)
@@ -3071,7 +3071,7 @@ mod tests {
     impl Replica {
         fn start(dir: &std::path::Path, url: &str, port: u16) -> Self {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "manage::tests::v2_boot_child"])
+                .args(["--ignored", "--exact", "manage::cli::tests::v2_boot_child"])
                 .env(BOOT_CHILD, dir)
                 .env("DATABASE_URL", url)
                 .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
