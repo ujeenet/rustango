@@ -8,6 +8,7 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// Which macro a fixture runs through.
@@ -802,7 +803,7 @@ fn expansions_match_the_snapshots() {
         let mut out =
             String::from("# Emitted lines per fixture; the growth guard compares with these.\n");
         for (k, v) in &counts {
-            out.push_str(&format!("{k} {v}\n"));
+            let _ = writeln!(out, "{k} {v}");
         }
         std::fs::write(&counts_path, out).unwrap();
     }
@@ -850,9 +851,9 @@ fn fixtures_cover_every_model_attribute_key() {
         idents(fx.input, &mut all);
     }
     // `manager` is a removed key that only errors.
-    let missing: Vec<&str> = crate::CONTAINER_ATTR_KEYS
+    let missing: Vec<&str> = crate::model::attrs::container::CONTAINER_ATTR_KEYS
         .iter()
-        .chain(crate::FIELD_ATTR_KEYS)
+        .chain(crate::model::attrs::field::FIELD_ATTR_KEYS)
         .copied()
         .filter(|k| *k != "manager")
         .filter(|k| !all.contains(*k))
