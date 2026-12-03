@@ -19,7 +19,7 @@ use tera::Context;
 
 use super::flash::{redirect, Flash};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
-use crate::sql::LoginPassword;
+use crate::sql::{DialectKind, LoginPassword};
 use crate::tenancy::auth;
 use crate::tenancy::db_server::{
     self, DbServer, DbServerError, DbServerSpec, PasswordChange, TlsMode,
@@ -59,7 +59,7 @@ fn registry_backend(state: &ConsoleState) -> BackendKind {
 fn view(s: &DbServer) -> serde_json::Value {
     serde_json::json!({
         "name": s.name,
-        "backend": s.backend,
+        "backend": s.backend.as_str(),
         "host": s.host,
         "port": s.port,
         "admin_user": s.admin_user,
@@ -455,8 +455,8 @@ impl ServerProbe {
             login: r.logged_in(),
             server_version: r.server_version().map(ToOwned::to_owned),
             can_create_database: yes(AdminRight::CreateDatabase),
-            can_create_user: yes(AdminRight::CreateLogin) || r.backend() == "sqlite",
-            can_grant: yes(AdminRight::Grant) || r.backend() == "sqlite",
+            can_create_user: yes(AdminRight::CreateLogin) || r.backend() == DialectKind::Sqlite,
+            can_grant: yes(AdminRight::Grant) || r.backend() == DialectKind::Sqlite,
             blocker: problem,
             rights: r
                 .checks()

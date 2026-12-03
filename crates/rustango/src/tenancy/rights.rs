@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::sql::{AdminRight, Dialect, Pool, ServerAccount};
+use crate::sql::{AdminRight, Dialect, DialectKind, Pool, ServerAccount};
 
 use super::server_admin::PrivilegeReport;
 
@@ -49,12 +49,12 @@ pub enum RequiredRights {
 }
 
 impl RequiredRights {
-    /// The rights needed on `backend` (`"postgres"`, `"mysql"`, `"sqlite"`).
+    /// The rights needed on `backend`.
     #[must_use]
-    pub fn rights(self, backend: &str) -> &'static [AdminRight] {
+    pub fn rights(self, backend: DialectKind) -> &'static [AdminRight] {
         match (self, backend) {
             (Self::NewSchema, _) => &[AdminRight::CreateSchema],
-            (Self::NewDatabase, "sqlite") => &[AdminRight::CreateDatabase],
+            (Self::NewDatabase, DialectKind::Sqlite) => &[AdminRight::CreateDatabase],
             (Self::NewDatabase, _) => &[
                 AdminRight::CreateDatabase,
                 AdminRight::CreateLogin,
@@ -80,7 +80,7 @@ pub struct RightCheck {
 #[non_exhaustive]
 pub struct RightsReport {
     required: RequiredRights,
-    backend: &'static str,
+    backend: DialectKind,
     server_version: Option<String>,
     account: Option<ServerAccount>,
     /// The registry database, for a schema.
@@ -93,16 +93,23 @@ pub struct RightsReport {
     checks: Vec<RightCheck>,
 }
 
-fn label(right: AdminRight, backend: &str, database: Option<&str>, dir: Option<&str>) -> String {
+fn label(
+    right: AdminRight,
+    backend: DialectKind,
+    database: Option<&str>,
+    dir: Option<&str>,
+) -> String {
     match (right, backend) {
-        (AdminRight::CreateDatabase, "sqlite") => {
+        (AdminRight::CreateDatabase, DialectKind::Sqlite) => {
             format!("write files in `{}`", dir.unwrap_or("the directory"))
         }
-        (AdminRight::CreateDatabase, "postgres") => "create databases (CREATEDB)".into(),
+        (AdminRight::CreateDatabase, DialectKind::Postgres) => "create databases (CREATEDB)".into(),
         (AdminRight::CreateDatabase, _) => "create databases (CREATE, DROP)".into(),
-        (AdminRight::CreateLogin, "postgres") => "create logins (CREATEROLE)".into(),
+        (AdminRight::CreateLogin, DialectKind::Postgres) => "create logins (CREATEROLE)".into(),
         (AdminRight::CreateLogin, _) => "create logins (CREATE USER)".into(),
-        (AdminRight::Grant, "postgres") => "grant rights on the new database (as its owner)".into(),
+        (AdminRight::Grant, DialectKind::Postgres) => {
+            "grant rights on the new database (as its owner)".into()
+        }
         (AdminRight::Grant, _) => "grant rights (GRANT OPTION)".into(),
         (AdminRight::CreateSchema, _) => format!(
             "create schemas in database `{}` (CREATE)",
@@ -120,18 +127,18 @@ fn either(parts: &[&str]) -> String {
     }
 }
 
-fn dialect(backend: &str) -> Option<&'static dyn Dialect> {
+fn dialect(backend: DialectKind) -> Option<&'static dyn Dialect> {
     match backend {
-        "postgres" => Some(&crate::sql::Postgres),
-        "mysql" => Some(&crate::sql::MySql),
-        _ => None,
+        DialectKind::Postgres => Some(&crate::sql::Postgres),
+        DialectKind::Mysql => Some(&crate::sql::MySql),
+        DialectKind::Sqlite => None,
     }
 }
 
 impl RightsReport {
     fn new(
         required: RequiredRights,
-        backend: &'static str,
+        backend: DialectKind,
         database: Option<String>,
         dir: Option<PathBuf>,
         has: impl Fn(AdminRight) -> Has,
@@ -176,7 +183,7 @@ impl RightsReport {
         );
         r.server_version.clone_from(&p.server_version);
         r.account.clone_from(&p.account);
-        if p.backend == "sqlite" && !p.can_login {
+        if p.backend == DialectKind::Sqlite && !p.can_login {
             r.gate = Some(format!(
                 "The directory `{}` does not exist.",
                 r.dir
@@ -203,7 +210,7 @@ impl RightsReport {
     /// The registry's own login, for a new schema in its database. An
     /// unreadable answer is unknown, not a refusal.
     pub(crate) async fn for_new_schema(registry: &Pool) -> Self {
-        let backend = registry.dialect().name();
+        let backend = registry.dialect().kind();
         let row = match registry.dialect().schema_privileges_sql() {
             Some(sql) => {
                 crate::sql::raw_query_pool::<(String, String, bool)>(sql, Vec::new(), registry)
@@ -232,7 +239,7 @@ impl RightsReport {
     }
 
     #[must_use]
-    pub fn backend(&self) -> &'static str {
+    pub fn backend(&self) -> DialectKind {
         self.backend
     }
 
@@ -276,7 +283,7 @@ impl RightsReport {
     fn who(&self) -> String {
         let name = self.account.as_ref().map(|a| a.user.as_str());
         match (self.required, name) {
-            (_, _) if self.backend == "sqlite" => "The app".into(),
+            (_, _) if self.backend == DialectKind::Sqlite => "The app".into(),
             (RequiredRights::NewSchema, Some(u)) => {
                 format!("The registry's login `{u}` (DATABASE_URL)")
             }
@@ -321,7 +328,7 @@ impl RightsReport {
         if self.refused.is_some() {
             return Some("Check the server's saved admin login and password.".into());
         }
-        if self.gate.is_some() && self.backend == "sqlite" {
+        if self.gate.is_some() && self.backend == DialectKind::Sqlite {
             return Some("Create it and let the app's user write to it.".into());
         }
         if self.gate.is_some() {
@@ -332,12 +339,12 @@ impl RightsReport {
         }
         Some(
             match (self.required, self.backend) {
-                (_, "sqlite") => "Let the app's user write to that directory.",
+                (_, DialectKind::Sqlite) => "Let the app's user write to that directory.",
                 (RequiredRights::NewSchema, _) => {
                     "Point DATABASE_URL at a login that has it, or run as a superuser or the \
                      database owner:"
                 }
-                (_, "mysql") => {
+                (_, DialectKind::Mysql) => {
                     "Use an admin login such as root (with the generated docker-compose, use \
                      `root` as the server's admin login), or run as root:"
                 }
@@ -404,7 +411,7 @@ mod tests {
     use super::*;
 
     fn mysql_app() -> PrivilegeReport {
-        let mut p = PrivilegeReport::for_tests("mysql");
+        let mut p = PrivilegeReport::for_tests(DialectKind::Mysql);
         p.account = Some(ServerAccount {
             user: "rustango".into(),
             host: Some("%".into()),
@@ -441,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_postgres_login_gets_alter_role() {
-        let mut p = PrivilegeReport::for_tests("postgres");
+        let mut p = PrivilegeReport::for_tests(DialectKind::Postgres);
         p.account = Some(ServerAccount {
             user: "app\"x".into(),
             host: None,
@@ -469,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_missing_sqlite_directory_says_so() {
-        let mut p = PrivilegeReport::for_tests("sqlite");
+        let mut p = PrivilegeReport::for_tests(DialectKind::Sqlite);
         p.can_login = false;
         p.dir = Some("/nope/tenants".into());
         let text = p.rights().refusal("x");

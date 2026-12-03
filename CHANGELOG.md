@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - Every public enum and the output-only structs (reports, outcomes, events, observer contexts) are `#[non_exhaustive]`; adding a variant or field is no longer a breaking change. The guard test lists the few enums that stay closed.
+- `PrivilegeReport::backend`, `RequiredRights::rights` and `RightsReport::backend` take a `DialectKind`, and `DbServer::backend` is a `BackendKind`, instead of backend strings. Stored values and printed labels are unchanged.
 - A ViewSet JSON write body and `ModelFormFor::from_json` keep each value's JSON type to the column: a number, bool, array or object that does not fit its field (`true` or `5` on a string field, `1` on a bool) is refused (a ViewSet 400, a `from_json` field error) instead of being stored as text. JSON strings and form posts read as before.
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool return `ExecError::InAtomic` instead of opening a second transaction that missed the block's rows (and hung on a one-connection pool).
 - `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
