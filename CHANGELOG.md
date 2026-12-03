@@ -21,6 +21,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
 - The permission API takes typed ids: `UserId` and `RoleId` (in `tenancy::permissions`) instead of `i64`, so swapped user and role arguments no longer compile. `create_role_pool`, `get_or_create_role_pool` and `user_roles_pool` return `RoleId`.
 
+- `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend (a Postgres build injected `sqlx::PgPool`).
+- `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name.
+
 ### Removed
 
 - `JtiBlacklist::shared()`, the in-memory handoff singleton: use `JtiBlacklist::with_store`.

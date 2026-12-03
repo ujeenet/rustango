@@ -1208,7 +1208,7 @@ fn urls_base(template: Template) -> String {
             // patches a `.merge(crate::<name>::urls::api())` line
             // after `Router::new()` so additional apps compose
             // cleanly. Handlers that need the pool can read it from
-            // request extensions (`Extension<PgPool>`) — main.rs
+            // request extensions (`Extension<rustango::sql::Pool>`) — main.rs
             // attaches it via `.layer(Extension(pool))`.
             "//! Project URL routing (template: api — no admin).
 //!

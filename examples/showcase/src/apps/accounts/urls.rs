@@ -23,22 +23,6 @@ use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use super::models::User;
 
-#[cfg(feature = "postgres")]
-type AttachedPool = sqlx::PgPool;
-#[cfg(not(feature = "postgres"))]
-type AttachedPool = Pool;
-
-fn into_pool(p: &AttachedPool) -> Pool {
-    #[cfg(feature = "postgres")]
-    {
-        Pool::from(p.clone())
-    }
-    #[cfg(not(feature = "postgres"))]
-    {
-        p.clone()
-    }
-}
-
 #[must_use]
 pub fn api() -> Router {
     Router::new()
@@ -85,10 +69,9 @@ impl From<&User> for UserOut {
 }
 
 async fn register(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<RegisterIn>,
 ) -> Result<(StatusCode, Json<UserOut>), (StatusCode, String)> {
-    let pool = into_pool(&pool);
 
     if input.password.len() < 8 {
         return Err((
@@ -146,10 +129,9 @@ struct LoginOut {
 }
 
 async fn login(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<LoginIn>,
 ) -> Result<Json<LoginOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut rows: Vec<User> = User::objects()
         .filter_op("username", Op::Eq, input.username.clone())
         .fetch(&pool)
@@ -186,10 +168,9 @@ async fn login(
 }
 
 async fn me(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<UserOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
 
     let token = headers
         .get(header::AUTHORIZATION)
