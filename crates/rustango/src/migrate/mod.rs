@@ -17,6 +17,10 @@ mod engine;
 pub(crate) mod ensure;
 mod error;
 pub mod file;
+// Fixture JSON to SQL values; the engine, `loaddata` and `orm::fixtures` share it.
+pub(crate) mod fixture_values;
+// Empty and data-only migration files, written by hand or by the CLI.
+pub(crate) mod handwritten;
 // The CLI's "emit Model derives from a live schema" verb. Works on any
 // backend: `information_schema` on PG and MySQL, PRAGMA plus
 // `sqlite_master` on SQLite.
@@ -81,7 +85,7 @@ pub use make::{
     make_migrations_scoped_with, make_migrations_system, make_migrations_with, DropAndAdd,
 };
 #[cfg(feature = "postgres")]
-pub use manage::{append_data_op, make_data_migration, make_data_migration_in_scope};
+pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
 pub use runner::migrate_dry_run_pool_with_ledger;

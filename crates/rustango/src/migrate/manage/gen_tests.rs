@@ -2180,7 +2180,7 @@ async fn a_squashed_file_is_not_pending() {
 async fn squash_refuses_hand_written_ops() {
     use super::super::{CallbackOp, SchemaChange};
     let hand = [
-        Operation::Data(DataOp {
+        Operation::Data(crate::migrate::file::DataOp {
             sql: "UPDATE t SET x = 1".into(),
             reverse_sql: None,
             reversible: false,

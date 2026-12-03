@@ -141,7 +141,7 @@ impl Fixture {
             }
         }
         if let Some((sql, binds)) =
-            schema.and_then(|s| crate::migrate::manage::reset_sequence_stmt(tx.dialect(), s))
+            schema.and_then(|s| crate::migrate::fixture_values::reset_sequence_stmt(tx.dialect(), s))
         {
             crate::sql::raw_execute_tx(tx, &sql, binds)
                 .await
@@ -245,7 +245,7 @@ async fn insert_typed_row(
             .scalar_fields()
             .find(|f| f.name == key || f.column == key)
             .ok_or_else(|| bad(format!("`{}` has no field `{key}`", schema.table)))?;
-        let value = crate::migrate::manage::json_to_sql_value(raw, field)
+        let value = crate::migrate::fixture_values::json_to_sql_value(raw, field)
             .map_err(|e| bad(format!("field `{key}`: {e}")))?;
         columns.push(field.column);
         values.push(value);

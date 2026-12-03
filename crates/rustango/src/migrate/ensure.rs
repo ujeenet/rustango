@@ -731,6 +731,32 @@ pub(crate) async fn run_statements(pool: &Pool, stmts: &[String]) -> Result<(), 
     Ok(())
 }
 
+/// The `managed = false` framework tables, created by idempotent DDL on the
+/// database that holds them: the single database, or a tenancy registry.
+///
+/// # Errors
+/// Driver or SQL failures from the DDL.
+pub(crate) async fn ensure_bootstrap_tables(pool: &Pool) -> Result<(), crate::sql::sqlx::Error> {
+    for b in bootstrap_tables(BootstrapHolder::Shared) {
+        (b.ensure)(pool).await?;
+    }
+    Ok(())
+}
+
+/// The `managed = false` tables each tenant holds: the single database, or
+/// every tenant. Never a registry, where schema-mode tenants would share them.
+///
+/// # Errors
+/// Driver or SQL failures from the DDL.
+pub(crate) async fn ensure_tenant_bootstrap_tables(
+    pool: &Pool,
+) -> Result<(), crate::sql::sqlx::Error> {
+    for b in bootstrap_tables(BootstrapHolder::Tenant) {
+        (b.ensure)(pool).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{idempotent, is_mysql_duplicate, DialectKind};

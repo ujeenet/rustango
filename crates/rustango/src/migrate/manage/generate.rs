@@ -90,76 +90,13 @@ pub(super) fn parse_name_and_model_as(
     }
     // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse (#1913).
     let module = pascal_to_snake(&name);
-    if name == "Self" || is_reserved_module_name(&module) {
+    if name == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
         return Err(MigrateError::Validation(format!(
             "`{name}` would make the module `{module}`, which is a Rust keyword or \
              shadows a built-in crate — pick another name"
         )));
     }
     Ok((name, model, crate_root.unwrap_or_else(|| "rustango".into())))
-}
-
-/// Keywords (2015–2024, strict and reserved) plus the crate names a module
-/// may not shadow. `cargo-rustango` keeps its own copy; it links no rustango.
-pub(in crate::migrate) fn is_reserved_module_name(name: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "abstract",
-        "alloc",
-        "as",
-        "async",
-        "await",
-        "become",
-        "box",
-        "break",
-        "const",
-        "continue",
-        "core",
-        "crate",
-        "do",
-        "dyn",
-        "else",
-        "enum",
-        "extern",
-        "false",
-        "final",
-        "fn",
-        "for",
-        "gen",
-        "if",
-        "impl",
-        "in",
-        "let",
-        "loop",
-        "macro",
-        "match",
-        "mod",
-        "move",
-        "mut",
-        "override",
-        "priv",
-        "proc_macro",
-        "pub",
-        "ref",
-        "return",
-        "self",
-        "static",
-        "std",
-        "struct",
-        "super",
-        "trait",
-        "true",
-        "try",
-        "type",
-        "typeof",
-        "unsafe",
-        "unsized",
-        "use",
-        "virtual",
-        "where",
-        "while",
-        "yield",
-    ];
-    RESERVED.contains(&name)
 }
 
 pub(super) fn is_valid_type_name(name: &str) -> bool {

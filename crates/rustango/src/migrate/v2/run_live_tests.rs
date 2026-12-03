@@ -7104,10 +7104,10 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     })
     .await
     .unwrap();
-    crate::migrate::manage::ensure_bootstrap_tables(pool)
+    crate::migrate::ensure::ensure_bootstrap_tables(pool)
         .await
         .unwrap();
-    crate::migrate::manage::ensure_tenant_bootstrap_tables(pool)
+    crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool)
         .await
         .unwrap();
     crate::orm::contenttypes::ensure_table(pool).await.unwrap();

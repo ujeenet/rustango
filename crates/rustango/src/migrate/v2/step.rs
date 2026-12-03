@@ -501,7 +501,7 @@ fn canonical(v: &SqlValue, f: &'static FieldSchema) -> Result<String, HistError>
         other => other.into_json(),
     };
     let j = json(v.clone()).ok_or_else(|| bad("not representable as JSON".into()))?;
-    let typed = match crate::migrate::manage::fixtures::json_to_sql_value(&j, f).map_err(bad)? {
+    let typed = match crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(bad)? {
         SqlValue::Decimal(d) => SqlValue::Decimal(d.normalize()),
         SqlValue::DateTime(d) => SqlValue::DateTime(d.trunc_subsecs(6)),
         SqlValue::Time(t) => SqlValue::Time(t.trunc_subsecs(6)),
@@ -630,7 +630,7 @@ pub(crate) async fn restore(
             column: f.column,
             why: e.to_string(),
         })?;
-        crate::migrate::manage::fixtures::json_to_sql_value(&j, f).map_err(|why| {
+        crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(|why| {
             HistError::BadCell {
                 column: f.column,
                 why,
@@ -676,7 +676,7 @@ pub(crate) async fn restore(
             for (c, j) in &obj {
                 let f = t.field(c)?;
                 let v =
-                    crate::migrate::manage::fixtures::json_to_sql_value(j, f).map_err(|why| {
+                    crate::migrate::fixture_values::json_to_sql_value(j, f).map_err(|why| {
                         HistError::BadCell {
                             column: f.column,
                             why,
@@ -1217,7 +1217,7 @@ fn decode_rows(
                 .iter()
                 .map(|f| {
                     let cell = json.get(f.name).unwrap_or(&serde_json::Value::Null);
-                    crate::migrate::manage::fixtures::json_to_sql_value(cell, f)
+                    crate::migrate::fixture_values::json_to_sql_value(cell, f)
                         .map(|v| (f.column, v))
                         .map_err(|why| HistError::BadCell {
                             column: f.column,

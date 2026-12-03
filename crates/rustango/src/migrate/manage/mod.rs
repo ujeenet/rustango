@@ -46,9 +46,8 @@ use crate::sql::Pool;
 
 use super::ensure::{bootstrap_tables, BootstrapHolder};
 use super::error::MigrateError;
-use super::file::{self, DataOp, Migration, Operation};
+use super::file::{self, Migration, Operation};
 use super::runner;
-use super::snapshot::SchemaSnapshot;
 use crate::sql::connect_diagnosis::redact as redact_url;
 
 #[cfg(feature = "cache")]
@@ -76,9 +75,9 @@ pub use deploy_audit::*;
 use email::*;
 pub(crate) use fixtures::*;
 pub(crate) use flush::*;
-pub(in crate::migrate) use generate::*;
+use generate::*;
 use info::*;
-pub use makemigrations::*;
+use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
 #[cfg(feature = "tenancy")]
@@ -86,6 +85,14 @@ pub(crate) use prune::{parse_prune_args, run_prune};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
+
+pub(crate) use super::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
+pub(crate) use super::fixture_values::*;
+pub(crate) use super::handwritten::file_path;
+pub use super::handwritten::{
+    append_data_op, make_data_migration, make_data_migration_in_scope, make_empty,
+    make_empty_in_scope,
+};
 
 /// Parse argv (no binary name) and dispatch to the right subcommand.
 /// All output is written to stdout. Use [`run_with_writer`] when you

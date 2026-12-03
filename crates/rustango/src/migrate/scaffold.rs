@@ -556,12 +556,75 @@ fn validate_app_name(name: &str) -> Result<(), MigrateError> {
         )));
     }
     // `startapp type` once wrote `mod type;`, which does not compile (#1952).
-    if name == "Self" || super::manage::is_reserved_module_name(name) {
+    if name == "Self" || is_reserved_module_name(name) {
         return Err(MigrateError::Validation(format!(
             "app name `{name}` is a Rust keyword or shadows a built-in crate — pick another name"
         )));
     }
     Ok(())
+}
+
+/// Keywords (2015–2024, strict and reserved) plus the crate names a module
+/// may not shadow. `cargo-rustango` keeps its own copy; it links no rustango.
+pub(crate) fn is_reserved_module_name(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "abstract",
+        "alloc",
+        "as",
+        "async",
+        "await",
+        "become",
+        "box",
+        "break",
+        "const",
+        "continue",
+        "core",
+        "crate",
+        "do",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "final",
+        "fn",
+        "for",
+        "gen",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "macro",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "override",
+        "priv",
+        "proc_macro",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "static",
+        "std",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "try",
+        "type",
+        "typeof",
+        "unsafe",
+        "unsized",
+        "use",
+        "virtual",
+        "where",
+        "while",
+        "yield",
+    ];
+    RESERVED.contains(&name)
 }
 
 fn render_mod_template(app_name: &str) -> String {
