@@ -180,7 +180,18 @@ const ESCAPE_EVERY_TEMPLATE: &str = "";
 pub fn html_tera() -> Tera {
     let mut tera = Tera::default();
     tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+    register_json_encode(&mut tera);
     tera
+}
+
+/// Tera 1's built-in `json_encode`; Tera 2 dropped it.
+fn register_json_encode(tera: &mut Tera) {
+    tera.register_filter(
+        "json_encode",
+        |v: &tera::Value, _: tera::Kwargs, _: &tera::State| {
+            serde_json::to_string(v).map_err(tera::Error::message)
+        },
+    );
 }
 
 /// Field help text as HTML: escaped, with each `` `…` `` span as `<code>`.
@@ -221,8 +232,7 @@ pub fn register_help_filter(tera: &mut Tera) {
 /// The Tera error when a template does not parse or the glob is bad.
 pub fn html_tera_from_glob(glob: &str) -> tera::TeraResult<Tera> {
     // SPIKE: Tera 2 hides `templates`; the BOM re-read needs a custom loader.
-    let mut tera = Tera::new();
-    tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+    let mut tera = html_tera();
     tera.load_from_glob(glob)?;
     Ok(tera)
 }
