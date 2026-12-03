@@ -1,31 +1,4 @@
-//! Unified manage runner — collapses `src/main.rs` + `src/bin/manage.rs`
-//! boilerplate into one builder so apps stop hand-writing the
-//! dispatcher.
-//!
-//! ```ignore
-//! mod apps;
-//! mod settings;
-//!
-//! #[rustango::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     rustango::manage::Cli::new()
-//!         .api(apps::api())
-//!         .seed(apps::seed)
-//!         .run().await
-//! }
-//! ```
-//!
-//! `Cli::run()` reads `std::env::args()` and dispatches:
-//!
-//! * (no args) or `runserver` — open the pool from `DATABASE_URL`,
-//!   apply pending migrations, mount the user's API router, serve.
-//! * everything else — forward to [`crate::migrate::manage::run`]
-//!   (or [`crate::tenancy::manage::run`] when [`Cli::tenancy`] is on).
-//!
-//! The dispatcher owns the `cargo run` vs `cargo run -- migrate` split
-//! so users have one binary instead of two.
-//!
-//! [`Cli::tenancy`]: crate::manage::Cli::tenancy
+//! The `Cli` builder and its serve and dispatch paths.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -33,12 +6,8 @@ use std::pin::Pin;
 
 use axum::Router;
 
-pub(crate) mod boot_gate;
-mod command;
-mod serve_args;
-pub use command::{CommandContext, CommandError, CommandFuture};
-#[doc(hidden)]
-pub use command::{CommandEntry, __command_future};
+use super::command::{CommandContext, CommandError};
+use super::{boot_gate, command, serve_args};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
 /// while accepting any `async fn(&Pool) -> Result<…>` closure.
