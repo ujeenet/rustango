@@ -11,7 +11,7 @@ pub mod numberformat;
 
 /// Elapsed-time wording — [`timesince`](timesince::timesince) /
 /// [`timeuntil`](timesince::timeuntil), with a `depth` control
-/// ("4 days, 6 hours"). The Tera filter wrappers live in [`humanize`](crate::humanize).
+/// ("4 days, 6 hours"). The Tera filter wrappers live in [`humanize`](crate::templates::humanize).
 pub mod timesince;
 
 /// Date format-character expander — turns a template format
@@ -2617,7 +2617,7 @@ pub fn strip_tags(s: &str) -> String {
 /// the matching digit per ITU E.161 (`abc→2`, `def→3`, …, `wxyz→9`).
 /// Case-insensitive; non-letters pass through unchanged.
 ///
-/// The Tera filter [`crate::default_filters`] registers this same
+/// The Tera filter [`crate::templates::default_filters`] registers this same
 /// transformation as the `|phone2numeric` template filter; this
 /// free function lets handler code reach the same logic without
 /// going through a `Value` round-trip.

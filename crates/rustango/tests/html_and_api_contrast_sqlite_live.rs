@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use rustango::core::Model as _; // brings `Post::SCHEMA` into scope
 use rustango::sql::{Auto, Pool};
-use rustango::template_views::{CreateView, DetailView, ListView};
+use rustango::templates::views::{CreateView, DetailView, ListView};
 use rustango::viewset::ViewSet;
 use rustango::Model;
 use tera::Tera;

@@ -272,6 +272,15 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::outbound` | `rustango::http::outbound` |
 | `rustango::static_files` | `rustango::http::static_files` |
 | `rustango::health` | `rustango::http::health` |
+| `rustango::template_views` | `rustango::templates::views` |
+| `rustango::template_debug` | `rustango::templates::debug` |
+| `rustango::template_context_processors` | `rustango::templates::context_processors` |
+| `rustango::template_extensions` | `rustango::templates::extensions` |
+| `rustango::default_filters` | `rustango::templates::default_filters` |
+| `rustango::humanize` | `rustango::templates::humanize` |
+| `rustango::sitemaps` | `rustango::templates::sitemaps` |
+| `rustango::syndication` | `rustango::templates::syndication` |
+| `rustango::flatpages` | `rustango::templates::flatpages` |
 
 ---
 

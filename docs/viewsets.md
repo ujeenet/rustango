@@ -62,7 +62,7 @@ Same model underneath; what differs is what comes out and who's calling.
 
 | | **API view** — ViewSet (here) | **HTML view** — [template views](html-views.md) |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::template_views` |
+| Module | `rustango::viewset` | `rustango::templates::views` |
 | Sends back | **JSON data** | a **server-rendered HTML page** |
 | Built for | SPAs, mobile, other services | browsers, server-rendered sites, admin-style CRUD |
 | A "create" | `POST` JSON → `201` + the object | `POST` a form → `303` redirect (Post/Redirect/Get) |

@@ -25,21 +25,21 @@
 //!
 //! let mut ctx = Context::new();
 //! ctx.insert("title", "Hello");
-//! rustango::template_context_processors::apply_to_context(&mut ctx, parts);
+//! rustango::templates::context_processors::apply_to_context(&mut ctx, parts);
 //! tera.render("page.html", &ctx)?
 //! ```
 //!
 //! `tera.render` takes a finished `Context`, so there is no place to
 //! splice processors in behind your back. The framework's class-based
 //! views call
-//! [`apply_to_context`](crate::template_context_processors::apply_to_context)
+//! [`apply_to_context`](crate::templates::context_processors::apply_to_context)
 //! for you; a hand-written handler
 //! calls it itself, or skips the merge.
 //!
 //! ## Key collisions
 //!
 //! The handler wins.
-//! [`apply_to_context`](crate::template_context_processors::apply_to_context)
+//! [`apply_to_context`](crate::templates::context_processors::apply_to_context)
 //! only adds keys that are not
 //! there yet, so one page can override a sitewide default without
 //! unregistering the processor.
@@ -102,13 +102,13 @@ pub fn context_from_processors(parts: &Parts) -> Context {
 macro_rules! register_template_context_processor {
     ($processor:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::template_context_processors::ContextProcessor {
+            $crate::templates::context_processors::ContextProcessor {
                 processor: {
                     // Naming the fn-pointer type here lets inference
                     // reach into a closure body, so `parts.uri.path()`
                     // compiles. `inventory::submit!` also needs a
                     // const value, which rules out `Arc<dyn Fn>`.
-                    const _PROCESSOR: $crate::template_context_processors::ContextProcessorFn =
+                    const _PROCESSOR: $crate::templates::context_processors::ContextProcessorFn =
                         $processor;
                     _PROCESSOR
                 },

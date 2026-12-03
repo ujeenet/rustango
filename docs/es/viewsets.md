@@ -65,7 +65,7 @@ El mismo modelo por debajo; lo que difiere es qué sale y quién llama.
 
 | | **Vista de API** — ViewSet (aquí) | **Vista HTML** — [vistas de plantilla](html-views.md) |
 |---|---|---|
-| Módulo | `rustango::viewset` | `rustango::template_views` |
+| Módulo | `rustango::viewset` | `rustango::templates::views` |
 | Devuelve | **datos JSON** | una **página HTML renderizada en el servidor** |
 | Diseñado para | SPAs, móvil, otros servicios | navegadores, sitios renderizados en el servidor, CRUD estilo admin |
 | Un "crear" | `POST` JSON → `201` + el objeto | `POST` de un formulario → redirección `303` (Post/Redirect/Get) |

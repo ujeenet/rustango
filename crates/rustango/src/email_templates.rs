@@ -82,7 +82,7 @@ impl EmailRenderer {
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, EmailRenderError> {
         let glob = format!("{}/**/*", dir.as_ref().display());
         Ok(Self::from_html_tera(
-            crate::template_extensions::html_tera_from_glob(&glob)?,
+            crate::templates::extensions::html_tera_from_glob(&glob)?,
         ))
     }
 
@@ -92,7 +92,7 @@ impl EmailRenderer {
     /// # Errors
     /// The Tera error when a template does not parse.
     pub fn from_pairs(pairs: Vec<(&str, &str)>) -> Result<Self, EmailRenderError> {
-        let mut tera = crate::template_extensions::html_tera();
+        let mut tera = crate::templates::extensions::html_tera();
         tera.add_raw_templates(pairs)?;
         Ok(Self::from_html_tera(tera))
     }

@@ -72,10 +72,10 @@ sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 task_context -> i18n: snapshots the i18n timezone task-local
 task_context -> middleware::tenant_log: snapshots the tenant log label task-local
 task_context -> testkit::settings: snapshots the settings overlay task-local
-template_debug -> error: debug_details_enabled lives in error
-template_views -> admin: object_permissions::default_locked_flags lives under admin
-template_views -> error: error bodies live in error
-template_views -> extractors: SessionUser/TenantScope extractors live in the app layer
+templates::debug -> error: debug_details_enabled lives in error
+templates::views -> admin: object_permissions::default_locked_flags lives under admin
+templates::views -> error: error bodies live in error
+templates::views -> extractors: SessionUser/TenantScope extractors live in the app layer
 validators -> email: email validator uses email::parseaddr
 validators -> http::urls: url validator uses urls::split_host_port
 viewset -> admin: object_permissions::default_locked_flags lives under admin

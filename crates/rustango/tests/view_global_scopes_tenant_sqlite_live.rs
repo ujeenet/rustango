@@ -14,7 +14,7 @@ use rustango::audit::AuditLog;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::extractors::TenantContext;
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::template_views::{
+use rustango::templates::views::{
     DeleteView, DetailView, ListView, TenantBulkActionPoolFn, UpdateView,
 };
 use rustango::tenancy::{
@@ -102,7 +102,7 @@ fn retag_action() -> TenantBulkActionPoolFn {
 }
 
 /// [`retag_action`] in the action's transaction, on the tenant pool.
-fn retag_tx_action() -> rustango::template_views::BulkActionTxFn {
+fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
     Arc::new(|tx, pks| {
         Box::pin(async move {
             let q = rustango::core::UpdateQuery::new(

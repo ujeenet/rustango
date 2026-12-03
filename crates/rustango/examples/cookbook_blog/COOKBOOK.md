@@ -2184,11 +2184,11 @@ One sqlite file, no tenancy, ~150 LOC across `main.rs` + `models.rs` + `seed.rs`
 file is numbered **09c**, not 09b; `cookbook_chapter09b_viewset_serializer.rs` is a
 different subject (Chapter 9's serializer marriage).
 
-**API**: [`template_views::ListView`](../../src/template_views.rs),
-[`template_views::DetailView`](../../src/template_views.rs),
-[`template_views::CreateView`](../../src/template_views.rs),
-[`template_views::UpdateView`](../../src/template_views.rs),
-[`template_views::DeleteView`](../../src/template_views.rs).
+**API**: [`templates::views::ListView`](../../src/templates/views.rs),
+[`templates::views::DetailView`](../../src/templates/views.rs),
+[`templates::views::CreateView`](../../src/templates/views.rs),
+[`templates::views::UpdateView`](../../src/templates/views.rs),
+[`templates::views::DeleteView`](../../src/templates/views.rs).
 
 The `template_views` module is the HTML-side sibling of `viewset` —
 generic class-based views that build a Tera-rendered `axum::Router`
@@ -2196,10 +2196,10 @@ over any `#[derive(Model)]` schema. The full CRUD surface ships:
 `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView`.
 
 ```rust
-use rustango::template_views::{ListView, DetailView};
+use rustango::templates::views::{ListView, DetailView};
 use std::sync::Arc;
 
-let mut tera = rustango::template_extensions::html_tera();
+let mut tera = rustango::templates::extensions::html_tera();
 tera.add_raw_template("posts_list.html", r#"
     {% for post in object_list %}<h2>{{ post.title }}</h2>{% endfor %}
     {% if has_prev %}<a href="?page={{ page - 1 }}">prev</a>{% endif %}
@@ -2210,7 +2210,7 @@ tera.add_raw_template("posts_detail.html", r#"
 "#).unwrap();
 let tera = Arc::new(tera);
 
-use rustango::template_views::{CreateView, UpdateView, DeleteView};
+use rustango::templates::views::{CreateView, UpdateView, DeleteView};
 
 let app = axum::Router::new()
     .merge(ListView::for_model(Post::SCHEMA).allow_anonymous()
@@ -2294,7 +2294,7 @@ operation to every selected row. Opt in with
 `.bulk_actions(true)`:
 
 ```rust,ignore
-use rustango::template_views::{BulkActionFn, ListView};
+use rustango::templates::views::{BulkActionFn, ListView};
 use std::sync::Arc;
 
 let publish: BulkActionFn = Arc::new(|pool, pks| {
@@ -2433,7 +2433,7 @@ the [`crate::extractors::Tenant`] extractor instead of capturing a
 single pool at mount time. Mirrors `viewset::ViewSet::tenant_router`.
 
 ```rust
-use rustango::template_views::{ListView, DetailView, CreateView, UpdateView, DeleteView};
+use rustango::templates::views::{ListView, DetailView, CreateView, UpdateView, DeleteView};
 
 let app = axum::Router::new()
     .merge(ListView::for_model(Post::SCHEMA).allow_anonymous()
@@ -3047,7 +3047,7 @@ dispatcher wiring.
 `template_views::ListView` has three admin-grade flags. They stack:
 
 ```rust,ignore
-use rustango::template_views::{DeleteView, ListView};
+use rustango::templates::views::{DeleteView, ListView};
 
 ListView::for_model(Item::SCHEMA).allow_anonymous()
     .bulk_actions(true)                    // built-in delete_selected
@@ -3253,7 +3253,7 @@ tenant subdomain as the admin. The companion `rustango-cms`
 crate ships a working setup:
 
 ```rust
-let mut tera = rustango::template_extensions::html_tera_from_glob(&templates_glob)?;
+let mut tera = rustango::templates::extensions::html_tera_from_glob(&templates_glob)?;
 rustango_cms::admin::register_templates(&mut tera)?;
 let tera = std::sync::Arc::new(tera);
 

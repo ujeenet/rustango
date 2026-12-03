@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::Model;
 use tower::ServiceExt as _;
 

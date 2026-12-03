@@ -257,7 +257,7 @@ async fn unknown_tenants_are_throttled() {
 /// Tenant template views on the same model, for the bad-URL-PK 404 (#1950).
 #[cfg(feature = "template_views")]
 fn template_views_router() -> axum::Router {
-    use rustango::template_views::{CreateView, DeleteView, DetailView, UpdateView};
+    use rustango::templates::views::{CreateView, DeleteView, DetailView, UpdateView};
     let mut t = tera::Tera::default();
     t.add_raw_template("page.html", "page").unwrap();
     t.add_raw_template("form.html", "form {{ form.errors | json_encode() | safe }}")

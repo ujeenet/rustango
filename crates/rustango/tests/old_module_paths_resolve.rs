@@ -88,3 +88,20 @@ mod http {
         unimplemented!()
     }
 }
+
+mod templates {
+    use rustango::sitemaps::*;
+    use rustango::syndication::Feed;
+
+    struct Pages;
+
+    impl rustango::sitemaps::Sitemap for Pages {
+        fn entries(&self) -> Vec<SitemapEntry> {
+            Vec::new()
+        }
+    }
+
+    fn item(f: Feed) -> Feed {
+        f
+    }
+}

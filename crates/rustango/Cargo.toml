@@ -382,7 +382,7 @@ cache-redis = ["cache", "dep:redis"]
 # transitively.
 csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "_rand", "_tower"]
 
-# Generic class-based views for HTML templates (`rustango::template_views`)
+# Generic class-based views for HTML templates (`rustango::templates::views`)
 # — `ListView` / `DetailView` / `CreateView` / `UpdateView` /
 # `DeleteView` over `#[derive(Model)]` types, rendered through Tera.
 # The JSON-API counterpart is `rustango::viewset` (always on). Every POST

@@ -30,9 +30,9 @@
 //! ```ignore
 //! match tera.render(name, ctx) {
 //!     Ok(html) => axum::response::Html(html).into_response(),
-//!     Err(e) if rustango::template_debug::enabled() => (
+//!     Err(e) if rustango::templates::debug::enabled() => (
 //!         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-//!         axum::response::Html(rustango::template_debug::error_page_html(&e, name)),
+//!         axum::response::Html(rustango::templates::debug::error_page_html(&e, name)),
 //!     ).into_response(),
 //!     Err(_) => /* plain-text 500 */,
 //! }
@@ -42,8 +42,8 @@
 //! `error::disclose_server_errors()`, so a locked-down process keeps
 //! the plain 500.
 //!
-//! [`enabled`]: crate::template_debug::enabled
-//! [`error_page_html`]: crate::template_debug::error_page_html
+//! [`enabled`]: crate::templates::debug::enabled
+//! [`error_page_html`]: crate::templates::debug::error_page_html
 
 /// `true` when this process should show the debug page instead of a
 /// plain 500. Two inputs, in order:
@@ -147,7 +147,7 @@ pre {{ background: #fff; border: 1px solid #ddd;
 
     buf.push_str(
         r#"<section><h2>Why am I seeing this?</h2>
-<p>This page is rendered when <code>rustango::template_debug::enabled()</code>
+<p>This page is rendered when <code>rustango::templates::debug::enabled()</code>
 is true. Set <code>RUSTANGO_ENV=prod</code> or
 <code>RUSTANGO_TEMPLATE_DEBUG=0</code> to switch back to the
 plain-text 500 response.</p>

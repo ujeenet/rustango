@@ -4,7 +4,7 @@
 //!
 //! ```ignore
 //! let mut tera = tera::Tera::default();
-//! rustango::default_filters::register_filters(&mut tera);
+//! rustango::templates::default_filters::register_filters(&mut tera);
 //! // now {{ count | pluralize }} renders "" / "s"
 //! ```
 //!
@@ -14,7 +14,7 @@
 //!
 //! Output is en-US.
 //!
-//! [`register_filters`]: crate::default_filters::register_filters
+//! [`register_filters`]: crate::templates::default_filters::register_filters
 
 use std::collections::HashMap;
 
@@ -1091,7 +1091,7 @@ fn filesizeformat(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Val
         Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
     };
-    Ok(to_value(crate::humanize::naturalsize(n))?)
+    Ok(to_value(crate::templates::humanize::naturalsize(n))?)
 }
 
 #[cfg(test)]

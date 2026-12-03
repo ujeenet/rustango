@@ -37,7 +37,7 @@ use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::JobQueue as _;
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
 use rustango::tenancy::{AuthenticatedUser, DefaultTenantDb, Org};
 use rustango::viewset::ViewSet;

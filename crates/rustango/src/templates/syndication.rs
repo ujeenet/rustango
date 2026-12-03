@@ -6,7 +6,7 @@
 //! `application/atom+xml`.
 //!
 //! ```ignore
-//! use rustango::syndication::{Feed, FeedItem, render_rss};
+//! use rustango::templates::syndication::{Feed, FeedItem, render_rss};
 //! use chrono::Utc;
 //!
 //! let feed = Feed {
@@ -24,9 +24,9 @@
 //! let xml = render_rss(&feed);
 //! ```
 //!
-//! [`Feed`]: crate::syndication::Feed
-//! [`render_rss`]: crate::syndication::render_rss
-//! [`render_atom`]: crate::syndication::render_atom
+//! [`Feed`]: crate::templates::syndication::Feed
+//! [`render_rss`]: crate::templates::syndication::render_rss
+//! [`render_atom`]: crate::templates::syndication::render_atom
 
 use chrono::{DateTime, Utc};
 

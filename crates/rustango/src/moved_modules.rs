@@ -144,4 +144,21 @@ moved_modules! {
     static_files => http::static_files;
     #[cfg(feature = "_http_layers")]
     health => http::health;
+    // templates
+    #[cfg(feature = "template_views")]
+    template_views => templates::views;
+    #[cfg(feature = "_tera")]
+    template_debug => templates::debug;
+    #[cfg(all(feature = "_tera", feature = "_axum"))]
+    template_context_processors => templates::context_processors;
+    #[cfg(feature = "_tera")]
+    template_extensions => templates::extensions;
+    #[cfg(feature = "template_views")]
+    default_filters => templates::default_filters;
+    #[cfg(feature = "template_views")]
+    humanize => templates::humanize;
+    sitemaps => templates::sitemaps;
+    syndication => templates::syndication;
+    #[cfg(feature = "_axum")]
+    flatpages => templates::flatpages;
 }

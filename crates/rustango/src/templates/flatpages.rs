@@ -9,7 +9,7 @@
 //! use axum::Router;
 //! use axum::middleware::from_fn_with_state;
 //! use std::sync::Arc;
-//! use rustango::flatpages::{FlatPage, FlatPageMap, flatpages_middleware};
+//! use rustango::templates::flatpages::{FlatPage, FlatPageMap, flatpages_middleware};
 //!
 //! let pages = Arc::new(
 //!     FlatPageMap::new()
@@ -32,9 +32,9 @@
 //! first and store the result. Each page keeps its `title`, so a custom
 //! handler can read the `FlatPageMap` and wrap pages itself.
 //!
-//! [`FlatPage`]: crate::flatpages::FlatPage
-//! [`FlatPageMap`]: crate::flatpages::FlatPageMap
-//! [`flatpages_middleware`]: crate::flatpages::flatpages_middleware
+//! [`FlatPage`]: crate::templates::flatpages::FlatPage
+//! [`FlatPageMap`]: crate::templates::flatpages::FlatPageMap
+//! [`flatpages_middleware`]: crate::templates::flatpages::flatpages_middleware
 
 use std::collections::HashMap;
 use std::sync::Arc;

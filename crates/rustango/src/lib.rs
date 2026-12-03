@@ -613,6 +613,9 @@ pub mod jsonapi;
 #[cfg(feature = "casts")]
 pub mod casts;
 
+/// Server-rendered HTML — template views, filters, sitemaps, feeds, flat pages.
+pub mod templates;
+
 /// HTTP building blocks — error pages, cookies, URLs, SSE, webhooks, static files.
 pub mod http;
 
@@ -871,40 +874,9 @@ pub mod access;
 /// apart.
 pub mod list_params;
 
-/// Generic class-based views for HTML templates —
-/// `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView` over
-/// `#[derive(Model)]` schemas, rendered with Tera. The HTML sibling of
-/// [`viewset`]. Runs on all three backends. See [`template_views`] for
-/// usage and the Tera context shape.
-#[cfg(feature = "template_views")]
-pub mod template_views;
-
-/// DEBUG template-error overlay — see [`template_debug`].
-#[cfg(feature = "_tera")]
-pub mod template_debug;
-
 /// Sitewide template context processors — see
 /// [`template_context_processors`].
 // Its hooks read request `Parts`, which come from axum.
-#[cfg(all(feature = "_tera", feature = "_axum"))]
-pub mod template_context_processors;
-
-/// Custom template filters and functions — see
-/// [`template_extensions`].
-#[cfg(feature = "_tera")]
-pub mod template_extensions;
-
-/// Human-readable template filters — `intcomma`, `intword`,
-/// `naturalsize`, `ordinal`, `apnumber`, `naturaltime`, `naturalday`.
-/// See [`humanize`].
-#[cfg(feature = "template_views")]
-pub mod humanize;
-
-/// Everyday template filters — `pluralize`,
-/// `truncatewords`, `linebreaks`, `default_if_none`. See
-/// [`default_filters`].
-#[cfg(feature = "template_views")]
-pub mod default_filters;
 
 /// Standalone validators — `validate_email`,
 /// `validate_url`, `validate_slug`, `validate_min_length` /
@@ -978,26 +950,6 @@ pub mod shutdown;
 /// flag" error.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub mod manage_interactive;
-
-/// XML sitemap rendering. Write a `Sitemap`
-/// impl (or pass a `Vec<SitemapEntry>`) and call
-/// [`sitemaps::render_sitemap`]. For large sites,
-/// [`sitemaps::render_sitemap_index`] points crawlers at child sitemaps.
-pub mod sitemaps;
-
-/// RSS 2.0 and Atom 1.0 feed rendering.
-/// Build a [`syndication::Feed`] with channel metadata and
-/// [`syndication::FeedItem`]s, then call [`syndication::render_rss`] or
-/// [`syndication::render_atom`].
-pub mod syndication;
-
-/// Static "flat pages" — about, terms, privacy. Build a
-/// [`flatpages::FlatPageMap`] (path → [`flatpages::FlatPage`]) and mount
-/// [`flatpages::flatpages_middleware`]. A matching request serves the page
-/// body as `text/html`, or a content-type you choose. Tera wrapping is up
-/// to you.
-#[cfg(feature = "_axum")]
-pub mod flatpages;
 
 /// `manage dbshell` — spawn `psql` / `mysql` / `sqlite3` for the current
 /// `DATABASE_URL`.

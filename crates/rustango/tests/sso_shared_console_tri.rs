@@ -333,7 +333,7 @@ async fn the_form_shows_the_model_help_text(pool: &Pool) {
             .and_then(|f| f.help_text)
             .unwrap_or_default();
         assert!(
-            !help.is_empty() && html.contains(&rustango::template_extensions::help_html(help)),
+            !help.is_empty() && html.contains(&rustango::templates::extensions::help_html(help)),
             "`{name}` help text missing"
         );
     }

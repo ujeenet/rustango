@@ -157,7 +157,7 @@ async fn viewset_create_is_audited(pool: &Pool) {
 }
 
 async fn template_views_writes_are_audited(pool: &Pool) {
-    use rustango::template_views::{DeleteView, ListView, UpdateView};
+    use rustango::templates::views::{DeleteView, ListView, UpdateView};
     let pks = seed(pool).await;
     let tera = Arc::new(tera::Tera::default());
 
@@ -194,7 +194,7 @@ async fn template_views_writes_are_audited(pool: &Pool) {
 /// CreateView, with and without a `{pk}` success URL, and `ModelForm`
 /// writes each audit with the real PK (#1821).
 async fn template_create_and_model_form_are_audited(pool: &Pool) {
-    use rustango::template_views::CreateView;
+    use rustango::templates::views::CreateView;
     let tera = Arc::new(tera::Tera::default());
     for url in ["/docs", "/docs/{pk}"] {
         let app = CreateView::for_model(Doc::SCHEMA, &["title"])

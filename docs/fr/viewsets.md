@@ -65,7 +65,7 @@ Le même modèle en dessous ; ce qui diffère, c'est ce qui en ressort et qui ap
 
 | | **Vue API** — ViewSet (ici) | **Vue HTML** — [vues template](html-views.md) |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::template_views` |
+| Module | `rustango::viewset` | `rustango::templates::views` |
 | Renvoie | **des données JSON** | une **page HTML rendue côté serveur** |
 | Conçue pour | les SPA, le mobile, les autres services | les navigateurs, les sites rendus côté serveur, le CRUD de type admin |
 | Un « create » | `POST` JSON → `201` + l'objet | `POST` d'un formulaire → redirection `303` (Post/Redirect/Get) |

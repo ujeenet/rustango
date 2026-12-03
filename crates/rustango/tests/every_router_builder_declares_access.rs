@@ -177,19 +177,19 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "serves public build assets",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "FormView",
         "router",
         "runs the app's own handler, which owns its access",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "RedirectView",
         "router",
         "answers with a redirect, no rows",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "TemplateView",
         "router",
         "renders a fixed template, no rows",
@@ -651,11 +651,11 @@ fn the_model_surfaces_are_decided() {
     let found = builders();
     for (file, ty) in [
         ("viewset/mod.rs", "ViewSet"),
-        ("template_views.rs", "ListView"),
-        ("template_views.rs", "DetailView"),
-        ("template_views.rs", "CreateView"),
-        ("template_views.rs", "UpdateView"),
-        ("template_views.rs", "DeleteView"),
+        ("templates/views.rs", "ListView"),
+        ("templates/views.rs", "DetailView"),
+        ("templates/views.rs", "CreateView"),
+        ("templates/views.rs", "UpdateView"),
+        ("templates/views.rs", "DeleteView"),
     ] {
         for name in ["router", "tenant_router"] {
             let key = (file.to_owned(), ty.to_owned(), name.to_owned());

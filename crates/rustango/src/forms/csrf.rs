@@ -1182,7 +1182,7 @@ use crate::text::html_escape as html_escape_attr;
 /// the response when a fresh token was minted (so the first GET
 /// doesn't render an empty token).
 ///
-/// Public counterpart of the private helper used by [`crate::template_views`]
+/// Public counterpart of the private helper used by [`crate::templates::views`]
 /// — promoted so users with hand-rolled handlers don't re-implement
 /// the cookie-mint dance. Uses [`CSRF_COOKIE`]; with a custom
 /// [`CsrfConfig::cookie_name`] call [`stamp_named_into_context`].

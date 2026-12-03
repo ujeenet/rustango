@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request};
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::template_views::{DetailView, ListView, UpdateView};
+use rustango::templates::views::{DetailView, ListView, UpdateView};
 use rustango::testkit::matrix::{fresh_table, Backend};
 use rustango::Model;
 use tera::Tera;
@@ -222,7 +222,7 @@ async fn a_view_naming_a_credential_refuses_to_mount() {
         ("create", {
             let (t, p) = (t.clone(), pool.clone());
             Box::new(move || {
-                rustango::template_views::CreateView::for_model(Account::SCHEMA, &["reset_token"])
+                rustango::templates::views::CreateView::for_model(Account::SCHEMA, &["reset_token"])
                     .allow_anonymous()
                     .router("/c", t, p)
             })
@@ -248,7 +248,7 @@ async fn a_view_naming_a_credential_refuses_to_mount() {
         ("delete", {
             let (t, p) = (t.clone(), pool.clone());
             Box::new(move || {
-                rustango::template_views::DeleteView::for_model(Account::SCHEMA)
+                rustango::templates::views::DeleteView::for_model(Account::SCHEMA)
                     .fields(&["recovery"])
                     .allow_anonymous()
                     .router("/x", t, p)

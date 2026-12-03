@@ -698,8 +698,8 @@ fn router_unlogged(
     tenant_login_url: String,
     operator_session_ttl: std::time::Duration,
 ) -> Router {
-    let mut tera = crate::template_extensions::html_tera();
-    crate::template_extensions::register_help_filter(&mut tera);
+    let mut tera = crate::templates::extensions::html_tera();
+    crate::templates::extensions::register_help_filter(&mut tera);
     tera.add_raw_templates([
         (
             "_theme_tokens.html",
@@ -1310,7 +1310,7 @@ async fn require_session(
                 chrome.insert("edit_enabled", &state.pools.is_some());
                 chrome.insert("provisioning_enabled", &state.provisioner.is_some());
                 req.extensions_mut()
-                    .insert(crate::template_views::ExtraContext(chrome));
+                    .insert(crate::templates::views::ExtraContext(chrome));
             }
             req.extensions_mut().insert(op);
             let mut resp = next.run(req).await;

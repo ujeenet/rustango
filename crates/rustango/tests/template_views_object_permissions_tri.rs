@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::{Filter, Model as _, Op, SqlValue};
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;
 use tera::Tera;
@@ -346,7 +346,7 @@ fn app(pool: &Pool) -> axum::Router {
 fn touch_rows<'a>(
     pool: &'a Pool,
     pks: &'a [SqlValue],
-) -> rustango::template_views::BulkActionFuture<'a> {
+) -> rustango::templates::views::BulkActionFuture<'a> {
     Box::pin(async move {
         use rustango::core::{Assignment, UpdateQuery, WhereExpr};
         let q = UpdateQuery::new(
@@ -365,7 +365,7 @@ fn touch_rows<'a>(
 fn touch_rows_tx<'a>(
     tx: &'a mut rustango::sql::PoolTx<'static>,
     pks: &'a [SqlValue],
-) -> rustango::template_views::BulkActionFuture<'a> {
+) -> rustango::templates::views::BulkActionFuture<'a> {
     Box::pin(retitle(tx, pks, "touched"))
 }
 
@@ -373,7 +373,7 @@ fn touch_rows_tx<'a>(
 fn spoil_rows<'a>(
     tx: &'a mut rustango::sql::PoolTx<'static>,
     pks: &'a [SqlValue],
-) -> rustango::template_views::BulkActionFuture<'a> {
+) -> rustango::templates::views::BulkActionFuture<'a> {
     Box::pin(async move {
         retitle(tx, pks, "spoiled").await?;
         Err("spoiled".to_owned())

@@ -296,7 +296,7 @@ pub fn tera() -> Arc<tera::Tera> {
 
 /// A ListView page of [`PAGE`] posts with both FK names resolved.
 pub fn list_view_app(pool: Pool) -> axum::Router {
-    rustango::template_views::ListView::for_model(RcPost::SCHEMA)
+    rustango::templates::views::ListView::for_model(RcPost::SCHEMA)
         .allow_anonymous()
         .page_size(PAGE)
         .order_by("id", false)
@@ -307,11 +307,11 @@ pub fn list_view_app(pool: Pool) -> axum::Router {
 
 /// [`list_view_app`] under middleware that adds an [`ExtraContext`].
 ///
-/// [`ExtraContext`]: rustango::template_views::ExtraContext
+/// [`ExtraContext`]: rustango::templates::views::ExtraContext
 pub fn list_view_extra_app(pool: Pool) -> axum::Router {
     let mut extra = tera::Context::new();
     extra.insert("site_name", "Row copies");
-    list_view_app(pool).layer(axum::Extension(rustango::template_views::ExtraContext(
+    list_view_app(pool).layer(axum::Extension(rustango::templates::views::ExtraContext(
         extra,
     )))
 }

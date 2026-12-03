@@ -119,7 +119,7 @@ async fn the_provider_form_shows_each_help_text() {
     for f in fields {
         let help = f.help_text.unwrap_or_default();
         assert!(
-            !help.is_empty() && html.contains(&rustango::template_extensions::help_html(help)),
+            !help.is_empty() && html.contains(&rustango::templates::extensions::help_html(help)),
             "the form does not show the help text of `{}`",
             f.name
         );

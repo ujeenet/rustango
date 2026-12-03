@@ -57,7 +57,7 @@ fn translate_allocates_only_its_result() {
 fn dictsort_copies_only_the_list() {
     let _serial = serial();
     let mut tera = tera::Tera::default();
-    rustango::default_filters::register_filters(&mut tera);
+    rustango::templates::default_filters::register_filters(&mut tera);
     let list = serde_json::Value::Array(
         (0..200)
             .map(|i| serde_json::json!({ "name": format!("n{:03}", (i * 7919) % 200) }))

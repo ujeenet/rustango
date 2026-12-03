@@ -12,14 +12,14 @@
 //!
 //! ```ignore
 //! let mut tera = tera::Tera::default();
-//! rustango::humanize::register_filters(&mut tera);
+//! rustango::templates::humanize::register_filters(&mut tera);
 //! // now {{ count | intcomma }} renders "1,234,567"
 //! ```
 //!
 //! Output is en-US. `format_number` and `format_currency` take a `locale`
 //! argument; every other filter writes English words.
 //!
-//! [`register_filters`]: crate::humanize::register_filters
+//! [`register_filters`]: crate::templates::humanize::register_filters
 
 use std::collections::HashMap;
 
@@ -52,7 +52,7 @@ pub fn register_filters(tera: &mut Tera) {
 /// [`intcomma_f64`].
 ///
 /// ```
-/// use rustango::humanize::intcomma;
+/// use rustango::templates::humanize::intcomma;
 /// assert_eq!(intcomma(4500), "4,500");
 /// assert_eq!(intcomma(1_234_567), "1,234,567");
 /// assert_eq!(intcomma(-1_000), "-1,000");
@@ -67,7 +67,7 @@ pub fn intcomma(n: i64) -> String {
 /// the fraction is left alone.
 ///
 /// ```
-/// use rustango::humanize::intcomma_f64;
+/// use rustango::templates::humanize::intcomma_f64;
 /// assert_eq!(intcomma_f64(1234567.89), "1,234,567.89");
 /// assert_eq!(intcomma_f64(0.5), "0.5");
 /// assert_eq!(intcomma_f64(-1000.25), "-1,000.25");
@@ -213,7 +213,7 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
 /// ```
 ///
 /// ```
-/// use rustango::humanize::format_number;
+/// use rustango::templates::humanize::format_number;
 /// assert_eq!(format_number(1234567.89, "en", None),    "1,234,567.89");
 /// assert_eq!(format_number(1234567.89, "de", None),    "1.234.567,89");
 /// assert_eq!(format_number(1234567.89, "fr", None),    "1\u{202f}234\u{202f}567,89");
@@ -380,7 +380,7 @@ fn currency_fmt(code: &str) -> CurrencyFmt {
 /// input through unchanged.
 ///
 /// ```
-/// use rustango::humanize::format_currency;
+/// use rustango::templates::humanize::format_currency;
 /// assert_eq!(format_currency(1234.56, "USD", "en"), "$1,234.56");
 /// assert_eq!(format_currency(1234.56, "EUR", "de"), "1.234,56\u{a0}€");
 /// assert_eq!(format_currency(1234.56, "EUR", "nl"), "€\u{a0}1.234,56");
@@ -464,7 +464,7 @@ fn format_currency_filter(value: &Value, args: &HashMap<String, Value>) -> tera:
 /// Anything bigger stays on the decillion scale.
 ///
 /// ```
-/// use rustango::humanize::intword;
+/// use rustango::templates::humanize::intword;
 /// assert_eq!(intword(1_200_000.0), "1.2 million");
 /// assert_eq!(intword(1_000_000_000.0), "1.0 billion");
 /// assert_eq!(intword(999_999.0), "999999");
@@ -527,7 +527,7 @@ fn intword_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Val
 /// Units: bytes, KB, MB, GB, TB, PB, EB, ZB, YB.
 ///
 /// ```
-/// use rustango::humanize::naturalsize;
+/// use rustango::templates::humanize::naturalsize;
 /// assert_eq!(naturalsize(1024.0), "1.0 KB");
 /// assert_eq!(naturalsize(1_572_864.0), "1.5 MB");
 /// assert_eq!(naturalsize(1.0), "1 byte");
@@ -553,7 +553,7 @@ pub fn naturalsize(n: f64) -> String {
 /// lowercase, per SI.
 ///
 /// ```
-/// use rustango::humanize::naturalsize_si;
+/// use rustango::templates::humanize::naturalsize_si;
 /// assert_eq!(naturalsize_si(1000.0), "1.0 kB");
 /// assert_eq!(naturalsize_si(1_500_000.0), "1.5 MB");
 /// assert_eq!(naturalsize_si(1.0), "1 byte");
@@ -610,7 +610,7 @@ fn naturalsize_si_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Res
 /// as its absolute value.
 ///
 /// ```
-/// use rustango::humanize::ordinal;
+/// use rustango::templates::humanize::ordinal;
 /// assert_eq!(ordinal(1), "1st");
 /// assert_eq!(ordinal(2), "2nd");
 /// assert_eq!(ordinal(11), "11th");
@@ -650,7 +650,7 @@ fn ordinal_suffix(n: u64) -> &'static str {
 /// other value comes back as its digits.
 ///
 /// ```
-/// use rustango::humanize::apnumber;
+/// use rustango::templates::humanize::apnumber;
 /// assert_eq!(apnumber(1), "one");
 /// assert_eq!(apnumber(9), "nine");
 /// assert_eq!(apnumber(10), "10");
@@ -723,7 +723,7 @@ fn parse_datetime(value: &Value) -> Option<DateTime<Utc>> {
 ///
 /// ```
 /// use chrono::{Duration, TimeZone, Utc};
-/// use rustango::humanize::naturaltime;
+/// use rustango::templates::humanize::naturaltime;
 ///
 /// let now = Utc.with_ymd_and_hms(2026, 6, 5, 12, 0, 0).unwrap();
 /// let past = now - Duration::minutes(3);
@@ -748,7 +748,7 @@ pub fn naturaltime(now: DateTime<Utc>, then: DateTime<Utc>) -> String {
 ///
 /// ```ignore
 /// use chrono::{Duration, TimeZone, Utc};
-/// use rustango::humanize::naturaltime_short;
+/// use rustango::templates::humanize::naturaltime_short;
 ///
 /// let now = Utc.with_ymd_and_hms(2026, 6, 5, 12, 0, 0).unwrap();
 /// assert_eq!(naturaltime_short(now, now), "now");
@@ -780,7 +780,7 @@ pub fn naturaltime_short(now: DateTime<Utc>, then: DateTime<Utc>) -> String {
 ///
 /// ```
 /// use chrono::{Duration, TimeZone, Utc};
-/// use rustango::humanize::naturalday;
+/// use rustango::templates::humanize::naturalday;
 ///
 /// let now = Utc.with_ymd_and_hms(2026, 6, 5, 12, 0, 0).unwrap();
 /// assert_eq!(naturalday(now, now), "today");
@@ -920,7 +920,7 @@ fn duration_from_value(value: &Value) -> Option<chrono::Duration> {
 ///
 /// ```ignore
 /// use chrono::Duration;
-/// use rustango::humanize::format_duration_long;
+/// use rustango::templates::humanize::format_duration_long;
 ///
 /// assert_eq!(format_duration_long(Duration::seconds(0)), "0 seconds");
 /// assert_eq!(format_duration_long(Duration::seconds(45)), "45 seconds");
@@ -960,7 +960,7 @@ pub fn format_duration_long(d: chrono::Duration) -> String {
 ///
 /// ```ignore
 /// use chrono::Duration;
-/// use rustango::humanize::format_duration_short;
+/// use rustango::templates::humanize::format_duration_short;
 ///
 /// assert_eq!(format_duration_short(Duration::seconds(0)), "0s");
 /// assert_eq!(format_duration_short(Duration::seconds(45)), "45s");

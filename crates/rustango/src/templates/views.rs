@@ -15,10 +15,10 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::template_views::ListView;
+//! use rustango::templates::views::ListView;
 //! use std::sync::Arc;
 //!
-//! let mut tera = rustango::template_extensions::html_tera();
+//! let mut tera = rustango::templates::extensions::html_tera();
 //! tera.add_raw_template("post_list.html", r#"
 //!     {% for post in object_list %}
 //!         <h2>{{ post.title }}</h2>
@@ -72,11 +72,11 @@
 //! the project's connection-management strategy. Templates port
 //! between them without edits.
 //!
-//! [`ListView`]: crate::template_views::ListView
-//! [`DetailView`]: crate::template_views::DetailView
-//! [`CreateView`]: crate::template_views::CreateView
-//! [`UpdateView`]: crate::template_views::UpdateView
-//! [`DeleteView`]: crate::template_views::DeleteView
+//! [`ListView`]: crate::templates::views::ListView
+//! [`DetailView`]: crate::templates::views::DetailView
+//! [`CreateView`]: crate::templates::views::CreateView
+//! [`UpdateView`]: crate::templates::views::UpdateView
+//! [`DeleteView`]: crate::templates::views::DeleteView
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -98,7 +98,7 @@ use crate::sql::{count_rows_pool, select_one_row_as_json, select_rows_as_json};
 /// [`stored_pk`], returning `404` from the handler when the value does not parse.
 macro_rules! pk_or_404 {
     ($pool:expr, $schema:expr, $field:expr, $raw:expr) => {
-        match $crate::template_views::stored_pk($pool, $schema, $field, $raw).await {
+        match $crate::templates::views::stored_pk($pool, $schema, $field, $raw).await {
             Ok(Some(v)) => v,
             Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
             Err(e) => return template_error(&format!("read key: {e}")),
@@ -418,7 +418,7 @@ pub enum BulkActionHandler {
 /// See the [module docs] for the Tera context shape and template
 /// defaults.
 ///
-/// [module docs]: crate::template_views
+/// [module docs]: crate::templates::views
 #[derive(Clone)]
 pub struct ListView {
     schema: &'static ModelSchema,
@@ -4471,7 +4471,7 @@ fn listed_scalars(
 /// context processors are merged in one place; view keys win.
 fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response {
     ExtraContext::merge_into(parts.extensions.get::<ExtraContext>(), &mut ctx);
-    crate::template_context_processors::apply_to_context(&mut ctx, parts);
+    crate::templates::context_processors::apply_to_context(&mut ctx, parts);
     match tera.render(name, &ctx) {
         Ok(html) => Html(html).into_response(),
         Err(e) => {
@@ -4491,11 +4491,11 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // this is a *dev* build; `disclose_server_errors` governs
             // whether a response body may carry a cause. An overlay is
             // a response body, so it needs both.
-            if crate::template_debug::enabled() && crate::error::disclose_server_errors() {
+            if crate::templates::debug::enabled() && crate::error::disclose_server_errors() {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     crate::http::error_pages::KeepBody,
-                    Html(crate::template_debug::error_page_html(&e, name)),
+                    Html(crate::templates::debug::error_page_html(&e, name)),
                 )
                     .into_response();
             }
@@ -4526,7 +4526,7 @@ fn template_error(msg: &str) -> Response {
 /// context the caller assembles up front.
 ///
 /// ```ignore
-/// use rustango::template_views::TemplateView;
+/// use rustango::templates::views::TemplateView;
 /// use std::sync::Arc;
 ///
 /// let app = TemplateView::new("about.html")
@@ -4609,7 +4609,7 @@ async fn handle_template_view(
 /// short links, or "click here to go there" flows. Issue #13.
 ///
 /// ```ignore
-/// use rustango::template_views::RedirectView;
+/// use rustango::templates::views::RedirectView;
 ///
 /// // 302 to /about — a temporary redirect by default.
 /// let app = RedirectView::to("/about").router("/about-us");
@@ -4686,7 +4686,7 @@ async fn handle_redirect_view(State(state): State<Arc<RedirectView>>) -> Respons
 /// receives the validated form data:
 ///
 /// ```ignore
-/// use rustango::template_views::FormView;
+/// use rustango::templates::views::FormView;
 /// use rustango::forms::Form;
 ///
 /// #[derive(Form)]

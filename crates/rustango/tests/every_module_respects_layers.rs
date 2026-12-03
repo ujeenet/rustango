@@ -28,7 +28,14 @@ use std::path::{Path, PathBuf};
 mod module_moves;
 
 /// Root modules whose children are units of their own.
-const GROUPS: &[&str] = &["testkit", "text", "crypto", "middleware", "http"];
+const GROUPS: &[&str] = &[
+    "testkit",
+    "text",
+    "crypto",
+    "middleware",
+    "http",
+    "templates",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -47,6 +54,7 @@ use Layer::*;
 
 /// One layer per root module of `src/lib.rs`, grouped by the 1.0 tree.
 const LAYERS: &[(&str, Layer)] = &[
+    ("templates", L3),
     // text
     ("text", L0),
     ("text::numberformat", L0),
@@ -204,15 +212,15 @@ const LAYERS: &[(&str, Layer)] = &[
     ("cache_page", L3),
     ("metrics", L3),
     // templates::
-    ("template_views", L3),
-    ("template_debug", L3),
-    ("template_context_processors", L3),
-    ("template_extensions", L3),
-    ("default_filters", L3),
-    ("humanize", L3),
-    ("sitemaps", L3),
-    ("syndication", L3),
-    ("flatpages", L3),
+    ("templates::views", L3),
+    ("templates::debug", L3),
+    ("templates::context_processors", L3),
+    ("templates::extensions", L3),
+    ("templates::default_filters", L3),
+    ("templates::humanize", L3),
+    ("templates::sitemaps", L3),
+    ("templates::syndication", L3),
+    ("templates::flatpages", L3),
     ("email_templates", L3),
     // app layer
     ("admin", L4),

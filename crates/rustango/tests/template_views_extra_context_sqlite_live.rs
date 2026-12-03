@@ -13,7 +13,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::template_views::{ExtraContext, ListView};
+use rustango::templates::views::{ExtraContext, ListView};
 use rustango::Model;
 use tera::{Context, Tera};
 use tower::ServiceExt;

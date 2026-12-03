@@ -9,7 +9,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::sitemaps::{Sitemap, SitemapEntry, ChangeFreq, render_sitemap};
+//! use rustango::templates::sitemaps::{Sitemap, SitemapEntry, ChangeFreq, render_sitemap};
 //! use chrono::Utc;
 //!
 //! struct ArticleSitemap;
@@ -33,7 +33,7 @@
 //! [`render_sitemap_index`] writes the index that points at them:
 //!
 //! ```ignore
-//! use rustango::sitemaps::{render_sitemap_index, SitemapIndexEntry};
+//! use rustango::templates::sitemaps::{render_sitemap_index, SitemapIndexEntry};
 //!
 //! let xml = render_sitemap_index(&[
 //!     SitemapIndexEntry::new("https://example.com/sitemap-articles.xml"),
@@ -41,8 +41,8 @@
 //! ]);
 //! ```
 //!
-//! [`render_sitemap`]: crate::sitemaps::render_sitemap
-//! [`render_sitemap_index`]: crate::sitemaps::render_sitemap_index
+//! [`render_sitemap`]: crate::templates::sitemaps::render_sitemap
+//! [`render_sitemap_index`]: crate::templates::sitemaps::render_sitemap_index
 
 use chrono::{DateTime, Utc};
 

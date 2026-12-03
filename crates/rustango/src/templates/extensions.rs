@@ -39,16 +39,16 @@
 //! does nothing when no extensions are registered, so call it always:
 //!
 //! ```ignore
-//! let mut tera = rustango::template_extensions::html_tera_from_glob("templates/**/*")?;
-//! rustango::default_filters::register_filters(&mut tera);
-//! rustango::template_extensions::apply_to_tera(&mut tera);
+//! let mut tera = rustango::templates::extensions::html_tera_from_glob("templates/**/*")?;
+//! rustango::templates::default_filters::register_filters(&mut tera);
+//! rustango::templates::extensions::apply_to_tera(&mut tera);
 //! ```
 //!
 //! Registrations must be plain `fn` pointers, not `Arc<dyn Fn>`,
 //! because `inventory::submit!` stores them in a `static`. The macros
 //! coerce your expression to the right pointer type for you.
 //!
-//! [`apply_to_tera`]: crate::template_extensions::apply_to_tera
+//! [`apply_to_tera`]: crate::templates::extensions::apply_to_tera
 
 use std::collections::HashMap;
 
@@ -184,10 +184,10 @@ pub fn apply_to_tera(tera: &mut Tera) {
 macro_rules! register_template_filter {
     ($name:expr, $filter:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::template_extensions::TemplateFilter {
+            $crate::templates::extensions::TemplateFilter {
                 name: $name,
                 filter: {
-                    const _FILTER: $crate::template_extensions::TeraFilterFn = $filter;
+                    const _FILTER: $crate::templates::extensions::TeraFilterFn = $filter;
                     _FILTER
                 },
             }
@@ -210,10 +210,10 @@ macro_rules! register_template_filter {
 macro_rules! register_template_function {
     ($name:expr, $function:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::template_extensions::TemplateFunction {
+            $crate::templates::extensions::TemplateFunction {
                 name: $name,
                 function: {
-                    const _FUNCTION: $crate::template_extensions::TeraFunctionFn = $function;
+                    const _FUNCTION: $crate::templates::extensions::TeraFunctionFn = $function;
                     _FUNCTION
                 },
             }

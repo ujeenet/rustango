@@ -83,7 +83,7 @@ impl ErrorPagesLayer {
         let dir = errors.templates.as_deref().unwrap_or("templates");
         let glob = format!("{}/**/*.html", dir.trim_end_matches('/'));
         if std::path::Path::new(dir).is_dir() {
-            match crate::template_extensions::html_tera_from_glob(&glob) {
+            match crate::templates::extensions::html_tera_from_glob(&glob) {
                 Ok(tera) => layer = layer.templates(Arc::new(tera)),
                 Err(e) => tracing::warn!(
                     target: "rustango::errors",
@@ -496,7 +496,7 @@ fn render(
 fn builtin_tera() -> &'static Tera {
     static TERA: OnceLock<Tera> = OnceLock::new();
     TERA.get_or_init(|| {
-        let mut tera = crate::template_extensions::html_tera();
+        let mut tera = crate::templates::extensions::html_tera();
         tera.add_raw_templates([
             (
                 "_theme_tokens.html",
@@ -589,7 +589,7 @@ mod tests {
     }
 
     fn tera(templates: &[(&str, &str)]) -> Arc<Tera> {
-        let mut tera = crate::template_extensions::html_tera();
+        let mut tera = crate::templates::extensions::html_tera();
         tera.add_raw_templates(templates.iter().copied()).unwrap();
         Arc::new(tera)
     }
