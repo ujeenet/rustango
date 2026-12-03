@@ -11,7 +11,7 @@ pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_maste
 
 mod array;
 mod auto;
-// `pub(crate)` so `crate::__rt::sql` can name the derive-only traits.
+// `pub(crate)` so the hidden `__rt` module can name the derive-only traits.
 pub(crate) mod backend;
 mod compiled;
 /// Turning a driver's connect failure into something an operator can
