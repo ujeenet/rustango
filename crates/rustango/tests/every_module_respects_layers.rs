@@ -35,6 +35,7 @@ const GROUPS: &[&str] = &[
     "middleware",
     "http",
     "templates",
+    "api",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +55,7 @@ use Layer::*;
 
 /// One layer per root module of `src/lib.rs`, grouped by the 1.0 tree.
 const LAYERS: &[(&str, Layer)] = &[
+    ("api", L3),
     ("templates", L3),
     // text
     ("text", L0),
@@ -134,13 +136,13 @@ const LAYERS: &[(&str, Layer)] = &[
     ("i18n", L2),
     // forms, api::
     ("forms", L3),
-    ("serializer", L3),
-    ("openapi", L3),
-    ("jsonapi", L3),
-    ("api_version", L3),
-    ("pagination", L3),
+    ("api::serializer", L3),
+    ("api::openapi", L3),
+    ("api::jsonapi", L3),
+    ("api::api_version", L3),
+    ("api::pagination", L3),
     ("access", L3),
-    ("viewset", L3),
+    ("api::viewset", L3),
     ("fk_target", L3),
     // auth::
     ("passwords", L3),

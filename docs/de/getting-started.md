@@ -812,7 +812,7 @@ use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
 use rustango::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
-use rustango::viewset::{match_nothing, ViewSetFilter, WritePin};
+use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1135,7 +1135,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use crate::blog::auth::{require_user_for_writes, AuthorFromToken};
 use crate::blog::models::Post;

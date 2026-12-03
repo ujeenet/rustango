@@ -58,7 +58,7 @@ async fn setup(pool: &Pool) {
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
     let mut t = Tera::default();
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),

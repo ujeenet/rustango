@@ -9,9 +9,9 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, CounterPool as _, Pool};
-use rustango::viewset::ViewSet;
 use rustango::Model;
 use tower::ServiceExt;
 

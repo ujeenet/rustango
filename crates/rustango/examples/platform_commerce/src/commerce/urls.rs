@@ -30,7 +30,7 @@ use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};

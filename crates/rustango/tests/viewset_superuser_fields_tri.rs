@@ -4,13 +4,13 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Column as _;
 use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::middleware::AuthenticatedUser;
 use rustango::tenancy::User;
 use rustango::tri_dialect_test;
-use rustango::viewset::ViewSet;
 use tower::ServiceExt as _;
 
 /// A model with an admin `add` hook, to check the ViewSet runs it.
@@ -282,8 +282,8 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
 /// A write echoes its row only to a caller who may retrieve it; anyone
 /// else gets the new pk, and a create its `Location`.
 async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
+    use rustango::api::viewset::ViewSetPerms;
     use rustango::tenancy::permissions::set_user_perm_pool;
-    use rustango::viewset::ViewSetPerms;
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
         set_user_perm_pool(

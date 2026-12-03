@@ -40,10 +40,10 @@ struct EchoInput {
     message: String,
 }
 
-impl rustango::openapi::OpenApiSchema for EchoInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("message", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for EchoInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("message", rustango::api::openapi::Schema::string())
             .required(["message"])
     }
 }

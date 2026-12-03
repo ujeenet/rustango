@@ -10,7 +10,7 @@ dieselben Typen jede beliebige Spec von Hand bauen.
 
 [![Rustango OpenAPI: Serializer-Felder werden zu einem Component-Schema, das ViewSet wird zu CRUD-Pfaden, und openapi_router liefert /openapi.json + Swagger UI aus](../img/openapi.png)](../img/openapi.png)
 
-> **Quelle:** `rustango::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
+> **Quelle:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) und
 > `ViewSet::openapi_paths` — hinter dem `openapi`-Feature (standardmäßig aktiv;
 > der Viewer-Router benötigt zusätzlich `admin`).
@@ -19,7 +19,7 @@ dieselben Typen jede beliebige Spec von Hand bauen.
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)-Beispiel
 > kopiert — `cargo test -p getting_started_blog --test openapi`. Die Builder-,
 > Schema- und Router-Typen werden zusätzlich durch die eigenen Unit-Tests des
-> Frameworks abgedeckt (`crates/rustango/src/openapi/`).
+> Frameworks abgedeckt (`crates/rustango/src/api/openapi/`).
 
 > **Neu bei einem Begriff hier?** *OpenAPI*, *schema*, *serializer*, *ViewSet* —
 > siehe das [Glossar](glossary.md).
@@ -42,9 +42,9 @@ ViewSet und hänge dann den Viewer ein:
 
 ```rust
 use rustango::core::Model;                  // brings `Post::SCHEMA` into scope
-use rustango::openapi::{OpenApiSpec, OpenApiSchema, SecurityScheme};
-use rustango::openapi::router::openapi_router;
-use rustango::viewset::ViewSet;
+use rustango::api::openapi::{OpenApiSpec, OpenApiSchema, SecurityScheme};
+use rustango::api::openapi::router::openapi_router;
+use rustango::api::viewset::ViewSet;
 
 let mut spec = OpenApiSpec::new("Blog API", "1.0.0")
     .description("Demo of rustango's OpenAPI generation")
@@ -74,9 +74,9 @@ Mit aktivem `openapi`-Feature emittiert `#[derive(Serializer)]` zusätzlich eine
 [`OpenApiSchema`]-Impl, sodass jeder Serializer zu einem Component-Schema wird:
 
 ```rust
-use rustango::openapi::OpenApiSchema;
+use rustango::api::openapi::OpenApiSchema;
 
-let schema = PostSerializer::openapi_schema();   // -> rustango::openapi::Schema
+let schema = PostSerializer::openapi_schema();   // -> rustango::api::openapi::Schema
 spec = spec.add_schema("Post", schema);
 ```
 
@@ -106,9 +106,9 @@ und es funktioniert überall dort, wo dieser Typ auftaucht:
 ```rust
 struct Money { cents: i64 }
 
-impl rustango::openapi::OpenApiSchema for Money {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::integer().description("amount in cents")
+impl rustango::api::openapi::OpenApiSchema for Money {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::integer().description("amount in cents")
     }
 }
 ```
@@ -202,7 +202,7 @@ Wenn deine API nicht ViewSet-förmig ist, baue die Spec direkt — dieselben Typ
 volle OpenAPI-3.1-Treue:
 
 ```rust
-use rustango::openapi::{OpenApiSpec, PathItem, Operation, Response, Parameter, Schema};
+use rustango::api::openapi::{OpenApiSpec, PathItem, Operation, Response, Parameter, Schema};
 
 let spec = OpenApiSpec::new("My API", "1.0.0")
     .description("Customer-facing public API")
@@ -237,7 +237,7 @@ Deklariere, wie sich die API authentifiziert, und fordere dann ein Schema global
 (Overrides pro Operation gewinnen):
 
 ```rust
-use rustango::openapi::SecurityScheme;
+use rustango::api::openapi::SecurityScheme;
 
 let spec = OpenApiSpec::new("API", "1.0")
     .add_security_scheme("bearerAuth", SecurityScheme::bearer("JWT"))

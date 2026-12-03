@@ -125,7 +125,7 @@ async fn created_pks(pool: &Pool, table: &str) -> Vec<String> {
 async fn viewset_update_and_delete_are_audited(pool: &Pool) {
     let pks = seed(pool).await;
     let app = || {
-        rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -143,7 +143,7 @@ async fn viewset_update_and_delete_are_audited(pool: &Pool) {
 /// Single and bulk create each write one `create` row (#1816).
 async fn viewset_create_is_audited(pool: &Pool) {
     let app = || {
-        rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+        rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
             .allow_anonymous()
             .router("/docs", pool.clone())
     };
@@ -305,7 +305,7 @@ mod sqlite_create {
         assert!(Doc::objects().fetch(&pool).await.unwrap().is_empty());
     }
 
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
 }
 
 tri_dialect_test! {
@@ -335,7 +335,7 @@ mod serialized {
     async fn serializer_patch_is_audited(pool: &Pool) {
         let pks = seed(pool).await;
         let app =
-            rustango::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
+            rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "deleted_at"])
                 .allow_anonymous()
                 .serializer::<DocSerializer>()
                 .router("/docs", pool.clone());

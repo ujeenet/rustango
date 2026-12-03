@@ -161,4 +161,15 @@ moved_modules! {
     syndication => templates::syndication;
     #[cfg(feature = "_axum")]
     flatpages => templates::flatpages;
+    // api
+    #[cfg(feature = "serializer")]
+    serializer => api::serializer;
+    #[cfg(feature = "openapi")]
+    openapi => api::openapi;
+    jsonapi => api::jsonapi;
+    #[cfg(feature = "admin")]
+    api_version => api::api_version;
+    pagination => api::pagination;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    viewset => api::viewset;
 }

@@ -49,7 +49,7 @@ darin, *was herauskommt* und *wer aufruft*.
 
 | | **API-View** — [ViewSet](viewsets.md) | **HTML-View** — dieser Leitfaden |
 |---|---|---|
-| Modul | `rustango::viewset` | `rustango::templates::views` |
+| Modul | `rustango::api::viewset` | `rustango::templates::views` |
 | Gibt zurück | **JSON-Daten** | eine **serverseitig gerenderte HTML-Seite** |
 | Gebaut für | SPAs, Mobile-Apps, andere Services | Browser, serverseitig gerenderte Sites, CRUD im Admin-Stil |
 | Ein „Erstellen" | `POST` JSON → `201` + das neue Objekt | `POST` eines Formulars → `303`-Redirect zu einer Erfolgsseite |
@@ -418,7 +418,7 @@ Modell und denselben Pool ein — eine öffentliche API für Clients, serverseit
 für Menschen:
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::templates::views::{ListView, DetailView};
 
 let app = axum::Router::new()

@@ -11,8 +11,8 @@
 #![cfg(all(feature = "sqlite", feature = "mcp"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::api::openapi::{OpenApiSchema, Schema};
 use rustango::mcp::{call_tool, list_tools, McpAgent, McpContext, McpError};
-use rustango::openapi::{OpenApiSchema, Schema};
 use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 

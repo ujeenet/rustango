@@ -23,6 +23,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::extractors::TenantContext;
 use rustango::sql::{sqlx, Auto};
@@ -30,7 +31,6 @@ use rustango::tenancy::{
     session::SessionSecret, ChainResolver, HeaderResolver, StorageMode, TenantPools,
     TenantPoolsConfig,
 };
-use rustango::viewset::ViewSet;
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;
 

@@ -22,7 +22,7 @@ is a reference for every knob.
 
 [![A Rustango ViewSet wired to a serializer: one #[viewset(serializer = …)] block gives typed JSON output and validated input across the six CRUD routes](img/viewsets.png)](img/viewsets.png)
 
-> **Source:** `rustango::viewset` (`ViewSet`, `#[derive(ViewSet)]`, the
+> **Source:** `rustango::api::viewset` (`ViewSet`, `#[derive(ViewSet)]`, the
 > `#[viewset(...)]` options + the `for_model` builder) — gated on `admin` **or** `tenancy`. Within it, `.serializer::<S>()` needs `serializer`, `tenant_router()` / `OwnedBy` need `tenancy`, and the QUERY action needs `admin`.
 >
 > **Runnable version:** the blog built here mirrors the tested, compilable
@@ -62,7 +62,7 @@ Same model underneath; what differs is what comes out and who's calling.
 
 | | **API view** — ViewSet (here) | **HTML view** — [template views](html-views.md) |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::templates::views` |
+| Module | `rustango::api::viewset` | `rustango::templates::views` |
 | Sends back | **JSON data** | a **server-rendered HTML page** |
 | Built for | SPAs, mobile, other services | browsers, server-rendered sites, admin-style CRUD |
 | A "create" | `POST` JSON → `201` + the object | `POST` a form → `303` redirect (Post/Redirect/Get) |
@@ -507,7 +507,7 @@ let router = PostViewSet::router("/api/posts", pool);
 `.serializer::<S>()`:
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 
 let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
@@ -763,7 +763,7 @@ your own handlers send:
 **Permissions** gate each action on codenames. A user needs all of an action's codenames:
 
 ```rust
-use rustango::viewset::{ViewSet, ViewSetPerms};
+use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .permissions(ViewSetPerms {
@@ -889,7 +889,7 @@ caller*. Name the column and mount it.
 
 ```rust
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
-use rustango::viewset::{OwnedBy, ViewSet};
+use rustango::api::viewset::{OwnedBy, ViewSet};
 
 let auth = JwtAuth::new(Config::default()); // one, also serving `auth.router()`
 ViewSet::for_model(Note::SCHEMA, &["id", "body"])
@@ -947,7 +947,7 @@ use std::collections::HashMap;
 use axum::http::request::Parts;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::tenancy::Principal;
-use rustango::viewset::{match_nothing, ViewSetFilter};
+use rustango::api::viewset::{match_nothing, ViewSetFilter};
 
 struct OwnerFilter;
 

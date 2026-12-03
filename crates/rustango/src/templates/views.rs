@@ -1,6 +1,6 @@
 //! Generic class-based views for HTML templates.
 //!
-//! Sibling of [`crate::viewset`] for the JSON/API side. Each view is a
+//! Sibling of [`crate::api::viewset`] for the JSON/API side. Each view is a
 //! data structure that builds a Tera-rendered axum `Router` over a
 //! `#[derive(Model)]` schema:
 //!
@@ -1288,14 +1288,14 @@ fn mount_path(prefix: &str, suffix: &str) -> String {
 fn page_marks(total: i64, page_size: i64, page: i64) -> Vec<serde_json::Value> {
     let count = usize::try_from(total).unwrap_or(0);
     let per_page = usize::try_from(page_size).unwrap_or(1).max(1);
-    let paginator = crate::pagination::Paginator::new(count, per_page);
+    let paginator = crate::api::pagination::Paginator::new(count, per_page);
     let number = usize::try_from(page).unwrap_or(1);
     paginator
         .get_elided_page_range(number, 3, 2)
         .into_iter()
         .map(|mark| match mark {
-            crate::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-            crate::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+            crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
+            crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
         })
         .collect()
 }

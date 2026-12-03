@@ -1,6 +1,6 @@
 //! Query-parameter parsing shared by list endpoints.
 //!
-//! [`viewset::handle_list`](crate::viewset) and the
+//! [`viewset::handle_list`](crate::api::viewset) and the
 //! [`ListView`](crate::templates::views::ListView) CBV read the same
 //! parameters: `?page=N`, `?ordering=col`, `?search=term`, and the
 //! model's own filter keys. This module holds the parts they must

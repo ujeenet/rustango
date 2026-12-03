@@ -6,7 +6,7 @@
 //! that want the same headers.
 //!
 //! ```ignore
-//! use rustango::pagination::{LinkHeaderBuilder, PageInfo};
+//! use rustango::api::pagination::{LinkHeaderBuilder, PageInfo};
 //!
 //! let info = PageInfo { current_page: 2, total_pages: 5 };
 //! let link = LinkHeaderBuilder::new("/api/posts")
@@ -22,7 +22,7 @@
 //! rows. Pass `page.offset()` and `page.limit()` to a `QuerySet`.
 //!
 //! ```ignore
-//! use rustango::pagination::Paginator;
+//! use rustango::api::pagination::Paginator;
 //!
 //! let total = Post::objects().count(&pool).await?;
 //! let paginator = Paginator::new(total as usize, 20);
@@ -51,7 +51,7 @@
 //! backward) and a matching `ORDER BY`.
 //!
 //! ```ignore
-//! use rustango::pagination::{Cursor, CursorPaginator};
+//! use rustango::api::pagination::{Cursor, CursorPaginator};
 //! use serde::{Deserialize, Serialize};
 //!
 //! #[derive(Serialize, Deserialize, Clone)]
@@ -74,11 +74,11 @@
 //! // page.next  — Some(Cursor) if more pages, None at end
 //! ```
 //!
-//! [`Paginator`]: crate::pagination::Paginator
-//! [`Page`]: crate::pagination::Page
-//! [`CursorPaginator`]: crate::pagination::CursorPaginator
-//! [`Cursor`]: crate::pagination::Cursor
-//! [`CursorPage`]: crate::pagination::CursorPage
+//! [`Paginator`]: crate::api::pagination::Paginator
+//! [`Page`]: crate::api::pagination::Page
+//! [`CursorPaginator`]: crate::api::pagination::CursorPaginator
+//! [`Cursor`]: crate::api::pagination::Cursor
+//! [`CursorPage`]: crate::api::pagination::CursorPage
 
 use std::collections::BTreeMap;
 

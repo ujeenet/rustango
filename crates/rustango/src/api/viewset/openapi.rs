@@ -4,9 +4,9 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::openapi::{OpenApiSpec, Schema};
-//! use rustango::serializer::ModelSerializer;
-//! use rustango::viewset::ViewSet;
+//! use rustango::api::openapi::{OpenApiSpec, Schema};
+//! use rustango::api::serializer::ModelSerializer;
+//! use rustango::api::viewset::ViewSet;
 //!
 //! let posts_vs = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
 //!     .filter_fields(&["author_id"])
@@ -20,7 +20,7 @@
 //! }
 //! ```
 
-use crate::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
+use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
 
 use super::{PaginationStyle, ViewSet};
 use crate::core::{FieldType, WriteKind};
@@ -578,7 +578,7 @@ fn field_type_to_schema(t: FieldType) -> Schema {
         FieldType::Vector(_) => Schema::array_of(Schema::number()),
         // #443 — PostGIS Point: a JSON object `{ x, y, srid }`.
         FieldType::Geometry(_) => {
-            <crate::sql::Point as crate::openapi::OpenApiSchema>::openapi_schema()
+            <crate::sql::Point as crate::api::openapi::OpenApiSchema>::openapi_schema()
         }
     }
 }
@@ -978,7 +978,7 @@ mod tests {
         }
     }
 
-    fn statuses(op: Option<&crate::openapi::Operation>) -> Vec<String> {
+    fn statuses(op: Option<&crate::api::openapi::Operation>) -> Vec<String> {
         op.unwrap().responses.keys().cloned().collect()
     }
 
@@ -991,12 +991,12 @@ mod tests {
             assert!(!has(paths[0].1.get.as_ref(), code), "ungated list: {code}");
         }
 
-        let perms = crate::viewset::ViewSetPerms {
+        let perms = crate::api::viewset::ViewSetPerms {
             list: vec!["post.view".into()],
             ..Default::default()
         };
-        let throttle = crate::viewset::ViewSetThrottle {
-            destroy: Some(crate::viewset::ThrottleRule::new(5, 60)),
+        let throttle = crate::api::viewset::ViewSetThrottle {
+            destroy: Some(crate::api::viewset::ThrottleRule::new(5, 60)),
             ..Default::default()
         };
         let paths = vs()
@@ -1065,7 +1065,7 @@ mod tests {
     }
 
     /// The one-row body; a create's JSON body also takes an array of them.
-    fn body_schema(op: Option<&crate::openapi::Operation>) -> serde_json::Value {
+    fn body_schema(op: Option<&crate::api::openapi::Operation>) -> serde_json::Value {
         let v = serde_json::to_value(op.unwrap()).unwrap();
         let s = &v["requestBody"]["content"]["application/json"]["schema"];
         match s["anyOf"].get(0) {
@@ -1198,7 +1198,7 @@ mod tests {
         );
     }
 
-    fn list_op_of(item: &crate::openapi::PathItem) -> serde_json::Value {
+    fn list_op_of(item: &crate::api::openapi::PathItem) -> serde_json::Value {
         serde_json::to_value(item.get.as_ref().unwrap()).unwrap()
     }
 
@@ -1298,7 +1298,7 @@ mod tests {
              openapi test caught exactly that",
         );
 
-        let mut spec = crate::openapi::OpenApiSpec::new("t", "1");
+        let mut spec = crate::api::openapi::OpenApiSpec::new("t", "1");
         for (path, item) in vs().openapi_paths("/api/posts", "Post") {
             spec = spec.add_path(path, item);
         }
@@ -1465,14 +1465,14 @@ mod tests {
     #[test]
     fn a_spec_carrying_the_query_operation_declares_3_2_0() {
         let paths = vs().openapi_query(true).openapi_paths("/api/posts", "Post");
-        let mut spec = crate::openapi::OpenApiSpec::new("t", "1");
+        let mut spec = crate::api::openapi::OpenApiSpec::new("t", "1");
         for (path, item) in paths {
             spec = spec.add_path(path, item);
         }
         assert_eq!(spec.openapi, "3.2.0");
     }
 
-    fn op_json(op: &Option<crate::openapi::Operation>) -> serde_json::Value {
+    fn op_json(op: &Option<crate::api::openapi::Operation>) -> serde_json::Value {
         serde_json::to_value(op.as_ref().unwrap()).unwrap()
     }
 
@@ -1522,7 +1522,7 @@ mod tests {
     /// A caller who may write but not retrieve gets only the key back.
     #[test]
     fn writes_document_the_key_only_body() {
-        let perms = crate::viewset::ViewSetPerms {
+        let perms = crate::api::viewset::ViewSetPerms {
             retrieve: vec!["post.view".into()],
             ..Default::default()
         };

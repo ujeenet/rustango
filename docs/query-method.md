@@ -155,7 +155,7 @@ when you attach one, and bumps the spec to `openapi: 3.2.0` only for specs that
 use it (specs without `QUERY` stay `3.1.0` for maximum tooling compatibility):
 
 ```rust
-use rustango::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
+use rustango::api::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
 
 let spec = OpenApiSpec::new("API", "1.0").add_path(
     "/posts",

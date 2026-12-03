@@ -51,7 +51,7 @@ async fn setup(pool: &Pool) {
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
     ViewSet::for_model(Tag::SCHEMA, &["slug", "name"])
         .allow_anonymous()
         .router("/tags", pool.clone())
@@ -234,7 +234,7 @@ pub struct TextKey {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_text_uuid_key_is_found_by_retrieve_update_and_delete() {
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
     let pool = rustango::testkit::matrix::Backend::Sqlite
         .pool()
         .await

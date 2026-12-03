@@ -4,7 +4,7 @@
 /// Generic class-based views for HTML templates —
 /// `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView` over
 /// `#[derive(Model)]` schemas, rendered with Tera. The HTML sibling of
-/// [`viewset`](crate::viewset). Runs on all three backends. See [`views`] for
+/// [`viewset`](crate::api::viewset). Runs on all three backends. See [`views`] for
 /// usage and the Tera context shape.
 #[cfg(feature = "template_views")]
 pub mod views;

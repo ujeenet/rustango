@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
+use rustango::api::serializer::ModelSerializer;
 use rustango::forms::Form as _;
-use rustango::serializer::ModelSerializer;
 use rustango::sql::{Auto, ForeignKey};
 use rustango::{Form, Serializer};
 

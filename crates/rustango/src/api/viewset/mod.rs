@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::viewset::ViewSet;
+//! use rustango::api::viewset::ViewSet;
 //!
 //! // In your router setup:
 //! // The fields the API renders and a body may write; nothing else is.
@@ -39,7 +39,7 @@
 //!
 //! The [`object_permissions`](crate::object_permissions) hooks and queryset
 //! scopes run as in the admin: a row `view` hides is a `404`, a refused
-//! `add` / `change` / `delete` a `403`. See [`ViewSet::skip_object_permissions`](crate::viewset::ViewSet::skip_object_permissions).
+//! `add` / `change` / `delete` a `403`. See [`ViewSet::skip_object_permissions`](crate::api::viewset::ViewSet::skip_object_permissions).
 //! Update and delete judge the row locked in their transaction. One limit: a
 //! model whose hand-written `ModelEntry` audits updates only on a pool is
 //! updated there, unlocked and without the queryset-scope re-check.
@@ -285,7 +285,7 @@ impl PaginationStyle {
 }
 
 /// Type-erased bridge that lets a `dyn`-routed [`ViewSet`] render rows
-/// through a concrete [`crate::serializer::ModelSerializer`].
+/// through a concrete [`crate::api::serializer::ModelSerializer`].
 ///
 /// `ViewSet` is stored without its model/serializer type, so a router
 /// can hold many of them, and so it cannot name `S` directly.
@@ -368,7 +368,7 @@ struct Bridge<S>(PhantomData<S>);
 #[cfg(feature = "serializer")]
 impl<S> SerializerBridge for Bridge<S>
 where
-    S: crate::serializer::ModelSerializer + Send + Sync + 'static,
+    S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
     S::Model: crate::sql::DecodeModel,
 {
     fn render_rows<'a>(
@@ -545,7 +545,7 @@ impl WritePin {
 /// the item routes cannot disagree.
 ///
 /// ```no_run
-/// # use rustango::viewset::{OwnedBy, ViewSet};
+/// # use rustango::api::viewset::{OwnedBy, ViewSet};
 /// # use rustango::core::Model as _;
 /// # #[derive(rustango::Model)] #[rustango(table = "note")]
 /// # pub struct Note { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>, pub owner_id: i64 }
@@ -838,7 +838,7 @@ impl ViewSet {
     #[must_use]
     pub fn serializer<S>(mut self) -> Self
     where
-        S: crate::serializer::ModelSerializer + Send + Sync + 'static,
+        S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
         S::Model: crate::sql::DecodeModel,
     {
         self.serializer = Some(Arc::new(Bridge::<S>(PhantomData)));
@@ -1288,7 +1288,7 @@ impl ViewSet {
     /// the extractor reads.
     ///
     /// ```ignore
-    /// use rustango::viewset::ViewSet;
+    /// use rustango::api::viewset::ViewSet;
     ///
     /// let posts_router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     ///     .filter_fields(&["author_id"])

@@ -105,3 +105,21 @@ mod templates {
         f
     }
 }
+
+mod api {
+    use rustango::pagination::*;
+
+    fn glob(p: PageInfo) -> PageInfo {
+        p
+    }
+
+    #[cfg(feature = "openapi")]
+    struct Thing;
+
+    #[cfg(feature = "openapi")]
+    impl rustango::openapi::OpenApiSchema for Thing {
+        fn openapi_schema() -> rustango::openapi::Schema {
+            unimplemented!()
+        }
+    }
+}

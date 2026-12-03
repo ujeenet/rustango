@@ -38,7 +38,7 @@ use rustango::sql::sqlx;
 use rustango::tenancy::{
     self, operator_console::SessionSecret, ChainResolver, HeaderResolver, TenantPools,
 };
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);

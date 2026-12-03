@@ -1093,7 +1093,7 @@ pub(super) const PAGE_SIZE: usize = 50;
 
 /// One page of a console list.
 ///
-/// A thin adapter over [`crate::pagination::Paginator`]: it counts the
+/// A thin adapter over [`crate::api::pagination::Paginator`]: it counts the
 /// rows, asks the paginator for the page, and flattens the result into
 /// template context.
 ///
@@ -1115,7 +1115,7 @@ impl Paged {
     /// From a total the caller already knows — a filtered count, say.
     pub(super) fn from_total(total: i64, requested: Option<i64>) -> Self {
         let total = usize::try_from(total).unwrap_or(0);
-        let paginator = crate::pagination::Paginator::new(total, PAGE_SIZE);
+        let paginator = crate::api::pagination::Paginator::new(total, PAGE_SIZE);
         // `get_page` clamps rather than erroring: a page number out of
         // range is a stale link, not something to show a 500 for.
         let page = paginator.get_page(requested.unwrap_or(1));
@@ -1123,8 +1123,8 @@ impl Paged {
             .get_elided_page_range(page.number, 3, 2)
             .into_iter()
             .map(|mark| match mark {
-                crate::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-                crate::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+                crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
+                crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
             })
             .collect();
         Self {

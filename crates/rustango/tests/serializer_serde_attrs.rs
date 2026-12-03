@@ -2,7 +2,7 @@
 //! `#[derive(Serializer)]` honours the `#[serde(...)]` field and container
 //! attributes that change the wire shape. No database required.
 
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::Serializer;
 
 #[derive(rustango::Model, Clone)]

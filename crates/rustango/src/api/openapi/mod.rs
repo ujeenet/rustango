@@ -16,7 +16,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::openapi::{OpenApiSpec, PathItem, Operation, Response, Schema};
+//! use rustango::api::openapi::{OpenApiSpec, PathItem, Operation, Response, Schema};
 //!
 //! let spec = OpenApiSpec::new("My API", "1.0.0")
 //!     .description("Customer-facing public API")
@@ -33,12 +33,12 @@
 //!
 //! // Mount /openapi.json and /docs, with Swagger UI from a CDN:
 //! # #[cfg(feature = "admin")]
-//! let app = axum::Router::new().merge(rustango::openapi::router::openapi_router(spec));
+//! let app = axum::Router::new().merge(rustango::api::openapi::router::openapi_router(spec));
 //! ```
 //!
-//! [`OpenApiSpec::new`]: crate::openapi::OpenApiSpec::new
-//! [`PathItem::query`]: crate::openapi::PathItem::query
-//! [`Schema::for_serializer`]: crate::openapi::Schema::for_serializer
+//! [`OpenApiSpec::new`]: crate::api::openapi::OpenApiSpec::new
+//! [`PathItem::query`]: crate::api::openapi::PathItem::query
+//! [`Schema::for_serializer`]: crate::api::openapi::Schema::for_serializer
 
 #[cfg(feature = "admin")]
 pub mod router;

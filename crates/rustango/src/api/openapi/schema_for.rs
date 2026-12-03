@@ -15,9 +15,9 @@
 //! ```ignore
 //! struct Money { cents: i64 }
 //!
-//! impl rustango::openapi::OpenApiSchema for Money {
-//!     fn openapi_schema() -> rustango::openapi::Schema {
-//!         rustango::openapi::Schema::integer()
+//! impl rustango::api::openapi::OpenApiSchema for Money {
+//!     fn openapi_schema() -> rustango::api::openapi::Schema {
+//!         rustango::api::openapi::Schema::integer()
 //!             .description("amount in cents")
 //!     }
 //! }

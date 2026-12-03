@@ -21,7 +21,7 @@
 
 #![cfg(all(feature = "serializer", feature = "sqlite"))]
 
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::{Auto, ForeignKey};
 use rustango::{Model, Serializer};
 

@@ -67,7 +67,7 @@ sessions -> tenancy: TenantSlug/RequestTenant key sessions (public-homes split)
 http::shortcuts -> error: server_error_body lives in error
 signals -> middleware::real_ip: auth signals record client_ip
 signals -> tenancy: admin signals note org_host routing writes
-sql -> openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
+sql -> api::openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 task_context -> i18n: snapshots the i18n timezone task-local
 task_context -> middleware::tenant_log: snapshots the tenant log label task-local
@@ -78,10 +78,10 @@ templates::views -> error: error bodies live in error
 templates::views -> extractors: SessionUser/TenantScope extractors live in the app layer
 validators -> email: email validator uses email::parseaddr
 validators -> http::urls: url validator uses urls::split_host_port
-viewset -> admin: object_permissions::default_locked_flags lives under admin
-viewset -> error: client_error_body lives in error
-viewset -> extractors: TenantRejection lives in the app layer
-viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
+api::viewset -> admin: object_permissions::default_locked_flags lives under admin
+api::viewset -> error: client_error_body lives in error
+api::viewset -> extractors: TenantRejection lives in the app layer
+api::viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
 webhook_delivery -> http::outbound: delivery uses the outbound HTTP guard
 webhook_delivery -> http::webhook: delivery signs with webhook
 http::ws -> shutdown: ws closes on server Shutdown

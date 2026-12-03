@@ -1054,7 +1054,7 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 ///
 /// [`AuthenticatedUser`]: crate::tenancy::AuthenticatedUser
 /// [`Principal`]: crate::tenancy::Principal
-/// [`OwnedBy`]: crate::viewset::OwnedBy
+/// [`OwnedBy`]: crate::api::viewset::OwnedBy
 ///
 /// It serves the tenant of whichever context is mounted, on any backend.
 pub fn require_bearer(

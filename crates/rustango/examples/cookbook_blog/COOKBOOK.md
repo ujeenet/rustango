@@ -3492,7 +3492,7 @@ used to validate arguments before the handler runs.
 
 ```rust
 use rustango::mcp::{McpContext, McpError};
-use rustango::openapi::{OpenApiSchema, Schema};
+use rustango::api::openapi::{OpenApiSchema, Schema};
 
 #[derive(serde::Deserialize)]
 struct AddInput { a: i64, b: i64 }

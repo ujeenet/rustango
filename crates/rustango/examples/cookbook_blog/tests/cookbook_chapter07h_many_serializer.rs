@@ -14,7 +14,7 @@
 //! Run: `cargo test --test cookbook_chapter07h_many_serializer`
 
 use cookbook_blog::apps::blog::models::Tag;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::Auto;
 use rustango::Model;
 use rustango::Serializer;

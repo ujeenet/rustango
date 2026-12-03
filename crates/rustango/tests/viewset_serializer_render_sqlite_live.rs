@@ -69,7 +69,7 @@ async fn sqlite_pool() -> Pool {
 
 /// ViewSet with the serializer wired in.
 async fn serializer_router() -> axum::Router {
-    rustango::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .serializer::<PostSerializer>()
@@ -179,7 +179,7 @@ async fn without_serializer_default_projection_is_unchanged() {
     // Contrast: same model, no `.serializer()` — the default
     // field-level projection still includes every column (id + body),
     // confirming the serializer path is what reshapes the output.
-    let app = rustango::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
         .page_size(50)
         .router("/posts", sqlite_pool().await);

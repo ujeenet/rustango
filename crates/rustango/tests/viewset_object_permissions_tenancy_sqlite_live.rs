@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::extractors::DatabaseTenantContext;
 use rustango::sql::FetcherPool as _;
@@ -20,7 +21,6 @@ use rustango::tenancy::{
     session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     RouterAuthExt, TenancyError, TenantSlug,
 };
-use rustango::viewset::ViewSet;
 use tower::ServiceExt as _;
 
 #[derive(rustango::Model, Debug, Clone)]

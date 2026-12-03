@@ -6,7 +6,7 @@
 //! Run: `cargo test --test cookbook_chapter07f_serializer_method_and_validators`
 
 use cookbook_blog::apps::blog::models::Author;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::Auto;
 use rustango::Serializer;
 

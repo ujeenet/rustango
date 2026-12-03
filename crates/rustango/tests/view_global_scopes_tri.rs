@@ -14,11 +14,11 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::templates::views::BulkActionFn;
 use rustango::templates::views::{DeleteView, DetailView, ListView, UpdateView};
-use rustango::viewset::ViewSet;
 use rustango::{tri_dialect_test, Model};
 use tera::Tera;
 use tower::ServiceExt as _;

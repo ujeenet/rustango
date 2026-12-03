@@ -1,5 +1,5 @@
 //! Per-row permission hooks: one hook per (model, add/change/delete/view)
-//! pair, run by the admin and by every [`ViewSet`](crate::viewset::ViewSet).
+//! pair, run by the admin and by every [`ViewSet`](crate::api::viewset::ViewSet).
 //!
 //! An inventory registry of `(table, action, fn(&Parts, Option<&Value>) -> bool)`
 //! entries. The admin's create, detail, edit, update and delete handlers and

@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! use rustango::Serializer;
-//! use rustango::serializer::ModelSerializer;
+//! use rustango::api::serializer::ModelSerializer;
 //!
 //! #[derive(Serializer, serde::Deserialize, Default)]
 //! #[serializer(model = Post)]
@@ -309,7 +309,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// ```ignore
 /// use std::collections::HashMap;
 /// use rustango::core::SqlValue;
-/// use rustango::serializer::check_unique_together_pool;
+/// use rustango::api::serializer::check_unique_together_pool;
 ///
 /// let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 /// values.insert("org_id", SqlValue::I64(self.org_id));
@@ -422,7 +422,7 @@ pub async fn check_unique_together_pool(
 ///
 /// ```ignore
 /// use rustango::core::SqlValue;
-/// let url = rustango::serializer::hyperlink_url("/api/posts/{pk}", &SqlValue::I64(42));
+/// let url = rustango::api::serializer::hyperlink_url("/api/posts/{pk}", &SqlValue::I64(42));
 /// assert_eq!(url, "/api/posts/42");
 /// ```
 #[must_use]
@@ -434,7 +434,7 @@ pub fn hyperlink_url(template: &str, pk: &crate::core::SqlValue) -> String {
 /// `<fk>_url` field per named FK template, to a serializer's JSON.
 ///
 /// ```ignore
-/// use rustango::serializer::{hyperlinked_to_value, Serializer};
+/// use rustango::api::serializer::{hyperlinked_to_value, Serializer};
 /// use std::collections::HashMap;
 ///
 /// let post = Post::objects().get_by_pk_pool(&pool, &42).await?;

@@ -124,7 +124,7 @@ pub struct RcPostOut {
     pub score: i64,
 }
 
-impl rustango::serializer::ModelSerializer for RcPostOut {
+impl rustango::api::serializer::ModelSerializer for RcPostOut {
     type Model = RcPost;
     fn from_model(m: &RcPost) -> Self {
         Self {
@@ -318,7 +318,7 @@ pub fn list_view_extra_app(pool: Pool) -> axum::Router {
 
 /// A ViewSet page of [`PAGE`] posts, default projection.
 pub fn viewset_app(pool: Pool) -> axum::Router {
-    rustango::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .router("/api/posts", pool)
@@ -326,7 +326,7 @@ pub fn viewset_app(pool: Pool) -> axum::Router {
 
 /// A ViewSet page of [`PAGE`] posts through a serializer.
 pub fn viewset_serializer_app(pool: Pool) -> axum::Router {
-    rustango::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .serializer::<RcPostOut>()

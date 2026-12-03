@@ -17,9 +17,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use cookbook_blog::apps::blog::models::Author;
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::{sqlx, Auto};
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::Serializer;
 use tower::ServiceExt;
 

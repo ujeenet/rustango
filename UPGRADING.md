@@ -281,6 +281,12 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::sitemaps` | `rustango::templates::sitemaps` |
 | `rustango::syndication` | `rustango::templates::syndication` |
 | `rustango::flatpages` | `rustango::templates::flatpages` |
+| `rustango::serializer` | `rustango::api::serializer` |
+| `rustango::openapi` | `rustango::api::openapi` |
+| `rustango::jsonapi` | `rustango::api::jsonapi` |
+| `rustango::api_version` | `rustango::api::api_version` |
+| `rustango::pagination` | `rustango::api::pagination` |
+| `rustango::viewset` | `rustango::api::viewset` |
 
 ---
 

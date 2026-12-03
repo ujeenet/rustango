@@ -9,7 +9,7 @@
 //! `cargo test --test cookbook_chapter07b_serializer`
 
 use cookbook_blog::apps::blog::models::Author;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::Auto;
 use rustango::Serializer;
 

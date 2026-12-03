@@ -43,10 +43,10 @@ struct NoteInput {
     note: String,
 }
 
-impl rustango::openapi::OpenApiSchema for NoteInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("note", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for NoteInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("note", rustango::api::openapi::Schema::string())
             .required(["note"])
     }
 }

@@ -50,7 +50,7 @@ Esta es la primera decisión. Ambas convierten un modelo en endpoints; difieren 
 
 | | **Vista de API** — [ViewSet](viewsets.md) | **Vista HTML** — esta guía |
 |---|---|---|
-| Módulo | `rustango::viewset` | `rustango::templates::views` |
+| Módulo | `rustango::api::viewset` | `rustango::templates::views` |
 | Devuelve | **datos JSON** | una **página HTML renderizada en el servidor** |
 | Pensada para | SPAs, apps móviles, otros servicios | navegadores, sitios renderizados en el servidor, CRUD tipo admin |
 | Una «creación» | `POST` JSON → `201` + el nuevo objeto | `POST` de un formulario → redirección `303` a una página de éxito |
@@ -424,7 +424,7 @@ mismo modelo y pool — una API pública para clientes, páginas renderizadas en
 personas:
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::templates::views::{ListView, DetailView};
 
 let app = axum::Router::new()

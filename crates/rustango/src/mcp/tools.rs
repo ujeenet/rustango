@@ -109,7 +109,7 @@ inventory::collect!(McpTool);
 // The macro calls these, so its expansion never has to name
 // `serde_json` or `OpenApiSchema`. That way it works in any crate.
 #[doc(hidden)]
-pub fn __schema_of<T: crate::openapi::OpenApiSchema>() -> Value {
+pub fn __schema_of<T: crate::api::openapi::OpenApiSchema>() -> Value {
     serde_json::to_value(T::openapi_schema()).unwrap_or_else(|_| json!({ "type": "object" }))
 }
 
@@ -348,7 +348,7 @@ async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
 /// ```ignore
 /// #[derive(serde::Deserialize)]
 /// struct AddInput { a: i64, b: i64 }
-/// impl rustango::openapi::OpenApiSchema for AddInput { /* ... */ }
+/// impl rustango::api::openapi::OpenApiSchema for AddInput { /* ... */ }
 ///
 /// rustango::register_mcp_tool!(
 ///     "add", "Add two integers", AddInput,

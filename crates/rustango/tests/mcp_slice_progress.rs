@@ -10,9 +10,9 @@ use serde_json::json;
 #[derive(serde::Deserialize)]
 struct WorkInput {}
 
-impl rustango::openapi::OpenApiSchema for WorkInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
+impl rustango::api::openapi::OpenApiSchema for WorkInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
     }
 }
 

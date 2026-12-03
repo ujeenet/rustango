@@ -541,11 +541,6 @@ pub mod config;
 #[cfg(feature = "forms")]
 pub mod forms;
 
-/// Serializer layer — `#[derive(Serializer)]` + [`serializer::ModelSerializer`].
-/// Typed JSON output from model instances with field control and validation.
-#[cfg(feature = "serializer")]
-pub mod serializer;
-
 /// Pluggable caching layer — [`cache::Cache`] trait + [`cache::NullCache`] +
 /// [`cache::InMemoryCache`]. Redis backend behind the `cache-redis` feature.
 #[cfg(feature = "cache")]
@@ -602,16 +597,13 @@ pub mod email_jobs;
 #[cfg(all(feature = "email", feature = "admin"))]
 pub mod mailable;
 
-/// JSON:API v1.1 response envelope — wrap a flat `serde_json::Value`
-/// (typical [`serializer`] output) in the `{"data": {"type", "id",
-/// "attributes": {...}}}` shape clients expect. See
-/// [`jsonapi::to_resource`] + [`jsonapi::to_collection`].
-pub mod jsonapi;
-
 /// Attribute casts — `Cast<C>` field wrapper + `CastValue` trait, with the
 /// `EncryptedString` AEAD-at-rest built-in.
 #[cfg(feature = "casts")]
 pub mod casts;
+
+/// REST APIs — viewsets, serializers, OpenAPI, JSON:API, versioning, pagination.
+pub mod api;
 
 /// Server-rendered HTML — template views, filters, sitemaps, feeds, flat pages.
 pub mod templates;
@@ -717,11 +709,6 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-/// API versioning — extract version from header / query / URL prefix.
-/// See [`api_version::VersionStrategy`] and [`api_version::ApiVersion`].
-#[cfg(feature = "admin")]
-pub mod api_version;
-
 /// Test fixture loader — seed a database from JSON files.
 /// See [`fixtures::Fixture`].
 pub mod fixtures;
@@ -787,10 +774,6 @@ pub mod passwords;
 #[cfg(feature = "passkey")]
 pub mod passkey;
 
-/// Pagination helpers — RFC 5988 Link headers + cursor params.
-/// See [`pagination::LinkHeaderBuilder`].
-pub mod pagination;
-
 /// First-run welcome page — confidence signal that rustango is wired up.
 /// Mount under `/` while bootstrapping; replace once you have content.
 /// See [`welcome::welcome_router`].
@@ -839,12 +822,6 @@ pub mod sso;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 
-/// OpenAPI 3.1 spec builder + Swagger UI / Redoc viewer routes.
-/// Hand-build a spec with [`openapi::OpenApiSpec`] and mount it under
-/// [`openapi::router::openapi_router`] (requires the `admin` feature).
-#[cfg(feature = "openapi")]
-pub mod openapi;
-
 #[cfg(feature = "tenancy")]
 pub mod tenancy;
 
@@ -853,16 +830,6 @@ pub mod tenancy;
 /// [`extractors::SessionOperator`].
 #[cfg(feature = "tenancy")]
 pub mod extractors;
-
-/// ModelViewSet — five REST endpoints for any [`Model`] table in
-/// about five lines. Runs on all three backends, including the
-/// `.serializer()` render extension. See [`viewset::ViewSet`].
-///
-/// `router(prefix, &PgPool)` keeps a PG-typed pool argument for source
-/// compatibility. `tenant_router(prefix)` works on every dialect and needs
-/// the `tenancy` feature; the static-pool CRUD ViewSet needs only `admin`.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
-pub mod viewset;
 
 /// The access rule every generated surface mounts with; see [`access::RouteAccess`].
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -983,16 +950,16 @@ include!("moved_modules.rs");
 /// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]
 pub mod __rt {
+    #[cfg(feature = "openapi")]
+    pub use crate::api::openapi;
+    #[cfg(feature = "serializer")]
+    pub use crate::api::serializer;
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub use crate::api::viewset;
     #[cfg(feature = "forms")]
     pub use crate::forms;
     #[cfg(feature = "_http_layers")]
     pub use crate::http::static_files;
-    #[cfg(feature = "openapi")]
-    pub use crate::openapi;
-    #[cfg(feature = "serializer")]
-    pub use crate::serializer;
-    #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub use crate::viewset;
     pub use crate::{
         __impl_my_aliased_row_decoder, __impl_my_from_row, __impl_my_load_related,
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,

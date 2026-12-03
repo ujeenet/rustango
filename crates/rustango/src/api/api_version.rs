@@ -4,7 +4,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::api_version::{ApiVersion, VersionStrategy};
+//! use rustango::api::api_version::{ApiVersion, VersionStrategy};
 //!
 //! // Inject the strategy as router extension
 //! let app = Router::new()

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("COOKBOOK.md", "cc69d8f7", "let cfg = rustango::config::Settings::load_from_env()?;"),
     ("COOKBOOK.md", "04121ecc", "// One-liner that loads via load_from_env() and applies the entire"),
-    ("COOKBOOK.md", "2a547261", "use rustango::mcp::{McpContext, McpError};"),
+    ("COOKBOOK.md", "4b7c5e7b", "use rustango::mcp::{McpContext, McpError};"),
     ("COOKBOOK.md", "3e426ec1", "#[rustango("),
     ("COOKBOOK.md", "4483bd22", "#[derive(Model)]"),
     ("COOKBOOK.md", "3f417cc8", "use rustango::templates::views::{ListView, DetailView};"),

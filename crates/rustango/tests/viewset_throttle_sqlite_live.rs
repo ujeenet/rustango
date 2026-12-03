@@ -11,9 +11,9 @@ use std::net::SocketAddr;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::{ViewSet, ViewSetThrottle};
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::viewset::{ViewSet, ViewSetThrottle};
 use rustango::Model;
 use tower::ServiceExt as _;
 
@@ -100,7 +100,7 @@ async fn throttle_buckets_are_per_client() {
 async fn throttle_is_per_action() {
     // Throttle only `list`; `create` (POST) stays unlimited.
     let throttle = ViewSetThrottle {
-        list: Some(rustango::viewset::ThrottleRule::new(1, 60)),
+        list: Some(rustango::api::viewset::ThrottleRule::new(1, 60)),
         ..ViewSetThrottle::default()
     };
     let app = router(throttle).await;

@@ -49,7 +49,7 @@ C'est la première décision. Les deux transforment un modèle en points d'accè
 
 | | **Vue API** — [ViewSet](viewsets.md) | **Vue HTML** — ce guide |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::templates::views` |
+| Module | `rustango::api::viewset` | `rustango::templates::views` |
 | Renvoie | des **données JSON** | une **page HTML rendue côté serveur** |
 | Conçue pour | SPA, applications mobiles, autres services | navigateurs, sites rendus côté serveur, CRUD façon admin |
 | Une « création » | `POST` JSON → `201` + le nouvel objet | `POST` d'un formulaire → redirection `303` vers une page de succès |
@@ -424,7 +424,7 @@ même modèle et le même pool — une API publique pour les clients, des pages 
 pour les personnes :
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::templates::views::{ListView, DetailView};
 
 let app = axum::Router::new()

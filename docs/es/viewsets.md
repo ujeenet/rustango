@@ -25,7 +25,7 @@ y luego el resto de la página es una referencia de cada perilla.
 
 [![Un ViewSet de Rustango conectado a un serializador: un solo bloque #[viewset(serializer = …)] da salida JSON tipada y entrada validada en las seis rutas CRUD](../img/viewsets.png)](../img/viewsets.png)
 
-> **Fuente:** `rustango::viewset` (`ViewSet`, `#[derive(ViewSet)]`, las opciones
+> **Fuente:** `rustango::api::viewset` (`ViewSet`, `#[derive(ViewSet)]`, las opciones
 > `#[viewset(...)]` + el builder `for_model`) — condicionado a `admin` **o** `tenancy`. Dentro, `.serializer::<S>()` requiere `serializer`, `tenant_router()` / `OwnedBy` requieren `tenancy`, y la acción QUERY requiere `admin`.
 >
 > **Versión ejecutable:** el blog construido aquí refleja el ejemplo probado y
@@ -65,7 +65,7 @@ El mismo modelo por debajo; lo que difiere es qué sale y quién llama.
 
 | | **Vista de API** — ViewSet (aquí) | **Vista HTML** — [vistas de plantilla](html-views.md) |
 |---|---|---|
-| Módulo | `rustango::viewset` | `rustango::templates::views` |
+| Módulo | `rustango::api::viewset` | `rustango::templates::views` |
 | Devuelve | **datos JSON** | una **página HTML renderizada en el servidor** |
 | Diseñado para | SPAs, móvil, otros servicios | navegadores, sitios renderizados en el servidor, CRUD estilo admin |
 | Un "crear" | `POST` JSON → `201` + el objeto | `POST` de un formulario → redirección `303` (Post/Redirect/Get) |
@@ -518,7 +518,7 @@ let router = PostViewSet::router("/api/posts", pool);
 con `.serializer::<S>()`:
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 
 let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
@@ -780,7 +780,7 @@ forma que envían tus propios handlers:
 **Los permisos** protegen cada acción con codenames (OR dentro de una acción):
 
 ```rust
-use rustango::viewset::{ViewSet, ViewSetPerms};
+use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .permissions(ViewSetPerms {
@@ -892,7 +892,7 @@ columna de propiedad es el llamador*. Nombra la columna y móntala.
 
 ```rust
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
-use rustango::viewset::{OwnedBy, ViewSet};
+use rustango::api::viewset::{OwnedBy, ViewSet};
 
 let auth = JwtAuth::new(Config::default()); // uno solo, que también sirve `auth.router()`
 ViewSet::for_model(Note::SCHEMA, &["id", "body"])
@@ -953,7 +953,7 @@ use std::collections::HashMap;
 use axum::http::request::Parts;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::tenancy::Principal;
-use rustango::viewset::{match_nothing, ViewSetFilter};
+use rustango::api::viewset::{match_nothing, ViewSetFilter};
 
 struct OwnerFilter;
 

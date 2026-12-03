@@ -21,7 +21,7 @@ const DECIDED: &str = "require_decided(";
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
     (
-        "api_version.rs",
+        "api/api_version.rs",
         "VersionStrategy",
         "as_layer",
         "a layer that tags the API version; the router it wraps decides access",
@@ -153,7 +153,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "the sign-in flow itself; it is how a user authenticates",
     ),
     (
-        "openapi/router.rs",
+        "api/openapi/router.rs",
         "",
         "openapi_router",
         "serves the API description, no rows",
@@ -650,7 +650,7 @@ fn every_public_router_builder_declares_access() {
 fn the_model_surfaces_are_decided() {
     let found = builders();
     for (file, ty) in [
-        ("viewset/mod.rs", "ViewSet"),
+        ("api/viewset/mod.rs", "ViewSet"),
         ("templates/views.rs", "ListView"),
         ("templates/views.rs", "DetailView"),
         ("templates/views.rs", "CreateView"),

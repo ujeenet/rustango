@@ -412,7 +412,7 @@ async fn a_viewset_permission_read_error_is_a_503() {
     });
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     use rustango::core::Model as _;
-    let app = rustango::viewset::ViewSet::for_model(rustango::tenancy::User::SCHEMA, &["id"])
+    let app = rustango::api::viewset::ViewSet::for_model(rustango::tenancy::User::SCHEMA, &["id"])
         .permissions_for_model::<rustango::tenancy::User>()
         .tenant_router("/users")
         .require_auth(backends)

@@ -101,7 +101,7 @@ const REDOC_HTML: &str = r#"<!doctype html>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openapi::{Operation, PathItem, Response as OpenApiResponse, Schema};
+    use crate::api::openapi::{Operation, PathItem, Response as OpenApiResponse, Schema};
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;

@@ -57,7 +57,7 @@ async fn router() -> axum::Router {
     .await
     .expect("create");
     let pool = Pool::Sqlite(sq);
-    rustango::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "status"])
+    rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "title", "status"])
         .allow_anonymous()
         .page_size(100)
         .filter_fields(&["title"])

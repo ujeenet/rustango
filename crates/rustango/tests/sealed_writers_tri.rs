@@ -156,7 +156,7 @@ async fn admin_create_and_edit_seal(pool: &Pool) {
     assert!(status.is_redirection(), "{status}: {body}");
     assert_sealed(pool, id, "plain-vault-2", Some("n-2")).await;
 
-    let app = rustango::viewset::ViewSet::for_model(Vault::SCHEMA, &["id", "name"])
+    let app = rustango::api::viewset::ViewSet::for_model(Vault::SCHEMA, &["id", "name"])
         .allow_anonymous()
         .router("/vaults", pool.clone());
     let req = Request::builder()

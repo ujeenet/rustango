@@ -1,7 +1,7 @@
 //! [JSON:API](https://jsonapi.org) v1.1 response shape adapter.
 //!
 //! Converts a flat `serde_json::Value` (typical output of
-//! [`crate::serializer`]) into the JSON:API envelope:
+//! [`crate::api::serializer`]) into the JSON:API envelope:
 //!
 //! ```json
 //! {
@@ -28,7 +28,7 @@
 //! Call it from a handler:
 //!
 //! ```ignore
-//! use rustango::jsonapi::{to_resource, to_collection};
+//! use rustango::api::jsonapi::{to_resource, to_collection};
 //!
 //! async fn show_post(...) -> Json<Value> {
 //!     let s = PostSerializer::from_model(&post);
@@ -47,7 +47,7 @@
 //! ## Not covered here
 //!
 //! - `relationships`. Put foreign keys in `attributes`, or use
-//!   [`with_included`](crate::jsonapi::with_included).
+//!   [`with_included`](crate::api::jsonapi::with_included).
 //! - Sparse fieldsets, sorting and filtering. Those belong in your
 //!   ViewSet or handler.
 //! - The errors envelope. Use [`crate::http::problem_details`] (RFC 7807).

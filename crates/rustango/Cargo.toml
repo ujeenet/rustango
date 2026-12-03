@@ -161,7 +161,7 @@ config = ["dep:toml", "dep:serde_path_to_error", "dep:serde_ignored", "signals"]
 # parser-only users don't pay the cookie/rand cost.
 forms = []
 
-# Serializer layer (`rustango::serializer`) — `#[derive(Serializer)]` +
+# Serializer layer (`rustango::api::serializer`) — `#[derive(Serializer)]` +
 # `ModelSerializer` trait. Produces typed JSON output from model instances
 # with field control (read_only, write_only, source, skip) and cross-field
 # validation. Implies `forms` so serializer errors share `FormErrors`.
@@ -315,7 +315,7 @@ storage-s3 = ["storage", "dep:reqwest", "dep:http-body", "dep:hmac"]
 # over reqwest like `storage-s3`. No Azure SDK dependency.
 storage-azure = ["storage", "_signing", "dep:reqwest", "dep:http-body"]
 
-# OpenAPI 3.1 spec builder + Swagger UI router (`rustango::openapi`).
+# OpenAPI 3.1 spec builder + Swagger UI router (`rustango::api::openapi`).
 # Pure-Rust types you assemble into a spec, serialized to JSON via serde.
 # Optional axum mount at `/openapi.json` + `/docs` (Swagger UI from a
 # CDN). Forwards through to the proc-macro so `#[derive(Serializer)]`
@@ -385,7 +385,7 @@ csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "_rand", "_tower"
 # Generic class-based views for HTML templates (`rustango::templates::views`)
 # — `ListView` / `DetailView` / `CreateView` / `UpdateView` /
 # `DeleteView` over `#[derive(Model)]` types, rendered through Tera.
-# The JSON-API counterpart is `rustango::viewset` (always on). Every POST
+# The JSON-API counterpart is `rustango::api::viewset` (always on). Every POST
 # route checks the CSRF token, so `csrf` comes with it.
 template_views = ["forms", "csrf", "_axum", "_tera", "dep:serde_urlencoded"]
 
