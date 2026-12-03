@@ -159,6 +159,17 @@ untouched.
 - Engine v1 on MySQL (any retype or resize) and Postgres (a retype to a type that no longer compares) drops the FKs on and to the column, composite ones and ones no model declares included, and adds them back at the end as they were. One that cannot follow the new type, such as a column of a table no model owns, fails the migration: Postgres rolls back; MySQL logs the statements that restore the rest. Retype such a column in the same migration (`RunSQL`).
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
 - `ForeignKey::get` on a model that several FKs target through different `on` columns now returns `ExecError::AmbiguousForeignKeyTarget` (it used the PK). Load such rows with a query on the `on` column. `ExecError` has a new variant.
+- The permission functions (`has_perm_pool`, `assign_role_pool`, `grant_role_perm_pool`, `set_user_perm_pool`, the `_for_model` and `_tx` forms, …) take `UserId` / `RoleId` instead of `i64`, and the role creators return `RoleId`. There is no `From<i64>`: wrap a raw id with `UserId::new` / `RoleId::new`, or take it from the row with `user.user_id()?` / `role.role_id()?`; `.get()` reads the raw value.
+
+  ```rust
+  // before
+  assign_role_pool(user.id.require()?, role_id, &pool).await?;
+  has_perm_pool(session_uid, "post.change", &pool).await?;
+  // after
+  let role_id: RoleId = create_role_pool("editor", "", &pool).await?;
+  assign_role_pool(user.user_id()?, role_id, &pool).await?;
+  has_perm_pool(UserId::new(session_uid), "post.change", &pool).await?;
+  ```
 
 - The doc-hidden `rustango::__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum` and `__private_runtime` are gone; derives reach the crate through `rustango::__rt` (also hidden, not public API). Code that named them depends on the crate directly instead.
 

@@ -94,18 +94,32 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     grant_role_perm_pool(role_id, "post.change", &pool.clone().into())
         .await
         .unwrap();
-    assign_role_pool(user_id, role_id, &pool.clone().into())
-        .await
-        .unwrap();
+    assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        role_id,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
     // Direct grant + direct denial — the panel should show the grant
     // and *not* the denied codename even though the role would grant it.
-    set_user_perm_pool(user_id, "comment.add", true, &pool.clone().into())
-        .await
-        .unwrap();
-    set_user_perm_pool(user_id, "post.change", false, &pool.clone().into())
-        .await
-        .unwrap();
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        "comment.add",
+        true,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        "post.change",
+        false,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
     let app = rustango::admin::router(pool.clone());
     let req = Request::builder()

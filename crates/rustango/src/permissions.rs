@@ -41,8 +41,8 @@ pub use crate::tenancy::permissions::{
     auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
     get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
-    user_permissions_pool, user_roles_pool, user_roles_qs_pool, Role, RolePermission,
-    UserPermission, UserRole,
+    user_permissions_pool, user_roles_pool, user_roles_qs_pool, Role, RoleId, RolePermission,
+    UserId, UserPermission, UserRole,
 };
 
 // ----- typed entry points -----
@@ -67,7 +67,7 @@ pub fn codename_for<T: Model>(action: &str) -> String {
 /// # Errors
 /// As [`has_perm_pool`].
 pub async fn has_perm_for_model_pool<T: Model>(
-    uid: i64,
+    uid: UserId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
@@ -79,7 +79,7 @@ pub async fn has_perm_for_model_pool<T: Model>(
 /// # Errors
 /// As [`grant_role_perm_pool`].
 pub async fn grant_role_perm_for_model_pool<T: Model>(
-    role_id: i64,
+    role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
@@ -91,7 +91,7 @@ pub async fn grant_role_perm_for_model_pool<T: Model>(
 /// # Errors
 /// As [`revoke_role_perm_pool`].
 pub async fn revoke_role_perm_for_model_pool<T: Model>(
-    role_id: i64,
+    role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
@@ -103,7 +103,7 @@ pub async fn revoke_role_perm_for_model_pool<T: Model>(
 /// # Errors
 /// As [`set_user_perm_pool`].
 pub async fn set_user_perm_for_model_pool<T: Model>(
-    uid: i64,
+    uid: UserId,
     action: &str,
     granted: bool,
     pool: &crate::sql::Pool,
@@ -116,7 +116,7 @@ pub async fn set_user_perm_for_model_pool<T: Model>(
 /// # Errors
 /// As [`clear_user_perm_pool`].
 pub async fn clear_user_perm_for_model_pool<T: Model>(
-    uid: i64,
+    uid: UserId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {

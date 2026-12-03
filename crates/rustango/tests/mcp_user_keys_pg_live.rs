@@ -78,9 +78,14 @@ async fn user_key_capabilities_follow_permissions_on_pg() {
 
     // Owner holds the coaching permission; a mapped skill bundles the tool.
     let uid = make_user(&pool, "ukpg_alice").await;
-    set_user_perm_pool(uid, "ukpg.coach", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "ukpg.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukpg_coach", "Coach", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -133,9 +138,14 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukpg_carol").await;
-    set_user_perm_pool(uid, "ukpg.count", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "ukpg.count",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukpg_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");

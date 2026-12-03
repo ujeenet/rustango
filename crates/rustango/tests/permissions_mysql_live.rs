@@ -17,7 +17,7 @@ use rustango::sql::{sqlx, Auto, Pool};
 use rustango::tenancy::permissions::{
     assign_role_pool, clear_user_perm_pool, create_role_pool, get_or_create_role_pool,
     grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool, has_perm_pool, remove_role_pool,
-    revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool,
+    revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool, UserId,
 };
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -90,7 +90,7 @@ async fn mysql_pool_or_skip() -> Option<Pool> {
     Some(pool)
 }
 
-async fn make_user(pool: &Pool, name: &str) -> i64 {
+async fn make_user(pool: &Pool, name: &str) -> UserId {
     let my = pool.as_mysql().expect("a MySQL pool");
     sqlx::query(
         "INSERT INTO `rustango_users` \
@@ -106,7 +106,7 @@ async fn make_user(pool: &Pool, name: &str) -> i64 {
         .fetch_one(my)
         .await
         .expect("fetch id");
-    id
+    UserId::new(id)
 }
 
 #[tokio::test]

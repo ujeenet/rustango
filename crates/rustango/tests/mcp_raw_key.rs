@@ -75,9 +75,14 @@ async fn raw_credential_resolves_live_rbac_scope() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "alice").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
 
     let issued = create_user_key_pool(&pool, uid, "alice's key", &[])
         .await
@@ -100,9 +105,14 @@ async fn raw_credential_resolves_live_rbac_scope() {
 
     // RBAC change reflects on the very next request (grants are never
     // cached), including through the argon2-skip cache-hit path.
-    set_user_perm_pool(uid, "thing.edit", false, &pool)
-        .await
-        .expect("deny perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "thing.edit",
+        false,
+        &pool,
+    )
+    .await
+    .expect("deny perm");
     let narrowed = verify_raw_agent_credential(
         &pool,
         &rustango::tenancy::TenantSlug::new(1, "acme"),
@@ -120,9 +130,14 @@ async fn revoked_key_is_refused_immediately() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "bob").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant");
     let issued = create_user_key_pool(&pool, uid, "bob's key", &[])
         .await
         .expect("key");
@@ -169,9 +184,14 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "carol").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant");
     let issued = create_user_key_pool(&pool, uid, "carol's key", &[])
         .await
         .expect("key");
@@ -326,9 +346,14 @@ async fn credential_does_not_cross_tenants() {
     skill_world(&globex).await;
 
     let uid = make_user(&acme, "alice").await;
-    set_user_perm_pool(uid, "thing.edit", true, &acme)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &acme,
+    )
+    .await
+    .expect("grant perm");
     let issued = create_user_key_pool(&acme, uid, "alice's key", &[])
         .await
         .expect("key");

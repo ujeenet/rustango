@@ -17,7 +17,7 @@ use rustango::tenancy::permissions::{
     assign_role_pool, clear_user_perm_pool, create_role_pool, get_or_create_role_pool,
     grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool, has_perm_pool, remove_role_pool,
     revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool,
-    user_roles_qs_pool,
+    user_roles_qs_pool, UserId,
 };
 use rustango::Model;
 
@@ -46,7 +46,7 @@ async fn sqlite_pool() -> Pool {
     pool
 }
 
-async fn make_user(pool: &Pool, name: &str) -> i64 {
+async fn make_user(pool: &Pool, name: &str) -> UserId {
     let Pool::Sqlite(sq) = pool else {
         unreachable!()
     };
@@ -63,7 +63,7 @@ async fn make_user(pool: &Pool, name: &str) -> i64 {
         .fetch_one(sq)
         .await
         .expect("fetch id");
-    id
+    UserId::new(id)
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn deactivated_user_with_role_grant_has_no_perm() {
         unreachable!()
     };
     sqlx::query("UPDATE rustango_users SET active = 0 WHERE id = ?")
-        .bind(uid)
+        .bind(uid.get())
         .execute(sq)
         .await
         .expect("deactivate");

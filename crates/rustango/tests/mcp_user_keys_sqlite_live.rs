@@ -132,9 +132,14 @@ async fn permission_grants_flow_into_a_user_key() {
     let uid = make_user(&pool, "alice").await;
 
     // Owner holds the coaching permission (direct grant).
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
 
     // A skill bundling the tool, mapped to that permission.
     create_skill_pool(
@@ -440,12 +445,22 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     map_skill_to_permission_pool(&pool, "billing", "mcp.billing")
         .await
         .expect("map billing");
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("perm coach");
-    set_user_perm_pool(uid, "mcp.billing", true, &pool)
-        .await
-        .expect("perm billing");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm coach");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "mcp.billing",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm billing");
 
     // Unscoped key → both skills.
     let full = create_user_key_pool(&pool, uid, "full", &[])
@@ -505,9 +520,14 @@ async fn scoped_key_without_grants_gets_nothing() {
         map_skill_to_permission_pool(&pool, skill, perm)
             .await
             .expect("map");
-        set_user_perm_pool(uid, perm, true, &pool)
-            .await
-            .expect("perm");
+        set_user_perm_pool(
+            rustango::tenancy::permissions::UserId::new(uid),
+            perm,
+            true,
+            &pool,
+        )
+        .await
+        .expect("perm");
     }
 
     let scoped = create_user_key_pool(&pool, uid, "coach-only", &["coach".into()])
@@ -556,9 +576,14 @@ async fn a_pinned_user_key_never_widens() {
     map_skill_to_permission_pool(&pool, "coach", "mcp.coach")
         .await
         .expect("map");
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     let empty = |agent: i64, owner: i64| {
         let pool = pool.clone();
         async move {
@@ -634,9 +659,14 @@ async fn a_pinned_user_key_never_widens() {
 async fn a_user_key_request_reads_each_row_once() {
     let pool = world().await;
     let uid = make_user(&pool, "uksq_carol").await;
-    set_user_perm_pool(uid, "uksq.count", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "uksq.count",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "uksq_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");

@@ -293,7 +293,8 @@ async fn perm_middleware(
     };
     let req = Request::from_parts(parts, body);
     // A failed read is an outage, not a missing permission.
-    let ok = match permissions::has_perm_pool(user.id, state.codename, &pool).await {
+    let uid = permissions::UserId::new(user.id);
+    let ok = match permissions::has_perm_pool(uid, state.codename, &pool).await {
         Ok(ok) => ok,
         Err(e) => {
             let status = StatusCode::SERVICE_UNAVAILABLE;

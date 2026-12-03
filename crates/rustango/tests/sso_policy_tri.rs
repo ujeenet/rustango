@@ -690,19 +690,22 @@ async fn relink_invite(pool: &Pool, slug: &str, email: &str, user_id: i64) -> Ss
     inv
 }
 
-async fn role(pool: &Pool, name: &str) -> i64 {
+async fn role(pool: &Pool, name: &str) -> rustango::tenancy::permissions::RoleId {
     rustango::tenancy::permissions::get_or_create_role_pool(name, "", pool)
         .await
         .unwrap()
 }
 
 async fn roles_of(pool: &Pool, user_id: i64) -> Vec<String> {
-    let mut names: Vec<String> = rustango::tenancy::permissions::user_roles_pool(user_id, pool)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|(_, n)| n)
-        .collect();
+    let mut names: Vec<String> = rustango::tenancy::permissions::user_roles_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        pool,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(_, n)| n)
+    .collect();
     names.sort();
     names
 }
@@ -1086,9 +1089,13 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
 
     let ed_email = format!("ed-{t}@client.org");
     let ed = plain_user(pool, &format!("ed-{t}"), &ed_email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(ed, editor_id, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(ed),
+        editor_id,
+        pool,
+    )
+    .await
+    .unwrap();
     let ed_who = member(&format!("ed-{t}"), &ed_email, serde_json::json!({}));
     set(
         pool,
@@ -1164,9 +1171,13 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
         .unwrap();
     let staff_email = format!("st-{t}@client.org");
     let staff = plain_user(pool, &format!("st-{t}"), &staff_email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(staff, editor, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(staff),
+        editor,
+        pool,
+    )
+    .await
+    .unwrap();
     relink_invite(pool, "re", &staff_email, staff).await;
     let who = member(&format!("st-{t}"), &staff_email, serde_json::json!({}));
     assert_eq!(tenant(pool, "re", &who).await, refused(Refusal::Privileged));
@@ -1220,9 +1231,13 @@ async fn the_relink_action_checks_every_link_first(pool: &Pool) {
     )
     .await;
     let editor = role(pool, &format!("RA-{t}")).await;
-    rustango::tenancy::permissions::assign_role_pool(bob, editor, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(bob),
+        editor,
+        pool,
+    )
+    .await
+    .unwrap();
     for (sub, uid) in [(format!("ra-{t}"), ann), (format!("rb-{t}"), bob)] {
         create_link(pool, &key, &sub, uid).await.unwrap();
     }
@@ -1325,9 +1340,13 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
     let mut want = vec![editor.clone(), viewer.clone()];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want);
-    rustango::tenancy::permissions::assign_role_pool(uid, hand_id, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        hand_id,
+        pool,
+    )
+    .await
+    .unwrap();
     tenant(pool, "map", &with(serde_json::json!([])))
         .await
         .unwrap();
@@ -2084,9 +2103,13 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
     provider(pool, "rl", true).await;
     let email = format!("rho-{t}@client.org");
     let id = plain_user(pool, &format!("rho-{t}"), &email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(id, empty, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(id),
+        empty,
+        pool,
+    )
+    .await
+    .unwrap();
     let who = member(&format!("rho-{t}"), &email, serde_json::json!({}));
     assert_eq!(tenant(pool, "rl", &who).await, refused(Refusal::Privileged));
 }

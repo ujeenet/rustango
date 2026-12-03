@@ -701,7 +701,12 @@ where
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match super::permissions::user_permissions_pool(user_id, &pool).await {
+                    match super::permissions::user_permissions_pool(
+                        super::permissions::UserId::new(user_id),
+                        &pool,
+                    )
+                    .await
+                    {
                         Ok(codenames) => {
                             user_perms = Some(codenames.into_iter().collect());
                         }
@@ -2100,7 +2105,8 @@ pub(super) async fn rule_landing(
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match super::permissions::user_roles_pool(uid, pool).await {
+        match super::permissions::user_roles_pool(super::permissions::UserId::new(uid), pool).await
+        {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {
                 warn!(target: "rustango::sso::landing", tenant = %org.slug, "roles unreadable: {e}");

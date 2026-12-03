@@ -474,7 +474,7 @@ async fn handle_permission_required(
         let original = next_target(&parts);
         return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
     };
-    let uid = match u.id.get().copied() {
+    let uid = match u.user_id().ok() {
         Some(id) => id,
         None => {
             // A session pointing at an unsaved user is a framework
@@ -549,7 +549,7 @@ async fn handle_permission_required_or_403(
             .body(Body::empty())
             .expect("401 + empty body is always valid");
     };
-    let uid = match u.id.get().copied() {
+    let uid = match u.user_id().ok() {
         Some(id) => id,
         None => {
             // A session pointing at an unsaved user is a framework

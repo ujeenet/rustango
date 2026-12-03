@@ -217,9 +217,14 @@ mod gated {
     async fn grant(p: &Pool, actions: &[&str]) {
         for a in actions {
             let cn = format!("tv_access_post.{a}");
-            rustango::tenancy::permissions::set_user_perm_pool(5, &cn, true, p)
-                .await
-                .unwrap();
+            rustango::tenancy::permissions::set_user_perm_pool(
+                rustango::tenancy::permissions::UserId::new(5),
+                &cn,
+                true,
+                p,
+            )
+            .await
+            .unwrap();
         }
     }
 
@@ -320,9 +325,14 @@ mod gated {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(rows(&p).await, 1, "no denied request may delete");
 
-        rustango::tenancy::permissions::set_user_perm_pool(5, "tv_access_post.delete", true, &p)
-            .await
-            .unwrap();
+        rustango::tenancy::permissions::set_user_perm_pool(
+            rustango::tenancy::permissions::UserId::new(5),
+            "tv_access_post.delete",
+            true,
+            &p,
+        )
+        .await
+        .unwrap();
         let res = app.oneshot(as_user(delete_post(), 5)).await.unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(rows(&p).await, 0);
@@ -351,9 +361,14 @@ mod gated {
     #[tokio::test]
     async fn bulk_actions_need_the_write_codenames() {
         let p = framework_pool().await;
-        rustango::tenancy::permissions::set_user_perm_pool(5, "tv_access_post.view", true, &p)
-            .await
-            .unwrap();
+        rustango::tenancy::permissions::set_user_perm_pool(
+            rustango::tenancy::permissions::UserId::new(5),
+            "tv_access_post.view",
+            true,
+            &p,
+        )
+        .await
+        .unwrap();
         let app = ListView::for_model(Post::SCHEMA)
             .bulk_actions(true)
             .permissions_for_model()
@@ -488,9 +503,14 @@ mod tenant {
     #[tokio::test]
     async fn the_tenant_gate_binds_the_credential_to_the_tenant() {
         let (app, pool) = app().await;
-        rustango::tenancy::permissions::set_user_perm_pool(5, "tv_access_post.delete", true, &pool)
-            .await
-            .unwrap();
+        rustango::tenancy::permissions::set_user_perm_pool(
+            rustango::tenancy::permissions::UserId::new(5),
+            "tv_access_post.delete",
+            true,
+            &pool,
+        )
+        .await
+        .unwrap();
 
         // Bound to another tenant, or to none: refused.
         let mut foreign = signed_in(delete_post(), 5, false);

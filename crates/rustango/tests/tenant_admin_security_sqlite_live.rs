@@ -242,9 +242,14 @@ impl Env {
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
-            set_user_perm_pool(uid, p, true, &self.tenant)
-                .await
-                .expect("grant");
+            set_user_perm_pool(
+                rustango::tenancy::permissions::UserId::new(uid),
+                p,
+                true,
+                &self.tenant,
+            )
+            .await
+            .expect("grant");
         }
         let login = TenantSessionPayload::new(
             uid,

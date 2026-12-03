@@ -820,9 +820,14 @@ async fn opt_in_never_links_a_superuser_or_staff() {
     let env = boot().await;
     env.user("root", "root@example.com", true).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::tenancy::permissions::set_user_perm_pool(staff, "post.change", true, env.pool())
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(staff),
+        "post.change",
+        true,
+        env.pool(),
+    )
+    .await
+    .unwrap();
     env.tenant_provider("corp", true).await;
     for (sub, email) in [
         ("sub-root", "root@example.com"),
@@ -1323,9 +1328,14 @@ async fn check_deploy_names_an_email_linking_provider_with_only_privileged_users
     // No email, so nothing to link by.
     env.user("noemail", "", false).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::tenancy::permissions::set_user_perm_pool(staff, "post.change", true, env.pool())
-        .await
-        .unwrap();
+    rustango::tenancy::permissions::set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(staff),
+        "post.change",
+        true,
+        env.pool(),
+    )
+    .await
+    .unwrap();
     let gone = env.user("gone", "gone@example.com", false).await;
     env.deactivate(gone).await;
     let out = env.check_deploy().await;
@@ -1474,9 +1484,14 @@ async fn only_a_superuser_writes_links_and_providers() {
     ] {
         for action in ["add", "change", "delete", "view"] {
             let codename = format!("{table}.{action}");
-            rustango::tenancy::permissions::set_user_perm_pool(staff, &codename, true, env.pool())
-                .await
-                .unwrap();
+            rustango::tenancy::permissions::set_user_perm_pool(
+                rustango::tenancy::permissions::UserId::new(staff),
+                &codename,
+                true,
+                env.pool(),
+            )
+            .await
+            .unwrap();
         }
     }
     env.tenant_provider("corp", true).await;
@@ -1873,9 +1888,12 @@ async fn tenant_console_signs_up_an_invitee_only() {
         .remove(0);
     assert!(!ann.is_superuser);
     assert_eq!(
-        rustango::tenancy::permissions::user_roles_pool(uid, env.pool())
-            .await
-            .unwrap(),
+        rustango::tenancy::permissions::user_roles_pool(
+            rustango::tenancy::permissions::UserId::new(uid),
+            env.pool()
+        )
+        .await
+        .unwrap(),
         [(viewer, "Viewer".to_owned())]
     );
     assert_eq!(
@@ -4169,7 +4187,13 @@ impl Env {
             let role = get_or_create_role_pool("ops", "", self.pool())
                 .await
                 .unwrap();
-            assign_role_pool(uid, role, self.pool()).await.unwrap();
+            assign_role_pool(
+                rustango::tenancy::permissions::UserId::new(uid),
+                role,
+                self.pool(),
+            )
+            .await
+            .unwrap();
         }
         uid
     }

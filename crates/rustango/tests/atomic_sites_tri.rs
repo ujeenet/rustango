@@ -175,8 +175,19 @@ async fn permission_reads_join_the_block(pool: &Pool) {
             .await
             .expect("grant");
         let uid = i64::MAX;
-        assert!(!has_perm_pool(uid, "asite.view", &q).await.unwrap());
-        assert!(user_roles_qs_pool(uid, &q).await.unwrap().is_empty());
+        assert!(!has_perm_pool(
+            rustango::tenancy::permissions::UserId::new(uid),
+            "asite.view",
+            &q
+        )
+        .await
+        .unwrap());
+        assert!(
+            user_roles_qs_pool(rustango::tenancy::permissions::UserId::new(uid), &q)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         Err::<(), _>(bail())
     });
     let res = tokio::time::timeout(std::time::Duration::from_secs(10), block)

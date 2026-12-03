@@ -179,13 +179,20 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     grant_role_perm_pool(role_id, "rustango_users.view", &pool.clone().into())
         .await
         .unwrap();
-    assign_role_pool(user_id, role_id, &pool.clone().into())
-        .await
-        .unwrap();
+    assign_role_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        role_id,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
-    let perms = user_permissions_pool(user_id, &pool.clone().into())
-        .await
-        .unwrap();
+    let perms = user_permissions_pool(
+        rustango::tenancy::permissions::UserId::new(user_id),
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
     assert!(
         perms.iter().any(|p| p == "rustango_users.view"),
         "user should have rustango_users.view in effective set; got {perms:?}"

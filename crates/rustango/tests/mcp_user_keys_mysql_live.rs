@@ -91,9 +91,14 @@ async fn user_key_capabilities_follow_permissions_on_mysql() {
     };
 
     let uid = make_user(&pool, "ukmy_alice").await;
-    set_user_perm_pool(uid, "ukmy.coach", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "ukmy.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukmy_coach", "Coach", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -144,9 +149,14 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukmy_carol").await;
-    set_user_perm_pool(uid, "ukmy.count", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::tenancy::permissions::UserId::new(uid),
+        "ukmy.count",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukmy_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");

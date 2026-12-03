@@ -355,7 +355,7 @@ async fn order_writes_need_the_change_codename() {
         sessions_revoked_at: None,
     };
     user.insert(&pool).await.expect("user");
-    let uid = *user.id.get().expect("user id");
+    let uid = user.user_id().expect("user id");
 
     let app = api_app(&url, backend).await;
     let login = Request::builder()
