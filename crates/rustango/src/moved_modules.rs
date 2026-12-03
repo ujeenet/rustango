@@ -101,4 +101,47 @@ moved_modules! {
     debug_panel => middleware::debug_panel;
     #[cfg(all(feature = "admin", feature = "tenancy"))]
     livereload => middleware::livereload;
+    // http
+    #[cfg(feature = "_axum")]
+    errors => http::error_pages;
+    #[cfg(feature = "_axum")]
+    api_errors => http::api_errors;
+    #[cfg(feature = "admin")]
+    problem_details => http::problem_details;
+    content_negotiation => http::content_negotiation;
+    cookies => http::cookies;
+    #[cfg(feature = "_axum")]
+    http_methods => http::methods;
+    #[cfg(feature = "_http_layers")]
+    http_query => http::query_string;
+    #[cfg(feature = "admin")]
+    params => http::params;
+    #[cfg(feature = "template_views")]
+    shortcuts => http::shortcuts;
+    #[cfg(feature = "_axum")]
+    redirects => http::redirects;
+    urls => http::urls;
+    url_codec => http::url_codec;
+    #[cfg(feature = "admin")]
+    csv_response => http::csv_response;
+    #[cfg(all(feature = "_signing", feature = "_axum"))]
+    messages => http::messages;
+    #[cfg(feature = "sse")]
+    sse => http::sse;
+    #[cfg(feature = "websocket")]
+    ws => http::ws;
+    #[cfg(feature = "webhook")]
+    webhook => http::webhook;
+    #[cfg(feature = "http-client")]
+    http_client => http::http_client;
+    #[cfg(any(
+        feature = "webhook-delivery",
+        feature = "oauth2",
+        feature = "http-client"
+    ))]
+    outbound => http::outbound;
+    #[cfg(feature = "_http_layers")]
+    static_files => http::static_files;
+    #[cfg(feature = "_http_layers")]
+    health => http::health;
 }

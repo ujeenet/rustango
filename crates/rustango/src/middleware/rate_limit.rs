@@ -447,7 +447,7 @@ async fn handle(cfg: Arc<RateLimitLayer>, req: Request<Body>, next: Next) -> Res
             response
         }
         Err(retry_secs) => {
-            let mut resp = crate::api_errors::ApiError::rate_limited_response(
+            let mut resp = crate::http::api_errors::ApiError::rate_limited_response(
                 "rate limit exceeded",
                 retry_secs,
             );

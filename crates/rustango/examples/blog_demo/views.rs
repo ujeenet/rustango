@@ -1,6 +1,6 @@
 use axum::{extract::Path, http::StatusCode, response::Json};
-use rustango::api_errors::ApiError;
 use rustango::extractors::Tenant;
+use rustango::http::api_errors::ApiError;
 
 use crate::models::{Author, Post};
 

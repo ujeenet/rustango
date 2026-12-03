@@ -2153,7 +2153,10 @@ async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
         .build();
     let mut form = format!("username={}&password={password}&_csrf=t", admin.username);
     if let Some(n) = next {
-        form.push_str(&format!("&next={}", rustango::url_codec::url_encode(n)));
+        form.push_str(&format!(
+            "&next={}",
+            rustango::http::url_codec::url_encode(n)
+        ));
     }
     let res = app
         .oneshot(

@@ -574,7 +574,7 @@ mod tests {
     #[tokio::test]
     async fn an_open_websocket_holds_a_connection_slot() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let hub = crate::ws::WsHub::new(crate::sse::EventBus::<String>::new(4));
+        let hub = crate::http::ws::WsHub::new(crate::http::sse::EventBus::<String>::new(4));
         let app = axum::Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))
             .route(
@@ -752,7 +752,7 @@ mod tests {
     #[tokio::test]
     async fn a_websocket_gets_going_away_at_the_stop_signal() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let hub = crate::ws::WsHub::new(crate::sse::EventBus::<String>::new(4));
+        let hub = crate::http::ws::WsHub::new(crate::http::sse::EventBus::<String>::new(4));
         let app = axum::Router::new().route(
             "/ws",
             axum::routing::get({

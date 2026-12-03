@@ -14,7 +14,7 @@
 //!
 //! ```ignore
 //! use axum::{Router, routing::any};
-//! use rustango::http_methods::{MethodRestrictLayer, MethodRestrictRouterExt};
+//! use rustango::http::methods::{MethodRestrictLayer, MethodRestrictRouterExt};
 //!
 //! let app: Router = Router::new()
 //!     .route("/submit", any(handler))

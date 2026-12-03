@@ -70,3 +70,21 @@ mod middleware {
         l
     }
 }
+
+#[cfg(feature = "_axum")]
+mod http {
+    use rustango::cookies::*;
+    use rustango::errors::Message;
+
+    fn renamed(m: Message) -> Message {
+        m
+    }
+
+    fn glob(c: Cookie) -> Cookie {
+        c
+    }
+
+    fn renamed_path() -> rustango::http_methods::MethodRestrictLayer {
+        unimplemented!()
+    }
+}

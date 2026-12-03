@@ -154,7 +154,7 @@ impl AllowedHostsLayer {
         if self.patterns.is_empty() {
             return true;
         }
-        let Some(host) = crate::urls::normalize_host(host) else {
+        let Some(host) = crate::http::urls::normalize_host(host) else {
             return false;
         };
         self.patterns.iter().any(|p| p.matches(&host))
@@ -180,11 +180,11 @@ impl<S: Clone + Send + Sync + 'static> AllowedHostsRouterExt for Router<S> {
 }
 
 async fn handle(cfg: Arc<AllowedHostsLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    if cfg.probes_exempt && crate::health::is_probe_path(req.uri().path()) {
+    if cfg.probes_exempt && crate::http::health::is_probe_path(req.uri().path()) {
         return next.run(req).await;
     }
     // HTTP/2 sends `:authority`, not `Host`.
-    let host = crate::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
+    let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     if cfg.permits(host) {
         next.run(req).await
     } else {

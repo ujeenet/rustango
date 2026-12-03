@@ -1,6 +1,6 @@
 //! Cookbook Chapter 20 — Health checks.
 //!
-//! `rustango::health::HealthRouter` mounts `GET /health` (liveness — always
+//! `rustango::http::health::HealthRouter` mounts `GET /health` (liveness — always
 //! `200 {"status":"ok"}`, touches nothing) and `GET /ready` (readiness —
 //! runs each registered check, `200` when all pass, `503` when any fails).
 //! Point a load balancer at `/health` and a deploy/rollout gate at
@@ -13,7 +13,7 @@
 //!
 //! Run: `cargo test --test cookbook_chapter20_health`
 
-use rustango::health::HealthRouter;
+use rustango::http::health::HealthRouter;
 use rustango::sql::sqlx;
 use rustango::testkit::client::TestClient;
 

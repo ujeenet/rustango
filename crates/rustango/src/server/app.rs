@@ -39,7 +39,7 @@ pub struct AppBuilder {
     api: Option<Router>,
     schemas: Vec<&'static ModelSchema>,
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::errors::ErrorPagesLayer>,
+    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
     atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
 }
 
@@ -183,7 +183,7 @@ impl AppBuilder {
     /// error page. Off by default.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::errors::ErrorPagesLayer) -> Self {
+    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
         self
     }
@@ -223,7 +223,7 @@ impl AppBuilder {
         // Outside the panic guard, so its 500 is dressed too.
         #[cfg(feature = "template_views")]
         if let Some(layer) = self.error_pages {
-            use crate::errors::ErrorPagesRouterExt as _;
+            use crate::http::error_pages::ErrorPagesRouterExt as _;
             return app.error_pages(layer);
         }
         app

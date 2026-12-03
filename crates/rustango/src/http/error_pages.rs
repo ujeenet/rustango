@@ -1,7 +1,7 @@
 //! HTML error pages: one layer that dresses every 4xx/5xx of an app.
 //!
 //! ```ignore
-//! use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _, PageError};
+//! use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _, PageError};
 //!
 //! async fn edit() -> Result<String, PageError> {
 //!     Err(PageError::forbidden("Ask an admin for the editor role."))
@@ -9,7 +9,7 @@
 //!
 //! let app = Router::new()
 //!     .route("/edit", get(edit))
-//!     .fallback(rustango::errors::not_found)
+//!     .fallback(rustango::http::error_pages::not_found)
 //!     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 //! ```
 //!
@@ -17,11 +17,11 @@
 //!
 //! - a browser navigating (`Accept: text/html`) gets a full page;
 //! - htmx (`HX-Request`) gets a fragment, with `HX-Retarget` / `HX-Reswap`;
-//! - any other client gets the body unchanged, or the [`Message`](crate::errors::Message) as plain
+//! - any other client gets the body unchanged, or the [`Message`](crate::http::error_pages::Message) as plain
 //!   text when the body is empty.
 //!
-//! JSON bodies pass through unless they carry a [`Message`](crate::errors::Message) and a browser
-//! asked. `HEAD`, non-text bodies and responses marked [`KeepBody`](crate::errors::KeepBody) always
+//! JSON bodies pass through unless they carry a [`Message`](crate::http::error_pages::Message) and a browser
+//! asked. `HEAD`, non-text bodies and responses marked [`KeepBody`](crate::http::error_pages::KeepBody) always
 //! pass through. A 5xx shows generic text unless `RUSTANGO_DISCLOSE_ERRORS`
 //! is set, the same policy as every other 5xx body.
 //!
@@ -40,7 +40,7 @@ use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
 /// show. On a 5xx it is shown only when error disclosure is on.
 ///
 /// ```ignore
-/// (StatusCode::FORBIDDEN, rustango::errors::Message::new("Ask Bob for access."))
+/// (StatusCode::FORBIDDEN, rustango::http::error_pages::Message::new("Ask Bob for access."))
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message(pub String);
@@ -191,7 +191,7 @@ impl IntoResponse for PageError {
 }
 
 /// Unknown paths, as a 404 for the layer to dress:
-/// `.fallback(rustango::errors::not_found)`.
+/// `.fallback(rustango::http::error_pages::not_found)`.
 pub async fn not_found() -> axum::http::StatusCode {
     axum::http::StatusCode::NOT_FOUND
 }

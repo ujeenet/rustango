@@ -222,7 +222,7 @@ pub fn assert_redirects(res: &Response, target: &str) {
 /// messages match `expected`, a list of `(level, body)` pairs.
 ///
 /// `secret` must be the one the handler signed with. See
-/// [`crate::messages::push`] and friends.
+/// [`crate::http::messages::push`] and friends.
 ///
 /// ```ignore
 /// // Handler-under-test pushes a success message + redirects.
@@ -232,10 +232,10 @@ pub fn assert_redirects(res: &Response, target: &str) {
 ///
 /// An empty `expected` asserts that no messages were set.
 // `_signing` as well as `template_views`: this reads the HMAC-signed
-// messages cookie, and `crate::messages` gates on the signing feature.
+// messages cookie, and `crate::http::messages` gates on the signing feature.
 #[cfg(all(feature = "template_views", feature = "_signing", feature = "_axum"))]
 pub fn assert_messages(res: &Response, secret: &[u8], expected: &[(&str, &str)]) {
-    use crate::messages::{Level, MESSAGES_COOKIE};
+    use crate::http::messages::{Level, MESSAGES_COOKIE};
     use std::str::FromStr as _;
 
     // Scan every Set-Cookie for the messages cookie and keep the
@@ -267,7 +267,7 @@ pub fn assert_messages(res: &Response, secret: &[u8], expected: &[(&str, &str)])
             .expect("cookie value is header-safe (just produced it)"),
     );
     // `drain` hands back no clearing cookie when the signature fails (#1960).
-    let (msgs, clear) = crate::messages::drain(secret, &headers);
+    let (msgs, clear) = crate::http::messages::drain(secret, &headers);
     assert!(
         clear.is_some(),
         "assert_messages: the `{MESSAGES_COOKIE}` cookie does not verify with this secret"
@@ -702,7 +702,7 @@ mod tests {
     #[cfg(all(feature = "template_views", feature = "_signing"))]
     #[test]
     fn assert_messages_passes_on_staged_match() {
-        use crate::messages;
+        use crate::http::messages;
         const SECRET: &[u8] = b"test-secret-32-bytes-aaaaaaaaaaaa";
 
         // Stand in for a handler that staged a message via `success`.
@@ -727,7 +727,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "messages don't match")]
     fn assert_messages_panics_on_mismatch() {
-        use crate::messages;
+        use crate::http::messages;
         const SECRET: &[u8] = b"test-secret-32-bytes-aaaaaaaaaaaa";
         let cookie = messages::success(SECRET, &axum::http::HeaderMap::new(), "Item created.");
         let res = Response::builder()
@@ -743,7 +743,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "does not verify")]
     fn assert_messages_panics_on_a_bad_signature() {
-        let cookie = crate::messages::success(b"other-secret", &axum::http::HeaderMap::new(), "x");
+        let cookie =
+            crate::http::messages::success(b"other-secret", &axum::http::HeaderMap::new(), "x");
         let res = Response::builder()
             .header(header::SET_COOKIE, cookie)
             .body(Body::empty())

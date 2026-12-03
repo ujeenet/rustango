@@ -143,7 +143,7 @@ _http_layers  = [
 ]
 
 # Small public HTTP features for apps without `admin` (an API plus a WASM
-# client, say): `rustango::static_files`, `rustango::middleware::security_headers`, and
+# client, say): `rustango::http::static_files`, `rustango::middleware::security_headers`, and
 # `rustango::testkit::client` / `server` for tests.
 static-files     = ["_http_layers"]
 security-headers = ["_http_layers"]
@@ -220,14 +220,14 @@ jobs-postgres = ["jobs"]
 # verification, magic-link login. Composes signed_url + email helpers.
 auth_flows = ["signed_url"]
 
-# Broadcast event bus (`rustango::sse`) — fan-out for SSE / WebSocket /
+# Broadcast event bus (`rustango::http::sse`) — fan-out for SSE / WebSocket /
 # signal-driven push. tokio::sync::broadcast under the hood.
 #
-# Empty list, not dead config — still gates `rustango::sse`. Carried
+# Empty list, not dead config — still gates `rustango::http::sse`. Carried
 # `dep:tokio` until tokio became unconditional.
 sse = ["_signing", "_rand"]
 
-# WebSocket handler scaffold (`rustango::ws`) — fan-out via the SSE
+# WebSocket handler scaffold (`rustango::http::ws`) — fan-out via the SSE
 # EventBus, axum upgrade handler with auto JSON encode/decode + ping/pong
 # keep-alive. Implies axum + `sse` (broadcast bus) + `csrf`. Adds
 # tokio-tungstenite via the `axum/ws` feature.
@@ -248,7 +248,7 @@ mcp = ["tenancy", "sse", "serializer", "openapi", "jwt", "_axum", "dep:async-str
 # Per-tenant via `OAuth2Registry`. Pulls reqwest (rustls — no openssl).
 oauth2 = ["_signing", "dep:reqwest", "_rand", "_async_trait"]
 
-# Opinionated HTTP client (`rustango::http_client`) — reqwest wrapper
+# Opinionated HTTP client (`rustango::http::http_client`) — reqwest wrapper
 # with sane timeouts, exponential-backoff retry on idempotent verbs +
 # 5xx/timeout/connect failures, and a default User-Agent. Standalone
 # wrapper that any rustango app can use directly.
@@ -349,7 +349,7 @@ totp = ["dep:hmac", "dep:sha1", "_rand"]
 # verifier the SSO JWKS check uses too (no `webauthn-rs` → openssl).
 passkey = ["_rand", "cache", "_base64", "dep:hmac", "dep:ciborium", "dep:ring"]
 
-# Webhook signature verification (`rustango::webhook`) — HMAC-SHA256
+# Webhook signature verification (`rustango::http::webhook`) — HMAC-SHA256
 # constant-time verification for inbound webhooks (Stripe, GitHub, etc.).
 webhook = ["_signing"]
 

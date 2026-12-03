@@ -14,7 +14,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
-use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _, Message, PageError};
+use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _, Message, PageError};
 use tower::ServiceExt as _;
 
 struct Project {
@@ -92,7 +92,7 @@ fn app() -> Router {
     Router::new()
         .route("/p/{slug}", get(project))
         .route("/archived", get(archived))
-        .fallback(rustango::errors::not_found)
+        .fallback(rustango::http::error_pages::not_found)
         .error_pages(ErrorPagesLayer::new().templates(tera.clone()))
 }
 

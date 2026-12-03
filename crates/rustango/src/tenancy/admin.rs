@@ -377,7 +377,7 @@ where
                 .await
             }
         });
-        crate::errors::own_pages(
+        crate::http::error_pages::own_pages(
             router
                 .layer(axum::middleware::from_fn(
                     crate::admin::csrf_context::csrf_context,
@@ -1133,13 +1133,13 @@ async fn login_form(
         let mut providers = super::sso::list_enabled(tenant_pool, registry_pool, routes).await;
         // The SSO start seals the landing; pass on only one this tenant accepts.
         if let Some(n) = &next {
-            let q = format!("?next={}", crate::url_codec::url_encode(n));
+            let q = format!("?next={}", crate::http::url_codec::url_encode(n));
             for b in &mut providers {
                 b.login_url.push_str(&q);
             }
         }
         let marked =
-            crate::cookies::cookie_from_headers(headers, super::sso::AUTO_COOKIE).is_some();
+            crate::http::cookies::cookie_from_headers(headers, super::sso::AUTO_COOKIE).is_some();
         if let Some(to) =
             super::sso::auto_redirect(&settings, &providers, query, error.is_some() || marked)
         {
@@ -2028,15 +2028,15 @@ fn rustango_png_response() -> Response {
 }
 
 fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
 // The crate's one query-value encoder (#1663); it also escapes `/`.
-use crate::url_codec::url_encode as urlencoding_lite;
+use crate::http::url_codec::url_encode as urlencoding_lite;
 
-// Percent-decoder consolidated into [`crate::url_codec`] — same
+// Percent-decoder consolidated into [`crate::http::url_codec`] — same
 // behavior the local `url_decode_lite` had (lossy UTF-8 conversion).
-use crate::url_codec::url_decode as url_decode_lite;
+use crate::http::url_codec::url_decode as url_decode_lite;
 
 /// Where a login lands by default: a path-prefix tenant's root, else `/`.
 fn tenant_home(cookie_path: &str) -> String {

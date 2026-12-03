@@ -264,7 +264,7 @@ pub fn redact(url: &str) -> String {
             let chunk = piece.trim_end_matches(['?', '&']);
             let delim = &piece[chunk.len()..];
             match chunk.split_once('=') {
-                Some((k, _)) if crate::url_codec::url_decode(k) == "password" => {
+                Some((k, _)) if crate::http::url_codec::url_decode(k) == "password" => {
                     format!("{k}=***{delim}")
                 }
                 _ => piece.to_owned(),

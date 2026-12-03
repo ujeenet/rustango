@@ -50,7 +50,7 @@ async fn cache_set_get_json_round_trips() {
 // §11.128 — webhook signing + signature verification.
 #[test]
 fn webhook_sign_then_verify_round_trip() {
-    use rustango::webhook::{sign, verify_signature, SignatureFormat};
+    use rustango::http::webhook::{sign, verify_signature, SignatureFormat};
     let secret = b"webhook-secret-32-bytes-or-more!!!!!!!!";
     let body = b"{\"event\":\"post.created\",\"id\":42}";
     let sig = sign(SignatureFormat::HexSha256, secret, body).unwrap();
@@ -61,7 +61,7 @@ fn webhook_sign_then_verify_round_trip() {
 // §11.128 — GitHub-style `sha256=<hex>` prefix format.
 #[test]
 fn webhook_github_prefix_format() {
-    use rustango::webhook::{sign, verify_signature, SignatureFormat};
+    use rustango::http::webhook::{sign, verify_signature, SignatureFormat};
     let secret = b"webhook-secret-32-bytes-or-more!!!!!!!!";
     let body = b"{\"event\":\"x\"}";
     let sig = sign(SignatureFormat::HexSha256WithPrefix, secret, body).unwrap();

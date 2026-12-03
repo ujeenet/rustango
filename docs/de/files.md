@@ -738,7 +738,7 @@ gehashten Namen ein Jahr lang als `immutable` ausgeliefert werden, und verlinke
 sie aus Templates:
 
 ```rust
-use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
@@ -756,7 +756,7 @@ veraltet daher nie; `to_json()` schreibt es für einen Bundler. Um ein einziges
 Binary ohne `static/`-Ordner auszuliefern, kompiliere das Verzeichnis ein:
 
 ```rust
-use rustango::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
+use rustango::http::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
 
 static ASSETS: EmbeddedDir = rustango::embed_static!("static");
 let manifest = AssetManifest::from_embedded(&ASSETS).prefix("/static");

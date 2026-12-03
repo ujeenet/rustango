@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::json;
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 
 use super::forms::FormError;
 
@@ -217,7 +217,7 @@ applied yet for this tenant / database.</p>
                 // Its migrate hint beats a generic error page.
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    crate::errors::KeepBody,
+                    crate::http::error_pages::KeepBody,
                     Html(body),
                 )
                     .into_response()
@@ -271,7 +271,7 @@ applied yet for this tenant / database.</p>
 
 /// The JSON body, plus words for an error page to show a browser.
 fn page_message(message: &str, body: ApiError) -> Response {
-    (crate::errors::Message::new(message), body).into_response()
+    (crate::http::error_pages::Message::new(message), body).into_response()
 }
 
 /// Short id put in both the log line and the client response, so an

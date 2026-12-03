@@ -1,6 +1,6 @@
 //! A `Set-Cookie` builder, plus a parser for a `Cookie:` header.
 //!
-//! [`Cookie::build`](crate::cookies::Cookie::build) gives the header
+//! [`Cookie::build`](crate::http::cookies::Cookie::build) gives the header
 //! value as a `String`;
 //! `header_value` gives an axum `HeaderValue`.
 //!
@@ -9,7 +9,7 @@
 //! `SameSite` set on it by hand.
 //!
 //! ```ignore
-//! use rustango::cookies::{Cookie, SameSite};
+//! use rustango::http::cookies::{Cookie, SameSite};
 //! use std::time::Duration;
 //!
 //! // Build → render.
@@ -268,7 +268,7 @@ fn push_part(out: &mut String, part: &str) {
 /// handler prefer the `axum-extra` `CookieJar` extractor.
 ///
 /// ```
-/// use rustango::cookies::parse_cookie_header;
+/// use rustango::http::cookies::parse_cookie_header;
 /// let cookies = parse_cookie_header("sessionid=abc123; csrftoken=xyz");
 /// assert_eq!(cookies.get("sessionid"), Some(&"abc123".to_owned()));
 /// assert_eq!(cookies.get("csrftoken"), Some(&"xyz".to_owned()));
@@ -316,7 +316,7 @@ fn unquote(val: &str) -> &str {
 /// sends the more specific cookie first.
 ///
 /// ```
-/// use rustango::cookies::cookie_value;
+/// use rustango::http::cookies::cookie_value;
 /// assert_eq!(cookie_value("a=1; ab=2; a=3", "a"), Some("1"));
 /// assert_eq!(cookie_value("ab=2", "a"), None);
 /// ```

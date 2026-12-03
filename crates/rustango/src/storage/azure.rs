@@ -785,7 +785,7 @@ mod tests {
             .1
             .split('&')
             .find_map(|p| p.strip_prefix(&format!("{name}=")))
-            .map(crate::url_codec::percent_decode_path)
+            .map(crate::http::url_codec::percent_decode_path)
     }
 
     #[test]
@@ -1460,7 +1460,7 @@ mod tests {
                 .split(['?', '&', ' '])
                 .find_map(|p| p.strip_prefix("blockid="))
                 .unwrap();
-            let id = crate::url_codec::percent_decode_path(id);
+            let id = crate::http::url_codec::percent_decode_path(id);
             assert!(
                 testing::header(&b.head, "if-none-match").is_none(),
                 "{}",

@@ -181,7 +181,7 @@ impl LinkHeaderBuilder {
     }
 }
 
-use crate::url_codec::url_encode;
+use crate::http::url_codec::url_encode;
 
 // =====================================================================
 // PageLinks — JSON URL bundle for inline `_links` responses
@@ -325,8 +325,8 @@ fn query_params(base: &str, dropped: &[&str]) -> Query {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             // Decode here: `join_url` encodes once, so `a%20b` must not become `a%2520b` (#1919).
             let (k, v) = (
-                crate::url_codec::url_decode(k),
-                crate::url_codec::url_decode(v),
+                crate::http::url_codec::url_decode(k),
+                crate::http::url_codec::url_decode(v),
             );
             if !dropped.contains(&k.as_str()) {
                 out.push((k, v));

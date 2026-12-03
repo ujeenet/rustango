@@ -135,7 +135,7 @@ impl AccessLogLayer {
     pub fn is_skipped(&self, path: &str) -> bool {
         self.skip_paths
             .iter()
-            .any(|p| crate::urls::path_under_prefix(path, p))
+            .any(|p| crate::http::urls::path_under_prefix(path, p))
     }
 
     /// Pick the tenant identifier for the line, or [`TenantField::Off`]
@@ -470,7 +470,7 @@ pub(crate) fn redact_query<'a>(
     let hidden = |pair: &str| {
         pair.split_once('=').is_some_and(|(k, _)| {
             if k.contains(['%', '+']) {
-                names.matches(&crate::url_codec::url_decode(k))
+                names.matches(&crate::http::url_codec::url_decode(k))
             } else {
                 names.matches(k)
             }

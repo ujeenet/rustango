@@ -6,8 +6,8 @@
 //! transport with no branching in the handler:
 //!
 //! ```ignore
-//! use rustango::params::Params;
-//! use rustango::http_query::QueryRouterExt;
+//! use rustango::http::params::Params;
+//! use rustango::http::query_string::QueryRouterExt;
 //! use axum::routing::get;
 //! use serde::Deserialize;
 //!
@@ -40,7 +40,7 @@
 //! `duplicate field` error, not a `Vec`. For arrays or nesting, send a
 //! JSON body on QUERY.
 //!
-//! [`Params<T>`]: crate::params::Params
+//! [`Params<T>`]: crate::http::params::Params
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
@@ -49,7 +49,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 
 /// Extractor that reads `T` from the querystring on GET/HEAD and from the
 /// request body on QUERY. See the [module docs](self).
@@ -73,7 +73,7 @@ where
             return Ok(Params(value));
         }
 
-        if method == *crate::http_query::QUERY {
+        if method == *crate::http::query_string::QUERY {
             // Read Content-Type first: `Bytes::from_request` consumes `req`.
             let kind = body_kind(&req)?;
             let bytes = Bytes::from_request(req, state)
@@ -206,7 +206,7 @@ impl IntoResponse for ParamsRejection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_query::QueryRouterExt;
+    use crate::http::query_string::QueryRouterExt;
     use axum::body::Body;
     use axum::routing::{get, post};
     use axum::Router;

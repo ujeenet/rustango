@@ -258,7 +258,7 @@ fn form_method(bytes: &[u8], field: &str) -> Option<Method> {
 }
 
 // The crate's form decoder; the old copy decoded bytes as Latin-1 (#1663).
-use crate::url_codec::url_decode as percent_decode_string;
+use crate::http::url_codec::url_decode as percent_decode_string;
 
 fn percent_decode_eq(encoded: &str, expected: &str) -> bool {
     percent_decode_string(encoded) == expected

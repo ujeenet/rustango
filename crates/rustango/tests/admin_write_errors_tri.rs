@@ -479,7 +479,7 @@ async fn a_create_audit_records_an_unticked_box(pool: &Pool) {
 async fn the_error_pages_layer_keeps_the_admin_form(pool: &Pool) {
     #[cfg(feature = "template_views")]
     {
-        use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+        use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
         let app = rustango::admin::Builder::new(pool.clone())
             .admin_prefix("")
             .build()

@@ -13,7 +13,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::api_errors::ApiError;
+//! use rustango::http::api_errors::ApiError;
 //!
 //! async fn create_post(body: Json<NewPost>) -> Result<Json<Post>, ApiError> {
 //!     if body.title.is_empty() {
@@ -155,7 +155,7 @@ impl ApiError {
     pub fn rate_limited_response(message: impl Into<String>, retry_after_secs: u64) -> Response {
         let message = message.into();
         // The words let an error page dress this JSON for a browser.
-        let words = crate::errors::Message::new(message.clone());
+        let words = crate::http::error_pages::Message::new(message.clone());
         let mut resp = (
             words,
             Self::rate_limited(message).with_details(json!({ "retry_after": retry_after_secs })),

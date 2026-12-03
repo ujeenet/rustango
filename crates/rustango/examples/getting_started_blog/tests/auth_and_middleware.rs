@@ -29,7 +29,7 @@ fn jwt_issue_and_verify_roundtrip() {
 use getting_started_blog::urls;
 use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
-use rustango::health::health_router;
+use rustango::http::health::health_router;
 use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};

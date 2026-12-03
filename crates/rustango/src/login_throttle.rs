@@ -204,15 +204,16 @@ impl LoginRefused {
         use axum::response::IntoResponse as _;
         match self {
             Self::Throttled { retry_after_secs } => {
-                crate::api_errors::ApiError::rate_limited_response(
+                crate::http::api_errors::ApiError::rate_limited_response(
                     "too many login attempts",
                     retry_after_secs,
                 )
             }
             Self::Busy => {
-                let mut resp =
-                    crate::api_errors::ApiError::service_unavailable("login is busy, try again")
-                        .into_response();
+                let mut resp = crate::http::api_errors::ApiError::service_unavailable(
+                    "login is busy, try again",
+                )
+                .into_response();
                 resp.headers_mut()
                     .insert(axum::http::header::RETRY_AFTER, 1u64.into());
                 resp

@@ -90,7 +90,7 @@ pub fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
 ///
 /// To put the tag on the wire, use
 /// [`hex_encode`](crate::hex::hex_encode) or
-/// [`crate::url_codec::urlsafe_base64_encode`].
+/// [`crate::http::url_codec::urlsafe_base64_encode`].
 ///
 /// ```ignore
 /// use rustango::crypto::salted_hmac;

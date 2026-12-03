@@ -76,11 +76,11 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::api_errors::ApiError;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::BoxedCache;
+use crate::http::api_errors::ApiError;
+use crate::http::vary::CREDENTIAL_HEADERS;
 use crate::middleware::body_limit::{collect_capped, over_cap};
-use crate::vary::CREDENTIAL_HEADERS;
 
 const DEFAULT_HEADER: &str = "idempotency-key";
 const DEFAULT_BODY_CAP: usize = 4 * 1024 * 1024;
@@ -559,7 +559,7 @@ fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> St
     }
     h.field(parts.method.as_str().as_bytes());
     // A nested router strips its prefix from `uri`; key on the full path.
-    let uri = crate::urls::original_uri(&parts.uri, &parts.extensions);
+    let uri = crate::http::urls::original_uri(&parts.uri, &parts.extensions);
     h.opt(uri.path_and_query().map(|pq| pq.as_str().as_bytes()));
     h.field(key.as_bytes());
     hex(&h.0.finalize())

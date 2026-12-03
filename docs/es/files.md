@@ -725,7 +725,7 @@ hash se sirvan como `immutable` durante un año, y enlázalos desde las
 plantillas:
 
 ```rust
-use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
@@ -743,7 +743,7 @@ así que nunca queda obsoleto; `to_json()` lo escribe para un bundler. Para
 distribuir un solo binario sin carpeta `static/`, compila el directorio dentro:
 
 ```rust
-use rustango::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
+use rustango::http::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
 
 static ASSETS: EmbeddedDir = rustango::embed_static!("static");
 let manifest = AssetManifest::from_embedded(&ASSETS).prefix("/static");

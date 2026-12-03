@@ -177,7 +177,8 @@ impl QueryKey {
                     .split('&')
                     .filter(|p| !p.is_empty())
                     .filter_map(|p| {
-                        let name = crate::url_codec::url_decode(p.split('=').next().unwrap_or(""));
+                        let name =
+                            crate::http::url_codec::url_decode(p.split('=').next().unwrap_or(""));
                         names.contains(&name).then_some((name, p))
                     })
                     .collect();
@@ -205,7 +206,7 @@ impl CachePageLayer {
             vary_on: Vec::new(),
             cache_query: false,
             cache_authenticated: false,
-            credential_headers: crate::vary::CREDENTIAL_HEADERS.to_vec(),
+            credential_headers: crate::http::vary::CREDENTIAL_HEADERS.to_vec(),
             tenant_agnostic: false,
             query_key: Arc::new(QueryKey::Raw),
         }
@@ -611,7 +612,7 @@ where
                 {
                     let mut resp = stored.into_response(&vary);
                     if is_query {
-                        crate::vary::mark_private(resp.headers_mut());
+                        crate::http::vary::mark_private(resp.headers_mut());
                     }
                     return Ok(resp);
                 }
@@ -724,7 +725,7 @@ where
             // QUERY partitions on the request body, which `Vary`
             // cannot express, so keep it out of shared caches.
             if is_query {
-                crate::vary::mark_private(headers);
+                crate::http::vary::mark_private(headers);
             }
             Ok(rebuilt)
         })
@@ -838,7 +839,7 @@ fn request_page(req: &Request<Body>) -> (&str, &axum::http::Uri) {
         })
         .unwrap_or("");
     // A nested router strips its prefix from `uri`; key on the full path.
-    let uri = crate::urls::original_uri(req.uri(), req.extensions());
+    let uri = crate::http::urls::original_uri(req.uri(), req.extensions());
     (host, uri)
 }
 

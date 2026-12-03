@@ -446,7 +446,7 @@ impl From<TenancyError> for TenantRejection {
 
 impl IntoResponse for TenantRejection {
     fn into_response(self) -> Response {
-        use crate::api_errors::ApiError;
+        use crate::http::api_errors::ApiError;
         match self {
             Self::MissingContext => ApiError::logged(
                 StatusCode::INTERNAL_SERVER_ERROR,

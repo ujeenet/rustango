@@ -4,7 +4,7 @@
 //! top of it:
 //!
 //! - **Fan-out**: every connected client gets every message sent to the
-//!   [`crate::sse::EventBus`].
+//!   [`crate::http::sse::EventBus`].
 //! - **JSON**: messages are `Serialize` + `Deserialize` types, encoded
 //!   and decoded for you.
 //! - **Keep-alive**: a ping interval stops proxies from closing idle
@@ -13,8 +13,8 @@
 //!   instead of being dropped, so it can resync.
 //! - **Shutdown**: a stopping server sends Close 1001 (going away).
 //!
-//! [`WsHub::upgrade`](crate::ws::WsHub::upgrade) refuses a handshake whose `Origin` is neither the
-//! request's own host nor in [`WsHub::trusted_origins`](crate::ws::WsHub::trusted_origins), the rule the CSRF
+//! [`WsHub::upgrade`](crate::http::ws::WsHub::upgrade) refuses a handshake whose `Origin` is neither the
+//! request's own host nor in [`WsHub::trusted_origins`](crate::http::ws::WsHub::trusted_origins), the rule the CSRF
 //! layer applies to a POST, because the CSRF layer skips a GET and a page
 //! on any site could otherwise open a socket with the visitor's cookies.
 //! A bare `on_upgrade` has no such check; authenticate the user too.
@@ -22,9 +22,9 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::sse::EventBus;
+//! use rustango::http::sse::EventBus;
 //! use rustango::shutdown::Shutdown;
-//! use rustango::ws::{ws_handler, WsHub};
+//! use rustango::http::ws::{ws_handler, WsHub};
 //! use axum::{Router, extract::WebSocketUpgrade, response::Response};
 //! use serde::{Serialize, Deserialize};
 //!
@@ -50,7 +50,7 @@
 //! hub.broadcast(Tick { value: 42 });
 //! ```
 //!
-//! [`EventBus`]: crate::sse::EventBus
+//! [`EventBus`]: crate::http::sse::EventBus
 
 use std::time::Duration;
 
@@ -60,8 +60,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::http::sse::EventBus;
 use crate::shutdown::Shutdown;
-use crate::sse::EventBus;
 
 /// Fans messages out to every connected WebSocket. Cheap to clone.
 #[derive(Clone)]
@@ -177,14 +177,14 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
     {
         use axum::response::IntoResponse as _;
         if !crate::forms::csrf::handshake_origin_allowed(headers, &self.trusted_origins) {
-            return crate::api_errors::ApiError::forbidden("WebSocket Origin not allowed")
+            return crate::http::api_errors::ApiError::forbidden("WebSocket Origin not allowed")
                 .into_response();
         }
         let slot = match &self.slots {
             Some(slots) => match std::sync::Arc::clone(slots).try_acquire_owned() {
                 Ok(slot) => Some(slot),
                 Err(_) => {
-                    return crate::api_errors::ApiError::service_unavailable(
+                    return crate::http::api_errors::ApiError::service_unavailable(
                         "too many open WebSockets, try again",
                     )
                     .into_response()

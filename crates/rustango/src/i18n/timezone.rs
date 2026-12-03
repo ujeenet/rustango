@@ -162,7 +162,10 @@ pub fn parse_offset(s: &str) -> Option<FixedOffset> {
 /// parsing, activation and the task-local stay available everywhere.
 #[cfg(feature = "_axum")]
 pub fn from_cookie(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option<FixedOffset> {
-    parse_offset(crate::cookies::cookie_from_headers(headers, cookie_name)?)
+    parse_offset(crate::http::cookies::cookie_from_headers(
+        headers,
+        cookie_name,
+    )?)
 }
 
 /// Extract a `FixedOffset` from request headers — checks the

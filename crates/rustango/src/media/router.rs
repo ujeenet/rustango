@@ -110,7 +110,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -749,7 +749,7 @@ fn gate_body_limit(method: &axum::http::Method, path: &str) -> Option<usize> {
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::url_codec::percent_decode_path)
+        .map(crate::http::url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
     match s.as_slice() {
@@ -795,7 +795,7 @@ fn classify(
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::url_codec::percent_decode_path)
+        .map(crate::http::url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
 
@@ -823,7 +823,7 @@ fn classify(
     let recursive = query.is_some_and(|q| {
         q.split('&').any(|p| {
             let key = p.split('=').next().unwrap_or(p);
-            crate::url_codec::url_decode(key) == "recursive"
+            crate::http::url_codec::url_decode(key) == "recursive"
         })
     });
 

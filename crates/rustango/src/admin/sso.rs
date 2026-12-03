@@ -101,7 +101,7 @@ fn redirect_for(
     allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
 ) -> Option<String> {
-    let host = crate::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
+    let host = crate::http::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
     if allowed.is_some_and(|a| !a.permits(&host.to_string())) {
         tracing::warn!(target: "rustango::admin::sso", %host, "SSO refused: the Host is not an allowed host");
         return None;
@@ -473,7 +473,7 @@ mod second_factor {
             )
             .await;
         }
-        let Some(pending) = crate::cookies::cookie_from_headers(&headers, PENDING_COOKIE)
+        let Some(pending) = crate::http::cookies::cookie_from_headers(&headers, PENDING_COOKIE)
             .and_then(|v| open(secret, v))
         else {
             return login_error(&state, "expired");

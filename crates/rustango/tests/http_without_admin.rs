@@ -9,10 +9,10 @@
     not(feature = "admin")
 ))]
 
+use rustango::http::static_files::{static_router, StaticFiles};
 use rustango::middleware::security_headers::{
     CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt,
 };
-use rustango::static_files::{static_router, StaticFiles};
 use rustango::testkit::client::TestClient;
 
 #[tokio::test]

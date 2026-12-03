@@ -180,7 +180,7 @@ where
 
 /// Whether `m` may write: everything but the safe methods.
 fn writes(m: &Method) -> bool {
-    !crate::urls::is_safe_method(m.as_str())
+    !crate::http::urls::is_safe_method(m.as_str())
 }
 
 /// A 2xx or 3xx response commits; anything else rolls back.
@@ -231,8 +231,8 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
         request_id, method = %method, path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
-    let mut resp =
-        crate::api_errors::ApiError::service_unavailable("conflict, try again").into_response();
+    let mut resp = crate::http::api_errors::ApiError::service_unavailable("conflict, try again")
+        .into_response();
     resp.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     resp
@@ -293,7 +293,9 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
 
     let refuse = |what: &str| {
         tracing::error!(target: "rustango::atomic_request", "{what}; refused the write");
-        Choice::Refuse(crate::api_errors::ApiError::internal("tenant unavailable").into_response())
+        Choice::Refuse(
+            crate::http::api_errors::ApiError::internal("tenant unavailable").into_response(),
+        )
     };
     let (mut parts, body) = req.into_parts();
     match RequestTenant::get(&parts.extensions) {

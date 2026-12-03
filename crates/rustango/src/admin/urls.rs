@@ -808,10 +808,10 @@ impl Builder {
             } else {
                 public
             };
-            return crate::errors::own_pages(assets.merge(public).merge(protected));
+            return crate::http::error_pages::own_pages(assets.merge(public).merge(protected));
         }
 
-        crate::errors::own_pages(assets.merge(protected))
+        crate::http::error_pages::own_pages(assets.merge(protected))
     }
 }
 
@@ -1191,7 +1191,7 @@ fn mount_custom_views(
             );
         }
         let route = if method.as_str() == "QUERY" {
-            crate::http_query::query(mounted_handler)
+            crate::http::query_string::query(mounted_handler)
         } else {
             let method_filter = match method {
                 Method::POST => MethodFilter::POST,

@@ -344,8 +344,8 @@ pub async fn webhook_probe(body: Value) -> ProbeResult {
         event: "soak.probe".into(),
         target_url: url,
         body: json!({ "probe": true }).to_string(),
-        signature: rustango::webhook::sign(
-            rustango::webhook::SignatureFormat::HexSha256WithPrefix,
+        signature: rustango::http::webhook::sign(
+            rustango::http::webhook::SignatureFormat::HexSha256WithPrefix,
             b"soak-webhook-secret",
             br#"{"probe":true}"#,
         )

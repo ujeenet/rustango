@@ -9,7 +9,7 @@
 //! use axum::Router;
 //! use axum::middleware::from_fn_with_state;
 //! use std::sync::Arc;
-//! use rustango::redirects::{RedirectMap, redirects_middleware};
+//! use rustango::http::redirects::{RedirectMap, redirects_middleware};
 //!
 //! let map = Arc::new(
 //!     RedirectMap::new()
@@ -42,8 +42,8 @@
 //! redirect would shadow a live route,
 //! pick a path that does not collide.
 //!
-//! [`RedirectMap`]: crate::redirects::RedirectMap
-//! [`redirects_middleware`]: crate::redirects::redirects_middleware
+//! [`RedirectMap`]: crate::http::redirects::RedirectMap
+//! [`redirects_middleware`]: crate::http::redirects::redirects_middleware
 
 use std::collections::HashMap;
 use std::sync::Arc;

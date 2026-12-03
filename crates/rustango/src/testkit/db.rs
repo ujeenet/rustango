@@ -62,6 +62,9 @@
 //! - ORM writes on `pool` inside the closure join it and roll back too.
 //!   Drop the `tx.lock()` guard before them or a nested `atomic()`:
 //!   while it is held they fail with `NestedAtomic`.
+//!
+//! [`with_rollback`]: crate::testkit::db::with_rollback
+//! [`with_truncate_after`]: crate::testkit::db::with_truncate_after
 
 use std::future::Future;
 use std::pin::Pin;

@@ -3,7 +3,7 @@
 //! Slices [#1318] and [#1320] produce a stream of events. Holding them
 //! only in memory fails two ways that matter:
 //!
-//! **Replay.** [`crate::sse::EventBus`] is a `tokio::sync::broadcast`
+//! **Replay.** [`crate::http::sse::EventBus`] is a `tokio::sync::broadcast`
 //! wrapper, so a subscriber sees only what is sent *after* it connects.
 //! Provisioning starts on a POST and the browser connects on the *next*
 //! request — the opening steps are gone before anyone is listening, and

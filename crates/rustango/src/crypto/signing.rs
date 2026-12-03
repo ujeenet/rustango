@@ -38,7 +38,7 @@
 use std::time::Duration;
 
 use crate::crypto::internal::{constant_time_compare, salted_hmac};
-use crate::url_codec::urlsafe_base64_encode;
+use crate::http::url_codec::urlsafe_base64_encode;
 
 /// Errors returned by [`Signer::unsign`] / [`TimestampSigner::unsign`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -136,8 +136,8 @@ impl Signer {
             .ok_or(SignError::Malformed)?;
         let value = &signed[..idx];
         let tag_b64 = &signed[idx + self.sep.len_utf8()..];
-        let supplied_tag =
-            crate::url_codec::urlsafe_base64_decode(tag_b64).ok_or(SignError::BadSignature)?;
+        let supplied_tag = crate::http::url_codec::urlsafe_base64_decode(tag_b64)
+            .ok_or(SignError::BadSignature)?;
         let expected_tag = self.compute_tag(value.as_bytes());
         if !constant_time_compare(&supplied_tag, &expected_tag) {
             return Err(SignError::BadSignature);
@@ -289,7 +289,7 @@ pub fn dumps<T: serde::Serialize>(
     secret: &[u8],
 ) -> Result<String, serde_json::Error> {
     let json = serde_json::to_vec(value)?;
-    let payload = crate::url_codec::urlsafe_base64_encode(&json);
+    let payload = crate::http::url_codec::urlsafe_base64_encode(&json);
     let signer = TimestampSigner::new(secret.to_vec()).with_salt(salt);
     Ok(signer.sign(&payload))
 }
@@ -313,7 +313,8 @@ pub fn loads<T: serde::de::DeserializeOwned>(
 ) -> Result<T, LoadsError> {
     let signer = TimestampSigner::new(secret.to_vec()).with_salt(salt);
     let payload = signer.unsign(signed, max_age).map_err(LoadsError::Sign)?;
-    let bytes = crate::url_codec::urlsafe_base64_decode(&payload).ok_or(LoadsError::Decode)?;
+    let bytes =
+        crate::http::url_codec::urlsafe_base64_decode(&payload).ok_or(LoadsError::Decode)?;
     serde_json::from_slice(&bytes).map_err(|e| LoadsError::Deserialize(e.to_string()))
 }
 

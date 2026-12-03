@@ -9,7 +9,7 @@
 //!
 //! ```
 //! use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-//! use rustango::webhook::{verify_signature, SignatureFormat};
+//! use rustango::http::webhook::{verify_signature, SignatureFormat};
 //!
 //! // GitHub sends `X-Hub-Signature-256: sha256=<hex>` over the raw body.
 //! fn check_github(secret: &[u8], headers: &HeaderMap, body: &Bytes) -> StatusCode {
@@ -25,7 +25,7 @@
 //! }
 //! # let body = Bytes::from_static(b"{}");
 //! # let mut h = HeaderMap::new();
-//! # let sig = rustango::webhook::sign(SignatureFormat::HexSha256WithPrefix, b"s", &body).unwrap();
+//! # let sig = rustango::http::webhook::sign(SignatureFormat::HexSha256WithPrefix, b"s", &body).unwrap();
 //! # h.insert("X-Hub-Signature-256", sig.parse().unwrap());
 //! # assert_eq!(check_github(b"s", &h, &body), StatusCode::OK);
 //! # assert_eq!(check_github(b"other", &h, &body), StatusCode::UNAUTHORIZED);
@@ -56,7 +56,7 @@ pub enum SignatureFormat {
 /// # Example
 ///
 /// ```
-/// use rustango::webhook::{verify_signature, SignatureFormat, sign};
+/// use rustango::http::webhook::{verify_signature, SignatureFormat, sign};
 /// let secret = b"my-shared-secret";
 /// let body = b"{\"event\":\"foo\"}";
 /// let sig = sign(SignatureFormat::HexSha256, secret, body).unwrap();
@@ -169,7 +169,7 @@ pub fn sign_delivery(
 /// must cover queue backlog plus the retry window (about four minutes).
 ///
 /// ```
-/// use rustango::webhook::{sign_delivery, verify_delivery, DeliveryHeaders, SignatureFormat};
+/// use rustango::http::webhook::{sign_delivery, verify_delivery, DeliveryHeaders, SignatureFormat};
 /// let now = std::time::SystemTime::now()
 ///     .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
 /// let f = SignatureFormat::HexSha256WithPrefix;

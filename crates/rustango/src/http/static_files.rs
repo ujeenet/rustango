@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::static_files::{StaticFiles, static_router};
+//! use rustango::http::static_files::{StaticFiles, static_router};
 //!
 //! // Mount /static/* over ./assets
 //! let app = axum::Router::new()
@@ -28,7 +28,7 @@
 //!   resolved path, so a link or a Windows 8.3 name (`ENV~1`) cannot reach
 //!   `.env`. With [`StaticFiles::no_canonicalize`] only the request is
 //!   checked.
-//! - Mount user uploads with [`StaticFiles::user_content`](crate::static_files::StaticFiles::user_content): HTML, SVG
+//! - Mount user uploads with [`StaticFiles::user_content`](crate::http::static_files::StaticFiles::user_content): HTML, SVG
 //!   and XML then download instead of running script on your origin, and
 //!   JS, CSS and WASM go out untyped so no page here can load them.
 //!
@@ -43,14 +43,14 @@
 //!
 //! ## Hashed names, SRI and embedded files
 //!
-//! [`AssetManifest`](crate::static_files::AssetManifest) gives every file a content-hashed name and an SRI
-//! hash for templates; [`StaticFiles::manifest`](crate::static_files::StaticFiles::manifest) serves those names
+//! [`AssetManifest`](crate::http::static_files::AssetManifest) gives every file a content-hashed name and an SRI
+//! hash for templates; [`StaticFiles::manifest`](crate::http::static_files::StaticFiles::manifest) serves those names
 //! `immutable`. [`embed_static!`](crate::embed_static) compiles a
-//! directory into the binary, served by [`StaticFiles::embedded`](crate::static_files::StaticFiles::embedded).
+//! directory into the binary, served by [`StaticFiles::embedded`](crate::http::static_files::StaticFiles::embedded).
 //!
-//! [`StaticFiles::no_canonicalize`]: crate::static_files::StaticFiles::no_canonicalize
-//! [`StaticFiles::serve_hidden`]: crate::static_files::StaticFiles::serve_hidden
-//! [`StaticFiles::cache_control`]: crate::static_files::StaticFiles::cache_control
+//! [`StaticFiles::no_canonicalize`]: crate::http::static_files::StaticFiles::no_canonicalize
+//! [`StaticFiles::serve_hidden`]: crate::http::static_files::StaticFiles::serve_hidden
+//! [`StaticFiles::cache_control`]: crate::http::static_files::StaticFiles::cache_control
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -103,7 +103,7 @@ impl StaticFiles {
     /// [`embed_static!`](crate::embed_static), for a one-file image:
     ///
     /// ```no_run
-    /// # use rustango::static_files::{static_router, EmbeddedDir, StaticFiles};
+    /// # use rustango::http::static_files::{static_router, EmbeddedDir, StaticFiles};
     /// # fn app(assets: EmbeddedDir) -> axum::Router {
     /// // static ASSETS: EmbeddedDir = rustango::embed_static!("static");
     /// axum::Router::new().nest("/static", static_router(StaticFiles::embedded(assets)))

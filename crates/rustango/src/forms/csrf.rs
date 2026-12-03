@@ -422,8 +422,8 @@ fn origin_allowed_in(
 /// that reads as flaky rather than as a config problem (#1529).
 fn wildcard_matches(authority: &str, wild: &str) -> bool {
     let (Some((host, _)), Some((wild_host, _))) = (
-        crate::urls::split_host_port(authority),
-        crate::urls::split_host_port(wild),
+        crate::http::urls::split_host_port(authority),
+        crate::http::urls::split_host_port(wild),
     ) else {
         return false;
     };
@@ -532,7 +532,7 @@ impl Rejection {
         match self {
             Self::Text => forbid_response(failure.detail()),
             Self::Json => {
-                axum::response::IntoResponse::into_response(crate::api_errors::ApiError::new(
+                axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::new(
                     StatusCode::FORBIDDEN,
                     "csrf_failed",
                     failure.detail(),
@@ -582,7 +582,7 @@ impl CsrfLayer {
         }
     }
 
-    /// Refuse with the JSON error shape of [`crate::api_errors::ApiError`]
+    /// Refuse with the JSON error shape of [`crate::http::api_errors::ApiError`]
     /// (`403`, code `csrf_failed`), for API routes.
     #[must_use]
     pub fn json_rejection(mut self) -> Self {
@@ -887,7 +887,7 @@ fn cap_an_unbounded_read(req: &mut Request) {
 fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
     prefixes
         .iter()
-        .any(|p| crate::urls::path_under_prefix(path, p))
+        .any(|p| crate::http::urls::path_under_prefix(path, p))
 }
 
 /// Whether `m` is exempt from CSRF token enforcement: a safe method. The
@@ -896,7 +896,7 @@ fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
 fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
     match m.as_str() {
         "QUERY" => !cfg.require_csrf_on_query,
-        name => crate::urls::is_safe_method(name),
+        name => crate::http::urls::is_safe_method(name),
     }
 }
 
@@ -934,7 +934,7 @@ fn read_csrf_cookie(req: &Request<Body>, name: &str) -> Option<String> {
 }
 
 fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
 /// `true` when the request body is `application/x-www-form-urlencoded`
@@ -991,7 +991,7 @@ fn read_form_field(body: &[u8], name: &str) -> Option<String> {
     None
 }
 
-use crate::url_codec::url_decode_strict;
+use crate::http::url_codec::url_decode_strict;
 
 /// Generate a fresh 32-byte token, base64url-encoded (no padding).
 pub(crate) fn mint_token() -> String {

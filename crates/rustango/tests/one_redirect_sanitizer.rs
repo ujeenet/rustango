@@ -39,7 +39,7 @@ const CANONICAL: &str = "src/auth_decorators.rs";
 const ALLOWED: &[(&str, &str)] = &[
     (CANONICAL, "the one hardened implementation"),
     (
-        "src/urls.rs",
+        "src/http/urls.rs",
         "the public redirect helper, hardened in #1526",
     ),
 ];

@@ -71,7 +71,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
     /// admin's catch-all.
-    static_dirs: Vec<(String, crate::static_files::StaticFiles)>,
+    static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
     /// Whether to mount request observability at all, set by
     /// [`Builder::observability`].
     ///
@@ -127,7 +127,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     brand_storage: Option<crate::storage::BoxedStorage>,
     /// Wraps both Host branches, inside the security headers.
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::errors::ErrorPagesLayer>,
+    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
     /// Wraps the app's own routes in one transaction per write request.
     atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
     /// Framework auth routes merged with `api`, outside `atomic_requests`.
@@ -252,7 +252,7 @@ impl<DB: Database> Builder<DB> {
     /// framework layers (panics, body limit, CSRF, timeouts). Off by default.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::errors::ErrorPagesLayer) -> Self {
+    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
         self
     }
@@ -463,7 +463,7 @@ impl<DB: Database> Builder<DB> {
         self
     }
 
-    /// Auto-mount a [`crate::static_files::static_router`] at `prefix`
+    /// Auto-mount a [`crate::http::static_files::static_router`] at `prefix`
     /// serving files under `root_dir` on the tenant subdomain. Repeat
     /// to mount more than one directory. Wired by
     /// [`crate::manage::Cli::with_static`] when tenancy mode is on.
@@ -474,30 +474,30 @@ impl<DB: Database> Builder<DB> {
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
         let prefix = prefix.into();
-        crate::static_files::warn_if_uploads_prefix(&prefix);
-        let files = crate::static_files::StaticFiles::new(root_dir);
+        crate::http::static_files::warn_if_uploads_prefix(&prefix);
+        let files = crate::http::static_files::StaticFiles::new(root_dir);
         self.with_static_files(prefix, files)
     }
 
     /// [`Self::with_static`] for files users uploaded: HTML, SVG and XML
     /// download instead of running on the tenant host
-    /// ([`crate::static_files::StaticFiles::user_content`]).
+    /// ([`crate::http::static_files::StaticFiles::user_content`]).
     #[must_use]
     pub fn with_uploads(
         self,
         prefix: impl Into<String>,
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
-        let files = crate::static_files::StaticFiles::new(root_dir).user_content();
+        let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
         self.with_static_files(prefix, files)
     }
 
-    /// Mount a configured [`crate::static_files::StaticFiles`] at `prefix`.
+    /// Mount a configured [`crate::http::static_files::StaticFiles`] at `prefix`.
     #[must_use]
     pub fn with_static_files(
         mut self,
         prefix: impl Into<String>,
-        files: crate::static_files::StaticFiles,
+        files: crate::http::static_files::StaticFiles,
     ) -> Self {
         self.static_dirs.push((prefix.into(), files));
         self
@@ -1026,11 +1026,14 @@ impl<DB: Database> Builder<DB> {
         // Both Host branches serve it: the apex goes to the console.
         let health = self
             .health_endpoints
-            .then(|| crate::health::health_router(self.registry.clone()));
+            .then(|| crate::http::health::health_router(self.registry.clone()));
         let api = if had_api || health.is_some() || !self.static_dirs.is_empty() {
             let mut r = self.api.unwrap_or_default();
             for (prefix, files) in &self.static_dirs {
-                r = r.nest(prefix, crate::static_files::static_router(files.clone()));
+                r = r.nest(
+                    prefix,
+                    crate::http::static_files::static_router(files.clone()),
+                );
             }
             if let Some(health) = &health {
                 r = r.merge(health.clone());
@@ -1285,7 +1288,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "template_views")]
         let app = match self.error_pages {
             Some(mut layer) => {
-                use crate::errors::ErrorPagesRouterExt as _;
+                use crate::http::error_pages::ErrorPagesRouterExt as _;
                 layer.user_context.insert(ctx.clone());
                 app.error_pages(layer)
             }
@@ -2201,7 +2204,7 @@ pub(crate) mod resolver_tests {
         );
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
-            .error_pages(crate::errors::ErrorPagesLayer::new())
+            .error_pages(crate::http::error_pages::ErrorPagesLayer::new())
             .into_router()
             .await
             .unwrap();

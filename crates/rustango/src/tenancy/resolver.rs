@@ -996,7 +996,7 @@ fn is_apex(host: &str, apex: &str) -> bool {
 }
 
 /// Pull the host name from the request, normalised by
-/// [`crate::urls::normalize_host`] (no port, lowercase, no trailing dot).
+/// [`crate::http::urls::normalize_host`] (no port, lowercase, no trailing dot).
 /// Tries the `Host` header, then `uri.host()` (HTTP/2 `:authority`,
 /// absolute-form URIs).
 ///
@@ -1014,10 +1014,10 @@ fn host_from_parts(parts: &Parts) -> Option<String> {
 fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
     if let Some(value) = headers.get(http::header::HOST) {
         if let Ok(s) = value.to_str() {
-            return crate::urls::normalize_host(s);
+            return crate::http::urls::normalize_host(s);
         }
     }
-    uri.host().and_then(crate::urls::normalize_host)
+    uri.host().and_then(crate::http::urls::normalize_host)
 }
 
 /// How long a recorded failure suppresses further attempts.

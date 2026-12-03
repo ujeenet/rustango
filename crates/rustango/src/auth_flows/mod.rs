@@ -958,13 +958,13 @@ fn single_use_ttl(url: &str) -> Duration {
         .unwrap_or(Duration::from_secs(3600))
 }
 
-// #806 — was byte-identical to `crate::url_codec::url_encode`
+// #806 — was byte-identical to `crate::http::url_codec::url_encode`
 // (RFC 3986 unreserved set — the right alphabet for OAuth-style
 // `?next=...` redirect targets). Route through the canonical codec.
-// Percent-decoder consolidated into [`crate::url_codec`] — see the
+// Percent-decoder consolidated into [`crate::http::url_codec`] — see the
 // note in [`crate::crypto::signed_url`]. Re-imported under the `url_decode`
 // name to keep the local call sites unchanged.
-use crate::url_codec::{url_decode, url_encode};
+use crate::http::url_codec::{url_decode, url_encode};
 
 #[cfg(test)]
 mod tests {

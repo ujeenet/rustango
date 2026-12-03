@@ -645,7 +645,7 @@ pub(crate) fn split_action_marker(changes: &Value) -> (Option<String>, Value) {
 
 // The canonical encoder under the local name. An earlier local version
 // left `/`, `@` and non-ASCII bytes unencoded.
-use crate::url_codec::url_encode as url_encode_q;
+use crate::http::url_codec::url_encode as url_encode_q;
 
 #[cfg(test)]
 mod tests {

@@ -1,7 +1,7 @@
 //! Shared test fixtures, built once per test process.
 //!
 //! Build a fixture once and reuse it across the tests in a file. The
-//! [`setup_test_data!`] and [`setup_test_data_async!`] macros wrap a
+//! [`setup_test_data!`](crate::setup_test_data) and [`setup_test_data_async!`](crate::setup_test_data_async) macros wrap a
 //! `OnceLock` or `OnceCell` in a plain function call:
 //!
 //! ```ignore

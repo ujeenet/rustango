@@ -13,8 +13,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde_json::{Map, Value};
 
+use crate::http::outbound::TargetPolicy;
 use crate::oauth2::{IssuerRule, OAuth2Provider};
-use crate::outbound::TargetPolicy;
 
 /// Clock skew allowed on `exp` and `nbf`.
 const LEEWAY_SECS: i64 = 60;
@@ -692,9 +692,9 @@ mod tests {
     fn provider(jwks: &str) -> OAuth2Provider {
         OAuth2Provider::new("oidc", CID, "s", "https://app/cb", "https://a", "https://t")
             .with_id_token_keys(jwks, issuer())
-            .with_egress(TargetPolicy::Public(crate::outbound::Allowlist::parse(
-                "127.0.0.1",
-            )))
+            .with_egress(TargetPolicy::Public(
+                crate::http::outbound::Allowlist::parse("127.0.0.1"),
+            ))
     }
 
     /// The set is cached; an unknown kid refetches only after the gap.

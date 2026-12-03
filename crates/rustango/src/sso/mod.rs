@@ -37,8 +37,8 @@ pub mod provider;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 
+use crate::http::outbound::TargetPolicy;
 use crate::oauth2::{providers, ClientConfig, OAuth2Provider, OAuthError};
-use crate::outbound::TargetPolicy;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -105,7 +105,7 @@ impl<'a> FlowCookie<'a> {
     /// The sealed flow from the request, under [`Self::name`] only: a plain
     /// name beside `__Host-` could be planted from a sibling subdomain.
     pub(crate) fn read(self, headers: &axum::http::HeaderMap) -> Option<&str> {
-        crate::cookies::cookie_from_headers(headers, &self.name())
+        crate::http::cookies::cookie_from_headers(headers, &self.name())
     }
 }
 
@@ -256,7 +256,7 @@ pub(crate) fn insecure_url(url: &str) -> bool {
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
-    !crate::urls::is_loopback_host(host)
+    !crate::http::urls::is_loopback_host(host)
 }
 
 /// The provider row a [`set_client_config`] hook is asked about.
@@ -734,7 +734,7 @@ mod tests {
     }
 
     fn loopback() -> TargetPolicy {
-        TargetPolicy::Public(crate::outbound::Allowlist::parse("127.0.0.1"))
+        TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
     }
 
     /// #1833 — discovery runs once per issuer, not once per login.
@@ -808,7 +808,7 @@ mod tests {
     #[tokio::test]
     async fn the_policy_is_part_of_the_cache_key() {
         let (base, hits) = issuer(1).await;
-        let strict = TargetPolicy::Public(crate::outbound::Allowlist::default());
+        let strict = TargetPolicy::Public(crate::http::outbound::Allowlist::default());
         assert!(
             build_provider_with(&oidc(&base, "a"), LinkSource::Admin, &strict)
                 .await
@@ -857,7 +857,7 @@ mod tests {
     async fn tenant_rows_ignore_the_operator_allowlist() {
         let mut g = crate::error::test_env::lock();
         let (base, hits) = issuer(0).await;
-        g.set(crate::outbound::ALLOW_ENV, "127.0.0.1");
+        g.set(crate::http::outbound::ALLOW_ENV, "127.0.0.1");
         let tenant = build_provider_for(&oidc(&base, "t"), LinkSource::Tenant).await;
         let shared = build_provider_for(&oidc(&base, "s"), LinkSource::Shared).await;
         let mut preset = build_provider_for(&cfg("google"), LinkSource::Tenant)
@@ -867,11 +867,11 @@ mod tests {
         let (_, flow) = preset.begin();
         let state = flow.state.clone();
         let done = preset.complete(&flow, "code", &state).await;
-        g.remove(crate::outbound::ALLOW_ENV);
+        g.remove(crate::http::outbound::ALLOW_ENV);
         // Only the tenant allowlist opens a private host to a tenant row.
-        g.set(crate::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
+        g.set(crate::http::outbound::TENANT_ALLOW_ENV, "127.0.0.1");
         let opted = build_provider_for(&oidc(&base, "o"), LinkSource::Tenant).await;
-        g.remove(crate::outbound::TENANT_ALLOW_ENV);
+        g.remove(crate::http::outbound::TENANT_ALLOW_ENV);
         assert!(tenant.is_err(), "tenant row reached an allowlisted host");
         assert!(shared.is_ok(), "{:?}", shared.err());
         assert!(opted.is_ok(), "{:?}", opted.err());

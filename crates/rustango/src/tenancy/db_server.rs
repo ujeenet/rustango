@@ -398,7 +398,7 @@ impl DbServer {
             ),
             None => None,
         };
-        let enc = crate::url_codec::url_encode;
+        let enc = crate::http::url_codec::url_encode;
         let host = spec.host.as_deref().unwrap_or_default();
         let host = if host.contains(':') {
             format!("[{host}]")

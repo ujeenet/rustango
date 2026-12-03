@@ -1,15 +1,15 @@
 //! Outbound HTTP to URLs that config can set: tenant SSO issuers,
 //! Slack hooks, webhook subscribers (#1670, #1716).
 //!
-//! [`Egress::check`](crate::outbound::Egress::check) is the only way to send here: it refuses
+//! [`Egress::check`](crate::http::outbound::Egress::check) is the only way to send here: it refuses
 //! non-public addresses and never follows redirects. Without a proxy the
 //! client checks the addresses again at connect time. List private hosts and CIDRs in
 //! `RUSTANGO_OUTBOUND_ALLOW` to reach them, such as an IdP on your own
 //! network. Webhook delivery ignores that list. Set
 //! `RUSTANGO_OUTBOUND_PROXY` to send every call through an egress proxy.
 //!
-//! Apps fetching user-supplied URLs use the same guard: [`Egress::public`](crate::outbound::Egress::public)
-//! for HTTP, [`resolve_public`](crate::outbound::resolve_public) for raw sockets (connect to the returned addresses).
+//! Apps fetching user-supplied URLs use the same guard: [`Egress::public`](crate::http::outbound::Egress::public)
+//! for HTTP, [`resolve_public`](crate::http::outbound::resolve_public) for raw sockets (connect to the returned addresses).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -286,7 +286,7 @@ impl Egress {
     ///
     /// ```no_run
     /// # async fn f(user_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    /// use rustango::outbound::Egress;
+    /// use rustango::http::outbound::Egress;
     /// let target = Egress::public()?.check(user_url).await?;
     /// let page = target.request(reqwest::Method::GET).send().await?;
     /// # Ok(()) }

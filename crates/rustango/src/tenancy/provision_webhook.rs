@@ -64,7 +64,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::webhook::{verify_signature, SignatureFormat};
+use crate::http::webhook::{verify_signature, SignatureFormat};
 
 use super::org::{BackendKind, StorageMode};
 use super::preflight::Preflight;
@@ -277,7 +277,8 @@ impl IntoResponse for Refusal {
             Self::Policy(m) => (StatusCode::FORBIDDEN, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
-        crate::api_errors::ApiError::logged(code, "provision_webhook", message).into_response()
+        crate::http::api_errors::ApiError::logged(code, "provision_webhook", message)
+            .into_response()
     }
 }
 

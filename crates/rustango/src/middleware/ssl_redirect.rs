@@ -138,7 +138,7 @@ impl SslRedirectLayer {
     pub fn is_exempt(&self, path: &str) -> bool {
         self.exempt
             .iter()
-            .any(|p| crate::urls::path_under_prefix(path, p))
+            .any(|p| crate::http::urls::path_under_prefix(path, p))
     }
 }
 
@@ -161,14 +161,14 @@ impl<S: Clone + Send + Sync + 'static> SslRedirectRouterExt for Router<S> {
 }
 
 async fn handle(cfg: Arc<SslRedirectLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    let probe = cfg.probes_exempt && crate::health::is_probe_path(req.uri().path());
+    let probe = cfg.probes_exempt && crate::http::health::is_probe_path(req.uri().path());
     if probe || cfg.is_secure(&req) || cfg.is_exempt(req.uri().path()) {
         return next.run(req).await;
     }
     // Target URL: Host header, then path and query from the request.
     // HTTP/2 sends `:authority`, not `Host`.
-    let Some(host) = crate::urls::request_authority(req.headers(), req.uri())
-        .and_then(crate::urls::HostAuthority::parse)
+    let Some(host) = crate::http::urls::request_authority(req.headers(), req.uri())
+        .and_then(crate::http::urls::HostAuthority::parse)
     else {
         let mut resp = Response::new(Body::from("invalid Host header"));
         *resp.status_mut() = StatusCode::BAD_REQUEST;

@@ -683,7 +683,7 @@ pub struct BrandSettings {
 }
 
 /// `[errors]`: HTML pages for 4xx/5xx responses. Read by `Cli` and
-/// `rustango::errors::ErrorPagesLayer::from_settings`.
+/// `rustango::http::error_pages::ErrorPagesLayer::from_settings`.
 ///
 /// ```toml
 /// [errors]

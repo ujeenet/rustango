@@ -234,8 +234,8 @@ fn base32_decode(input: &str) -> Option<Vec<u8>> {
 // ------------------------------------------------------------------ helpers
 
 // The otpauth label and issuer use the RFC 3986 unreserved set, so
-// route through the shared `crate::url_codec::url_encode`.
-use crate::url_codec::url_encode;
+// route through the shared `crate::http::url_codec::url_encode`.
+use crate::http::url_codec::url_encode;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,5 @@
 #![cfg(all(feature = "postgres", feature = "template_views"))]
-//! Live PG tests for `rustango::shortcuts::get_object_or_404` /
+//! Live PG tests for `rustango::http::shortcuts::get_object_or_404` /
 //! `get_list_or_404` (issue #10). Verifies the shortcut helpers
 //! round-trip through a real database — matching rows return Ok,
 //! empty results return `ShortcutError::NotFound`.
@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::Column as _;
-use rustango::shortcuts::{get_list_or_404, get_object_or_404, ShortcutError};
+use rustango::http::shortcuts::{get_list_or_404, get_object_or_404, ShortcutError};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use tokio::sync::Mutex;

@@ -5,7 +5,7 @@
 //! render reads the message and clears the cookie.
 //!
 //! ```ignore
-//! use rustango::messages;
+//! use rustango::http::messages;
 //!
 //! const SECRET: &[u8] = b"app-wide secret — load it from your secret store";
 //!
@@ -322,7 +322,7 @@ pub fn error(secret: &[u8], headers: &axum::http::HeaderMap, body: &str) -> Stri
 /// and the redirect in one call.
 ///
 /// ```ignore
-/// use rustango::messages::{redirect_with_message, Level};
+/// use rustango::http::messages::{redirect_with_message, Level};
 ///
 /// async fn save_handler(headers: HeaderMap) -> Response {
 ///     // ... do the save ...
@@ -428,7 +428,7 @@ pub fn stamp_into_context(
 // ------------------------------------------------------------------ cookie internals
 
 fn read_cookie(secret: &[u8], headers: &axum::http::HeaderMap) -> Option<Vec<Message>> {
-    let value = crate::cookies::cookie_from_headers(headers, MESSAGES_COOKIE)?;
+    let value = crate::http::cookies::cookie_from_headers(headers, MESSAGES_COOKIE)?;
     let (payload_b64, sig_b64) = value.split_once('.')?;
     let payload = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
     let sig = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;

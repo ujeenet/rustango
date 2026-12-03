@@ -7,7 +7,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::http_client::HttpClient;
+//! use rustango::http::http_client::HttpClient;
 //!
 //! let client = HttpClient::builder()
 //!     .timeout(std::time::Duration::from_secs(15))
@@ -35,8 +35,8 @@
 //! on HTTP 408, 429 or 5xx. A `Retry-After` header sets the wait instead
 //! of the backoff, capped at `max_backoff`.
 //!
-//! [`HttpClient`]: crate::http_client::HttpClient
-//! [`RequestBuilder::send_with_retry`]: crate::http_client::RequestBuilder::send_with_retry
+//! [`HttpClient`]: crate::http::http_client::HttpClient
+//! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -390,7 +390,7 @@ impl RequestBuilder {
 
 /// A safe method is safe to repeat.
 fn is_method_idempotent(m: &Method) -> bool {
-    crate::urls::is_safe_method(m.as_str())
+    crate::http::urls::is_safe_method(m.as_str())
 }
 
 fn is_status_retryable(s: StatusCode) -> bool {

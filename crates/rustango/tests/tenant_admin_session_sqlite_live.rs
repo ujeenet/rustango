@@ -1365,7 +1365,7 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
         async move {
             let body = format!(
                 "username=alice&password=first-password&_csrf=t&next={}",
-                rustango::url_codec::url_encode(next)
+                rustango::http::url_codec::url_encode(next)
             );
             let resp = env.post("/t1/__login", "", &body).await;
             assert_eq!(resp.status(), StatusCode::SEE_OTHER, "next={next}");

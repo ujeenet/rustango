@@ -709,7 +709,7 @@ fn iriencode(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
     let Some(s) = value.as_str() else {
         return Ok(value.clone());
     };
-    Ok(to_value(crate::url_codec::iri_to_uri(s))?)
+    Ok(to_value(crate::http::url_codec::iri_to_uri(s))?)
 }
 
 // ------------------------------------------------------------------ wordwrap

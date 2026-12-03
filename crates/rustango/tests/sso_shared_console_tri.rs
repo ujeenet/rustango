@@ -286,7 +286,7 @@ async fn a_bad_create_rerenders_with_the_typed_values(pool: &Pool) {
 async fn the_error_pages_layer_keeps_the_console_form(pool: &Pool) {
     #[cfg(feature = "template_views")]
     {
-        use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+        use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
         let mut c = console(pool).await;
         c.app = c.app.clone().error_pages(ErrorPagesLayer::new());
         let form = "slug=ok-slug&label=Typed+Label&kind=oidc&client_id=c&client_secret=s";

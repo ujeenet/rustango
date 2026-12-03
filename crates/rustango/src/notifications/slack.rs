@@ -39,7 +39,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::BroadcastFn;
-use crate::outbound::{self, bounded_text, TargetPolicy};
+use crate::http::outbound::{self, bounded_text, TargetPolicy};
 
 /// Most bytes of a failed response body kept in the error.
 pub const ERROR_BODY_MAX: usize = 256;

@@ -186,7 +186,7 @@ Sie können **alle drei mischen** in einem einzigen Queryset.
 
 ```rust
 use axum::http::StatusCode;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 
 async fn handler() -> Result<Json<Post>, ApiError> {
     let post = Post::objects().find(1, &pool).await

@@ -1,14 +1,14 @@
 //! RFC 7807 "Problem Details for HTTP APIs": error responses sent as
 //! `application/problem+json`.
 //!
-//! [`crate::api_errors`] does the same job with rustango's own flat
+//! [`crate::http::api_errors`] does the same job with rustango's own flat
 //! `{error, message, status, details}` body. Use this module instead
 //! when a public API or a gateway expects the RFC 7807 shape.
 //!
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::problem_details::ProblemDetails;
+//! use rustango::http::problem_details::ProblemDetails;
 //!
 //! async fn fetch_post(id: i64) -> Result<Json<Post>, ProblemDetails> {
 //!     load(id).await.ok_or_else(|| ProblemDetails::not_found(
@@ -49,7 +49,7 @@
 //! handler().await.map_err(ProblemDetails::from)
 //! ```
 //!
-//! [`ProblemDetails::with_extension`]: crate::problem_details::ProblemDetails::with_extension
+//! [`ProblemDetails::with_extension`]: crate::http::problem_details::ProblemDetails::with_extension
 
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -230,8 +230,8 @@ impl std::error::Error for ProblemDetails {}
 // -------- bridge from ApiError
 
 #[cfg(feature = "admin")]
-impl From<crate::api_errors::ApiError> for ProblemDetails {
-    fn from(e: crate::api_errors::ApiError) -> Self {
+impl From<crate::http::api_errors::ApiError> for ProblemDetails {
+    fn from(e: crate::http::api_errors::ApiError) -> Self {
         let mut p = ProblemDetails::new(e.status, e.message);
         // Keep the ApiError slug ("validation_failed") visible by using it
         // as the title instead of the status reason phrase.
@@ -359,7 +359,7 @@ mod tests {
     #[cfg(feature = "admin")]
     #[test]
     fn from_api_error_promotes_slug_to_title() {
-        use crate::api_errors::ApiError;
+        use crate::http::api_errors::ApiError;
         let e = ApiError::validation("title cannot be empty").with_field("title");
         let p: ProblemDetails = e.into();
         assert_eq!(p.status, 422);

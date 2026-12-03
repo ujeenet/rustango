@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 mod module_moves;
 
 /// Root modules whose children are units of their own.
-const GROUPS: &[&str] = &["testkit", "text", "crypto", "middleware"];
+const GROUPS: &[&str] = &["testkit", "text", "crypto", "middleware", "http"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -79,8 +79,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("panic_guard", L0),
     ("cidr", L0),
     ("boot_slot", L0),
-    // leaf seams the ORM and auth use; they stay put until P3
-    ("url_codec", L0),
+    // leaf seams the ORM and auth use (path in http, layer L0)
+    ("http::url_codec", L0),
     ("clock", L0),
     // ORM heart
     ("core", L1),
@@ -156,27 +156,28 @@ const LAYERS: &[(&str, Layer)] = &[
     ("session", L3),
     ("sessions", L3),
     // http::
-    ("errors", L3),
-    ("api_errors", L3),
-    ("problem_details", L3),
-    ("content_negotiation", L3),
-    ("cookies", L3),
-    ("http_methods", L3),
-    ("http_query", L3),
-    ("params", L3),
-    ("shortcuts", L3),
-    ("redirects", L3),
-    ("urls", L3),
-    ("csv_response", L3),
-    ("messages", L3),
-    ("sse", L3),
-    ("ws", L3),
-    ("webhook", L3),
-    ("http_client", L3),
-    ("outbound", L3),
-    ("static_files", L3),
-    ("health", L3),
-    ("vary", L3),
+    ("http", L3),
+    ("http::error_pages", L3),
+    ("http::api_errors", L3),
+    ("http::problem_details", L3),
+    ("http::content_negotiation", L3),
+    ("http::cookies", L3),
+    ("http::methods", L3),
+    ("http::query_string", L3),
+    ("http::params", L3),
+    ("http::shortcuts", L3),
+    ("http::redirects", L3),
+    ("http::urls", L3),
+    ("http::csv_response", L3),
+    ("http::messages", L3),
+    ("http::sse", L3),
+    ("http::ws", L3),
+    ("http::webhook", L3),
+    ("http::http_client", L3),
+    ("http::outbound", L3),
+    ("http::static_files", L3),
+    ("http::health", L3),
+    ("http::vary", L3),
     // middleware::
     ("middleware", L3),
     ("middleware::cors", L3),

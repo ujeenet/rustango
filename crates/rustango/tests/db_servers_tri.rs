@@ -939,7 +939,7 @@ async fn body(resp: axum::response::Response) -> String {
 fn form(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
-        .map(|(k, v)| format!("{k}={}", rustango::url_codec::url_encode(v)))
+        .map(|(k, v)| format!("{k}={}", rustango::http::url_codec::url_encode(v)))
         .collect::<Vec<_>>()
         .join("&")
 }

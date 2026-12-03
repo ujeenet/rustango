@@ -391,7 +391,7 @@ fn attach_cors_headers(
     // included, so a shared cache must key on it (#1867).
     let always_wildcard = matches!(cfg.allow_origin, AllowOrigin::Any) && cfg.allow_credentials;
     if !always_wildcard {
-        crate::vary::add_vary(response.headers_mut(), "Origin");
+        crate::http::vary::add_vary(response.headers_mut(), "Origin");
     }
     let Some(allow_origin) = cfg.resolve_origin(request_origin) else {
         return;
@@ -410,8 +410,8 @@ fn attach_cors_headers(
     let allow_headers = if cfg.allow_headers.is_empty() {
         // An echoed answer depends on the request, so a cache must key on it.
         if request_headers.is_some() {
-            crate::vary::add_vary(headers, "Access-Control-Request-Headers");
-            crate::vary::add_vary(headers, "Access-Control-Request-Method");
+            crate::http::vary::add_vary(headers, "Access-Control-Request-Headers");
+            crate::http::vary::add_vary(headers, "Access-Control-Request-Method");
         }
         request_headers.map(str::to_owned)
     } else {

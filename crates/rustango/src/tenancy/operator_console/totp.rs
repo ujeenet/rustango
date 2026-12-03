@@ -181,7 +181,7 @@ async fn pending_operator(
 ) -> Option<auth::PasswordVerified<auth::Operator>> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let pending = crate::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+    let pending = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))?;
     let op = auth::Operator::objects()
         .where_(auth::Operator::id.eq(pending.uid))

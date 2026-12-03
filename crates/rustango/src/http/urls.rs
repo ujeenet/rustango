@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! use rustango::register_url;
-//! use rustango::urls::reverse;
+//! use rustango::http::urls::reverse;
 //! use std::collections::HashMap;
 //!
 //! // At module scope — registers globally via `inventory`.
@@ -58,9 +58,9 @@
 //! a namespace applied for you.
 //!
 //! [`register_url!`]: crate::register_url
-//! [`reverse`]: crate::urls::reverse
-//! [`ReverseError`]: crate::urls::ReverseError
-//! [`duplicates`]: crate::urls::duplicates
+//! [`reverse`]: crate::http::urls::reverse
+//! [`ReverseError`]: crate::http::urls::ReverseError
+//! [`duplicates`]: crate::http::urls::duplicates
 
 use std::collections::{HashMap, HashSet};
 
@@ -88,7 +88,7 @@ inventory::collect!(NamedRoute);
 macro_rules! register_url {
     ($name:expr, $pattern:expr) => {
         $crate::inventory::submit! {
-            $crate::urls::NamedRoute {
+            $crate::http::urls::NamedRoute {
                 name: $name,
                 pattern: $pattern,
             }
@@ -136,7 +136,7 @@ pub fn all_routes() -> Vec<&'static NamedRoute> {
 /// means "first one wins", with no warning.
 ///
 /// ```ignore
-/// let dups = rustango::urls::duplicates();
+/// let dups = rustango::http::urls::duplicates();
 /// if !dups.is_empty() {
 ///     panic!("duplicate URL registrations: {dups:?}");
 /// }
@@ -219,7 +219,7 @@ pub fn reverse_owned(name: &str, params: &HashMap<String, String>) -> Result<Str
 /// wildcards; use `host_validation` for the `.example.com` shape.
 ///
 /// ```ignore
-/// use rustango::urls::url_has_allowed_host_and_scheme;
+/// use rustango::http::urls::url_has_allowed_host_and_scheme;
 /// // Relative paths always safe.
 /// assert!(url_has_allowed_host_and_scheme("/account", &[], false));
 /// // Allowed absolute host.
@@ -458,7 +458,7 @@ impl std::fmt::Display for HostAuthority<'_> {
 /// path.
 ///
 /// ```ignore
-/// use rustango::urls::is_absolute_url;
+/// use rustango::http::urls::is_absolute_url;
 /// assert!(is_absolute_url("https://example.com/"));
 /// assert!(is_absolute_url("mailto:hi@example.com"));
 /// assert!(is_absolute_url("//cdn.example.com/img.png"));  // protocol-relative
@@ -503,7 +503,7 @@ pub fn is_absolute_url(url: &str) -> bool {
 /// [`is_absolute_url`].
 ///
 /// ```ignore
-/// use rustango::urls::is_relative_url;
+/// use rustango::http::urls::is_relative_url;
 /// assert!(is_relative_url("/account"));
 /// assert!(is_relative_url("page?x=1"));
 /// assert!(!is_relative_url("https://example.com"));
@@ -533,7 +533,7 @@ pub fn is_relative_url(url: &str) -> bool {
 /// cheap to run on every URL as an extra layer.
 ///
 /// ```ignore
-/// use rustango::urls::escape_leading_slashes;
+/// use rustango::http::urls::escape_leading_slashes;
 ///
 /// // Safe URLs pass through unchanged.
 /// assert_eq!(escape_leading_slashes("/account"), "/account");
@@ -606,11 +606,13 @@ fn substitute(
             param: key.to_owned(),
         })?;
         if wildcard {
-            let segments: Vec<String> =
-                value.split('/').map(crate::url_codec::url_encode).collect();
+            let segments: Vec<String> = value
+                .split('/')
+                .map(crate::http::url_codec::url_encode)
+                .collect();
             out.push_str(&segments.join("/"));
         } else {
-            out.push_str(&crate::url_codec::url_encode(value));
+            out.push_str(&crate::http::url_codec::url_encode(value));
         }
         used.insert(key.to_owned());
     }
@@ -1009,12 +1011,12 @@ mod tera_tests {
 /// - A `null` value removes the key: `{{ qs | querystring(filter=null) }}`.
 /// - An empty result is the empty string, with no dangling `?`.
 /// - Keys and values are percent-encoded with
-///   [`crate::url_codec::url_encode`].
+///   [`crate::http::url_codec::url_encode`].
 ///
 /// Wire it once at app setup:
 ///
 /// ```ignore
-/// rustango::urls::register_querystring_filter(&mut tera);
+/// rustango::http::urls::register_querystring_filter(&mut tera);
 /// ```
 #[cfg(feature = "template_views")]
 pub fn register_querystring_filter(tera: &mut tera::Tera) {
@@ -1075,8 +1077,8 @@ fn querystring_filter(
         .map(|(k, v)| {
             format!(
                 "{}={}",
-                crate::url_codec::url_encode(k),
-                crate::url_codec::url_encode(v)
+                crate::http::url_codec::url_encode(k),
+                crate::http::url_codec::url_encode(v)
             )
         })
         .collect();
@@ -1091,7 +1093,7 @@ fn querystring_filter(
 /// first one.
 ///
 /// ```ignore
-/// use rustango::urls::parse_query_pairs;
+/// use rustango::http::urls::parse_query_pairs;
 /// assert_eq!(
 ///     parse_query_pairs("q=hello&page=2"),
 ///     vec![("q".to_owned(), "hello".to_owned()),
@@ -1119,10 +1121,10 @@ pub fn parse_query_pairs(s: &str) -> Vec<(String, String)> {
         .filter(|chunk| !chunk.is_empty())
         .map(|chunk| match chunk.split_once('=') {
             Some((k, v)) => (
-                crate::url_codec::url_decode(k),
-                crate::url_codec::url_decode(v),
+                crate::http::url_codec::url_decode(k),
+                crate::http::url_codec::url_decode(v),
             ),
-            None => (crate::url_codec::url_decode(chunk), String::new()),
+            None => (crate::http::url_codec::url_decode(chunk), String::new()),
         })
         .collect()
 }
@@ -1131,7 +1133,7 @@ pub fn parse_query_pairs(s: &str) -> Vec<(String, String)> {
 /// lands in one vec, so you can ask for all values of key X at once.
 ///
 /// ```ignore
-/// use rustango::urls::parse_query_pairs_grouped;
+/// use rustango::http::urls::parse_query_pairs_grouped;
 /// let m = parse_query_pairs_grouped("tag=a&tag=b&q=hello");
 /// assert_eq!(m.get("tag"), Some(&vec!["a".to_owned(), "b".to_owned()]));
 /// assert_eq!(m.get("q"), Some(&vec!["hello".to_owned()]));

@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::health::health_router;
+//! use rustango::http::health::health_router;
 //! use axum::Router;
 //!
 //! let app = Router::new()
@@ -31,7 +31,7 @@
 //! Add additional checks (Redis, S3, external APIs) via [`HealthRouter::check`]:
 //!
 //! ```ignore
-//! use rustango::health::HealthRouter;
+//! use rustango::http::health::HealthRouter;
 //!
 //! let app = HealthRouter::new(pool.clone())
 //!     .timeout(Duration::from_secs(2))
@@ -65,12 +65,12 @@
 //! }
 //! ```
 //!
-//! [`HealthRouter::check`]: crate::health::HealthRouter::check
-//! [`HealthRouter::timeout`]: crate::health::HealthRouter::timeout
-//! [`HealthRouter::show_errors`]: crate::health::HealthRouter::show_errors
-//! [`HealthRouter::tcp_probe`]: crate::health::HealthRouter::tcp_probe
-//! [`HealthRouter::cache_probe`]: crate::health::HealthRouter::cache_probe
-//! [`HealthRouter::http_probe`]: crate::health::HealthRouter::http_probe
+//! [`HealthRouter::check`]: crate::http::health::HealthRouter::check
+//! [`HealthRouter::timeout`]: crate::http::health::HealthRouter::timeout
+//! [`HealthRouter::show_errors`]: crate::http::health::HealthRouter::show_errors
+//! [`HealthRouter::tcp_probe`]: crate::http::health::HealthRouter::tcp_probe
+//! [`HealthRouter::cache_probe`]: crate::http::health::HealthRouter::cache_probe
+//! [`HealthRouter::http_probe`]: crate::http::health::HealthRouter::http_probe
 
 use std::future::Future;
 use std::pin::Pin;
@@ -262,13 +262,13 @@ impl HealthRouter {
     }
 
     /// Probe that sends a GET with
-    /// [`HttpClient`](crate::http_client::HttpClient) and wants a 2xx.
+    /// [`HttpClient`](crate::http::http_client::HttpClient) and wants a 2xx.
     #[cfg(feature = "http-client")]
     #[must_use]
     pub fn http_probe(
         self,
         name: &str,
-        client: crate::http_client::HttpClient,
+        client: crate::http::http_client::HttpClient,
         url: impl Into<String>,
     ) -> Self {
         let url = url.into();
@@ -814,8 +814,8 @@ mod tests {
     #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn http_probe_error_hides_url_secrets() {
-        let client = crate::http_client::HttpClient::builder()
-            .retry_policy(crate::http_client::RetryPolicy::off())
+        let client = crate::http::http_client::HttpClient::builder()
+            .retry_policy(crate::http::http_client::RetryPolicy::off())
             .build()
             .unwrap();
         let app = HealthRouter::new(lazy_pool())

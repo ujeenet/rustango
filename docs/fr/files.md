@@ -744,7 +744,7 @@ Subresource Integrity. Montez-le avec les fichiers pour que les noms hachés
 soient servis `immutable` pendant un an, et liez-les depuis les templates :
 
 ```rust
-use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
@@ -762,7 +762,7 @@ il ne devient donc jamais obsolète, et `to_json()` l'écrit pour un bundler. Po
 livrer un seul binaire sans dossier `static/`, compilez le répertoire dedans :
 
 ```rust
-use rustango::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
+use rustango::http::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
 
 static ASSETS: EmbeddedDir = rustango::embed_static!("static");
 let manifest = AssetManifest::from_embedded(&ASSETS).prefix("/static");

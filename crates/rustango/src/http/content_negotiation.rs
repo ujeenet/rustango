@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::content_negotiation::negotiate;
+//! use rustango::http::content_negotiation::negotiate;
 //!
 //! let format = negotiate(
 //!     accept_header,

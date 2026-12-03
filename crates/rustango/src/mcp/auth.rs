@@ -707,13 +707,13 @@ pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .and_then(crate::urls::HostAuthority::parse)
+        .and_then(crate::http::urls::HostAuthority::parse)
         .map_or_else(|| "localhost".to_owned(), |h| h.to_string());
     let scheme =
         crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                if crate::urls::is_loopback_host(&host) {
+                if crate::http::urls::is_loopback_host(&host) {
                     "http".into()
                 } else {
                     "https".into()

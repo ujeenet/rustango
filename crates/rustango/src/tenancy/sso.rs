@@ -402,7 +402,8 @@ pub(crate) async fn tenant_policy(
 /// per-slug: `{scheme}://{host}{login_url}/sso/{slug}/callback`. Scheme
 /// honors `X-Forwarded-Proto` from a trusted proxy, else `https`.
 fn derive_redirect(parts: &Parts, routes: &RouteConfig, slug: &str) -> Option<String> {
-    let host = crate::urls::HostAuthority::parse(parts.headers.get(header::HOST)?.to_str().ok()?)?;
+    let host =
+        crate::http::urls::HostAuthority::parse(parts.headers.get(header::HOST)?.to_str().ok()?)?;
     let scheme = crate::middleware::real_ip::trusted_forwarded(
         &parts.headers,
         &parts.extensions,

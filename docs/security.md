@@ -647,7 +647,7 @@ Stripe and Slack do not sign the body alone: they sign a timestamp joined to it,
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_signature, SignatureFormat};
+use rustango::http::webhook::{verify_signature, SignatureFormat};
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.
@@ -705,7 +705,7 @@ Rustango's own deliveries carry `X-Webhook-Signature-V2`, signed over the id, ev
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
+use rustango::http::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
 
 fn check(secret: &[u8], headers: &HeaderMap, body: &Bytes) -> StatusCode {
     let h = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -743,7 +743,7 @@ URL) must not reach your private network or the cloud metadata endpoint. Send it
 through `outbound::Egress` (the `http-client` feature):
 
 ```rust
-use rustango::outbound::Egress;
+use rustango::http::outbound::Egress;
 
 let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked if private
 let resp = target.request(reqwest::Method::GET).send().await?;

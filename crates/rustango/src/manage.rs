@@ -300,7 +300,7 @@ pub struct Cli {
     /// Empty by default — projects that already mount their own
     /// `static_files::static_router` keep doing it.
     #[cfg(feature = "_http_layers")]
-    static_dirs: Vec<(String, crate::static_files::StaticFiles)>,
+    static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
     /// CSRF middleware config registered via [`Cli::with_csrf`]. `None`
     /// means no CSRF layer mounted — the right default for pure JSON
     /// APIs that authenticate via JWT and reject form-encoded bodies
@@ -623,7 +623,7 @@ impl Cli {
     /// ```
     ///
     /// The mounted endpoints come from
-    /// [`crate::health::health_router`] — `/health` always 200s,
+    /// [`crate::http::health::health_router`] — `/health` always 200s,
     /// `/ready` 200s when the database is reachable and 503s
     /// otherwise. Production deployments wire the load balancer
     /// to `/ready` for traffic gating and `/health` for liveness
@@ -734,7 +734,7 @@ impl Cli {
         self
     }
 
-    /// Auto-mount a [`crate::static_files::static_router`] at `prefix`
+    /// Auto-mount a [`crate::http::static_files::static_router`] at `prefix`
     /// serving files under `root_dir`. Repeat the call to mount more
     /// than one directory. Mount user uploads with [`Self::with_uploads`].
     ///
@@ -746,7 +746,7 @@ impl Cli {
     ///     .run().await
     /// ```
     ///
-    /// Defaults from [`crate::static_files::StaticFiles::new`] —
+    /// Defaults from [`crate::http::static_files::StaticFiles::new`] —
     /// `Cache-Control: public, max-age=3600`, dotfiles 404, symlink
     /// escapes blocked. Projects that need finer control (immutable
     /// hash-named bundles, `.well-known` whitelisting) keep mounting
@@ -757,19 +757,19 @@ impl Cli {
     #[must_use]
     pub fn with_static(mut self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
         let prefix = prefix.into();
-        crate::static_files::warn_if_uploads_prefix(&prefix);
-        let files = crate::static_files::StaticFiles::new(root_dir);
+        crate::http::static_files::warn_if_uploads_prefix(&prefix);
+        let files = crate::http::static_files::StaticFiles::new(root_dir);
         self.static_dirs.push((prefix, files));
         self
     }
 
     /// [`Self::with_static`] for files users uploaded: HTML, SVG and XML
     /// download instead of running on this origin
-    /// ([`crate::static_files::StaticFiles::user_content`]).
+    /// ([`crate::http::static_files::StaticFiles::user_content`]).
     #[cfg(feature = "_http_layers")]
     #[must_use]
     pub fn with_uploads(mut self, prefix: impl Into<String>, root_dir: impl Into<PathBuf>) -> Self {
-        let files = crate::static_files::StaticFiles::new(root_dir).user_content();
+        let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
         self.static_dirs.push((prefix.into(), files));
         self
     }
@@ -1587,7 +1587,7 @@ impl Cli {
         };
         #[cfg(feature = "_http_layers")]
         let api = if self.health_endpoints {
-            api.merge(crate::health::health_router(pool.clone()))
+            api.merge(crate::http::health::health_router(pool.clone()))
         } else {
             api
         };
@@ -1702,7 +1702,7 @@ impl Cli {
         if let Some(layer) = self
             .settings_for_layers
             .as_ref()
-            .and_then(crate::errors::ErrorPagesLayer::from_settings)
+            .and_then(crate::http::error_pages::ErrorPagesLayer::from_settings)
         {
             builder = builder.error_pages(layer);
         }
@@ -2221,10 +2221,16 @@ fn try_mount_welcome(api: Router) -> Router {
 }
 
 #[cfg(feature = "_http_layers")]
-fn mount_static_dirs(api: Router, dirs: &[(String, crate::static_files::StaticFiles)]) -> Router {
+fn mount_static_dirs(
+    api: Router,
+    dirs: &[(String, crate::http::static_files::StaticFiles)],
+) -> Router {
     let mut r = api;
     for (prefix, files) in dirs {
-        r = r.nest(prefix, crate::static_files::static_router(files.clone()));
+        r = r.nest(
+            prefix,
+            crate::http::static_files::static_router(files.clone()),
+        );
     }
     r
 }
@@ -2496,9 +2502,9 @@ fn dress_errors(
 ) -> Router {
     let (app, outer) = exempt_probes_if(probes, layered);
     #[cfg(feature = "template_views")]
-    let app = match settings.and_then(crate::errors::ErrorPagesLayer::from_settings) {
+    let app = match settings.and_then(crate::http::error_pages::ErrorPagesLayer::from_settings) {
         Some(layer) => {
-            use crate::errors::ErrorPagesRouterExt as _;
+            use crate::http::error_pages::ErrorPagesRouterExt as _;
             app.error_pages(layer)
         }
         None => app,
@@ -4338,7 +4344,7 @@ mod tests {
             Router::new(),
             &[(
                 "/static".into(),
-                crate::static_files::StaticFiles::new(dir.path()),
+                crate::http::static_files::StaticFiles::new(dir.path()),
             )],
         );
         let resp = app

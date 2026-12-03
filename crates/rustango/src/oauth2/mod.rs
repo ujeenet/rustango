@@ -70,7 +70,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::outbound::{self, bounded_text, capped_body, BodyError, EgressCache, TargetPolicy};
+use crate::http::outbound::{
+    self, bounded_text, capped_body, BodyError, EgressCache, TargetPolicy,
+};
 
 pub mod providers;
 pub mod registry;
@@ -546,9 +548,9 @@ impl OAuth2Provider {
         url.push_str(&encode_form(params.iter().map(|(k, v)| (*k, v.as_str()))));
         for (k, v) in &self.extra_auth_params {
             url.push('&');
-            url.push_str(&crate::url_codec::url_encode(k));
+            url.push_str(&crate::http::url_codec::url_encode(k));
             url.push('=');
-            url.push_str(&crate::url_codec::url_encode(v));
+            url.push_str(&crate::http::url_codec::url_encode(v));
         }
 
         let flow = OAuth2Flow {
@@ -863,9 +865,9 @@ fn encode_form<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> String {
             out.push('&');
         }
         first = false;
-        out.push_str(&crate::url_codec::url_encode(k));
+        out.push_str(&crate::http::url_codec::url_encode(k));
         out.push('=');
-        out.push_str(&crate::url_codec::url_encode(v));
+        out.push_str(&crate::http::url_codec::url_encode(v));
     }
     out
 }
@@ -1165,7 +1167,7 @@ mod tests {
     }
 
     fn loopback() -> TargetPolicy {
-        TargetPolicy::Public(crate::outbound::Allowlist::parse("127.0.0.1"))
+        TargetPolicy::Public(crate::http::outbound::Allowlist::parse("127.0.0.1"))
     }
 
     #[tokio::test]
@@ -1639,7 +1641,7 @@ mod tests {
             "http://169.254.169.254/token",
         );
         let (_, flow) = p.begin();
-        let allow = crate::outbound::Allowlist::parse("10.0.5.0/24,idp.internal");
+        let allow = crate::http::outbound::Allowlist::parse("10.0.5.0/24,idp.internal");
         let err = p
             .complete_with(&flow, "code", &flow.state, &TargetPolicy::Public(allow))
             .await

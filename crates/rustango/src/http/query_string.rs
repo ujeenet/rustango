@@ -8,7 +8,7 @@
 //! every other method back to the wrapped router.
 //!
 //! ```ignore
-//! use rustango::http_query::{query, QueryRouterExt};
+//! use rustango::http::query_string::{query, QueryRouterExt};
 //! use axum::routing::get;
 //!
 //! let app = axum::Router::new()
@@ -37,10 +37,10 @@
 //! ## Body semantics
 //!
 //! This module only routes; it does not read bodies. Use
-//! `rustango::params::Params` to serve `GET /x?a=1` and `QUERY /x` with
+//! `rustango::http::params::Params` to serve `GET /x?a=1` and `QUERY /x` with
 //! body `a=1` from one handler.
 //!
-//! [`QueryRouterExt::query`]: crate::http_query::QueryRouterExt::query
+//! [`QueryRouterExt::query`]: crate::http::query_string::QueryRouterExt::query
 //! [`MethodRouter`]: axum::routing::MethodRouter
 
 use std::future::Future;

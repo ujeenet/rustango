@@ -67,7 +67,7 @@ impl BodyLimitLayer {
                 Method::POST,
                 Method::PUT,
                 Method::PATCH,
-                crate::http_query::QUERY.clone(),
+                crate::http::query_string::QUERY.clone(),
             ],
             routes: HashMap::new(),
         }
@@ -306,8 +306,9 @@ impl http_body::Body for Prefixed {
 fn too_large(limit: usize) -> Response {
     let status = StatusCode::PAYLOAD_TOO_LARGE;
     // The words let an error page dress this JSON for a browser.
-    let words = crate::errors::Message::new(crate::errors::error_words(status).1);
-    let body = crate::api_errors::ApiError::from_status(status, "payload too large")
+    let words =
+        crate::http::error_pages::Message::new(crate::http::error_pages::error_words(status).1);
+    let body = crate::http::api_errors::ApiError::from_status(status, "payload too large")
         .with_details(serde_json::json!({ "limit_bytes": limit }));
     (words, body).into_response()
 }
@@ -433,7 +434,10 @@ mod tests {
     fn reading_app(limit: usize) -> Router {
         Router::new()
             .route("/", post(|b: String| async move { b.len().to_string() }))
-            .route("/q", crate::http_query::query(|b: String| async move { b }))
+            .route(
+                "/q",
+                crate::http::query_string::query(|b: String| async move { b }),
+            )
             .body_limit(BodyLimitLayer::new(limit))
     }
 
@@ -489,7 +493,7 @@ mod tests {
 
     #[tokio::test]
     async fn query_body_is_limited_by_default() {
-        let mut req = streamed(crate::http_query::QUERY.clone(), 200 * 1024);
+        let mut req = streamed(crate::http::query_string::QUERY.clone(), 200 * 1024);
         *req.uri_mut() = "/q".parse().unwrap();
         let resp = reading_app(1024).oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -600,7 +604,7 @@ mod tests {
         assert!(l.methods.contains(&Method::POST));
         assert!(l.methods.contains(&Method::PUT));
         assert!(l.methods.contains(&Method::PATCH));
-        assert!(l.methods.contains(&crate::http_query::QUERY));
+        assert!(l.methods.contains(&crate::http::query_string::QUERY));
     }
 
     /// Unset → None, so the caller skips mounting (opt-in).

@@ -3,7 +3,7 @@
 //! events, the cross-process bus and the WebSocket hub. `sse_pg_live.rs`
 //! runs the cross-process bus against PostgreSQL.
 
-use rustango::sse::{EventBus, KeyedEventBus, Recv};
+use rustango::http::sse::{EventBus, KeyedEventBus, Recv};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,8 +52,8 @@ async fn across_processes(
     pool: &rustango::sql::Pool,
     user_id: i64,
     notification: &Notification,
-) -> Result<(), rustango::sse::BusError> {
-    use rustango::sse::PgEventBus;
+) -> Result<(), rustango::http::sse::BusError> {
+    use rustango::http::sse::PgEventBus;
     // The same secret in every process.
     let secret = rustango::session::SessionSecret::from_bytes(vec![0; 32]);
     let bus: PgEventBus<i64, Notification> =
@@ -67,7 +67,7 @@ async fn across_processes(
 #[cfg(feature = "websocket")]
 #[tokio::test]
 async fn the_hub_broadcasts_over_its_bus() {
-    use rustango::ws::WsHub;
+    use rustango::http::ws::WsHub;
     use std::time::Duration;
 
     #[derive(Clone, Serialize, Deserialize)]

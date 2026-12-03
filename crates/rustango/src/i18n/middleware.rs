@@ -164,7 +164,7 @@ impl LocaleMiddleware {
 
         // 1. Cookie
         if let Some(name) = cfg.cookie_name.as_deref() {
-            if let Some(value) = crate::cookies::cookie_from_headers(req.headers(), name) {
+            if let Some(value) = crate::http::cookies::cookie_from_headers(req.headers(), name) {
                 // Matched as the Accept-Language path is: `pt_BR` ≡ `pt-BR`,
                 // and `fr-CA` falls back to `fr`.
                 if let Some(matched) = negotiate_language(&Locale::new(value).0, &cfg.available) {
@@ -225,9 +225,9 @@ where
         // The locale came from these headers, so a shared cache must key on them (#1924).
         Box::pin(async move {
             let mut resp = fut.await?;
-            crate::vary::add_vary(resp.headers_mut(), "Accept-Language");
+            crate::http::vary::add_vary(resp.headers_mut(), "Accept-Language");
             if by_cookie {
-                crate::vary::add_vary(resp.headers_mut(), "Cookie");
+                crate::http::vary::add_vary(resp.headers_mut(), "Cookie");
             }
             Ok(resp)
         })

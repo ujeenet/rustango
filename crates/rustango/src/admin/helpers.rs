@@ -652,9 +652,9 @@ impl ListQuery {
     }
 }
 
-// #806 — was a byte-identical copy of `crate::url_codec::url_encode`;
+// #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
-use crate::url_codec::url_encode;
+use crate::http::url_codec::url_encode;
 
 /// Walk a row set produced with `joins` set, and for each row build the
 /// `(target_table, source_value_string) → display_html` map entry. Tri-

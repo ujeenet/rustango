@@ -129,7 +129,7 @@ impl From<crate::tenancy::TenancyError> for DatabaseTenantRejection {
 
 impl IntoResponse for DatabaseTenantRejection {
     fn into_response(self) -> Response {
-        use crate::api_errors::ApiError;
+        use crate::http::api_errors::ApiError;
         match self {
             Self::MissingContext => ApiError::logged(
                 StatusCode::INTERNAL_SERVER_ERROR,

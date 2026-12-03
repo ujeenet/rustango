@@ -19,7 +19,7 @@ use tower::Service;
 
 use super::{Session, SessionError, SessionStore};
 use crate::cache::keyspace::KeySpace;
-use crate::cookies::{Cookie, SameSite};
+use crate::http::cookies::{Cookie, SameSite};
 
 /// Default session cookie name, apart from the tenancy and admin cookies.
 const DEFAULT_COOKIE: &str = "rustango_sid";
@@ -234,7 +234,7 @@ where
                 ));
             };
             let store = store.in_space(space);
-            let sent = crate::cookies::cookie_from_headers(&parts.headers, &cookie.name)
+            let sent = crate::http::cookies::cookie_from_headers(&parts.headers, &cookie.name)
                 .filter(|v| super::is_session_id(v))
                 .map(str::to_owned);
             let loaded = match &sent {

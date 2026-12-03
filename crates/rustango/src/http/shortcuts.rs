@@ -3,7 +3,7 @@
 //! hand.
 //!
 //! ```ignore
-//! use rustango::shortcuts::{get_object_or_404, render, redirect, ShortcutError};
+//! use rustango::http::shortcuts::{get_object_or_404, render, redirect, ShortcutError};
 //!
 //! async fn post_detail(
 //!     State(state): State<AppState>,
@@ -220,11 +220,11 @@ pub fn redirect(url: impl Into<String>) -> Response {
 ///
 /// A same-site `spec` (a path [`safe_next`] accepts, `./` or `../`) comes
 /// back unchanged, so a `?next=` value is safe to pass. Anything else is a
-/// route name passed to [`crate::urls::reverse`] with `params`, including
+/// route name passed to [`crate::http::urls::reverse`] with `params`, including
 /// namespaced names such as `"polls:detail"`.
 ///
 /// # Errors
-/// Forwards [`crate::urls::ReverseError`] when `spec` is a name and
+/// Forwards [`crate::http::urls::ReverseError`] when `spec` is a name and
 /// `params` does not fit the pattern; an off-site URL is no route name,
 /// so it is `UnknownName`.
 ///
@@ -232,7 +232,7 @@ pub fn redirect(url: impl Into<String>) -> Response {
 ///
 /// ```ignore
 /// use std::collections::HashMap;
-/// use rustango::shortcuts::resolve_url;
+/// use rustango::http::shortcuts::resolve_url;
 ///
 /// // Raw URL passes through.
 /// assert_eq!(resolve_url("/posts/42", &HashMap::new()).unwrap(),
@@ -247,26 +247,26 @@ pub fn redirect(url: impl Into<String>) -> Response {
 pub fn resolve_url(
     spec: &str,
     params: &std::collections::HashMap<&str, String>,
-) -> Result<String, crate::urls::ReverseError> {
+) -> Result<String, crate::http::urls::ReverseError> {
     if spec.starts_with("./") || spec.starts_with("../") {
         return Ok(spec.to_owned());
     }
     if let Some(path) = crate::auth_decorators::safe_next(spec) {
         return Ok(path);
     }
-    crate::urls::reverse(spec, params)
+    crate::http::urls::reverse(spec, params)
 }
 
 /// Resolve a route name and params into a URL and return a `302 Found`
 /// to it. See also [`resolve_url`].
 ///
 /// # Errors
-/// Forwards [`crate::urls::ReverseError`] when the name or params do not
+/// Forwards [`crate::http::urls::ReverseError`] when the name or params do not
 /// match a registered route.
 ///
 /// ```ignore
 /// use std::collections::HashMap;
-/// use rustango::shortcuts::redirect_to_view;
+/// use rustango::http::shortcuts::redirect_to_view;
 ///
 /// let mut params = HashMap::new();
 /// params.insert("id", "42".into());
@@ -277,8 +277,8 @@ pub fn resolve_url(
 pub fn redirect_to_view(
     name: &str,
     params: &std::collections::HashMap<&str, String>,
-) -> Result<Response, crate::urls::ReverseError> {
-    let url = crate::urls::reverse(name, params)?;
+) -> Result<Response, crate::http::urls::ReverseError> {
+    let url = crate::http::urls::reverse(name, params)?;
     Ok(build_redirect(StatusCode::FOUND, url))
 }
 
@@ -339,7 +339,7 @@ fn build_redirect(status: StatusCode, url: String) -> Response {
 /// `Content-Type: application/json`.
 ///
 /// ```ignore
-/// use rustango::shortcuts::{json_response, json_ok};
+/// use rustango::http::shortcuts::{json_response, json_ok};
 ///
 /// // Success path:
 /// json_ok(&serde_json::json!({"id": 1, "name": "Alice"}))
@@ -425,7 +425,7 @@ pub fn json_server_error<T: serde::Serialize>(data: &T) -> Response {
 /// and pass the result here.
 ///
 /// ```ignore
-/// use rustango::shortcuts::html_response;
+/// use rustango::http::shortcuts::html_response;
 ///
 /// async fn maintenance() -> Response {
 ///     html_response("<h1>Down for maintenance</h1>", 503)
@@ -453,7 +453,7 @@ pub fn html_response(content: impl Into<String>, status: u16) -> Response {
 /// endpoints such as `/health` or `/version`.
 ///
 /// ```ignore
-/// use rustango::shortcuts::text_response;
+/// use rustango::http::shortcuts::text_response;
 ///
 /// async fn health() -> Response {
 ///     text_response("ok", 200)
@@ -482,7 +482,7 @@ pub fn text_response(content: impl Into<String>, status: u16) -> Response {
 /// carries no body and no copied headers.
 ///
 /// ```ignore
-/// use rustango::shortcuts::not_modified;
+/// use rustango::http::shortcuts::not_modified;
 /// async fn handler() -> axum::response::Response {
 ///     // Conditional check returned freshness — short-circuit.
 ///     not_modified()
@@ -502,7 +502,7 @@ pub fn not_modified() -> Response {
 /// something weaker — that the server does not know the URL at all.
 ///
 /// ```ignore
-/// use rustango::shortcuts::gone;
+/// use rustango::http::shortcuts::gone;
 /// async fn deleted_user() -> axum::response::Response {
 ///     gone("This user account has been permanently deleted.")
 /// }
@@ -526,7 +526,7 @@ pub fn gone(message: impl Into<String>) -> Response {
 /// echo the resource. A 204 must have no body, so none can be sent.
 ///
 /// ```ignore
-/// use rustango::shortcuts::no_content;
+/// use rustango::http::shortcuts::no_content;
 /// async fn delete_handler() -> axum::response::Response {
 ///     // ... do the delete ...
 ///     no_content()
@@ -546,7 +546,7 @@ pub fn no_content() -> Response {
 /// async-job APIs.
 ///
 /// ```ignore
-/// use rustango::shortcuts::accepted;
+/// use rustango::http::shortcuts::accepted;
 /// async fn submit() -> axum::response::Response {
 ///     // ... enqueue work ...
 ///     accepted("Job 42 queued; poll /jobs/42 for status.")
@@ -623,7 +623,7 @@ pub fn unprocessable_entity(message: impl Into<String>) -> Response {
 /// generated PDFs and the like.
 ///
 /// ```ignore
-/// use rustango::shortcuts::file_response;
+/// use rustango::http::shortcuts::file_response;
 ///
 /// async fn export_csv(...) -> Response {
 ///     let csv = build_report().await?;

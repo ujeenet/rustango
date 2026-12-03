@@ -2551,8 +2551,8 @@ the `Params<T>` extractor reads `T` from the querystring on `GET` and
 from the body on `QUERY`.
 
 ```rust,ignore
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 
 async fn search(Params(q): Params<ProductQuery>) -> Json<Value> { /* filter */ }
@@ -3661,7 +3661,7 @@ let app = Router::new()
   → `per_header_buckets_are_independent`
 ## Chapter 20 — Health checks
 
-3 tests, **no DB** — `rustango::health::HealthRouter`. Run with
+3 tests, **no DB** — `rustango::http::health::HealthRouter`. Run with
 `cargo test --test cookbook_chapter20_health`.
 
 `/health` is liveness (always `200 {"status":"ok"}`, probes nothing —
@@ -3671,7 +3671,7 @@ pass and `503` (with the failing check named) when any fails — the shape
 a rollout / deploy gate wants.
 
 ```rust,ignore
-use rustango::health::HealthRouter;
+use rustango::http::health::HealthRouter;
 
 let health = HealthRouter::new(pool)
     .tcp_probe("redis", "127.0.0.1:6379")

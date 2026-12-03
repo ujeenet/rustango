@@ -251,6 +251,27 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::server_timing` | `rustango::middleware::server_timing` |
 | `rustango::debug_panel` | `rustango::middleware::debug_panel` |
 | `rustango::livereload` | `rustango::middleware::livereload` |
+| `rustango::errors` | `rustango::http::error_pages` |
+| `rustango::api_errors` | `rustango::http::api_errors` |
+| `rustango::problem_details` | `rustango::http::problem_details` |
+| `rustango::content_negotiation` | `rustango::http::content_negotiation` |
+| `rustango::cookies` | `rustango::http::cookies` |
+| `rustango::http_methods` | `rustango::http::methods` |
+| `rustango::http_query` | `rustango::http::query_string` |
+| `rustango::params` | `rustango::http::params` |
+| `rustango::shortcuts` | `rustango::http::shortcuts` |
+| `rustango::redirects` | `rustango::http::redirects` |
+| `rustango::urls` | `rustango::http::urls` |
+| `rustango::url_codec` | `rustango::http::url_codec` |
+| `rustango::csv_response` | `rustango::http::csv_response` |
+| `rustango::messages` | `rustango::http::messages` |
+| `rustango::sse` | `rustango::http::sse` |
+| `rustango::ws` | `rustango::http::ws` |
+| `rustango::webhook` | `rustango::http::webhook` |
+| `rustango::http_client` | `rustango::http::http_client` |
+| `rustango::outbound` | `rustango::http::outbound` |
+| `rustango::static_files` | `rustango::http::static_files` |
+| `rustango::health` | `rustango::http::health` |
 
 ---
 

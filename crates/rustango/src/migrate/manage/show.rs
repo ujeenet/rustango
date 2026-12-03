@@ -51,8 +51,8 @@ pub(super) fn showurls_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), M
         }
     }
 
-    let mut routes: Vec<&'static crate::urls::NamedRoute> =
-        inventory::iter::<crate::urls::NamedRoute>().collect();
+    let mut routes: Vec<&'static crate::http::urls::NamedRoute> =
+        inventory::iter::<crate::http::urls::NamedRoute>().collect();
     routes.sort_by_key(|r| r.name);
 
     match format {

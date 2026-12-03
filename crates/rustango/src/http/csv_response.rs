@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! use rustango::text::csv::csv_from_json_rows;
-//! use rustango::csv_response::CsvResponse;
+//! use rustango::http::csv_response::CsvResponse;
 //! use axum::extract::State;
 //!
 //! async fn export_users(State(pool): State<PgPool>) -> CsvResponse {

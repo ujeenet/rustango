@@ -203,10 +203,10 @@ fn compute_signature(canonical: &str, secret: &[u8]) -> String {
 }
 
 // Same output as the copy it replaced, so issued signatures stay valid.
-use crate::url_codec::url_encode as encode_component;
+use crate::http::url_codec::url_encode as encode_component;
 
-// Percent-decoding lives in `crate::url_codec::url_decode`.
-use crate::url_codec::url_decode as decode_component;
+// Percent-decoding lives in `crate::http::url_codec::url_decode`.
+use crate::http::url_codec::url_decode as decode_component;
 
 #[cfg(test)]
 mod tests {

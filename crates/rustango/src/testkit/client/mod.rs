@@ -291,10 +291,10 @@ impl TestClient {
 
     /// Build a `QUERY` request to `path` (RFC 10008). Pair with
     /// `.form(...)` or `.json(...)` to send the query criteria in the
-    /// body; see [`crate::http_query`] and [`crate::params::Params`].
+    /// body; see [`crate::http::query_string`] and [`crate::http::params::Params`].
     #[must_use]
     pub fn query(&self, path: impl Into<String>) -> RequestBuilder<'_> {
-        self.request(crate::http_query::QUERY.clone(), path)
+        self.request(crate::http::query_string::QUERY.clone(), path)
     }
 
     /// Build a request with the given method.
@@ -823,7 +823,7 @@ impl RequestFactory {
     /// Build a `QUERY` request to `path` (RFC 10008).
     #[must_use]
     pub fn query(self, path: &str) -> FactoryRequestBuilder {
-        FactoryRequestBuilder::new(crate::http_query::QUERY.clone(), path)
+        FactoryRequestBuilder::new(crate::http::query_string::QUERY.clone(), path)
     }
 }
 
@@ -1027,12 +1027,12 @@ impl TestResponse {
     }
 }
 
-use crate::url_codec::url_encode;
+use crate::http::url_codec::url_encode;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_query::QueryRouterExt;
+    use crate::http::query_string::QueryRouterExt;
     use axum::routing::{get, post};
     use serde_json::json;
 

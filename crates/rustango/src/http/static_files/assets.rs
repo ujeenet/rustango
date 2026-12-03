@@ -49,7 +49,7 @@ pub struct Asset {
 /// hashed names are served (`immutable`), and link to them from templates:
 ///
 /// ```no_run
-/// # use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+/// # use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 /// # fn app() -> std::io::Result<axum::Router> {
 /// let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 /// let app = axum::Router::new()

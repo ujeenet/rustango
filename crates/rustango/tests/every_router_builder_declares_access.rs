@@ -63,13 +63,13 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "takes a `RouteAccess` argument, so it cannot mount undecided",
     ),
     (
-        "health.rs",
+        "http/health.rs",
         "",
         "health_router",
         "liveness and readiness probes carry no data",
     ),
     (
-        "health.rs",
+        "http/health.rs",
         "HealthRouter",
         "into_router",
         "liveness and readiness probes carry no data",
@@ -171,7 +171,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "receives browser CSP reports, which carry no credentials",
     ),
     (
-        "static_files.rs",
+        "http/static_files.rs",
         "",
         "static_router",
         "serves public build assets",

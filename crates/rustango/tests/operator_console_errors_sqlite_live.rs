@@ -170,7 +170,7 @@ async fn a_failed_branding_save_withholds_the_driver_text() {
         .to_str()
         .unwrap()
         .to_owned();
-    let shown = rustango::url_codec::url_decode(&location);
+    let shown = rustango::http::url_codec::url_decode(&location);
     assert!(!shown.contains(DRIVER_TEXT), "driver text leaked: {shown}");
     assert!(shown.contains("Could not save the branding"), "{shown}");
 }
@@ -201,7 +201,7 @@ fn shown_location(resp: &axum::response::Response) -> String {
         .expect("a redirect")
         .to_str()
         .unwrap();
-    rustango::url_codec::url_decode(location)
+    rustango::http::url_codec::url_decode(location)
 }
 
 /// #2171 — every console redirect withholds the driver text.
@@ -329,7 +329,7 @@ async fn a_cut_off_upload_is_a_client_error() {
         .to_str()
         .unwrap()
         .to_owned();
-    let shown = rustango::url_codec::url_decode(&location);
+    let shown = rustango::http::url_codec::url_decode(&location);
     assert!(shown.contains("upload too large or incomplete"), "{shown}");
     assert!(!shown.contains("internal server error"), "{shown}");
 }

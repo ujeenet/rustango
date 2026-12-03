@@ -349,7 +349,7 @@ async fn scenario(app: &Router, a: &str, b: &str) {
             gate.headers()["location"].to_str().unwrap(),
             format!(
                 "{pre}/login?next={}",
-                rustango::url_codec::url_encode(&format!("{pre}/admin"))
+                rustango::http::url_codec::url_encode(&format!("{pre}/admin"))
             ),
             "{routing:?}"
         );

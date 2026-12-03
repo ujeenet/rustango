@@ -15,15 +15,15 @@ qu'on le lui demande. **Rustango** vous offre les deux transports de push sur un
 Les deux se diffusent à travers le même **bus de diffusion** en processus ([`EventBus`]), si bien
 que « envoyer ceci à chaque client connecté » est un seul appel quel que soit le transport.
 
-> **Source :** `rustango::sse` (`EventBus`) — derrière la fonctionnalité **`sse`** ; et
-> `rustango::ws` (`WsHub`, `WsConfig`, `ws_handler`) — derrière la
+> **Source :** `rustango::http::sse` (`EventBus`) — derrière la fonctionnalité **`sse`** ; et
+> `rustango::http::ws` (`WsHub`, `WsConfig`, `ws_handler`) — derrière la
 > fonctionnalité **`websocket`** (implique `admin` + `sse` + `axum/ws`). Les deux sont dans
 > l'ensemble de fonctionnalités par défaut. Le canal serveur→client du serveur MCP
 > (`rustango::mcp::transport`) est un consommateur de production du côté SSE.
 >
 > **Référence exécutable :** les snippets faisant autorité et à jour sont les
-> guides de démarrage rapide des modules dans `src/sse.rs` et `src/ws.rs` ; la diffusion de
-> l'`EventBus` est couverte par les tests unitaires dans `src/sse.rs`.
+> guides de démarrage rapide des modules dans `src/http/sse.rs` et `src/http/ws.rs` ; la diffusion de
+> l'`EventBus` est couverte par les tests unitaires dans `src/http/sse.rs`.
 
 > **Un terme vous est inconnu ?** *SSE*, *WebSocket*, *broadcast*, *keep-alive/ping*,
 > *back-pressure* — voir le [glossaire](glossary.md).
@@ -63,7 +63,7 @@ seul `send` atteint chaque abonné ; les abonnés lents prennent du retard plut�
 autres. `T` est votre propre type de message `Clone`.
 
 ```rust
-use rustango::sse::EventBus;
+use rustango::http::sse::EventBus;
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -90,7 +90,7 @@ Câblez le bus à un point d'accès SSE avec la réponse `Sse` d'axum + un
 use std::convert::Infallible;
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::get, Router};
 use futures::Stream;
-use rustango::{shutdown::Shutdown, sse::EventBus};
+use rustango::{shutdown::Shutdown, http::sse::EventBus};
 
 async fn events(
     shutdown: Shutdown,
@@ -140,7 +140,7 @@ déconnecte.
 ```rust
 use std::time::Duration;
 use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
-use rustango::{shutdown::Shutdown, sse::EventBus, ws::WsHub};
+use rustango::{shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -208,7 +208,7 @@ cette clé, et un topic ne vit que tant que quelqu'un y est abonné. Une
 `Subscription` lit avec `recv()` :
 
 ```rust
-use rustango::sse::{KeyedEventBus, Recv};
+use rustango::http::sse::{KeyedEventBus, Recv};
 
 let bus: KeyedEventBus<i64, Notification> = KeyedEventBus::new(100);
 
@@ -245,7 +245,7 @@ processus peut publier :
 
 ```rust
 use rustango::session::SessionSecret;
-use rustango::sse::PgEventBus;
+use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:
 let secret = SessionSecret::require_from_env()?;

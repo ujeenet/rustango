@@ -584,7 +584,7 @@ async fn host_header_partitions_cache_by_default() {
 
 // ---------------------------------------------------------------- QUERY (#1111)
 
-use rustango::http_query::QueryRouterExt as _;
+use rustango::http::query_string::QueryRouterExt as _;
 
 /// Build a `QUERY` request to `/page` with `body`.
 fn query_req(body: &'static str) -> Request<Body> {

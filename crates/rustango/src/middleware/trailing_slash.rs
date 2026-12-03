@@ -110,7 +110,7 @@ async fn handle(cfg: Arc<TrailingSlashLayer>, req: Request<Body>, next: Next) ->
         return next.run(req).await;
     }
     // The redirect is for the client: keep the nest prefix it sent.
-    let sent = crate::urls::original_uri(req.uri(), req.extensions());
+    let sent = crate::http::urls::original_uri(req.uri(), req.extensions());
     let Some(canonical) = canonical_path(sent.path(), cfg.style) else {
         return next.run(req).await;
     };

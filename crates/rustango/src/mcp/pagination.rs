@@ -73,12 +73,12 @@ fn cursor_scope(agent: &super::McpAgent) -> String {
 
 fn encode_cursor(offset: usize, scope: &str) -> String {
     let signed = cursor_signer().sign(&format!("o{offset}:{scope}"));
-    crate::url_codec::urlsafe_base64_encode(signed.as_bytes())
+    crate::http::url_codec::urlsafe_base64_encode(signed.as_bytes())
 }
 
 fn decode_cursor(c: &str, scope: &str) -> Result<usize, JsonRpcError> {
     let bad = || JsonRpcError::invalid_params("invalid pagination cursor");
-    let signed = crate::url_codec::urlsafe_base64_decode(c)
+    let signed = crate::http::url_codec::urlsafe_base64_decode(c)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(bad)?;
     // Check the tag, in constant time, before trusting any byte.
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn unsigned_or_tampered_cursor_is_rejected() {
         // A cursor that looks right but is unsigned fails the check.
-        let forged = crate::url_codec::urlsafe_base64_encode(b"o2:a7");
+        let forged = crate::http::url_codec::urlsafe_base64_encode(b"o2:a7");
         let err = paginate(list(5), "tools", Some(&forged), Some(2), &agent(AGENT, 1)).unwrap_err();
         assert_eq!(err.code, super::super::types::codes::INVALID_PARAMS);
     }

@@ -392,7 +392,7 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentMember {
 
 /// Pull one cookie value out of the `Cookie` request header by name.
 fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(&parts.headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(&parts.headers, name).map(str::to_owned)
 }
 
 // ===================================================================
@@ -506,7 +506,7 @@ impl Mount {
     /// `None` when a prefixed route matched a path outside the prefix.
     fn of(t: &TenantScope, sso: &SsoPath, parts: &Parts, login_base: &str) -> Option<Self> {
         // The full path: the dispatcher may have cut the tenant's prefix off.
-        let full = crate::urls::original_uri(&parts.uri, &parts.extensions).path();
+        let full = crate::http::urls::original_uri(&parts.uri, &parts.extensions).path();
         let mount = Self::at(&t.org, full, login_base);
         (sso.prefix.is_none() || mount.path != "/").then_some(mount)
     }
@@ -613,12 +613,12 @@ pub(crate) fn external_base(parts: &Parts) -> Option<String> {
                 .map(first)
         })
         .unwrap_or("localhost");
-    let host = crate::urls::HostAuthority::parse(raw)?.to_string();
+    let host = crate::http::urls::HostAuthority::parse(raw)?.to_string();
 
     let scheme = proto.unwrap_or_else(|| {
         if let Some(s) = parts.uri.scheme_str() {
             s.to_owned()
-        } else if crate::urls::is_loopback_host(&host) {
+        } else if crate::http::urls::is_loopback_host(&host) {
             "http".to_owned()
         } else {
             "https".to_owned()
@@ -1117,7 +1117,8 @@ fn sso_error(failure: SsoFailure, mount: &Mount) -> Response {
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(html))
         .expect("valid response");
-    resp.extensions_mut().insert(crate::errors::KeepBody);
+    resp.extensions_mut()
+        .insert(crate::http::error_pages::KeepBody);
     resp
 }
 

@@ -425,7 +425,7 @@ fn ensure_vary(mut response: Response<Body>) -> Response<Body> {
 fn ensure_vary_in_place(headers: &mut axum::http::HeaderMap) {
     // Vary on Accept-Encoding so caches keep compressed and
     // uncompressed responses apart.
-    crate::vary::add_vary(headers, "Accept-Encoding");
+    crate::http::vary::add_vary(headers, "Accept-Encoding");
 }
 
 #[cfg(test)]

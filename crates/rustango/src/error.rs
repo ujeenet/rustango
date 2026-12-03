@@ -575,7 +575,7 @@ impl From<serde_json::Error> for RustangoError {
 #[cfg(feature = "admin")]
 mod into_response {
     use super::RustangoError;
-    use crate::api_errors::ApiError;
+    use crate::http::api_errors::ApiError;
     use axum::http::StatusCode;
     use axum::response::{IntoResponse, Response};
 
@@ -801,7 +801,7 @@ mod tests {
             assert!(cfg.to_string().contains("config/default.toml"), "{cfg}");
         }
         #[cfg(feature = "template_views")]
-        assert_each_cause_once(&crate::shortcuts::ShortcutError::Database(exec()));
+        assert_each_cause_once(&crate::http::shortcuts::ShortcutError::Database(exec()));
         #[cfg(feature = "media")]
         assert_each_cause_once(&crate::media::MediaError::Db(sqlx::Error::RowNotFound));
         #[cfg(feature = "sessions")]

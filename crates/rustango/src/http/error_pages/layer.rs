@@ -364,8 +364,8 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     };
     set_body_headers(&mut parts.headers, content_type);
     // The page may name the user and carry a CSRF token.
-    crate::vary::mark_no_store(&mut parts.headers);
-    crate::vary::add_vary(&mut parts.headers, "Cookie");
+    crate::http::vary::mark_no_store(&mut parts.headers);
+    crate::http::vary::add_vary(&mut parts.headers, "Cookie");
     Response::from_parts(parts, Body::from(body))
 }
 
@@ -500,7 +500,7 @@ fn builtin_tera() -> &'static Tera {
         tera.add_raw_templates([
             (
                 "_theme_tokens.html",
-                include_str!("../styles/theme_tokens.html"),
+                include_str!("../../styles/theme_tokens.html"),
             ),
             ("error.html", include_str!("error.html")),
             ("partial.html", include_str!("partial.html")),
@@ -526,7 +526,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::errors::{not_found, PageError};
+    use crate::http::error_pages::{not_found, PageError};
 
     fn kept(asker: Asker, f: impl FnOnce(&mut Request<Body>)) -> Kept {
         let mut req = Request::builder()
@@ -746,7 +746,7 @@ mod tests {
                 "/text",
                 get(|| async { (StatusCode::BAD_REQUEST, "bad input") }),
             );
-        let app = crate::errors::own_pages(inner).error_pages(ErrorPagesLayer::new());
+        let app = crate::http::error_pages::own_pages(inner).error_pages(ErrorPagesLayer::new());
         let form = call(app.clone(), get_req("/form", "text/html", false)).await;
         assert_eq!(form.status, StatusCode::BAD_REQUEST);
         assert_eq!(form.body, "<form>typed</form>");

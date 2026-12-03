@@ -239,11 +239,11 @@ fn authed_routes<T: TenantArg<AuthedMcpState>>(state: AuthedMcpState, enable_sse
         // Tokens, and refusals of them: no cache keeps either.
         .route(
             TOKEN_PATH,
-            post(agent_token::<T>).layer(map_response(crate::vary::token_reply)),
+            post(agent_token::<T>).layer(map_response(crate::http::vary::token_reply)),
         )
         .route(
             OAUTH_TOKEN_PATH,
-            post(oauth::oauth_token::<T>).layer(map_response(crate::vary::token_reply)),
+            post(oauth::oauth_token::<T>).layer(map_response(crate::http::vary::token_reply)),
         )
         .route(
             "/.well-known/oauth-protected-resource",

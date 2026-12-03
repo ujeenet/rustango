@@ -98,14 +98,14 @@ pub struct MaintenanceLayer {
 
 impl MaintenanceLayer {
     /// Layer driven by `flag`. `Retry-After` defaults to 60 s and the
-    /// body to a `503` [`ApiError`](crate::api_errors::ApiError).
+    /// body to a `503` [`ApiError`](crate::http::api_errors::ApiError).
     #[must_use]
     pub fn new(flag: MaintenanceFlag) -> Self {
         Self {
             flag,
             retry_after: Duration::from_secs(60),
             body: Arc::new(
-                crate::api_errors::ApiError::service_unavailable("under maintenance")
+                crate::http::api_errors::ApiError::service_unavailable("under maintenance")
                     .to_json()
                     .to_string(),
             ),

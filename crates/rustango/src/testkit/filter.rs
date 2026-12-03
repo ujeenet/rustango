@@ -13,7 +13,7 @@
 //! }
 //! ```
 //!
-//! The [`tags!`] macro reads two comma-separated env vars,
+//! The [`tags!`](crate::tags) macro reads two comma-separated env vars,
 //! `RUSTANGO_TEST_TAGS` to include and `RUSTANGO_TEST_EXCLUDE_TAGS`
 //! to exclude, and returns early when the test is filtered out. A
 //! skipped test still prints as `ok`.

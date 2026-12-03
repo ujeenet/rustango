@@ -22,7 +22,7 @@
 //! ## Scoped guard form
 //!
 //! For more control (multiple intermediate checks, custom messages),
-//! use [`QueryCounter`] directly:
+//! use [`QueryCounter`](crate::sql::query_counter::QueryCounter) directly:
 //!
 //! ```ignore
 //! use rustango::testkit::assertions::QueryCounter;

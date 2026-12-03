@@ -1536,7 +1536,7 @@ async fn handle_list_action(
 
     // Dispatch: user-registered actions first, then built-ins.
     // Back to the list as the browser addressed it, nest prefix included.
-    let dispatch_path = crate::urls::original_uri(&parts.uri, &parts.extensions)
+    let dispatch_path = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path()
         .to_owned();
     let result: Result<(), String> = if let Some(custom) = state
@@ -2491,7 +2491,7 @@ fn substitute_pk(template: &str, pk: &str) -> String {
         return template.to_owned();
     }
     // Encoded as a path segment: a raw CR/LF panics `Redirect::to`.
-    crate::url_codec::fill_pk_segment(template, pk)
+    crate::http::url_codec::fill_pk_segment(template, pk)
 }
 
 /// `template` filled from the saved row: `{pk}` and the PK as written (not
@@ -2536,7 +2536,10 @@ async fn fill_success_url(
                 Some(other) => other.to_string(),
             }
         };
-        out = out.replace(&format!("{{{name}}}"), &crate::url_codec::url_encode(&v));
+        out = out.replace(
+            &format!("{{{name}}}"),
+            &crate::http::url_codec::url_encode(&v),
+        );
     }
     Ok(out)
 }
@@ -3371,7 +3374,7 @@ impl FormPage<'_> {
         let mut resp = render(self.tera, self.template, ctx, parts);
         if !errors.is_empty() {
             *resp.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-            crate::errors::keep_own_page(&mut resp);
+            crate::http::error_pages::keep_own_page(&mut resp);
         }
         apply_csrf_cookie(&mut resp, set_cookie);
         resp
@@ -3658,8 +3661,8 @@ fn csrf_protected(router: Router<()>) -> Router<()> {
 /// [`stamp_csrf`] minted a fresh token. The page holds the user's token,
 /// so it is always marked private to shared caches.
 fn apply_csrf_cookie(resp: &mut Response, set_cookie: Option<String>) {
-    crate::vary::mark_private(resp.headers_mut());
-    crate::vary::add_vary(resp.headers_mut(), "Cookie");
+    crate::http::vary::mark_private(resp.headers_mut());
+    crate::http::vary::add_vary(resp.headers_mut(), "Cookie");
     let Some(c) = set_cookie else { return };
     if let Ok(hv) = axum::http::HeaderValue::from_str(&c) {
         resp.headers_mut()
@@ -3740,12 +3743,12 @@ fn build_pagination_query(params: &HashMap<String, String>, target_page: i64) ->
     out
 }
 
-/// Local alias for the canonical [`crate::url_codec::url_encode`]
+/// Local alias for the canonical [`crate::http::url_codec::url_encode`]
 /// helper. Kept as a private wrapper so the call sites stay
 /// readable + so we can swap encoders centrally without touching
 /// every caller.
 fn urlencode(s: &str) -> String {
-    crate::url_codec::url_encode(s)
+    crate::http::url_codec::url_encode(s)
 }
 
 /// Stamp the active filter values + search query back into the
@@ -4491,7 +4494,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             if crate::template_debug::enabled() && crate::error::disclose_server_errors() {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::errors::KeepBody,
+                    crate::http::error_pages::KeepBody,
                     Html(crate::template_debug::error_page_html(&e, name)),
                 )
                     .into_response();
@@ -4617,7 +4620,7 @@ async fn handle_template_view(
 ///
 /// Status codes are 302 / 301 — not axum's modern defaults
 /// (303 / 308) — for method-preservation semantics consistent
-/// with the framework's [`crate::shortcuts::redirect`] helper.
+/// with the framework's [`crate::http::shortcuts::redirect`] helper.
 #[derive(Clone)]
 pub struct RedirectView {
     url: String,
@@ -4857,7 +4860,7 @@ where
             ctx.insert("values", &payload);
             let mut resp = render_standalone_form(&state, ctx, &parts);
             *resp.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-            crate::errors::keep_own_page(&mut resp);
+            crate::http::error_pages::keep_own_page(&mut resp);
             resp
         }
     }
@@ -5012,7 +5015,7 @@ mod tenant {
             );
         }
 
-        let dispatch_path = crate::urls::original_uri(&parts.uri, &parts.extensions)
+        let dispatch_path = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
             .path()
             .to_owned();
         let pool = t.pool().clone();
@@ -7593,7 +7596,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_error_pages_layer_keeps_a_form_rerender() {
-        use crate::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+        use crate::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
         let mut tera = Tera::default();
         tera.add_raw_template("f.html", "<p>my form</p>").unwrap();
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
