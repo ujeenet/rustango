@@ -220,7 +220,7 @@ you read a green result as coverage.
 
 | Variable | Suites | What they need |
 |---|---:|---|
-| *(none)* | 234 | Nothing — an in-memory or temp-file SQLite. Always run. |
+| *(none)* | 235 | Nothing — an in-memory or temp-file SQLite. Always run. |
 | `DATABASE_URL` | 215 | A reachable PostgreSQL server. |
 | `MYSQL_TEST_URL` | 145 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | A reachable Redis. |
