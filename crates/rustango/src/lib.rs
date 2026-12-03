@@ -265,7 +265,7 @@ macro_rules! __impl_my_load_related {
     ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
-        impl $crate::sql::LoadRelatedMy for $struct {
+        impl $crate::__rt::sql::LoadRelatedMy for $struct {
             #[allow(unused_variables)]
             fn __rustango_load_related_my(
                 &mut self,
@@ -366,7 +366,7 @@ macro_rules! __impl_sqlite_load_related {
     ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
-        impl $crate::sql::LoadRelatedSqlite for $struct {
+        impl $crate::__rt::sql::LoadRelatedSqlite for $struct {
             #[allow(unused_variables)]
             fn __rustango_load_related_sqlite(
                 &mut self,
@@ -1437,9 +1437,26 @@ pub mod __rt {
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
         __text_column_impls,
     };
-    pub use crate::{
-        audit, contenttypes, core, list_params, logging, migrate, query, soft_delete, sql,
-    };
+    pub use crate::{audit, contenttypes, core, list_params, logging, migrate, query, soft_delete};
+    /// `crate::sql` plus the traits only derived code names:
+    ///
+    /// ```
+    /// use rustango::__rt::sql::MysqlAutoIdSet as _;
+    /// ```
+    ///
+    /// which the public module does not carry:
+    ///
+    /// ```compile_fail
+    /// use rustango::sql::MysqlAutoIdSet as _;
+    /// ```
+    pub mod sql {
+        pub use crate::sql::backend::MysqlAutoIdSet;
+        #[cfg(feature = "mysql")]
+        pub use crate::sql::executor::LoadRelatedMy;
+        #[cfg(feature = "sqlite")]
+        pub use crate::sql::executor::LoadRelatedSqlite;
+        pub use crate::sql::*;
+    }
     // Third-party crates, so derives need no direct dependency on them.
     #[cfg(feature = "admin")]
     pub use ::axum;

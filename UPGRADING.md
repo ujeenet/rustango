@@ -162,6 +162,8 @@ untouched.
 
 - The doc-hidden `rustango::__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum` and `__private_runtime` are gone; derives reach the crate through `rustango::__rt` (also hidden, not public API). Code that named them depends on the crate directly instead.
 
+- `rustango::sql::LoadRelatedMy`, `LoadRelatedSqlite` and `MysqlAutoIdSet` are no longer public; derives still implement them. `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*` markers are hidden from the docs and may change: in generic code bound on `QuerySet<T>: FetcherPool<T>` (or the other extension traits) instead.
+
 Removed (each was `#[deprecated]`):
 
 - Derived `<child>_set_pool`, `save_pool`, `delete_pool`, `insert_pool`: drop the `_pool` suffix (`save`, `delete`, `insert`, `<child>_set`).
