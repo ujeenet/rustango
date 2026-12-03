@@ -604,6 +604,7 @@ async fn the_backend_column_stays_plain_text(pool: &Pool) {
         BackendKind::Postgres => "postgres",
         BackendKind::MySql => "mysql",
         BackendKind::Sqlite => "sqlite",
+        _ => unreachable!("unhandled backend"),
     };
     assert_eq!(rows[0].0, want);
     let row = db_server::get(&env.registry, "plain").await.unwrap();
