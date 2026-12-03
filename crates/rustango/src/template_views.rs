@@ -1460,7 +1460,7 @@ fn list_context(
         );
     }
     rows.insert("object_list".to_owned(), Value::Array(object_list));
-    ctx.extend(Context::from_value(Value::Object(rows)).expect("an object"));
+    ctx.extend(Context::from_serialize(&Value::Object(rows)).expect("an object"));
     ctx.insert("page", &page);
     ctx.insert("page_size", &page_size);
     ctx.insert("total", &total);
@@ -1746,7 +1746,7 @@ async fn handle_detail(
     let mut ctx = Context::new();
     ctx.insert("object", &object);
     if !state.vs.context_object_name.is_empty() {
-        ctx.insert(&state.vs.context_object_name, &object);
+        ctx.insert(state.vs.context_object_name.clone(), &object);
     }
 
     render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
@@ -4594,7 +4594,7 @@ async fn handle_template_view(
 ) -> Response {
     let mut ctx = Context::new();
     for (k, v) in &state.vs.context {
-        ctx.insert(k, v);
+        ctx.insert(k.clone(), v);
     }
     render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
 }
@@ -5120,7 +5120,7 @@ mod tenant {
         let mut ctx = Context::new();
         ctx.insert("object", &object);
         if !state.vs.context_object_name.is_empty() {
-            ctx.insert(&state.vs.context_object_name, &object);
+            ctx.insert(state.vs.context_object_name.clone(), &object);
         }
         super::render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
     }

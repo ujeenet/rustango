@@ -62,7 +62,7 @@ fn templates() -> &'static tera::Tera {
 /// If the template is missing or the context is not an object. Both
 /// are bugs the tests catch.
 pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String {
-    let mut tera_ctx = tera::Context::from_value(ctx).expect("admin context is an object");
+    let mut tera_ctx = tera::Context::from_serialize(&ctx).expect("admin context is an object");
     // Inline tags carry it so a strict `[security] csp` runs them (#1703).
     tera_ctx.insert(
         "csp_nonce",

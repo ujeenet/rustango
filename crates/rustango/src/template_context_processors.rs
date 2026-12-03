@@ -76,7 +76,7 @@ pub fn apply_to_context(ctx: &mut Context, parts: &Parts) {
             if ctx.contains_key(&k) {
                 continue;
             }
-            ctx.insert(&k, &v);
+            ctx.insert(k.clone(), &v);
         }
     }
 }
@@ -166,7 +166,7 @@ mod tests {
             if ctx.contains_key(&k) {
                 continue;
             }
-            ctx.insert(&k, &v);
+            ctx.insert(k.clone(), &v);
         }
         let json = ctx.into_json();
         let obj = json.as_object().unwrap();

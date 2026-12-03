@@ -93,13 +93,14 @@ impl EmailRenderer {
     /// The Tera error when a template does not parse.
     pub fn from_pairs(pairs: Vec<(&str, &str)>) -> Result<Self, EmailRenderError> {
         let mut tera = crate::template_extensions::html_tera();
-        tera.add_raw_templates(pairs)?;
+        tera.add_raw_templates(pairs)
+            .map_err(EmailRenderError::from)?;
         Ok(Self::from_html_tera(tera))
     }
 
     fn from_html_tera(html: Tera) -> Self {
         let mut text = html.clone();
-        text.autoescape_on(Vec::new());
+        text.autoescape_on(Vec::<&str>::new());
         Self { html, text }
     }
 

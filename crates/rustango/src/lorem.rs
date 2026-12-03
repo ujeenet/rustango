@@ -379,8 +379,9 @@ pub fn paragraphs(count: usize, common: bool) -> String {
 #[cfg(feature = "template_views")]
 mod tera_fn {
     use super::{paragraphs, words};
+    use serde_json::{to_value, Value};
     use std::collections::HashMap;
-    use tera::{to_value, Tera, Value};
+    use tera::Tera;
 
     /// Register a `lorem` Tera function. Tera has no positional args,
     /// so the call shape is `{{ lorem(count=N, method="w") }}`.
@@ -395,10 +396,10 @@ mod tera_fn {
     /// {{ lorem(count=20, method="w") }}
     /// ```
     pub fn register_functions(tera: &mut Tera) {
-        tera.register_function("lorem", lorem);
+        tera.register_function("lorem", crate::template_extensions::adapt_function(lorem));
     }
 
-    fn lorem(args: &HashMap<String, Value>) -> tera::Result<Value> {
+    fn lorem(args: &HashMap<String, Value>) -> crate::template_extensions::Result<Value> {
         let count = args
             .get("count")
             .and_then(|v| v.as_u64())

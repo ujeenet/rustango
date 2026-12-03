@@ -1292,16 +1292,19 @@ pub(crate) fn stamp_cookie_into_context(
 /// doesn't blow up on accidental wiring.
 #[cfg(feature = "template_views")]
 pub fn register_csrf_filter(tera: &mut tera::Tera) {
-    tera.register_filter("csrf_input", csrf_input_filter);
+    tera.register_filter(
+        "csrf_input",
+        crate::template_extensions::adapt_filter(csrf_input_filter),
+    );
 }
 
 #[cfg(feature = "template_views")]
 fn csrf_input_filter(
-    value: &tera::Value,
-    _: &std::collections::HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
+    value: &serde_json::Value,
+    _: &std::collections::HashMap<String, serde_json::Value>,
+) -> crate::template_extensions::Result<serde_json::Value> {
     if let Some(s) = value.as_str() {
-        Ok(tera::Value::String(csrf_input_html(s)))
+        Ok(serde_json::Value::String(csrf_input_html(s)))
     } else {
         Ok(value.clone())
     }

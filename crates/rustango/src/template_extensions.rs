@@ -13,14 +13,14 @@
 //! use std::collections::HashMap;
 //! use serde_json::Value;
 //!
-//! fn shout(value: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+//! fn shout(value: &Value, _args: &HashMap<String, Value>) -> crate::template_extensions::Result<Value> {
 //!     Ok(Value::String(
 //!         value.as_str().unwrap_or("").to_uppercase() + "!"
 //!     ))
 //! }
 //! rustango::register_template_filter!("shout", shout);
 //!
-//! fn build_version(_args: &HashMap<String, Value>) -> tera::Result<Value> {
+//! fn build_version(_args: &HashMap<String, Value>) -> crate::template_extensions::Result<Value> {
 //!     Ok(Value::String(env!("CARGO_PKG_VERSION").to_string()))
 //! }
 //! rustango::register_template_function!("build_version", build_version);
@@ -55,11 +55,98 @@ use std::collections::HashMap;
 use serde_json::Value;
 use tera::Tera;
 
-/// Signature Tera's `register_filter` expects from a plain fn.
-pub type TeraFilterFn = fn(&Value, &HashMap<String, Value>) -> tera::Result<Value>;
+/// Error a JSON-adapter filter or function returns. `?` works on
+/// `serde_json::Error` and `String`, as `tera::Error` did on Tera 1.
+#[derive(Debug)]
+pub struct Error(String);
 
-/// Signature Tera's `register_function` expects from a plain fn.
-pub type TeraFunctionFn = fn(&HashMap<String, Value>) -> tera::Result<Value>;
+impl Error {
+    /// An error with this message (Tera 1's `crate::template_extensions::Error::msg`).
+    pub fn msg(m: impl std::fmt::Display) -> Self {
+        Self(m.to_string())
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<String> for Error {
+    fn from(e: String) -> Self {
+        Self(e)
+    }
+}
+
+impl From<tera::Error> for Error {
+    fn from(e: tera::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+/// Result of a JSON-adapter filter or function.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Signature of a filter on the JSON adapter (Tera 1's shape).
+pub type TeraFilterFn = fn(&Value, &HashMap<String, Value>) -> Result<Value>;
+
+/// Signature of a function on the JSON adapter (Tera 1's shape).
+pub type TeraFunctionFn = fn(&HashMap<String, Value>) -> Result<Value>;
+
+fn kwargs_to_json(kwargs: &tera::Kwargs) -> tera::TeraResult<HashMap<String, Value>> {
+    kwargs
+        .iter()
+        .map(|(k, v)| {
+            let v = serde_json::to_value(v).map_err(|e| tera::Error::message(e))?;
+            Ok((k.to_string(), v))
+        })
+        .collect()
+}
+
+fn json_to_tera(v: &Value) -> tera::Value {
+    tera::Value::from_serializable(v)
+}
+
+/// Wrap a Tera 1-shaped filter for Tera 2: one serde round trip each way per call.
+pub fn adapt_filter<F>(
+    f: F,
+) -> impl Fn(&tera::Value, tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value>
+       + Send
+       + Sync
+       + 'static
+where
+    F: Fn(&Value, &HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
+    move |v: &tera::Value, kwargs: tera::Kwargs, _: &tera::State| {
+        let input = serde_json::to_value(v).map_err(tera::Error::message)?;
+        let args = kwargs_to_json(&kwargs)?;
+        let out = f(&input, &args).map_err(tera::Error::message)?;
+        Ok(json_to_tera(&out))
+    }
+}
+
+/// Wrap a Tera 1-shaped function for Tera 2.
+pub fn adapt_function<F>(
+    f: F,
+) -> impl Fn(tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value> + Send + Sync + 'static
+where
+    F: Fn(&HashMap<String, Value>) -> Result<Value> + Send + Sync + 'static,
+{
+    move |kwargs: tera::Kwargs, _: &tera::State| {
+        let args = kwargs_to_json(&kwargs)?;
+        let out = f(&args).map_err(tera::Error::message)?;
+        Ok(json_to_tera(&out))
+    }
+}
 
 /// One filter registration. Build it with
 /// [`crate::register_template_filter!`].
@@ -103,7 +190,9 @@ pub fn help_html(text: &str) -> String {
     let parts: Vec<&str> = text.split('`').collect();
     let mut out = String::with_capacity(text.len() + 16);
     for (i, part) in parts.iter().enumerate() {
-        let escaped = tera::escape_html(part);
+        let mut buf = Vec::with_capacity(part.len());
+        tera::escape_html(part, &mut buf).expect("Vec write");
+        let escaped = String::from_utf8(buf).expect("escaped utf-8");
         if i % 2 == 1 && i + 1 < parts.len() {
             out.push_str("<code>");
             out.push_str(&escaped);
@@ -120,14 +209,9 @@ pub fn help_html(text: &str) -> String {
 
 /// Register [`help_html`] as the `help_html` filter; its output is safe markup.
 pub fn register_help_filter(tera: &mut Tera) {
-    tera.register_filter(
-        "help_html",
-        |v: &serde_json::Value, _: &std::collections::HashMap<String, serde_json::Value>| {
-            Ok(serde_json::Value::String(help_html(
-                v.as_str().unwrap_or_default(),
-            )))
-        },
-    );
+    tera.register_filter("help_html", |v: &str, _: tera::Kwargs, _: &tera::State| {
+        help_html(v)
+    });
 }
 
 /// [`html_tera`] loaded from `glob`, e.g. `"templates/**/*"`. A template
@@ -135,23 +219,11 @@ pub fn register_help_filter(tera: &mut Tera) {
 ///
 /// # Errors
 /// The Tera error when a template does not parse or the glob is bad.
-pub fn html_tera_from_glob(glob: &str) -> tera::Result<Tera> {
-    let mut tera = Tera::new(glob)?;
-    let with_bom: Vec<(String, String)> = tera
-        .templates
-        .values()
-        .filter_map(|t| {
-            let path = t.path.as_deref()?;
-            let bytes = std::fs::read(path).ok()?;
-            bytes.starts_with(&[0xEF, 0xBB, 0xBF]).then_some(())?;
-            let text = crate::text_file::read(std::path::Path::new(path)).ok()?;
-            Some((t.name.clone(), text))
-        })
-        .collect();
-    if !with_bom.is_empty() {
-        tera.add_raw_templates(with_bom)?;
-    }
+pub fn html_tera_from_glob(glob: &str) -> tera::TeraResult<Tera> {
+    // SPIKE: Tera 2 hides `templates`; the BOM re-read needs a custom loader.
+    let mut tera = Tera::new();
     tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+    tera.load_from_glob(glob)?;
     Ok(tera)
 }
 
@@ -162,10 +234,10 @@ pub fn html_tera_from_glob(glob: &str) -> tera::Result<Tera> {
 /// `upper`, replaces that built-in.
 pub fn apply_to_tera(tera: &mut Tera) {
     for entry in inventory::iter::<TemplateFilter> {
-        tera.register_filter(entry.name, entry.filter);
+        tera.register_filter(entry.name, adapt_filter(entry.filter));
     }
     for entry in inventory::iter::<TemplateFunction> {
-        tera.register_function(entry.name, entry.function);
+        tera.register_function(entry.name, adapt_function(entry.function));
     }
 }
 
@@ -175,7 +247,7 @@ pub fn apply_to_tera(tera: &mut Tera) {
 /// use std::collections::HashMap;
 /// use serde_json::Value;
 ///
-/// fn shout(v: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+/// fn shout(v: &Value, _args: &HashMap<String, Value>) -> crate::template_extensions::Result<Value> {
 ///     Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
 /// }
 /// rustango::register_template_filter!("shout", shout);
@@ -201,7 +273,7 @@ macro_rules! register_template_filter {
 /// use std::collections::HashMap;
 /// use serde_json::Value;
 ///
-/// fn version(_args: &HashMap<String, Value>) -> tera::Result<Value> {
+/// fn version(_args: &HashMap<String, Value>) -> crate::template_extensions::Result<Value> {
 ///     Ok(Value::String(env!("CARGO_PKG_VERSION").to_string()))
 /// }
 /// rustango::register_template_function!("version", version);
@@ -299,12 +371,15 @@ mod tests {
     /// in a function body, so the real wiring is tested elsewhere.
     #[test]
     fn fn_pointer_coercion_smoke_test() {
-        fn upper(v: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+        fn upper(
+            v: &Value,
+            _args: &HashMap<String, Value>,
+        ) -> crate::template_extensions::Result<Value> {
             Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
         }
         let f: TeraFilterFn = upper;
         let mut tera = Tera::default();
-        tera.register_filter("upper_custom", f);
+        tera.register_filter("upper_custom", crate::template_extensions::adapt_filter(f));
         tera.add_raw_template("t.html", r#"{{ "hi" | upper_custom }}"#)
             .unwrap();
         let r = tera.render("t.html", &tera::Context::new()).unwrap();

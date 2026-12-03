@@ -59,7 +59,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tera::{Tera, Value};
+use serde_json::Value;
+use tera::Tera;
 
 use super::Translator;
 
@@ -80,24 +81,33 @@ pub fn register_with(
     let t_fn = Arc::clone(&resolve);
     tera.register_function(
         "translate",
-        move |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let key = args
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or_else(|| tera::Error::msg("translate(): missing required `key` argument"))?;
-            Ok(Value::String(do_translate(&t_fn(), key, args)))
-        },
+        crate::template_extensions::adapt_function(
+            move |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let key = args.get("key").and_then(Value::as_str).ok_or_else(|| {
+                    crate::template_extensions::Error::msg(
+                        "translate(): missing required `key` argument",
+                    )
+                })?;
+                Ok(Value::String(do_translate(&t_fn(), key, args)))
+            },
+        ),
     );
 
     let t_filter = Arc::clone(&resolve);
     tera.register_filter(
         "translate",
-        move |value: &Value, args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let key = value.as_str().ok_or_else(|| {
-                tera::Error::msg("translate filter: input must be a string (the translation key)")
-            })?;
-            Ok(Value::String(do_translate(&t_filter(), key, args)))
-        },
+        crate::template_extensions::adapt_filter(
+            move |value: &Value,
+                  args: &HashMap<String, Value>|
+                  -> crate::template_extensions::Result<Value> {
+                let key = value.as_str().ok_or_else(|| {
+                    crate::template_extensions::Error::msg(
+                        "translate filter: input must be a string (the translation key)",
+                    )
+                })?;
+                Ok(Value::String(do_translate(&t_filter(), key, args)))
+            },
+        ),
     );
 
     // Count-aware translation (CLDR plural rules). Selects the plural
@@ -112,23 +122,30 @@ pub fn register_with(
     let t_plural = resolve;
     tera.register_function(
         "translate_plural",
-        move |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let key = args.get("key").and_then(Value::as_str).ok_or_else(|| {
-                tera::Error::msg("translate_plural(): missing required `key` argument")
-            })?;
-            let n = args.get("n").and_then(Value::as_i64).ok_or_else(|| {
-                tera::Error::msg("translate_plural(): missing required integer `n` argument")
-            })?;
-            let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-            let interp = collect_interp(args, &["key", "n", "locale"]);
-            let interp_refs: Vec<(&str, &str)> = interp.iter().map(|(k, v)| (*k, &**v)).collect();
-            Ok(Value::String(t_plural().translate_plural(
-                locale,
-                key,
-                n,
-                &interp_refs,
-            )))
-        },
+        crate::template_extensions::adapt_function(
+            move |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let key = args.get("key").and_then(Value::as_str).ok_or_else(|| {
+                    crate::template_extensions::Error::msg(
+                        "translate_plural(): missing required `key` argument",
+                    )
+                })?;
+                let n = args.get("n").and_then(Value::as_i64).ok_or_else(|| {
+                    crate::template_extensions::Error::msg(
+                        "translate_plural(): missing required integer `n` argument",
+                    )
+                })?;
+                let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
+                let interp = collect_interp(args, &["key", "n", "locale"]);
+                let interp_refs: Vec<(&str, &str)> =
+                    interp.iter().map(|(k, v)| (*k, &**v)).collect();
+                Ok(Value::String(t_plural().translate_plural(
+                    locale,
+                    key,
+                    n,
+                    &interp_refs,
+                )))
+            },
+        ),
     );
 
     // RTL layout support — two ways to ask for the locale's direction:
@@ -141,17 +158,21 @@ pub fn register_with(
     //   {% if is_rtl(locale=LANG) %}<link rel="stylesheet" href="rtl.css">{% endif %}
     tera.register_function(
         "get_text_direction",
-        |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-            Ok(Value::String(super::text_direction(locale).to_owned()))
-        },
+        crate::template_extensions::adapt_function(
+            |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
+                Ok(Value::String(super::text_direction(locale).to_owned()))
+            },
+        ),
     );
     tera.register_function(
         "is_rtl",
-        |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-            Ok(Value::Bool(super::is_rtl_language(locale)))
-        },
+        crate::template_extensions::adapt_function(
+            |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
+                Ok(Value::Bool(super::is_rtl_language(locale)))
+            },
+        ),
     );
 
     // Language picker helpers (sibling to RTL detection above).
@@ -165,21 +186,25 @@ pub fn register_with(
     //   </option>
     tera.register_function(
         "language_display_name",
-        |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-            Ok(Value::String(
-                super::language_display_name(locale).to_owned(),
-            ))
-        },
+        crate::template_extensions::adapt_function(
+            |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
+                Ok(Value::String(
+                    super::language_display_name(locale).to_owned(),
+                ))
+            },
+        ),
     );
     tera.register_function(
         "language_native_name",
-        |args: &HashMap<String, Value>| -> tera::Result<Value> {
-            let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
-            Ok(Value::String(
-                super::language_native_name(locale).to_owned(),
-            ))
-        },
+        crate::template_extensions::adapt_function(
+            |args: &HashMap<String, Value>| -> crate::template_extensions::Result<Value> {
+                let locale = args.get("locale").and_then(Value::as_str).unwrap_or("");
+                Ok(Value::String(
+                    super::language_native_name(locale).to_owned(),
+                ))
+            },
+        ),
     );
 }
 
