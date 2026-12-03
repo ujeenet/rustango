@@ -98,16 +98,17 @@ fn redirect_for(
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
     login_path: &str,
-    allowed: Option<&crate::host_validation::AllowedHostsLayer>,
+    allowed: Option<&crate::middleware::host_validation::AllowedHostsLayer>,
     slug: &str,
 ) -> Option<String> {
-    let host = crate::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
+    let host = crate::http::urls::HostAuthority::parse(headers.get(header::HOST)?.to_str().ok()?)?;
     if allowed.is_some_and(|a| !a.permits(&host.to_string())) {
         tracing::warn!(target: "rustango::admin::sso", %host, "SSO refused: the Host is not an allowed host");
         return None;
     }
-    let scheme = crate::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-        .unwrap_or("https");
+    let scheme =
+        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
+            .unwrap_or("https");
     Some(format!("{scheme}://{host}{login_path}/sso/{slug}/callback"))
 }
 
@@ -472,7 +473,7 @@ mod second_factor {
             )
             .await;
         }
-        let Some(pending) = crate::cookies::cookie_from_headers(&headers, PENDING_COOKIE)
+        let Some(pending) = crate::http::cookies::cookie_from_headers(&headers, PENDING_COOKIE)
             .and_then(|v| open(secret, v))
         else {
             return login_error(&state, "expired");
@@ -605,7 +606,8 @@ mod redirect_tests {
             h
         };
         let ext = axum::http::Extensions::new();
-        let allowed = crate::host_validation::AllowedHostsLayer::new(["admin.example.com"]);
+        let allowed =
+            crate::middleware::host_validation::AllowedHostsLayer::new(["admin.example.com"]);
         let go = |host: &str, a| super::redirect_for(&headers(host), &ext, "/login", a, "g");
         assert_eq!(
             go("admin.example.com:8443", Some(&allowed)).as_deref(),

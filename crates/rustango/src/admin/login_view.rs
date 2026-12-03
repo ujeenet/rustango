@@ -185,7 +185,7 @@ async fn render_login_form(
     // The SSO start seals the landing; pass on only one it accepts.
     #[cfg(feature = "admin-sso")]
     if let Some(n) = admin_next(state, next) {
-        let q = format!("?next={}", crate::url_codec::url_encode(&n));
+        let q = format!("?next={}", crate::http::url_codec::url_encode(&n));
         for b in &mut sso_providers {
             b.login_url.push_str(&q);
         }
@@ -706,7 +706,7 @@ async fn change_password_submit(
     // The same session, re-bound to the new hash: it keeps its expiry (an
     // SSO sign-in may have minted a shorter one).
     let minted = state.config.session_secret.as_ref().and_then(|secret| {
-        let val = crate::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
+        let val = crate::http::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
         Some((secret, session::decode_full(secret, val)?.1.exp))
     });
     if let Some((secret, exp)) = minted {
@@ -1107,7 +1107,7 @@ async fn logout_submit(
     let meta = meta_from_parts(&extensions, &headers, Some("/logout"));
 
     let decoded = state.config.session_secret.as_ref().and_then(|secret| {
-        let val = crate::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
+        let val = crate::http::cookies::cookie_from_headers(&headers, SESSION_COOKIE)?;
         Some((secret, session::decode_full(secret, val)?))
     });
     // Best-effort, so the signal carries the user id and username when
@@ -1260,7 +1260,7 @@ impl SessionGate {
             Some(n) => Redirect::to(&format!(
                 "{}?next={}",
                 self.login_path,
-                crate::url_codec::url_encode(&n)
+                crate::http::url_codec::url_encode(&n)
             )),
             None => Redirect::to(&self.login_path),
         }
@@ -1274,7 +1274,7 @@ impl SessionGate {
 fn forbidden_page(session: &AdminSession, logout_path: &str) -> Response {
     let username = crate::text::html_escape(&session.username);
     let logout_path = crate::text::html_escape(logout_path);
-    let nonce = crate::csp_nonce::nonce_attr();
+    let nonce = crate::middleware::csp_nonce::nonce_attr();
     // `/logout` sits behind the CSRF layer.
     let csrf_input = super::helpers::current_csrf_input();
     let body = format!(
@@ -1296,14 +1296,19 @@ fn forbidden_page(session: &AdminSession, logout_path: &str) -> Response {
          </body></html>"
     );
     // Its sign-out form beats a generic error page.
-    (StatusCode::FORBIDDEN, crate::errors::KeepBody, Html(body)).into_response()
+    (
+        StatusCode::FORBIDDEN,
+        crate::http::error_pages::KeepBody,
+        Html(body),
+    )
+        .into_response()
 }
 
 fn read_session_cookie(
     req: &Request<Body>,
     secret: &AdminSessionSecret,
 ) -> Option<(AdminSession, session::CookieAuth)> {
-    let val = crate::cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)?;
+    let val = crate::http::cookies::cookie_from_headers(req.headers(), SESSION_COOKIE)?;
     session::decode_full(secret, val)
 }
 
@@ -1580,8 +1585,10 @@ mod prefix_tests {
     #[tokio::test]
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);
-        let res =
-            crate::csp_nonce::scoped("N0nce", async { forbidden_page(&session, "/logout") }).await;
+        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
+            forbidden_page(&session, "/logout")
+        })
+        .await;
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();

@@ -191,7 +191,7 @@ async fn bulk_post(
     uri: &str,
     rows: &[serde_json::Value],
 ) -> (StatusCode, String, usize) {
-    use rustango::test_assertions::QueryCounter;
+    use rustango::testkit::assertions::QueryCounter;
     let body = serde_json::to_string(rows).unwrap();
     QueryCounter::scope(async {
         let resp = app(pool)

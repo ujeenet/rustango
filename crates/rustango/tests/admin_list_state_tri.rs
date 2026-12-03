@@ -541,12 +541,12 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
         }
         let app = b.build();
         let req = Request::builder().uri("/adminls_item?year=2024");
-        rustango::test_assertions::QueryCounter::scope(async move {
+        rustango::testkit::assertions::QueryCounter::scope(async move {
             let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK);
             let bytes = res.into_body().collect().await.unwrap().to_bytes();
             let body = String::from_utf8_lossy(&bytes).into_owned();
-            (rustango::test_assertions::QueryCounter::current(), body)
+            (rustango::testkit::assertions::QueryCounter::current(), body)
         })
         .await
     };

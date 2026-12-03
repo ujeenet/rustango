@@ -374,8 +374,8 @@ fn check_key_len(secret: &[u8]) -> Result<(), JwtError> {
     Ok(())
 }
 
-// HMAC-SHA256 lives in `crate::crypto`, shared by every caller.
-use crate::crypto::hmac_sha256;
+// HMAC-SHA256 lives in `crate::crypto::internal`, shared by every caller.
+use crate::crypto::internal::hmac_sha256;
 
 #[cfg(test)]
 mod tests {

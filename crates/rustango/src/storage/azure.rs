@@ -53,7 +53,7 @@ use super::{
     Storage, StorageError,
 };
 use super::{encode_key, encode_query};
-use crate::crypto::hmac_sha256;
+use crate::crypto::internal::hmac_sha256;
 
 /// REST version sent on every request and signed into every SAS.
 /// 2019-12-12 raised Put Blob to 5000 MiB; 2020-12-06 set the SAS
@@ -785,7 +785,7 @@ mod tests {
             .1
             .split('&')
             .find_map(|p| p.strip_prefix(&format!("{name}=")))
-            .map(crate::url_codec::percent_decode_path)
+            .map(crate::http::url_codec::percent_decode_path)
     }
 
     #[test]
@@ -1460,7 +1460,7 @@ mod tests {
                 .split(['?', '&', ' '])
                 .find_map(|p| p.strip_prefix("blockid="))
                 .unwrap();
-            let id = crate::url_codec::percent_decode_path(id);
+            let id = crate::http::url_codec::percent_decode_path(id);
             assert!(
                 testing::header(&b.head, "if-none-match").is_none(),
                 "{}",

@@ -110,7 +110,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -377,7 +377,7 @@ impl From<bool> for MediaDecision {
 /// - **There is no timeout here.** A policy that hangs pins its
 ///   request. The gate touches no pool, but a policy that queries holds
 ///   a connection from its own pool while it hangs. Mount
-///   [`crate::request_timeout`] on the outer router for a bound.
+///   [`crate::middleware::request_timeout`] on the outer router for a bound.
 /// - **Do not hold a lock across the `.await`.** "Check a cache, else
 ///   hit the database" compiles, but a `tokio::sync::Mutex` held across
 ///   the await serializes the whole media surface. Take the lock, read,
@@ -749,7 +749,7 @@ fn gate_body_limit(method: &axum::http::Method, path: &str) -> Option<usize> {
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::url_codec::percent_decode_path)
+        .map(crate::http::url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
     match s.as_slice() {
@@ -795,7 +795,7 @@ fn classify(
     let seg: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::url_codec::percent_decode_path)
+        .map(crate::http::url_codec::percent_decode_path)
         .collect();
     let s: Vec<&str> = seg.iter().map(String::as_str).collect();
 
@@ -823,7 +823,7 @@ fn classify(
     let recursive = query.is_some_and(|q| {
         q.split('&').any(|p| {
             let key = p.split('=').next().unwrap_or(p);
-            crate::url_codec::url_decode(key) == "recursive"
+            crate::http::url_codec::url_decode(key) == "recursive"
         })
     });
 

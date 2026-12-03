@@ -50,7 +50,7 @@ async fn cache_set_get_json_round_trips() {
 // §11.128 — webhook signing + signature verification.
 #[test]
 fn webhook_sign_then_verify_round_trip() {
-    use rustango::webhook::{sign, verify_signature, SignatureFormat};
+    use rustango::http::webhook::{sign, verify_signature, SignatureFormat};
     let secret = b"webhook-secret-32-bytes-or-more!!!!!!!!";
     let body = b"{\"event\":\"post.created\",\"id\":42}";
     let sig = sign(SignatureFormat::HexSha256, secret, body).unwrap();
@@ -61,7 +61,7 @@ fn webhook_sign_then_verify_round_trip() {
 // §11.128 — GitHub-style `sha256=<hex>` prefix format.
 #[test]
 fn webhook_github_prefix_format() {
-    use rustango::webhook::{sign, verify_signature, SignatureFormat};
+    use rustango::http::webhook::{sign, verify_signature, SignatureFormat};
     let secret = b"webhook-secret-32-bytes-or-more!!!!!!!!";
     let body = b"{\"event\":\"x\"}";
     let sig = sign(SignatureFormat::HexSha256WithPrefix, secret, body).unwrap();
@@ -72,7 +72,7 @@ fn webhook_github_prefix_format() {
 // §11.92 — signed URL: sign + verify_at honors expiry.
 #[test]
 fn signed_url_sign_then_verify_at_respects_expiry() {
-    use rustango::signed_url::{sign_at, verify_at};
+    use rustango::crypto::signed_url::{sign_at, verify_at};
     let secret = b"signed-url-32-bytes-or-more!!!!!!!!!!!!!";
     let signed = sign_at(
         "https://blog.example.com/admin/import?file=2026-Q2.csv",
@@ -89,7 +89,7 @@ fn signed_url_sign_then_verify_at_respects_expiry() {
 // §11.92 — signed URL without expiry (`None` ttl) verifies forever.
 #[test]
 fn signed_url_no_expiry_always_verifies() {
-    use rustango::signed_url::{sign, verify};
+    use rustango::crypto::signed_url::{sign, verify};
     let secret = b"signed-url-32-bytes-or-more!!!!!!!!!!!!!";
     let signed = sign("https://blog.example.com/feed.atom", secret, None);
     verify(&signed, secret).expect("no-expiry signed URL verifies");

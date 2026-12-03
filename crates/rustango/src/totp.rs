@@ -141,7 +141,7 @@ pub fn matched_step_at(
             Ok(c) => c,
             Err(_) => continue,
         };
-        if crate::crypto::constant_time_compare(
+        if crate::crypto::internal::constant_time_compare(
             hotp(&secret.0, counter, digits).as_bytes(),
             code.as_bytes(),
         ) {
@@ -234,8 +234,8 @@ fn base32_decode(input: &str) -> Option<Vec<u8>> {
 // ------------------------------------------------------------------ helpers
 
 // The otpauth label and issuer use the RFC 3986 unreserved set, so
-// route through the shared `crate::url_codec::url_encode`.
-use crate::url_codec::url_encode;
+// route through the shared `crate::http::url_codec::url_encode`.
+use crate::http::url_codec::url_encode;
 
 #[cfg(test)]
 mod tests {

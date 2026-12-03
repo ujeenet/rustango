@@ -251,11 +251,11 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
 }
 
 /// Compile a static directory into the binary as a
-/// `rustango::static_files::EmbeddedDir`. The path is relative to the
+/// `rustango::http::static_files::EmbeddedDir`. The path is relative to the
 /// crate's `Cargo.toml`; names starting with `.` are left out.
 ///
 /// ```text
-/// static ASSETS: rustango::static_files::EmbeddedDir = rustango::embed_static!("static");
+/// static ASSETS: rustango::http::static_files::EmbeddedDir = rustango::embed_static!("static");
 /// ```
 ///
 /// Edits to embedded files rebuild the crate; a new file needs a

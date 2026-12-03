@@ -455,7 +455,7 @@ framework.
 
 ```rust
 use std::sync::Arc;
-use rustango::errors::ErrorPagesLayer;
+use rustango::http::error_pages::ErrorPagesLayer;
 
 let tera = Arc::new(rustango::template_extensions::html_tera_from_glob("templates/**/*.html")?);
 let app = rustango::server::Builder::from_env().await?
@@ -467,11 +467,11 @@ let app = rustango::server::Builder::from_env().await?
 propre routeur, montez-le avec `ErrorPagesRouterExt` et ajoutez le fallback 404 :
 
 ```rust
-use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
 
 let app = Router::new()
     .route("/projects", get(projects))
-    .fallback(rustango::errors::not_found)
+    .fallback(rustango::http::error_pages::not_found)
     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 ```
 
@@ -500,7 +500,7 @@ plus anciens restent désactivés tant qu'ils n'ajoutent pas la section.
 | Tout autre client (`fetch`, curl) | Corps inchangé ; un corps vide reçoit le message en texte brut |
 | JSON / problem+json | Inchangé, sauf s'il porte un `Message` et qu'un navigateur ou htmx demande |
 | `HEAD` | Inchangé |
-| Une réponse marquée `rustango::errors::KeepBody` | Inchangée |
+| Une réponse marquée `rustango::http::error_pages::KeepBody` | Inchangée |
 
 **Un corps d'erreur `text/html` est remplacé lui aussi**, sauf si la réponse est
 marquée `KeepBody` : marquez toute page d'erreur HTML que vous construisez vous-même.
@@ -580,11 +580,11 @@ même en code.
 
 ### Le message
 
-Un handler donne des mots à la page avec `rustango::errors::Message`, une
+Un handler donne des mots à la page avec `rustango::http::error_pages::Message`, une
 extension de réponse, ou avec `PageError`, qui en porte un :
 
 ```rust
-use rustango::errors::{Message, PageError};
+use rustango::http::error_pages::{Message, PageError};
 
 async fn project(Path(slug): Path<String>) -> Result<Html<String>, PageError> {
     let project = find_project(&slug)
@@ -638,7 +638,7 @@ pour faire de même.
 Une app qui avait son propre middleware `error_pages` peut supprimer :
 
 - le middleware (`from_fn(error_pages)`) et son `.fallback(not_found)` ;
-- sa table titres/messages : `rustango::errors::error_words` est la même table ;
+- sa table titres/messages : `rustango::http::error_pages::error_words` est la même table ;
 - son extension de message privée : renvoyez `PageError` ou `Message` ;
 - le clonage d'en-têtes/extensions qu'il faisait pour poser le CSRF et trouver l'utilisateur.
 

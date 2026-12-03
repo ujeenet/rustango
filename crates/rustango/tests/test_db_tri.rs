@@ -6,7 +6,7 @@
 use rustango::core::Model as _;
 use rustango::fixtures::{Fixture, FixtureError};
 use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, ForeignKey, Pool};
-use rustango::test_db::{truncate_tables, with_rollback, with_truncate_after};
+use rustango::testkit::db::{truncate_tables, with_rollback, with_truncate_after};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

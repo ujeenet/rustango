@@ -37,7 +37,7 @@ fn jwt_secret() -> &'static [u8] {
     static SECRET: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     SECRET.get_or_init(|| match std::env::var("SHOWCASE_JWT_SECRET") {
         Ok(s) if !s.is_empty() => s.into_bytes(),
-        _ => rustango::random::get_random_token_urlsafe(64).into_bytes(),
+        _ => rustango::crypto::random::get_random_token_urlsafe(64).into_bytes(),
     })
 }
 

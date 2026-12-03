@@ -109,7 +109,7 @@ fn field_names(body: &str) -> BTreeSet<String> {
 }
 
 fn access_log_fields() -> BTreeSet<String> {
-    let s = src("access_log.rs");
+    let s = src("middleware/access_log.rs");
     // `tracing::$level!` too: the three emit sites share one field list
     // in a local `macro_rules! emit`. Without this needle the scan finds
     // nothing, which the `parsed 0 fields` assertion below catches.
@@ -120,7 +120,7 @@ fn access_log_fields() -> BTreeSet<String> {
 }
 
 fn tracing_layer_fields() -> BTreeSet<String> {
-    let s = src("tracing_layer.rs");
+    let s = src("middleware/tracing_layer.rs");
     let mut f = field_names(&macro_bodies(&s, &["info_span!"]));
     // `span.record("x", v)` is the same field, filled in later.
     for (i, m) in s.match_indices(".record(\"") {

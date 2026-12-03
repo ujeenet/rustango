@@ -384,7 +384,7 @@ respuestas HTTP reales sin arrancar un servidor:
 use myblog::blog::models::Author;
 use myblog::blog::post_view_set::PostViewSet;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use rustango::Auto;
 use serde_json::json;
 

@@ -14,8 +14,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt as _};
-use rustango::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt as _};
+use rustango::middleware::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt as _};
+use rustango::middleware::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt as _};
 use tower::ServiceExt;
 
 #[tokio::test]

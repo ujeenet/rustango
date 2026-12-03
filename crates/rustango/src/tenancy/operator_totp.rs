@@ -75,7 +75,7 @@ impl DeviceTable for OperatorTotp {
     const PENDING: &'static str = "pending_secret";
 
     fn seal(owner: i64, secret: &TotpSecret) -> Result<String, ExecError> {
-        crate::aead::encrypt(&secret.0, &aad(owner))
+        crate::crypto::aead::encrypt(&secret.0, &aad(owner))
             .map(|b64| format!("{SEALED_V1}{b64}"))
             .map_err(|_| {
                 ExecError::Driver(sqlx::Error::Configuration(
@@ -86,7 +86,7 @@ impl DeviceTable for OperatorTotp {
 
     fn open(owner: i64, stored: &str) -> Option<TotpSecret> {
         let b64 = stored.strip_prefix(SEALED_V1)?;
-        let bytes = crate::aead::decrypt(b64, &aad(owner)).ok()?;
+        let bytes = crate::crypto::aead::decrypt(b64, &aad(owner)).ok()?;
         (bytes.len() >= crate::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
     }
 
@@ -99,8 +99,9 @@ impl DeviceTable for OperatorTotp {
 /// current key, for `reseal-tenant-secrets`.
 pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
     let b64 = stored.strip_prefix(SEALED_V1).ok_or("not a sealed value")?;
-    let plain = crate::aead::decrypt(b64, &aad(operator_id)).map_err(|e| format!("{e:?}"))?;
-    crate::aead::encrypt(&plain, &aad(operator_id))
+    let plain =
+        crate::crypto::aead::decrypt(b64, &aad(operator_id)).map_err(|e| format!("{e:?}"))?;
+    crate::crypto::aead::encrypt(&plain, &aad(operator_id))
         .map(|b64| format!("{SEALED_V1}{b64}"))
         .map_err(|e| format!("cannot seal: {e:?}"))
 }

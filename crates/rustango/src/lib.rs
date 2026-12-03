@@ -515,10 +515,8 @@ pub mod sql;
 /// ambient context unless it is carried deliberately.
 pub mod task_context;
 
-/// Test-support helpers (schema builders from `Model::SCHEMA` + model
-/// factories). Dev-only: `#[cfg(test)]` for this crate's own tests,
-/// `feature = "testkit"` for external integration tests.
-#[cfg(any(test, feature = "testkit"))]
+/// Test support: schema builders and factories (`testkit` feature), the
+/// test client and server, assertions, tags, fixtures and DB isolation.
 pub mod testkit;
 
 /// Soft-delete query helpers — `active_filter` / `trashed_filter` /
@@ -580,26 +578,6 @@ pub mod events;
 /// [`prunable::Prunable`] + [`register_prunable!`].
 pub mod prunable;
 
-/// CORS middleware — [`cors::CorsLayer`] for axum routers.
-#[cfg(feature = "_http_layers")]
-pub mod cors;
-
-/// Token-bucket rate limiting middleware — [`rate_limit::RateLimitLayer`].
-/// Per-IP, per-header, or global. Returns 429 with `Retry-After` when exhausted.
-#[cfg(feature = "_http_layers")]
-pub mod rate_limit;
-
-/// Cache-backed rate limiting middleware — a fixed-window counter over the
-/// [`cache::Cache`] trait. Pair it with `RedisCache` to enforce one limit
-/// across several processes. See [`rate_limit_cache::CacheRateLimitLayer`].
-#[cfg(all(feature = "admin", feature = "cache"))]
-pub mod rate_limit_cache;
-
-/// Health check endpoints — `/health` (liveness) + `/ready` (readiness).
-/// See [`health::health_router`].
-#[cfg(feature = "_http_layers")]
-pub mod health;
-
 /// Email backends — [`email::Mailer`] trait + console/in-memory/null backends.
 #[cfg(feature = "email")]
 pub mod email;
@@ -630,34 +608,22 @@ pub mod mailable;
 /// [`jsonapi::to_resource`] + [`jsonapi::to_collection`].
 pub mod jsonapi;
 
-/// Shared HMAC-SHA256 / SHA-256 / hex primitives, plus `constant_time_compare`.
-/// Internal: for raw HMAC, depend on `hmac` + `sha2` directly. The cfg list
-/// covers every feature that needs one of these primitives.
-#[cfg(any(
-    feature = "_signing",
-    feature = "storage-s3",
-    feature = "csrf",
-    feature = "totp",
-    feature = "tenancy",
-    feature = "passkey",
-))]
-pub(crate) mod crypto;
-
-/// The one codec for signed, expiring cookies and tokens (`SealedToken`).
-#[cfg(any(feature = "csrf", feature = "passkey", feature = "oauth2"))]
-pub mod sealed;
-
-/// AEAD sealing shared by `EncryptedString` and sealed tenant secrets.
-#[cfg(feature = "_aead")]
-pub(crate) mod aead;
-
 /// Attribute casts — `Cast<C>` field wrapper + `CastValue` trait, with the
 /// `EncryptedString` AEAD-at-rest built-in.
 #[cfg(feature = "casts")]
 pub mod casts;
 
+/// HTTP building blocks — error pages, cookies, URLs, SSE, webhooks, static files.
+pub mod http;
+
+/// HTTP middleware — CORS, rate limits, security headers, logging, timeouts.
+pub mod middleware;
+
+/// Cryptography helpers — signing, signed URLs, secrets, sealed tokens, random strings.
+pub mod crypto;
+
 /// Lowercase-hex codec, no external deps. It sits outside
-/// [`crate::crypto`] so always-on callers (pagination cursors,
+/// [`crate::crypto::internal`] so always-on callers (pagination cursors,
 /// `row_to_json` binary arms) can use it without the crypto deps.
 pub(crate) mod hex;
 /// Owner-only files created without following a link.
@@ -667,11 +633,6 @@ pub(crate) mod text_file;
 
 /// The credential word list, and its matcher for log and audit redaction.
 pub(crate) mod secret_keys;
-
-/// URL / IRI / URI helpers — `url_encode`, `uri_to_iri`, `iri_to_uri`,
-/// `escape_uri_path`, `filepath_to_uri`, `urlsafe_base64_encode` /
-/// `_decode` and friends. Pure `std`, so it is always compiled.
-pub mod url_codec;
 
 /// AWS-style canonical request signed with SHA-256, replay-bounded
 /// by an X-Date tolerance window. See [`hmac_auth::HmacAuthLayer`].
@@ -740,18 +701,6 @@ pub use error::{RustangoError, RustangoResult};
 #[cfg(feature = "storage")]
 pub mod storage;
 
-/// Test client — fire HTTP requests against an `axum::Router` in tests
-/// without binding a real socket. See [`test_client::TestClient`].
-#[cfg(any(feature = "admin", feature = "test-client"))]
-pub mod test_client;
-
-/// Live HTTP server for tests. Binds an `axum::Router` to a random
-/// localhost port on a background task. Use it
-/// when in-process [`test_client::TestClient`] routing is not enough, for
-/// example with Selenium, websockets, or code that reads the host header.
-#[cfg(any(feature = "admin", feature = "test-client"))]
-pub mod test_server;
-
 /// Typed environment variable readers — `required` / `with_default` /
 /// `optional` / `list` / `duration_secs` / `duration_millis`.
 pub mod env;
@@ -759,15 +708,6 @@ pub mod env;
 /// Internationalization (i18n) — translation lookups + Accept-Language negotiation.
 /// See [`i18n::Translator`] and [`i18n::negotiate_language`].
 pub mod i18n;
-
-/// HTTP content negotiation — pick the best response format from the
-/// client's `Accept` header. See [`content_negotiation::negotiate`].
-pub mod content_negotiation;
-
-/// ETag middleware — hashes 2xx response bodies, returns 304 when
-/// `If-None-Match` matches. See [`etag::EtagLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod etag;
 
 /// In-process scheduled task runner — fire async jobs at fixed intervals.
 /// See [`scheduler::Scheduler`].
@@ -779,32 +719,6 @@ pub mod scheduler;
 #[cfg(feature = "admin")]
 pub mod api_version;
 
-/// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
-pub mod csv;
-
-/// axum response wrapper for CSV exports — sets Content-Type +
-/// optional Content-Disposition so browsers prompt a "Save as…"
-/// download. See [`csv_response::CsvResponse`].
-#[cfg(feature = "admin")]
-pub mod csv_response;
-
-/// Pluggable secrets backend — [`secrets::Secrets`] trait + [`secrets::EnvSecrets`]
-/// + [`secrets::InMemorySecrets`].
-#[cfg(feature = "secrets")]
-pub mod secrets;
-
-/// HTTP access log middleware — one tracing event per request with
-/// method / path / status / duration / IP. See [`access_log::AccessLogLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod access_log;
-
-/// Ambient tenant identity for log lines — the per-request slot the
-/// resolver fills and the access log reads back. Without a resolver the
-/// slot stays empty and no tenant is logged. See [`tenant_log::record`] /
-/// [`tenant_log::current`].
-#[cfg(feature = "_http_layers")]
-pub mod tenant_log;
-
 /// Test fixture loader — seed a database from JSON files.
 /// See [`fixtures::Fixture`].
 pub mod fixtures;
@@ -814,90 +728,8 @@ pub mod fixtures;
 #[cfg(feature = "totp")]
 pub mod totp;
 
-/// Text utilities — slugify, html_escape, truncate.
+/// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
-
-/// Request ID middleware — assign per-request correlation IDs,
-/// honor a trusted proxy's `X-Request-Id` for end-to-end propagation. See
-/// [`request_id::RequestIdLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod request_id;
-
-/// IP allowlist / blocklist middleware. See [`ip_filter::IpFilterLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod ip_filter;
-
-/// Host-header allowlist middleware — refuses a request whose `Host` is
-/// not on the list. See [`host_validation::AllowedHostsLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod host_validation;
-
-/// HTTP → HTTPS redirect middleware, with exempt path prefixes and a
-/// trusted proxy header. See [`ssl_redirect::SslRedirectLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod ssl_redirect;
-
-/// Request body size limit middleware — fast `Content-Length` rejection
-/// returning structured `413 Payload Too Large` JSON. Replaces axum's
-/// per-extractor `DefaultBodyLimit`. See [`body_limit::BodyLimitLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod body_limit;
-
-/// Per-request handler timeout — stops a handler that runs too long and
-/// returns `504 Gateway Timeout`, so a stuck query or external call cannot
-/// pile up. `Cli::with_settings_from_env()` wires it from
-/// `Settings.server.request_timeout_secs`. See
-/// [`request_timeout::RequestTimeoutLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod request_timeout;
-
-#[cfg(feature = "_axum")]
-pub mod atomic_request;
-
-/// Real-IP extraction for apps behind a trusted reverse proxy. Reads
-/// `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP` or RFC 7239
-/// `Forwarded` and puts the client IP in the request extensions. See
-/// [`real_ip::RealIpLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod real_ip;
-
-/// Idempotency-key middleware (Stripe-shape) — replays a stored
-/// successful response when a write request arrives with the same
-/// `Idempotency-Key`. Backed by any [`cache::Cache`]. See
-/// [`idempotency::IdempotencyLayer`].
-#[cfg(all(feature = "admin", feature = "cache"))]
-pub mod idempotency;
-
-/// Maintenance-mode middleware — flip a shared flag and new requests get
-/// 503 with `Retry-After`, while requests already running finish. Use it
-/// to drain traffic before a deploy or migration. See
-/// [`maintenance::MaintenanceFlag`] + [`maintenance::MaintenanceLayer`].
-#[cfg(feature = "admin")]
-pub mod maintenance;
-
-/// Trailing-slash redirect middleware — canonicalize URL paths so
-/// `/posts` and `/posts/` do not split your traffic.
-/// See [`trailing_slash::TrailingSlashLayer`].
-#[cfg(feature = "admin")]
-pub mod trailing_slash;
-
-/// Static file serving — read files from a directory with sensible
-/// `Content-Type`, `Cache-Control`, `Last-Modified`, and 304 support.
-/// See [`static_files::StaticFiles`] + [`static_files::static_router`].
-#[cfg(feature = "_http_layers")]
-pub mod static_files;
-
-/// HTTP method override — rewrite POST to PUT/PATCH/DELETE from the
-/// `X-HTTP-Method-Override` header or a `_method` form field, so HTML forms
-/// can drive REST routes. See [`method_override::MethodOverrideLayer`].
-#[cfg(feature = "admin")]
-pub mod method_override;
-
-/// RFC 7807 "Problem Details for HTTP APIs" — standardized error
-/// responses with `application/problem+json`. Sister to
-/// [`api_errors`]. See [`problem_details::ProblemDetails`].
-#[cfg(feature = "admin")]
-pub mod problem_details;
 
 /// Feature flags / killswitches backed by [`cache::Cache`] —
 /// boolean killswitch + per-user override + stable percentage rollout.
@@ -922,23 +754,6 @@ pub mod sessions;
 /// See [`metrics::MetricsRegistry`] + [`metrics::metrics_router`].
 pub mod metrics;
 
-/// Per-request `tracing` span with OpenTelemetry field names and
-/// `traceparent` header propagation. Add `tracing_opentelemetry::layer()`
-/// to your subscriber to get distributed tracing. See
-/// [`tracing_layer::TracingLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod tracing_layer;
-
-/// `Server-Timing` header middleware — surface per-request stage
-/// durations to the browser DevTools "Network" panel. See
-/// [`server_timing::ServerTimingLayer`] + [`server_timing::Timings`].
-#[cfg(feature = "admin")]
-pub mod server_timing;
-
-/// Webhook signature verification (HMAC-SHA256). See [`webhook::verify_signature`].
-#[cfg(feature = "webhook")]
-pub mod webhook;
-
 /// Outbound webhook delivery — POSTs HMAC-signed JSON through the
 /// background job queue, so retries with backoff come for free. See
 /// [`webhook_delivery::WebhookSubscription`].
@@ -952,20 +767,6 @@ pub mod webhook_delivery;
     feature = "http-client"
 ))]
 mod cidr;
-
-/// Outbound HTTP that refuses private, loopback and cloud-metadata targets.
-/// See [`outbound::Egress`] and [`outbound::resolve_public`].
-#[cfg(any(
-    feature = "webhook-delivery",
-    feature = "oauth2",
-    feature = "http-client"
-))]
-pub mod outbound;
-
-/// Standardized API error responses. See [`api_errors::ApiError`].
-/// Needs only axum, so every HTTP surface can answer in this shape.
-#[cfg(feature = "_axum")]
-pub mod api_errors;
 
 /// Generic API key generation + verification (argon2id-hashed).
 /// See [`api_keys::generate_key`] / [`api_keys::verify_key`].
@@ -987,40 +788,11 @@ pub mod passkey;
 /// See [`pagination::LinkHeaderBuilder`].
 pub mod pagination;
 
-/// Security headers middleware — HSTS / X-Frame-Options / nosniff /
-/// Referrer-Policy / Permissions-Policy / CSP. See [`security_headers::SecurityHeadersLayer`].
-#[cfg(feature = "_http_layers")]
-pub mod security_headers;
-
-/// Per-request CSP nonce middleware — makes a fresh random nonce per
-/// request, exposes it as `Extension<Nonce>`, and replaces
-/// `'nonce-__RUSTANGO_NONCE__'` in the CSP header, so inline
-/// `<script nonce="...">` tags pass a strict CSP. See
-/// [`csp_nonce::CspNonceLayer`]. Built with `admin` too: `[security]`
-/// mounts it so the bundled admin pages pass a strict CSP (#1703).
-#[cfg(any(feature = "admin", feature = "csp-nonce"))]
-pub mod csp_nonce;
-
-/// Signed URL helpers — HMAC-SHA256 with optional expiry.
-/// See [`signed_url::sign`] / [`signed_url::verify`].
-#[cfg(feature = "signed_url")]
-pub mod signed_url;
-
 /// First-run welcome page — confidence signal that rustango is wired up.
 /// Mount under `/` while bootstrapping; replace once you have content.
 /// See [`welcome::welcome_router`].
 #[cfg(feature = "_http_layers")]
 pub mod welcome;
-
-/// Debug profiling panel at `/__debug__/` — Telescope/Debug-Toolbar-shape.
-/// **DEV ONLY** — captures per-request telemetry. See [`debug_panel`].
-#[cfg(all(feature = "admin", feature = "tenancy"))]
-pub mod debug_panel;
-
-/// Browser auto-reload — refreshes pages when the server restarts.
-/// **DEV ONLY** — pairs with `cargo watch -x run`. See [`livereload`].
-#[cfg(all(feature = "admin", feature = "tenancy"))]
-pub mod livereload;
 
 /// One-call tracing-subscriber setup. See [`logging::setup`] / [`logging::Setup`].
 pub mod logging;
@@ -1041,17 +813,6 @@ pub mod login_field;
 /// password login. See [`login_throttle::LoginThrottle`].
 #[cfg(feature = "admin")]
 pub mod login_throttle;
-
-/// Broadcast event bus — fan-out for SSE / WebSocket / signal-driven push.
-/// See [`sse::EventBus`].
-#[cfg(feature = "sse")]
-pub mod sse;
-
-/// WebSocket handler scaffold — fan-out via [`sse::EventBus`] with auto
-/// JSON encode/decode + keep-alive ping. See [`ws::WsHub`] +
-/// [`ws::ws_handler`].
-#[cfg(feature = "websocket")]
-pub mod ws;
 
 /// OAuth2 / OIDC social login. Works with plain OAuth2 providers (GitHub,
 /// Discord) and OIDC ones (Google, Microsoft, Keycloak) through their
@@ -1074,29 +835,6 @@ pub mod sso;
 /// Mount with [`mcp::router`] (single tenant) or [`mcp::tenant_router`].
 #[cfg(feature = "mcp")]
 pub mod mcp;
-
-/// Opinionated HTTP client — `reqwest` wrapper with sane timeouts,
-/// retry on idempotent verbs / transient failures, default User-Agent.
-/// See [`http_client::HttpClient`].
-#[cfg(feature = "http-client")]
-pub mod http_client;
-
-/// HTTP `QUERY` method routing (RFC 10008) — `query(handler)` and
-/// `.query()` chaining on axum's `MethodRouter`. See
-/// [`http_query::QueryRouterExt`].
-#[cfg(feature = "_http_layers")]
-pub mod http_query;
-
-/// Method-adaptive params extractor — [`params::Params`] reads the query
-/// string on GET/HEAD and the body on QUERY, so one handler serves both.
-#[cfg(feature = "admin")]
-pub mod params;
-
-/// Response compression middleware — gzip and deflate. Honors
-/// `Accept-Encoding` and skips bodies that are already compressed. See
-/// [`compression::CompressionLayer`].
-#[cfg(feature = "compression")]
-pub mod compression;
 
 /// OpenAPI 3.1 spec builder + Swagger UI / Redoc viewer routes.
 /// Hand-build a spec with [`openapi::OpenApiSpec`] and mount it under
@@ -1156,31 +894,11 @@ pub mod template_context_processors;
 #[cfg(feature = "_tera")]
 pub mod template_extensions;
 
-/// Handler shortcuts — `get_object_or_404` / `get_list_or_404`
-/// / `render` / `redirect`. See [`shortcuts`].
-#[cfg(feature = "template_views")]
-pub mod shortcuts;
-
-/// HTML error pages: the [`errors::Message`] extension, and (with
-/// `template_views`) the layer that dresses 4xx/5xx responses.
-#[cfg(feature = "_axum")]
-pub mod errors;
-
 /// Human-readable template filters — `intcomma`, `intword`,
 /// `naturalsize`, `ordinal`, `apnumber`, `naturaltime`, `naturalday`.
 /// See [`humanize`].
 #[cfg(feature = "template_views")]
 pub mod humanize;
-
-/// Number formatter — `numberformat::format(value,
-/// decimal_sep, decimal_pos, grouping, thousand_sep)`. Thousands
-/// grouping, per-locale separators, optional fixed decimal width.
-pub mod numberformat;
-
-/// Elapsed-time wording — [`timesince`](timesince::timesince) /
-/// [`timeuntil`](timesince::timeuntil), with a `depth` control
-/// ("4 days, 6 hours"). The Tera filter wrappers live in [`humanize`].
-pub mod timesince;
 
 /// Everyday template filters — `pluralize`,
 /// `truncatewords`, `linebreaks`, `default_if_none`. See
@@ -1210,82 +928,14 @@ pub mod clock;
 /// `Auto<i64>` surrogate plus `unique_together`. See [`composite_pk`].
 pub mod composite_pk;
 
-/// Named URL reversal — build a URL from a route name and its params,
-/// instead of formatting paths by hand. Pair with [`register_url!`].
-pub mod urls;
-
-/// Random-string helpers — `get_random_string`,
-/// `get_random_token_urlsafe`. CSPRNG-backed, so they suit session IDs,
-/// reset tokens and verification codes.
-#[cfg(feature = "_rand")]
-pub mod random;
-
-/// Base36 integer encoding — used in password reset
-/// URLs and other URL-friendly opaque IDs. `int_to_base36(n)` +
-/// `base36_to_int(s)` round-trip.
-pub mod base36;
-
-/// Base62 integer encoding — the `[0-9A-Za-z]` alphabet, for
-/// short URL IDs. Like base36 but case-sensitive, so 6 bits per character.
-pub mod base62;
-
-/// Lorem ipsum generators — placeholder text for demos, test
-/// fixtures and template scaffolds. `lorem::words(n)`,
-/// `lorem::paragraphs(n)`, `lorem::sentence()`.
-#[cfg(feature = "_rand")]
-pub mod lorem;
-
-/// HTTP date parser and formatter — reads RFC 1123, RFC 850
-/// and asctime forms per RFC 7231; writes IMF-fixdate.
-/// `http_date::http_date(secs)` + `parse_http_date(s)`.
-pub mod http_date;
-
-/// ISO 8601 date / time / datetime / duration parsers —
-/// `dateparse::{parse_date, parse_time, parse_datetime, parse_duration}`.
-pub mod dateparse;
-
-/// Date format-character expander — turns a template format
-/// string such as `{{ obj|date:"Y-m-d H:i" }}` into the matching output.
-pub mod dateformat;
-
-/// Month / weekday name lookups —
-/// `month_full(m)`, `month_abbr(m)`, `month_ap(m)`,
-/// `weekday_full(d)`, `weekday_abbr(d)`. English-only by design
-/// (i18n is a separate concern).
-pub mod dates;
-
-/// Value signer — `signing::Signer::sign(value)` and
-/// `signing::TimestampSigner` with a TTL. Use it for signed payloads such
-/// as password reset tokens, magic links and signed cookies.
-#[cfg(feature = "_signing")]
-pub mod signing;
-
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
 #[cfg(feature = "_axum")]
 pub mod bearer;
 
-/// `Vary` header merging for the response layers.
-#[cfg(all(feature = "_axum", feature = "_tower"))]
-pub(crate) mod vary;
-
-/// `Set-Cookie` builder — `Cookie::new(name, value)
-/// .path("/").max_age(secs).http_only().secure().same_site(...).build()`
-/// returns an axum-ready `HeaderValue`. Use it instead of writing cookie
-/// strings by hand.
-pub mod cookies;
-
-/// Per-route HTTP method allowlists as tower middleware — `require_GET`,
-/// `require_POST`, `require_safe`. A method that is not allowed gets
-/// `405 Method Not Allowed` with an `Allow:` header listing the rest.
-#[cfg(feature = "_axum")]
-pub mod http_methods;
-
 /// Flash messages — `messages.success/info/warning/error/debug`
 /// stored in a signed cookie until the next page renders them.
 // Reads and writes cookies through axum, so `_signing` alone (webhook, oauth2) is not enough.
-#[cfg(all(feature = "_signing", feature = "_axum"))]
-pub mod messages;
 
 /// Access gates — `login_required` middleware and
 /// `?next=` round-trip helpers.
@@ -1341,13 +991,6 @@ pub mod sitemaps;
 /// [`syndication::render_atom`].
 pub mod syndication;
 
-/// Table-driven HTTP redirects. Build a
-/// [`redirects::RedirectMap`] in code or from a CSV and mount
-/// [`redirects::redirects_middleware`]. A matching request returns
-/// 301/302 with the canonical URL in `Location`, query string kept.
-#[cfg(feature = "_axum")]
-pub mod redirects;
-
 /// Static "flat pages" — about, terms, privacy. Build a
 /// [`flatpages::FlatPageMap`] (path → [`flatpages::FlatPage`]) and mount
 /// [`flatpages::flatpages_middleware`]. A matching request serves the page
@@ -1355,40 +998,6 @@ pub mod redirects;
 /// to you.
 #[cfg(feature = "_axum")]
 pub mod flatpages;
-
-/// Test assertion helpers — `assert_contains` /
-/// `assert_redirects` / `assert_status` / `assert_messages` over axum
-/// responses, plus `query_counter` (re-exported from `sql`). The response
-/// assertions carry their own `_axum` gate.
-pub mod test_assertions;
-
-/// Tag-based test filtering — label a test and run a subset with
-/// `manage test --tag fast --exclude-tag slow`. Put `tags!("slow")` at the
-/// top of a `#[test]` body and it skips itself when
-/// `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` filter it out.
-pub mod test_filter;
-
-/// Shared test fixtures — the [`setup_test_data!`] /
-/// [`setup_test_data_async!`] macros build the fixture once per process
-/// (per file under `cargo test`, per test under nextest).
-pub mod test_data;
-
-/// Test factories — build model instances for tests without repeating
-/// struct literals. A [`test_factory::Sequence`] counter plus the
-/// [`test_factory::Factory`] trait with `build_batch`.
-pub mod test_factory;
-
-/// Test-only Settings overlay — installs a
-/// per-task [`config::Settings`] overlay, so tests change configuration
-/// without touching process-global state. `Settings::load` /
-/// `load_from_env` return the overlay while it is active.
-#[cfg(feature = "config")]
-pub mod test_settings;
-
-/// Test-time DB isolation.
-/// [`test_db::with_rollback`] runs an async closure in a transaction that
-/// always rolls back, so one test's writes never reach the next.
-pub mod test_db;
 
 /// `manage dbshell` — spawn `psql` / `mysql` / `sqlite3` for the current
 /// `DATABASE_URL`.
@@ -1416,18 +1025,20 @@ pub mod manage;
 #[cfg(feature = "runtime")]
 pub use rustango_macros::main;
 
+include!("moved_modules.rs");
+
 /// Everything `rustango-macros` emits, reached as `::rustango::__rt::…`, so
 /// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]
 pub mod __rt {
     #[cfg(feature = "forms")]
     pub use crate::forms;
+    #[cfg(feature = "_http_layers")]
+    pub use crate::http::static_files;
     #[cfg(feature = "openapi")]
     pub use crate::openapi;
     #[cfg(feature = "serializer")]
     pub use crate::serializer;
-    #[cfg(feature = "_http_layers")]
-    pub use crate::static_files;
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub use crate::viewset;
     pub use crate::{

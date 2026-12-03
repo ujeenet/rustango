@@ -32,10 +32,10 @@ use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::extractors::{SessionUser, Tenant};
-use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
+use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::JobQueue as _;
-use rustango::real_ip::RealIpRouterExt as _;
+use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
@@ -377,7 +377,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
 
 /// The proxies whose `X-Forwarded-For` this deployment believes, from
 /// `TRUSTED_PROXIES` (comma-separated CIDRs). Unset trusts none.
-fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
+fn real_ip_layer() -> rustango::middleware::real_ip::RealIpLayer {
     let nets: Vec<String> = std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
@@ -385,7 +385,7 @@ fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
-    let layer = rustango::real_ip::RealIpLayer::default();
+    let layer = rustango::middleware::real_ip::RealIpLayer::default();
     if nets.is_empty() {
         return layer;
     }

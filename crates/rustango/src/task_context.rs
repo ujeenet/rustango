@@ -140,7 +140,8 @@ pub(crate) struct Inherited {
     #[cfg(feature = "signals")]
     quiet: Option<bool>,
     #[cfg(feature = "_http_layers")]
-    tenant_label: Option<std::sync::Arc<std::sync::OnceLock<crate::tenant_log::TenantLabel>>>,
+    tenant_label:
+        Option<std::sync::Arc<std::sync::OnceLock<crate::middleware::tenant_log::TenantLabel>>>,
     #[cfg(feature = "config")]
     settings: Option<crate::config::Settings>,
 }
@@ -182,9 +183,9 @@ impl Inherited {
             #[cfg(feature = "signals")]
             quiet: grab(&crate::signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]
-            tenant_label: grab(&crate::tenant_log::TENANT),
+            tenant_label: grab(&crate::middleware::tenant_log::TENANT),
             #[cfg(feature = "config")]
-            settings: grab(&crate::test_settings::OVERLAY),
+            settings: grab(&crate::testkit::settings::OVERLAY),
         }
     }
 
@@ -197,9 +198,13 @@ impl Inherited {
         #[cfg(feature = "signals")]
         let fut = scoped(&crate::signals::SUPPRESS_SIGNALS, self.quiet, fut);
         #[cfg(feature = "_http_layers")]
-        let fut = scoped(&crate::tenant_log::TENANT, self.tenant_label, fut);
+        let fut = scoped(
+            &crate::middleware::tenant_log::TENANT,
+            self.tenant_label,
+            fut,
+        );
         #[cfg(feature = "config")]
-        let fut = scoped(&crate::test_settings::OVERLAY, self.settings, fut);
+        let fut = scoped(&crate::testkit::settings::OVERLAY, self.settings, fut);
         fut.await
     }
 
@@ -212,9 +217,9 @@ impl Inherited {
         #[cfg(feature = "signals")]
         let f = move || sync_scoped(&crate::signals::SUPPRESS_SIGNALS, self.quiet, f);
         #[cfg(feature = "_http_layers")]
-        let f = move || sync_scoped(&crate::tenant_log::TENANT, self.tenant_label, f);
+        let f = move || sync_scoped(&crate::middleware::tenant_log::TENANT, self.tenant_label, f);
         #[cfg(feature = "config")]
-        let f = move || sync_scoped(&crate::test_settings::OVERLAY, self.settings, f);
+        let f = move || sync_scoped(&crate::testkit::settings::OVERLAY, self.settings, f);
         f()
     }
 }

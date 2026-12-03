@@ -216,8 +216,8 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
             let action_url = format!(
                 "{}/{}/{}",
                 state.config.admin_prefix,
-                crate::url_codec::url_encode(&entry.entity_table),
-                crate::url_codec::url_encode(&entry.entity_pk),
+                crate::http::url_codec::url_encode(&entry.entity_table),
+                crate::http::url_codec::url_encode(&entry.entity_pk),
             );
             serde_json::json!({
                 "table": entry.entity_table,
@@ -749,8 +749,8 @@ pub(crate) async fn table_view(
             // A detail URL needs a pk. Rows without one keep plain
             // cell content.
             // A trashed row has no detail page.
-            let pk_path =
-                (!pk_raw.is_empty() && !trashed).then(|| crate::url_codec::url_encode(&pk_raw));
+            let pk_path = (!pk_raw.is_empty() && !trashed)
+                .then(|| crate::http::url_codec::url_encode(&pk_raw));
             let detail_href = pk_path.as_ref().map(|pk| {
                 format!(
                     "{prefix}/{table}/{pk}",
@@ -1712,7 +1712,7 @@ pub(crate) fn post_save_redirect(
 ) -> String {
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
-        let pk = crate::url_codec::url_encode(pk_value);
+        let pk = crate::http::url_codec::url_encode(pk_value);
         format!("{admin_prefix}/{table}/{pk}")
     } else if form.contains_key("_addanother") {
         // `/new`, not `/add` — that is the route `urls.rs` mounts.
@@ -2028,7 +2028,7 @@ pub(crate) async fn detail_view(
             "label_plural": model.display_label_plural(),
         },
         // Links carry the key as one encoded segment or query value.
-        "pk_path": crate::url_codec::url_encode(&pk_text),
+        "pk_path": crate::http::url_codec::url_encode(&pk_text),
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
@@ -2511,7 +2511,7 @@ pub(crate) async fn edit_form(
 ) -> Result<Response, AdminError> {
     // No `{table}.change`: the save would be refused, so show the read-only detail.
     if state.is_read_only(resolve_model(&state, &table)?.table) {
-        let pk = crate::url_codec::url_encode(&pk_raw);
+        let pk = crate::http::url_codec::url_encode(&pk_raw);
         let detail = format!("{}/{table}/{pk}", state.config.admin_prefix);
         return Ok(Redirect::to(&detail).into_response());
     }
@@ -3283,7 +3283,9 @@ fn refused_delete(
         "{} is still referenced by {by}; delete or change those first.",
         model.name
     );
-    if crate::errors::accepts_html(&parts.headers) && !parts.headers.contains_key("hx-request") {
+    if crate::http::error_pages::accepts_html(&parts.headers)
+        && !parts.headers.contains_key("hx-request")
+    {
         let ctx = serde_json::json!({
             "model": {
                 "name": model.name,

@@ -71,7 +71,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
     /// admin's catch-all.
-    static_dirs: Vec<(String, crate::static_files::StaticFiles)>,
+    static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
     /// Whether to mount request observability at all, set by
     /// [`Builder::observability`].
     ///
@@ -89,7 +89,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     observability: bool,
     /// The access-log layer, when request logging is on. `None` with
     /// `observability == true` means "span and request id, no log line".
-    access_log: Option<crate::access_log::AccessLogLayer>,
+    access_log: Option<crate::middleware::access_log::AccessLogLayer>,
     /// Query params the span redacts, when the caller has named them.
     ///
     /// `None` means **derive from `access_log`**, which is what the
@@ -102,23 +102,23 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// Applied to the outermost router, so the tenant login, tenant
     /// admin and operator console carry them too (#1699).
     #[cfg(feature = "admin")]
-    security_headers: Option<crate::security_headers::SecurityHeadersLayer>,
+    security_headers: Option<crate::middleware::security_headers::SecurityHeadersLayer>,
     /// Same reason: the Host allowlist and HTTPS redirect must see the
     /// tenant and console routes too (#1700).
     #[cfg(feature = "admin")]
-    allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
+    allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
     #[cfg(feature = "admin")]
-    ssl_redirect: Option<crate::ssl_redirect::SslRedirectLayer>,
+    ssl_redirect: Option<crate::middleware::ssl_redirect::SslRedirectLayer>,
     /// The api router's own cap, also put on the tenant admin and the
     /// operator console, which it never covered.
     #[cfg(feature = "_http_layers")]
-    body_limit: Option<crate::body_limit::BodyLimitLayer>,
+    body_limit: Option<crate::middleware::body_limit::BodyLimitLayer>,
     #[cfg(feature = "_http_layers")]
-    pub(crate) request_timeout: Option<crate::request_timeout::RequestTimeoutLayer>,
+    pub(crate) request_timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
     /// Outermost, so the access log and every throttle see its
     /// `TrustedRealIp` (#1745).
     #[cfg(feature = "_http_layers")]
-    real_ip: Option<crate::real_ip::RealIpLayer>,
+    real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
     /// Opt-in `X-Org`-style fallback after the host resolvers (#1856).
     header_resolver: Option<HeaderResolver>,
     /// Serves requests that resolve no tenant; `None` routes them as before.
@@ -127,9 +127,9 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     brand_storage: Option<crate::storage::BoxedStorage>,
     /// Wraps both Host branches, inside the security headers.
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::errors::ErrorPagesLayer>,
+    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
     /// Wraps the app's own routes in one transaction per write request.
-    atomic_requests: Option<crate::atomic_request::AtomicRequests>,
+    atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
     /// Framework auth routes merged with `api`, outside `atomic_requests`.
     auth_routes: Option<ApiRouter>,
     _phantom: PhantomData<DB>,
@@ -231,7 +231,7 @@ impl<DB: Database> Builder<DB> {
     /// block on its tenant's pool: a response that is not 2xx/3xx, or a
     /// panic, rolls back every write it made there. The tenant admin, login,
     /// SSO, operator console and [`Self::auth_routes`] are not wrapped. See
-    /// [`crate::atomic_request`].
+    /// [`crate::middleware::atomic_request`].
     ///
     /// Each write request holds one tenant pool connection until it ends;
     /// on Postgres boot warns when `scoped_pool_max_connections` is below 8.
@@ -239,7 +239,10 @@ impl<DB: Database> Builder<DB> {
     /// # Errors (at [`Self::into_router`])
     /// A tenant pool cache cap of 0, which would rebuild a pool per lookup.
     #[must_use]
-    pub fn atomic_requests(mut self, requests: crate::atomic_request::AtomicRequests) -> Self {
+    pub fn atomic_requests(
+        mut self,
+        requests: crate::middleware::atomic_request::AtomicRequests,
+    ) -> Self {
         self.atomic_requests = Some(requests);
         self
     }
@@ -249,7 +252,7 @@ impl<DB: Database> Builder<DB> {
     /// framework layers (panics, body limit, CSRF, timeouts). Off by default.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::errors::ErrorPagesLayer) -> Self {
+    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
         self
     }
@@ -261,7 +264,7 @@ impl<DB: Database> Builder<DB> {
     #[must_use]
     pub fn security_headers(
         mut self,
-        layer: crate::security_headers::SecurityHeadersLayer,
+        layer: crate::middleware::security_headers::SecurityHeadersLayer,
     ) -> Self {
         self.security_headers = Some(layer);
         self
@@ -271,7 +274,10 @@ impl<DB: Database> Builder<DB> {
     /// (#1700). `Cli` calls this from `[security] allowed_hosts`.
     #[cfg(feature = "admin")]
     #[must_use]
-    pub fn allowed_hosts(mut self, layer: crate::host_validation::AllowedHostsLayer) -> Self {
+    pub fn allowed_hosts(
+        mut self,
+        layer: crate::middleware::host_validation::AllowedHostsLayer,
+    ) -> Self {
         self.allowed_hosts = Some(layer);
         self
     }
@@ -280,7 +286,10 @@ impl<DB: Database> Builder<DB> {
     /// calls this from `[security] secure_ssl_redirect`.
     #[cfg(feature = "admin")]
     #[must_use]
-    pub fn ssl_redirect(mut self, layer: crate::ssl_redirect::SslRedirectLayer) -> Self {
+    pub fn ssl_redirect(
+        mut self,
+        layer: crate::middleware::ssl_redirect::SslRedirectLayer,
+    ) -> Self {
         self.ssl_redirect = Some(layer);
         self
     }
@@ -290,7 +299,7 @@ impl<DB: Database> Builder<DB> {
     /// this from `[server] max_body_bytes`.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn body_limit(mut self, layer: crate::body_limit::BodyLimitLayer) -> Self {
+    pub fn body_limit(mut self, layer: crate::middleware::body_limit::BodyLimitLayer) -> Self {
         self.body_limit = Some(layer);
         self
     }
@@ -299,7 +308,10 @@ impl<DB: Database> Builder<DB> {
     /// router keeps its own layer. `Cli` calls this from `[server] request_timeout_secs`.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn request_timeout(mut self, layer: crate::request_timeout::RequestTimeoutLayer) -> Self {
+    pub fn request_timeout(
+        mut self,
+        layer: crate::middleware::request_timeout::RequestTimeoutLayer,
+    ) -> Self {
         self.request_timeout = Some(layer);
         self
     }
@@ -308,7 +320,7 @@ impl<DB: Database> Builder<DB> {
     /// `RealIpLayer` on the api router runs after the access log reads it.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn real_ip(mut self, layer: crate::real_ip::RealIpLayer) -> Self {
+    pub fn real_ip(mut self, layer: crate::middleware::real_ip::RealIpLayer) -> Self {
         self.real_ip = Some(layer);
         self
     }
@@ -379,7 +391,10 @@ impl<DB: Database> Builder<DB> {
     /// `Cli` calls this for you from `[logging]`. A hand-built server also
     /// needs `security_headers`, `allowed_hosts` and `ssl_redirect`.
     #[must_use]
-    pub fn observability(mut self, access_log: Option<crate::access_log::AccessLogLayer>) -> Self {
+    pub fn observability(
+        mut self,
+        access_log: Option<crate::middleware::access_log::AccessLogLayer>,
+    ) -> Self {
         self.observability = true;
         self.access_log = access_log;
         self
@@ -448,7 +463,7 @@ impl<DB: Database> Builder<DB> {
         self
     }
 
-    /// Auto-mount a [`crate::static_files::static_router`] at `prefix`
+    /// Auto-mount a [`crate::http::static_files::static_router`] at `prefix`
     /// serving files under `root_dir` on the tenant subdomain. Repeat
     /// to mount more than one directory. Wired by
     /// [`crate::manage::Cli::with_static`] when tenancy mode is on.
@@ -459,30 +474,30 @@ impl<DB: Database> Builder<DB> {
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
         let prefix = prefix.into();
-        crate::static_files::warn_if_uploads_prefix(&prefix);
-        let files = crate::static_files::StaticFiles::new(root_dir);
+        crate::http::static_files::warn_if_uploads_prefix(&prefix);
+        let files = crate::http::static_files::StaticFiles::new(root_dir);
         self.with_static_files(prefix, files)
     }
 
     /// [`Self::with_static`] for files users uploaded: HTML, SVG and XML
     /// download instead of running on the tenant host
-    /// ([`crate::static_files::StaticFiles::user_content`]).
+    /// ([`crate::http::static_files::StaticFiles::user_content`]).
     #[must_use]
     pub fn with_uploads(
         self,
         prefix: impl Into<String>,
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
-        let files = crate::static_files::StaticFiles::new(root_dir).user_content();
+        let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
         self.with_static_files(prefix, files)
     }
 
-    /// Mount a configured [`crate::static_files::StaticFiles`] at `prefix`.
+    /// Mount a configured [`crate::http::static_files::StaticFiles`] at `prefix`.
     #[must_use]
     pub fn with_static_files(
         mut self,
         prefix: impl Into<String>,
-        files: crate::static_files::StaticFiles,
+        files: crate::http::static_files::StaticFiles,
     ) -> Self {
         self.static_dirs.push((prefix.into(), files));
         self
@@ -1011,11 +1026,14 @@ impl<DB: Database> Builder<DB> {
         // Both Host branches serve it: the apex goes to the console.
         let health = self
             .health_endpoints
-            .then(|| crate::health::health_router(self.registry.clone()));
+            .then(|| crate::http::health::health_router(self.registry.clone()));
         let api = if had_api || health.is_some() || !self.static_dirs.is_empty() {
             let mut r = self.api.unwrap_or_default();
             for (prefix, files) in &self.static_dirs {
-                r = r.nest(prefix, crate::static_files::static_router(files.clone()));
+                r = r.nest(
+                    prefix,
+                    crate::http::static_files::static_router(files.clone()),
+                );
             }
             if let Some(health) = &health {
                 r = r.merge(health.clone());
@@ -1050,9 +1068,9 @@ impl<DB: Database> Builder<DB> {
         );
         // Inside the context, so the layer finds the tenant's pool.
         let api = match (api, &self.atomic_requests) {
-            (Some(router), Some(requests)) => Some(
-                router.layer(crate::atomic_request::AtomicRequestLayer::tenant().with(requests)),
-            ),
+            (Some(router), Some(requests)) => Some(router.layer(
+                crate::middleware::atomic_request::AtomicRequestLayer::tenant().with(requests),
+            )),
             (api, _) => api,
         };
         let api = match (api, self.auth_routes) {
@@ -1184,7 +1202,7 @@ impl<DB: Database> Builder<DB> {
         let operator_admin = if self.access_log.is_some() {
             operator_admin
         } else {
-            use crate::access_log::AccessLogRouterExt as _;
+            use crate::middleware::access_log::AccessLogRouterExt as _;
             operator_admin.access_log(operator_console::access_log_layer())
         };
         // The console's routes win on the apex: only a path it does not serve
@@ -1270,7 +1288,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "template_views")]
         let app = match self.error_pages {
             Some(mut layer) => {
-                use crate::errors::ErrorPagesRouterExt as _;
+                use crate::http::error_pages::ErrorPagesRouterExt as _;
                 layer.user_context.insert(ctx.clone());
                 app.error_pages(layer)
             }
@@ -1279,8 +1297,8 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.security_headers {
             Some(layer) => {
-                use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
-                use crate::security_headers::SecurityHeadersRouterExt as _;
+                use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+                use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
                 // Outside the headers, so it fills their nonce placeholder;
                 // the bundled pages nonce their inline tags (#1703).
                 app.security_headers(layer)
@@ -1294,7 +1312,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.ssl_redirect {
             Some(layer) => {
-                use crate::ssl_redirect::SslRedirectRouterExt as _;
+                use crate::middleware::ssl_redirect::SslRedirectRouterExt as _;
                 let layer = if self.health_endpoints {
                     layer.exempt_probes()
                 } else {
@@ -1307,7 +1325,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.allowed_hosts {
             Some(layer) => {
-                use crate::host_validation::AllowedHostsRouterExt as _;
+                use crate::middleware::host_validation::AllowedHostsRouterExt as _;
                 let layer = if self.health_endpoints {
                     layer.exempt_probes()
                 } else {
@@ -1338,14 +1356,14 @@ impl<DB: Database> Builder<DB> {
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.
-            crate::access_log::mount_observability(app, access_log, redact)
+            crate::middleware::access_log::mount_observability(app, access_log, redact)
         } else {
             app
         };
         #[cfg(feature = "_http_layers")]
         let app = match self.real_ip {
             Some(layer) => {
-                use crate::real_ip::RealIpRouterExt as _;
+                use crate::middleware::real_ip::RealIpRouterExt as _;
                 app.real_ip(layer)
             }
             None => app,
@@ -1677,11 +1695,11 @@ fn global(mut req: axum::http::Request<axum::body::Body>) -> axum::http::Request
 #[cfg(feature = "_http_layers")]
 fn limits(
     r: Router,
-    body: Option<crate::body_limit::BodyLimitLayer>,
-    timeout: Option<crate::request_timeout::RequestTimeoutLayer>,
+    body: Option<crate::middleware::body_limit::BodyLimitLayer>,
+    timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
 ) -> Router {
-    use crate::body_limit::BodyLimitRouterExt as _;
-    use crate::request_timeout::RequestTimeoutRouterExt as _;
+    use crate::middleware::body_limit::BodyLimitRouterExt as _;
+    use crate::middleware::request_timeout::RequestTimeoutRouterExt as _;
     let r = match timeout {
         Some(t) => r.request_timeout(t),
         None => r,
@@ -1736,7 +1754,10 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
                     ext.insert(*ci);
                 }
                 #[cfg(feature = "_http_layers")]
-                if let Some(ip) = parts.extensions.get::<crate::real_ip::TrustedRealIp>() {
+                if let Some(ip) = parts
+                    .extensions
+                    .get::<crate::middleware::real_ip::TrustedRealIp>()
+                {
                     ext.insert(*ip);
                 }
                 svc.oneshot(fresh)
@@ -1821,11 +1842,11 @@ fn root_has_json_files(root: &std::path::Path) -> bool {
 /// setter ran last.
 fn resolve_span_redact(
     explicit: Option<Vec<String>>,
-    access_log: Option<&crate::access_log::AccessLogLayer>,
+    access_log: Option<&crate::middleware::access_log::AccessLogLayer>,
 ) -> Vec<String> {
     explicit
         .or_else(|| access_log.map(|l| l.redact_query_params.clone()))
-        .unwrap_or_else(crate::access_log::default_redact_params)
+        .unwrap_or_else(crate::middleware::access_log::default_redact_params)
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -2042,10 +2063,10 @@ pub(crate) mod resolver_tests {
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
             .with_health()
-            .allowed_hosts(crate::host_validation::AllowedHostsLayer::new([
-                ".localhost",
-            ]))
-            .ssl_redirect(crate::ssl_redirect::SslRedirectLayer::new())
+            .allowed_hosts(crate::middleware::host_validation::AllowedHostsLayer::new(
+                [".localhost"],
+            ))
+            .ssl_redirect(crate::middleware::ssl_redirect::SslRedirectLayer::new())
             .into_router()
             .await
             .unwrap();
@@ -2183,7 +2204,7 @@ pub(crate) mod resolver_tests {
         );
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
-            .error_pages(crate::errors::ErrorPagesLayer::new())
+            .error_pages(crate::http::error_pages::ErrorPagesLayer::new())
             .into_router()
             .await
             .unwrap();
@@ -2350,7 +2371,7 @@ mod strip_prefix_tests {
 #[cfg(test)]
 mod span_redact_tests {
     use super::resolve_span_redact;
-    use crate::access_log::{default_redact_params, AccessLogLayer};
+    use crate::middleware::access_log::{default_redact_params, AccessLogLayer};
 
     fn layer_with(name: &str) -> AccessLogLayer {
         let mut l = AccessLogLayer::default();

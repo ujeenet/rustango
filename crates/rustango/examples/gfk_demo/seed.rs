@@ -22,7 +22,7 @@ pub async fn run(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
         let (password, shown) = match std::env::var("RUSTANGO_DEMO_PASS") {
             Ok(p) => (p, "from RUSTANGO_DEMO_PASS".to_owned()),
             Err(_) => {
-                let p = rustango::random::random_alphanum(20);
+                let p = rustango::crypto::random::random_alphanum(20);
                 (p.clone(), p)
             }
         };

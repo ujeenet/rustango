@@ -99,9 +99,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use tower::Service;
 
-use crate::body_limit::collect_capped;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, CacheError};
+use crate::middleware::body_limit::collect_capped;
 
 // ---------------------------------------------------------------- Wire format
 
@@ -177,7 +177,8 @@ impl QueryKey {
                     .split('&')
                     .filter(|p| !p.is_empty())
                     .filter_map(|p| {
-                        let name = crate::url_codec::url_decode(p.split('=').next().unwrap_or(""));
+                        let name =
+                            crate::http::url_codec::url_decode(p.split('=').next().unwrap_or(""));
                         names.contains(&name).then_some((name, p))
                     })
                     .collect();
@@ -205,7 +206,7 @@ impl CachePageLayer {
             vary_on: Vec::new(),
             cache_query: false,
             cache_authenticated: false,
-            credential_headers: crate::vary::CREDENTIAL_HEADERS.to_vec(),
+            credential_headers: crate::http::vary::CREDENTIAL_HEADERS.to_vec(),
             tenant_agnostic: false,
             query_key: Arc::new(QueryKey::Raw),
         }
@@ -595,8 +596,13 @@ where
             ) else {
                 return inner.call(req).await;
             };
-            let nonce = req.extensions().get::<crate::csp_nonce::Nonce>().cloned();
-            let nonce = nonce.as_ref().map(crate::csp_nonce::Nonce::value);
+            let nonce = req
+                .extensions()
+                .get::<crate::middleware::csp_nonce::Nonce>()
+                .cloned();
+            let nonce = nonce
+                .as_ref()
+                .map(crate::middleware::csp_nonce::Nonce::value);
 
             // Cache hit?
             if let Ok(Some(frame)) = cache.get_bytes(&key).await {
@@ -606,7 +612,7 @@ where
                 {
                     let mut resp = stored.into_response(&vary);
                     if is_query {
-                        crate::vary::mark_private(resp.headers_mut());
+                        crate::http::vary::mark_private(resp.headers_mut());
                     }
                     return Ok(resp);
                 }
@@ -719,7 +725,7 @@ where
             // QUERY partitions on the request body, which `Vary`
             // cannot express, so keep it out of shared caches.
             if is_query {
-                crate::vary::mark_private(headers);
+                crate::http::vary::mark_private(headers);
             }
             Ok(rebuilt)
         })
@@ -833,7 +839,7 @@ fn request_page(req: &Request<Body>) -> (&str, &axum::http::Uri) {
         })
         .unwrap_or("");
     // A nested router strips its prefix from `uri`; key on the full path.
-    let uri = crate::urls::original_uri(req.uri(), req.extensions());
+    let uri = crate::http::urls::original_uri(req.uri(), req.extensions());
     (host, uri)
 }
 
@@ -1154,7 +1160,7 @@ impl CachedPage {
         .flat_map(|name| self.headers.get_all(*name))
         .any(|v| {
             String::from_utf8_lossy(v.as_bytes())
-                .replace(crate::csp_nonce::CSP_NONCE_PLACEHOLDER, "")
+                .replace(crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER, "")
                 .replace(&ours, "")
                 .to_ascii_lowercase()
                 .contains("'nonce-")

@@ -179,7 +179,7 @@ pub struct Unauthenticated;
 
 impl IntoResponse for Unauthenticated {
     fn into_response(self) -> Response {
-        crate::api_errors::ApiError::unauthorized("authentication required").into_response()
+        crate::http::api_errors::ApiError::unauthorized("authentication required").into_response()
     }
 }
 

@@ -26,7 +26,7 @@ fn login_for(db: &DatabaseName) -> Login {
 fn as_user(url: &str, user: &str, password: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
-    let enc = rustango::url_codec::url_encode;
+    let enc = rustango::http::url_codec::url_encode;
     format!("{scheme}://{}:{}@{host}", enc(user), enc(password))
 }
 

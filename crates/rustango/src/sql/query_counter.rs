@@ -5,7 +5,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::test_assertions::assert_num_queries;
+//! use rustango::testkit::assertions::assert_num_queries;
 //!
 //! #[tokio::test]
 //! async fn list_view_uses_exactly_two_queries() {
@@ -22,10 +22,10 @@
 //! ## Scoped guard form
 //!
 //! For more control (multiple intermediate checks, custom messages),
-//! use [`QueryCounter`] directly:
+//! use [`QueryCounter`](crate::sql::query_counter::QueryCounter) directly:
 //!
 //! ```ignore
-//! use rustango::test_assertions::QueryCounter;
+//! use rustango::testkit::assertions::QueryCounter;
 //!
 //! QueryCounter::scope(async {
 //!     read_some_data().await;

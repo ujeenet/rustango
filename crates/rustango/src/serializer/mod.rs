@@ -427,7 +427,7 @@ pub async fn check_unique_together_pool(
 /// ```
 #[must_use]
 pub fn hyperlink_url(template: &str, pk: &crate::core::SqlValue) -> String {
-    crate::url_codec::fill_pk_segment(template, &render_pk(pk))
+    crate::http::url_codec::fill_pk_segment(template, &render_pk(pk))
 }
 
 /// Add a `url` field, built from the primary key, and one
@@ -477,7 +477,7 @@ pub fn hyperlinked_to_value(
 
     // The object's own URL, from base[pk_field].
     if let Some(pk_val) = obj.get(pk_field) {
-        let url = crate::url_codec::fill_pk_segment(self_template, &render_pk_json(pk_val));
+        let url = crate::http::url_codec::fill_pk_segment(self_template, &render_pk_json(pk_val));
         obj.insert("url".into(), serde_json::Value::String(url));
     }
 
@@ -487,7 +487,7 @@ pub fn hyperlinked_to_value(
         let url_key = format!("{fk_field}_url");
         match obj.get(*fk_field) {
             Some(v) if !v.is_null() => {
-                let url = crate::url_codec::fill_pk_segment(template, &render_pk_json(v));
+                let url = crate::http::url_codec::fill_pk_segment(template, &render_pk_json(v));
                 obj.insert(url_key, serde_json::Value::String(url));
             }
             _ => {

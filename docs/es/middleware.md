@@ -12,7 +12,7 @@ sea cuestión de unas pocas líneas. Cada uno es una capa adjunta a tu router.
 > **Fuente:** el middleware está construido sobre
 > [`tower::Layer`](https://docs.rs/tower) + `axum::middleware::from_fn`. Los
 > componentes integrados se reparten entre
-> `rustango::{access_log, rate_limit, cors, security_headers, request_id, …}`,
+> `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > más `rustango::forms::csrf` (la feature `csrf`) y `rustango::i18n`
 > (`middleware::LocaleMiddleware`, `timezone`). La mayoría están activos por
 > defecto.
@@ -54,7 +54,7 @@ Hay dos formas, y usarás ambas:
    compila:
 
    ```rust
-   use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+   use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
 
    // El método RouterExt es la única forma — el nombre acaba en `Layer`, pero
    // el tipo no implementa `tower::Layer`.
@@ -332,7 +332,7 @@ navegador — HSTS, `X-Frame-Options`, `X-Content-Type-Options`, Referrer-Policy
 una Content-Security-Policy opcional — en cada respuesta, en una línea.
 
 ```rust
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 
 let app = Router::new()
     .route("/", get(|| async { "ok" }))
@@ -442,7 +442,7 @@ let app = router.layer(from_fn(add_app_version));
 Recurre a un **`tower::Layer`** completo cuando el middleware es reutilizable y
 configurable — cuando lo distribuirías como parte de una biblioteca. El patrón es
 una pequeña struct `Layer` que construye un `Service`, más (por convención) un
-trait de extensión `…RouterExt` para el one-liner. `rustango::request_id` es la
+trait de extensión `…RouterExt` para el one-liner. `rustango::middleware::request_id` es la
 referencia completa más pequeña para copiar:
 
 - `RequestIdLayer` — el layer configurable (`::default()`, `.always_generate()`),

@@ -1,6 +1,6 @@
 //! Cookbook Chapter 21 — Secrets manager.
 //!
-//! `rustango::secrets::Secrets` is a pluggable backend for pulling secrets
+//! `rustango::crypto::secrets::Secrets` is a pluggable backend for pulling secrets
 //! out of your code and config: `EnvSecrets` (environment variables, with
 //! an optional prefix), `InMemorySecrets` (tests / static config), or your
 //! own impl (AWS Secrets Manager, Vault, …). `get` returns `Option`;
@@ -9,7 +9,7 @@
 //!
 //! All in-process, no DB. Run: `cargo test --test cookbook_chapter21_secrets`
 
-use rustango::secrets::{BoxedSecrets, EnvSecrets, InMemorySecrets, Secrets};
+use rustango::crypto::secrets::{BoxedSecrets, EnvSecrets, InMemorySecrets, Secrets};
 use std::sync::Arc;
 
 // §21.151 — the pluggable backend: `get` is `Option`, `require` errors on

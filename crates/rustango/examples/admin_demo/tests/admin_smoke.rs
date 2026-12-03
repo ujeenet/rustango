@@ -9,7 +9,7 @@
 use admin_demo::{admin_router, seed};
 use rustango::admin::AdminUser;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 #[tokio::test]
 async fn admin_renders_list_filters_and_inline() {

@@ -1,11 +1,11 @@
 //! Outbound webhooks: POST an HMAC-signed JSON payload to a subscriber
 //! URL through the background job queue.
 //!
-//! Joins [`crate::webhook`] signing to the [`crate::jobs`] retry and
+//! Joins [`crate::http::webhook`] signing to the [`crate::jobs`] retry and
 //! backoff machinery behind one call:
 //!
 //! ```ignore
-//! use rustango::webhook::SignatureFormat;
+//! use rustango::http::webhook::SignatureFormat;
 //! use rustango::webhook_delivery::WebhookSubscription;
 //!
 //! // Once per app — register the delivery handler.
@@ -76,8 +76,8 @@
 //! The queued job keeps the target URL and extra headers, so a secret in
 //! either is stored with it; the signing secret is not.
 //!
-//! [`SignatureFormat`]: crate::webhook::SignatureFormat
-//! [`verify_delivery`]: crate::webhook::verify_delivery
+//! [`SignatureFormat`]: crate::http::webhook::SignatureFormat
+//! [`verify_delivery`]: crate::http::webhook::verify_delivery
 //! [`WebhookSubscription::header`]: crate::webhook_delivery::WebhookSubscription::header
 //! [`WebhookSubscription::retry_status_codes`]: crate::webhook_delivery::WebhookSubscription::retry_status_codes
 //! [`WebhookSubscription::max_attempts`]: crate::webhook_delivery::WebhookSubscription::max_attempts
@@ -91,9 +91,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::http::outbound::{self, TargetError, TargetPolicy};
+use crate::http::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
 use crate::jobs::{exponential_backoff, Job, JobError, JobQueue};
-use crate::outbound::{self, TargetError, TargetPolicy};
-use crate::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
 
 /// Per-delivery UUID. Receivers can use it to drop duplicates.
 pub const HEADER_ID: &str = "X-Webhook-Id";
@@ -103,7 +103,7 @@ pub const HEADER_EVENT: &str = "X-Webhook-Event";
 pub const HEADER_SIGNATURE: &str = "X-Webhook-Signature";
 /// Header that carries the dispatch time, unix seconds.
 pub const HEADER_TIMESTAMP: &str = "X-Webhook-Timestamp";
-/// Header that carries the v2 signature, see [`crate::webhook::verify_delivery`].
+/// Header that carries the v2 signature, see [`crate::http::webhook::verify_delivery`].
 pub const HEADER_SIGNATURE_V2: &str = "X-Webhook-Signature-V2";
 
 /// User-Agent advertised on every delivery.
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(!stored.contains(SECRET), "{stored}");
         let recv = received.lock().unwrap();
         let (_, hdrs, body) = &recv[0];
-        assert!(crate::webhook::verify_signature(
+        assert!(crate::http::webhook::verify_signature(
             SignatureFormat::HexSha256WithPrefix,
             SECRET.as_bytes(),
             body,
@@ -1378,7 +1378,7 @@ mod tests {
         });
         let ev: WebhookEvent = serde_json::from_value(old).expect("the older shape decodes");
         assert_eq!(ev.body, r#"{"a":1}"#);
-        assert!(crate::webhook::verify_signature(
+        assert!(crate::http::webhook::verify_signature(
             SignatureFormat::HexSha256WithPrefix,
             b"s3cret",
             ev.body.as_bytes(),
@@ -1494,9 +1494,9 @@ mod tests {
             }),
         );
         let (base, srv) = serve(app).await;
-        g.set(crate::outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
+        g.set(crate::http::outbound::ALLOW_ENV, "127.0.0.0/8,localhost");
         let err = deliver(&event(format!("{base}/hook"), false)).await;
-        g.remove(crate::outbound::ALLOW_ENV);
+        g.remove(crate::http::outbound::ALLOW_ENV);
         assert!(matches!(err, Err(JobError::Fatal(_))), "{err:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "request reached the server");
         srv.abort();

@@ -603,7 +603,7 @@ async fn handle_login_required(
 /// The `?next=` target: the path and query as sent, nest prefix included.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 fn next_target(parts: &axum::http::request::Parts) -> String {
-    crate::urls::original_uri(&parts.uri, &parts.extensions)
+    crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path_and_query()
         .map_or_else(|| "/".to_owned(), |p| p.as_str().to_owned())
 }
@@ -624,7 +624,7 @@ pub fn redirect_to_login(login_url: &str, redirect_field: &str, original: &str) 
 }
 
 fn build_login_url(login_url: &str, redirect_field: &str, original: &str) -> String {
-    let encoded = crate::url_codec::url_encode(original);
+    let encoded = crate::http::url_codec::url_encode(original);
     let sep = if login_url.contains('?') { '&' } else { '?' };
     format!("{login_url}{sep}{redirect_field}={encoded}")
 }
@@ -689,7 +689,7 @@ pub fn safe_next(next: &str) -> Option<String> {
     // bytes is costly on a pre-auth path.
     const SHAPE_PREFIX: usize = 24;
     let head: String = trimmed.chars().take(SHAPE_PREFIX).collect();
-    if !is_safe_path(&crate::url_codec::url_decode(&head)) {
+    if !is_safe_path(&crate::http::url_codec::url_decode(&head)) {
         return None;
     }
     // The raw form must be path-shaped too: decoding can only reveal
@@ -713,7 +713,7 @@ pub(crate) fn login_next(next: Option<&str>, login_url: &str, logout_url: &str) 
 #[cfg(any(feature = "tenancy", all(feature = "admin", feature = "sso")))]
 pub(crate) fn resolved_path(next: &str) -> String {
     let raw = next.split(['?', '#']).next().unwrap_or_default();
-    crate::url_codec::url_decode(raw).replace('\\', "/")
+    crate::http::url_codec::url_decode(raw).replace('\\', "/")
 }
 
 /// Whether a resolved path has a `.` or `..` segment a browser would collapse.

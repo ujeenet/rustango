@@ -17,7 +17,7 @@ use rustango::migrate::v2::{leaked_bytes, HistError, HistTable, StepCtx};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect};
 use rustango::migrate::{SchemaSnapshot, TableSnapshot};
 use rustango::sql::{CounterPool as _, Pool};
-use rustango::test_assertions::query_counter::assert_num_queries;
+use rustango::testkit::assertions::query_counter::assert_num_queries;
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{tri_dialect_test, Model};
 use serde_json::json;

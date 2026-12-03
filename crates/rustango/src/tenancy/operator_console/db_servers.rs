@@ -92,7 +92,7 @@ fn base_ctx(state: &ConsoleState, op: &auth::Operator) -> Context {
 
 /// What a missing or short `RUSTANGO_SECRET_KEY` disables. Never the key.
 pub(super) fn key_warning() -> Option<&'static str> {
-    use crate::aead::{key_status, KeyStatus};
+    use crate::crypto::aead::{key_status, KeyStatus};
     match key_status() {
         KeyStatus::Missing => Some(
             "RUSTANGO_SECRET_KEY is not set, so server passwords cannot be saved and new \

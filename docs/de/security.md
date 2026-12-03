@@ -62,7 +62,7 @@ Security-Header teilen dem Browser mit, wie er deine Benutzer schützen soll (Cl
 > Vertiefung: [Middleware](middleware.md) behandelt, wie Layer funktionieren, ihre Reihenfolge, den vollständigen eingebauten Katalog und das Schreiben eigener Layer (locale-, zeitzonenbewusst, Header, CSRF).
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
 
 let app = router.security_headers(SecurityHeadersLayer::strict());
 ```
@@ -122,7 +122,7 @@ Nachdem du verifiziert hast, dass keine Konsolenfehler auftreten → schalte `cs
 CORS steuert, welche anderen Websites deine API aus einem Browser heraus aufrufen dürfen. Standardmäßig blockieren Browser diese Aufrufe; du lässt bestimmte Origins gezielt wieder zu. Liste in Produktion deine echten Frontend-Domains auf und öffne es niemals für alle.
 
 ```rust
-use rustango::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 
 // Production
 let layer = CorsLayer::new()
@@ -151,7 +151,7 @@ Nutze `.allow_origins([...])` mit den Origins, die du tatsächlich bedienst. Die
 Rate Limiting begrenzt, wie viele Anfragen ein Client in einem Zeitfenster stellen kann. Nutze es, um Brute-Force-Logins, Scraping und Missbrauch auszubremsen. Du kannst pro IP, pro API-Key oder global für einen teuren Endpunkt begrenzen.
 
 ```rust
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 // Per-IP
 router.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)));
@@ -170,7 +170,7 @@ Bei Erschöpfung: `429 Too Many Requests` mit `Retry-After`-Header. Jede erfolgr
 > Mounte `RealIpLayer` **und sag ihm, welchen Hops er glauben soll**:
 >
 > ```rust
-> use rustango::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
+> use rustango::middleware::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
 >
 > app.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
 >    .real_ip(
@@ -203,8 +203,8 @@ Feinjustiert wird unter `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `log
 
 ```rust
 use rustango::cache::RedisCache;
-use rustango::rate_limit::KeyBy;
-use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
+use rustango::middleware::rate_limit::KeyBy;
+use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 
 let cache: rustango::cache::BoxedCache =
     std::sync::Arc::new(RedisCache::new("redis://localhost").await?);
@@ -232,7 +232,7 @@ Er zählt in festen Fenstern, also kann ein Burst über eine Fenstergrenze das D
 Sperre sensible Routen (wie dein Admin) auf eine bekannte Menge von IP-Adressen ein oder blockiere bestimmte Missbraucher. Eine Allowlist erlaubt nur die aufgeführten Netzwerke; eine Blocklist verweigert die aufgeführten.
 
 ```rust
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt};
 
 // Internal admin only
 let admin_router = admin_router
@@ -270,7 +270,7 @@ hat, sonst der verbindende Socket. Ein Forwarded-Header von jemand anderem wird
 ignoriert.
 
 ```rust
-use rustango::real_ip::ClientAddr;
+use rustango::middleware::real_ip::ClientAddr;
 
 async fn sign_in(ClientAddr(ip): ClientAddr) { /* … */ }        // 500 without ConnectInfo
 async fn audit(ip: Option<ClientAddr>) { /* … */ }             // None without ConnectInfo
@@ -579,7 +579,7 @@ Die Operator-Konsole hat denselben zweiten Faktor, freiwillig pro Operator oder 
 Eine signierte URL trägt eine manipulationssichere Signatur, sodass du ihr ohne Session vertrauen kannst — perfekt für Magic-Link-Logins, Passwort-Resets und zeitlich begrenzte Download-Links. Du `sign`st eine URL (optional mit einem Ablaufdatum) und `verify`st sie, wenn der Benutzer klickt.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -622,7 +622,7 @@ Stripe und Slack signieren nicht nur den Body: sie signieren einen Zeitstempel z
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_signature, SignatureFormat};
+use rustango::http::webhook::{verify_signature, SignatureFormat};
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.
@@ -680,7 +680,7 @@ Rustangos eigene Zustellungen tragen `X-Webhook-Signature-V2`, signiert über Id
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
+use rustango::http::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
 
 fn check(secret: &[u8], headers: &HeaderMap, body: &Bytes) -> StatusCode {
     let h = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -718,7 +718,7 @@ Avatar-URL), darf weder dein privates Netz noch den Cloud-Metadata-Endpunkt
 erreichen. Schicke sie durch `outbound::Egress` (das Feature `http-client`):
 
 ```rust
-use rustango::outbound::Egress;
+use rustango::http::outbound::Egress;
 
 let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked if private
 let resp = target.request(reqwest::Method::GET).send().await?;
@@ -778,7 +778,7 @@ Es verwendet eine eingehende `X-Request-Id` nur von einem Proxy wieder, der in `
 In Handlern:
 
 ```rust
-async fn handler(id: rustango::request_id::RequestId) -> String {
+async fn handler(id: rustango::middleware::request_id::RequestId) -> String {
     tracing::info!(req_id = %id.0, "handling /me");
     format!("req {}", id.0)
 }
@@ -803,7 +803,7 @@ Deine `config/*.toml`-Dateien landen in Git, also gehören auch dort keine Passw
 Die Secrets, die dein eigener Code braucht, liest du zur Laufzeit über das `Secrets`-Trait, das darüber abstrahiert, wo sie tatsächlich liegen. (Ein „Trait" ist Rusts Version eines Interface.) Das eingebaute `EnvSecrets` liest aus Umgebungsvariablen.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)

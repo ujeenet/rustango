@@ -584,7 +584,7 @@ async fn host_header_partitions_cache_by_default() {
 
 // ---------------------------------------------------------------- QUERY (#1111)
 
-use rustango::http_query::QueryRouterExt as _;
+use rustango::http::query_string::QueryRouterExt as _;
 
 /// Build a `QUERY` request to `/page` with `body`.
 fn query_req(body: &'static str) -> Request<Body> {
@@ -1102,7 +1102,7 @@ fn cache_status(resp: &axum::response::Response) -> Option<&str> {
 #[cfg(feature = "compression")]
 #[tokio::test]
 async fn compressed_response_is_not_replayed_to_other_encodings() {
-    use rustango::compression::{CompressionLayer, CompressionRouterExt as _};
+    use rustango::middleware::compression::{CompressionLayer, CompressionRouterExt as _};
     let app = |layer: CachePageLayer| -> Router {
         Router::new()
             .route("/c", get(|| async { "x".repeat(4096) }))
@@ -1425,7 +1425,7 @@ async fn two_nonced_gets(app: Router) -> Vec<(String, String, Option<String>)> {
 
 fn nonced_route() -> Router {
     use axum::Extension;
-    use rustango::csp_nonce::{Nonce, CSP_NONCE_PLACEHOLDER};
+    use rustango::middleware::csp_nonce::{Nonce, CSP_NONCE_PLACEHOLDER};
     Router::new().route(
         "/n",
         get(|Extension(n): Extension<Nonce>| async move {
@@ -1444,7 +1444,7 @@ fn nonced_route() -> Router {
 /// the body too, so its inline scripts still run.
 #[tokio::test]
 async fn a_cached_page_inside_the_nonce_layer_gets_the_new_nonce() {
-    use rustango::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+    use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
     let cache = Arc::new(InMemoryCache::new());
     let app = nonced_route()
         .layer(CachePageLayer::new(cache).tenant_agnostic(true))
@@ -1465,7 +1465,7 @@ async fn a_cached_page_inside_the_nonce_layer_gets_the_new_nonce() {
 /// every visitor, so the page is not stored.
 #[tokio::test]
 async fn a_nonced_page_outside_the_nonce_layer_is_not_cached() {
-    use rustango::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+    use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
     let cache = Arc::new(InMemoryCache::new());
     let app = nonced_route()
         .csp_nonce(CspNonceLayer::default())
@@ -1483,7 +1483,7 @@ async fn a_nonced_page_outside_the_nonce_layer_is_not_cached() {
 async fn a_reflected_cache_token_never_gets_the_visitors_nonce() {
     use axum::extract::RawQuery;
     use axum::Extension;
-    use rustango::csp_nonce::{
+    use rustango::middleware::csp_nonce::{
         CspNonceLayer, CspNonceRouterExt as _, Nonce, CSP_NONCE_PLACEHOLDER,
     };
     let cache = Arc::new(InMemoryCache::new());

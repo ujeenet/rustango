@@ -233,7 +233,7 @@ pub(crate) fn port_suffix_from(
     env_port
         .filter(|p| usable(p))
         .or_else(|| {
-            host.and_then(|h| crate::urls::split_host_port(h)?.1)
+            host.and_then(|h| crate::http::urls::split_host_port(h)?.1)
                 .map(|p| p.to_string())
                 .filter(|p| usable(p))
         })
@@ -247,7 +247,7 @@ fn pick_tenant_scheme(setting: Option<String>, secure: bool, host: &str) -> Stri
     if let Some(scheme) = setting.filter(|s| !s.is_empty()) {
         return scheme;
     }
-    if secure && !crate::urls::is_loopback_host(host) {
+    if secure && !crate::http::urls::is_loopback_host(host) {
         "https"
     } else {
         "http"
@@ -326,7 +326,7 @@ mod apex_tests {
             "[::1]",
             "[::1]:8080",
         ] {
-            assert!(crate::urls::is_loopback_host(host), "{host}");
+            assert!(crate::http::urls::is_loopback_host(host), "{host}");
         }
         for host in [
             "127.example.com",
@@ -334,7 +334,7 @@ mod apex_tests {
             "[2001:db8::1]:80",
             "10.0.0.1",
         ] {
-            assert!(!crate::urls::is_loopback_host(host), "{host}");
+            assert!(!crate::http::urls::is_loopback_host(host), "{host}");
         }
     }
 

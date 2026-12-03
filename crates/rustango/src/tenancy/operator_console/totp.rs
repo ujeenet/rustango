@@ -163,7 +163,7 @@ pub(super) fn challenge(
     };
     let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
     pending.upgrade = op.upgrade().and_then(|new| {
-        crate::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
+        crate::crypto::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
     });
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
@@ -181,7 +181,7 @@ async fn pending_operator(
 ) -> Option<auth::PasswordVerified<auth::Operator>> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let pending = crate::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+    let pending = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))?;
     let op = auth::Operator::objects()
         .where_(auth::Operator::id.eq(pending.uid))
@@ -191,7 +191,7 @@ async fn pending_operator(
         .into_iter()
         .next()?;
     let upgrade = pending.upgrade.as_deref().and_then(|sealed| {
-        let new = crate::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
+        let new = crate::crypto::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
         String::from_utf8(new).ok()
     });
     (op.active
@@ -217,7 +217,7 @@ async fn enrollment_secret(
     state: &ConsoleState,
     op: &auth::Operator,
 ) -> Result<TotpSecret, &'static str> {
-    if crate::aead::key_status() == crate::aead::KeyStatus::Missing {
+    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
         return Err("RUSTANGO_SECRET_KEY is not set, so a second factor cannot be stored.");
     }
     state.totp.ensure(&state.registry).await;
@@ -445,7 +445,7 @@ fn account_page(
     // Without a key the "Set it up" link leads back here; say what to do instead.
     ctx.insert(
         "key_missing",
-        &(crate::aead::key_status() == crate::aead::KeyStatus::Missing),
+        &(crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing),
     );
     no_store(render(state, "op_totp.html", &ctx))
 }
@@ -640,7 +640,7 @@ mod missing_table_tests {
     /// The table exists but the device row does not decode: refused.
     async fn an_unreadable_table_is_refused(pool: &Pool) {
         use crate::sql::UpdaterPool as _;
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
         operator_totp::ensure_table(pool).await.unwrap();

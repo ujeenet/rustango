@@ -911,8 +911,8 @@ async fn a_first_admin_without_migrations_is_refused_up_front() {
 mod webhook {
     use super::*;
     use rustango::email::InMemoryMailer;
+    use rustango::http::webhook::{sign, SignatureFormat};
     use rustango::tenancy::provision_webhook::{router, UrlPolicy, WebhookConfig, WebhookState};
-    use rustango::webhook::{sign, SignatureFormat};
 
     const HOOK_SECRET: &[u8] = b"shared-secret-at-least-32-bytes-long";
 

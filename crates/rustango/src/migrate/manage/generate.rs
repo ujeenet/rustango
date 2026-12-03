@@ -1347,7 +1347,7 @@ pub(super) fn make_test_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), 
 //!
 //! Integration test. Run with `cargo test --test {snake}`.
 
-use {crate_root}::test_client::TestClient;
+use {crate_root}::testkit::client::TestClient;
 use axum::Router;
 use axum::routing::get;
 

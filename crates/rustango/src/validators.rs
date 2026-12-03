@@ -364,7 +364,7 @@ pub fn validate_url(s: &str) -> Result<(), ValidationError> {
         return Err(err::invalid_url());
     }
     // Strip optional :port off the host and require a hostname part.
-    let Some((hostname, _)) = crate::urls::split_host_port(host) else {
+    let Some((hostname, _)) = crate::http::urls::split_host_port(host) else {
         return Err(err::invalid_url());
     };
     if hostname.is_empty() {

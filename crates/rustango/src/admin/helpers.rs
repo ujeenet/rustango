@@ -652,9 +652,9 @@ impl ListQuery {
     }
 }
 
-// #806 — was a byte-identical copy of `crate::url_codec::url_encode`;
+// #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
-use crate::url_codec::url_encode;
+use crate::http::url_codec::url_encode;
 
 /// Walk a row set produced with `joins` set, and for each row build the
 /// `(target_table, source_value_string) → display_html` map entry. Tri-
@@ -912,7 +912,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                         r#"}})();</script>"#,
                     ),
                     datalist = datalist_id,
-                    nonce = crate::csp_nonce::nonce_attr(),
+                    nonce = crate::middleware::csp_nonce::nonce_attr(),
                     name = escaped_name,
                     prefix = render::escape(admin_prefix),
                     target = escaped_target,

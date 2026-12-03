@@ -364,7 +364,7 @@ max_body_bytes = 5242880   # 5 MiB: room for a 2 MiB file and the form
 ```
 
 or with the environment variable `RUSTANGO__SERVER__MAX_BODY_BYTES=5242880`.
-The `Cli` turns it into a `BodyLimitLayer` (`rustango::body_limit`) on the API
+The `Cli` turns it into a `BodyLimitLayer` (`rustango::middleware::body_limit`) on the API
 and on every router added with `nest_with`, and it replaces axum's 2 MiB cap.
 A request whose `Content-Length` is larger gets `413 Payload Too Large`
 before your handler runs. Set it a little above your largest `max_bytes`.
@@ -739,7 +739,7 @@ Integrity hash. Mount it with the files so the hashed names are served
 `immutable` for a year, and link to them from templates:
 
 ```rust
-use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
@@ -757,7 +757,7 @@ stale; `to_json()` writes it for a bundler. To ship one binary with no
 `static/` folder, compile the directory in:
 
 ```rust
-use rustango::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
+use rustango::http::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
 
 static ASSETS: EmbeddedDir = rustango::embed_static!("static");
 let manifest = AssetManifest::from_embedded(&ASSETS).prefix("/static");

@@ -1,5 +1,5 @@
 //! Issue #415 — `setting_changed` signal fires from
-//! [`rustango::test_settings::with_overridden`] on scope enter +
+//! [`rustango::testkit::settings::with_overridden`] on scope enter +
 //! exit.
 
 #![cfg(all(feature = "signals", feature = "config"))]
@@ -10,7 +10,7 @@ use rustango::config::Settings;
 use rustango::signals::setting::{
     clear_all, connect_setting_changed, receiver_count, SettingChangedContext,
 };
-use rustango::test_settings::with_overridden;
+use rustango::testkit::settings::with_overridden;
 use tokio::sync::Mutex;
 
 /// Suite-wide lock — `clear_all` touches a global registry.

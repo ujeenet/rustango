@@ -309,8 +309,8 @@ pub fn verify_es256_assertion(
     signed.extend_from_slice(authenticator_data);
     signed.extend_from_slice(&client_hash);
 
-    let der = crate::crypto::Es256Encoding::Der;
-    if crate::crypto::es256_verifies(key.to_sec1(), &signed, signature_der, der) {
+    let der = crate::crypto::internal::Es256Encoding::Der;
+    if crate::crypto::internal::es256_verifies(key.to_sec1(), &signed, signature_der, der) {
         Ok(())
     } else {
         Err(PasskeyError::BadSignature)

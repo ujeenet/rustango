@@ -147,7 +147,7 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
 }
 
 /// Percent-encode a form value.
-use rustango::url_codec::url_encode as form_encode;
+use rustango::http::url_codec::url_encode as form_encode;
 
 async fn body_of(resp: axum::response::Response) -> String {
     String::from_utf8_lossy(&to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap())

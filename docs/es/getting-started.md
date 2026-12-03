@@ -805,7 +805,7 @@ use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 use rustango::core::{ModelSchema, WhereExpr};
 use rustango::jwt::{self, Claims};
 use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
@@ -1092,7 +1092,7 @@ Añade las rutas de inicio de sesión a `src/blog/urls.rs`. Necesitan el pool de
 use std::time::Duration;
 
 use axum::routing::post;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 use super::auth;
@@ -1231,11 +1231,11 @@ Dos cosas que quizá notes al probarlo:
 El middleware envuelve cada petición para añadir comportamiento transversal. Este va en `src/main.rs`: sustituye la línea `nest_with` de `/api` del Paso 14d, para que las capas envuelvan cada ruta bajo `/api`. Aquí apilas IDs de petición, registro de acceso, límite de tasa, CORS y cabeceras de seguridad en una cadena. Cada `.method(...)` añade una capa. Consulta la [guía de Middleware](middleware.md) para el catálogo completo de capas y las reglas de ordenamiento.
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
-use rustango::cors::{CorsLayer, CorsRouterExt};
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use std::time::Duration;
 
 .nest_with("/api", |pool| urls::rest_api(pool)
@@ -1270,7 +1270,7 @@ Edita `tests/post_smoke.rs`. Las pruebas de integración viven en una crate sepa
 ```rust
 use myblog::urls;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 async fn app() -> axum::Router {

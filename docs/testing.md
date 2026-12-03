@@ -13,9 +13,9 @@ socket.
 > **New to a term here?** *router*, *handler*, *fixture*, *rollback* — see the
 > [glossary](glossary.md).
 
-> **Source:** `rustango::test_client` (`TestClient`, `TestResponse`) — needs
-> the `admin` or the small `test-client` feature, because it wraps an `axum::Router`. `rustango::test_db`
-> (`with_rollback`) is ungated. `rustango::test_assertions` is always compiled,
+> **Source:** `rustango::testkit::client` (`TestClient`, `TestResponse`) — needs
+> the `admin` or the small `test-client` feature, because it wraps an `axum::Router`. `rustango::testkit::db`
+> (`with_rollback`) is ungated. `rustango::testkit::assertions` is always compiled,
 > but its response helpers (`assert_status_2xx`, `assert_redirects`,
 > `assert_cookie_set`, …) need an HTTP feature such as `admin` or `manage`.
 >
@@ -44,7 +44,7 @@ no server task spawned. The request flows through your real middleware and
 handlers:
 
 ```rust
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 let client = TestClient::new(app());          // app() returns your Router
 
@@ -160,11 +160,11 @@ This is the [ViewSets](viewsets.md) test from that guide — the same `TestClien
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.
-`test_db::with_rollback` runs your test inside a transaction and **rolls it back**
+`testkit::db::with_rollback` runs your test inside a transaction and **rolls it back**
 at the end, so every test starts from the same clean state and nothing persists:
 
 ```rust
-use rustango::test_db::with_rollback;
+use rustango::testkit::db::with_rollback;
 
 #[tokio::test]
 async fn creating_a_post_persists_it() {
@@ -198,11 +198,11 @@ Run such tests one at a time behind a shared `tokio::sync::Mutex`.
 
 | Module | What it gives you |
 |---|---|
-| `test_server::LiveServer` (`admin`) | A real socket: `LiveServer::spawn(router)`, then `url(path)` |
-| `test_factory` | `Sequence` (a counter that builds values) and the `Factory` trait with `build_batch(n)` |
-| `test_data` | `setup_test_data!` / `setup_test_data_async!`: a fixture built once per process |
-| `test_settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` returns `settings` inside the future |
-| `test_filter` | `tags!("slow")` at the top of a test; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` pick what runs |
+| `testkit::server::LiveServer` (`admin`) | A real socket: `LiveServer::spawn(router)`, then `url(path)` |
+| `testkit::factory` | `Sequence` (a counter that builds values) and the `Factory` trait with `build_batch(n)` |
+| `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: a fixture built once per process |
+| `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` returns `settings` inside the future |
+| `testkit::filter` | `tags!("slow")` at the top of a test; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` pick what runs |
 
 ---
 
@@ -278,11 +278,11 @@ louder and more honest signal than a skip.
 
 ## Response assertion helpers
 
-For raw `axum::Response` values (e.g. from `tower::oneshot`), `test_assertions`
+For raw `axum::Response` values (e.g. from `tower::oneshot`), `testkit::assertions`
 gives ready-made checks for status, redirects and cookies:
 
 ```rust
-use rustango::test_assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
+use rustango::testkit::assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
 
 assert_status_2xx(&res);
 assert_redirects(&res, "/login?next=/dashboard");

@@ -9,11 +9,11 @@ comprimirse en una cadena de consulta, y no hay un límite de longitud de URL.
 extractor adaptativo al método, la política de CSRF/CORS/reintentos, el caché por
 vista, los ViewSets, el cliente de pruebas y OpenAPI.
 
-> **Fuente:** `rustango::http_query` (`query`, `QueryRouterExt`, `QUERY`) y
-> `rustango::params` (`Params`) — detrás de la característica `admin`. Superficie
+> **Fuente:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) y
+> `rustango::http::params` (`Params`) — detrás de la característica `admin`. Superficie
 > relacionada: `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Cuándo recurrir a él
 
@@ -39,7 +39,7 @@ que rustango proporciona `query()` y una cadena `.query()` que reflejan los prop
 `get()` / `post()` de axum:
 
 ```rust
-use rustango::http_query::{query, QueryRouterExt};
+use rustango::http::query_string::{query, QueryRouterExt};
 use axum::routing::get;
 
 let app = axum::Router::new()
@@ -58,8 +58,8 @@ Un `405` en una ruta mixta reporta el conjunto completo de métodos, p. ej.
 la petición en `QUERY`, de modo que un único handler sirve ambos sin ramificación:
 
 ```rust
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 use serde::Deserialize;
 

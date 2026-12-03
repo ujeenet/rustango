@@ -468,7 +468,7 @@ async fn revert(registry: &crate::sql::Pool, org: &Org, r: &Rotation, rep: &OpRe
 fn old_password(url: &str) -> Option<LoginPassword> {
     let (_, userinfo, _) = crate::sql::connect_diagnosis::split_userinfo_exact(url).ok()??;
     let (_, pw) = userinfo.split_once(':')?;
-    LoginPassword::new(crate::url_codec::percent_decode_path(pw)).ok()
+    LoginPassword::new(crate::http::url_codec::percent_decode_path(pw)).ok()
 }
 
 /// `url` with its password replaced; user, host, database and TLS kept.
@@ -484,7 +484,7 @@ fn with_password(url: &str, password: &LoginPassword) -> Result<String, TenancyE
         .ok_or_else(none)?;
     Ok(format!(
         "{scheme}://{user}:{}@{rest}",
-        crate::url_codec::url_encode(password.expose())
+        crate::http::url_codec::url_encode(password.expose())
     ))
 }
 

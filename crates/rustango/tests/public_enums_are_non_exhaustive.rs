@@ -46,7 +46,7 @@ const CLOSED: &[(&str, &str)] = &[
         "hidden derive plumbing, matched exhaustively by generated code",
     ),
     ("src/viewset/openapi.rs:Stage", "enum inside a test module"),
-    ("src/cookies.rs:SameSite", "closed by the cookie spec"),
+    ("src/http/cookies.rs:SameSite", "closed by the cookie spec"),
     ("src/pagination.rs:CursorDirection", "forward or backward"),
     ("src/sitemaps.rs:ChangeFreq", "closed by the sitemap spec"),
     ("src/core/fts.rs:Weight", "A to D, closed by Postgres"),

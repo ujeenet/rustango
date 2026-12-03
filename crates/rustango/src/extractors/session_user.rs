@@ -175,5 +175,5 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionOperator {
 // ------------------------------------------------------------------ helpers
 
 fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(&parts.headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(&parts.headers, name).map(str::to_owned)
 }

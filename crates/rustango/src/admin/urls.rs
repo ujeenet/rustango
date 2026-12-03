@@ -247,7 +247,7 @@ pub(crate) struct Config {
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
     /// `None`: the request's Host. Set it with [`Builder::allowed_hosts`].
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
-    pub(crate) allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
+    pub(crate) allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
 }
 
 impl Builder {
@@ -384,8 +384,8 @@ impl Builder {
             .map(|h| h.as_ref().trim().to_owned())
             .filter(|h| !h.is_empty())
             .collect();
-        self.config.allowed_hosts =
-            (!hosts.is_empty()).then(|| crate::host_validation::AllowedHostsLayer::new(hosts));
+        self.config.allowed_hosts = (!hosts.is_empty())
+            .then(|| crate::middleware::host_validation::AllowedHostsLayer::new(hosts));
         self
     }
 
@@ -808,10 +808,10 @@ impl Builder {
             } else {
                 public
             };
-            return crate::errors::own_pages(assets.merge(public).merge(protected));
+            return crate::http::error_pages::own_pages(assets.merge(public).merge(protected));
         }
 
-        crate::errors::own_pages(assets.merge(protected))
+        crate::http::error_pages::own_pages(assets.merge(protected))
     }
 }
 
@@ -1191,7 +1191,7 @@ fn mount_custom_views(
             );
         }
         let route = if method.as_str() == "QUERY" {
-            crate::http_query::query(mounted_handler)
+            crate::http::query_string::query(mounted_handler)
         } else {
             let method_filter = match method {
                 Method::POST => MethodFilter::POST,

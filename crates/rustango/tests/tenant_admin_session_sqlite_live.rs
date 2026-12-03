@@ -856,13 +856,13 @@ async fn apex_requests_do_not_query_the_registry_each_time() {
     for path in paths {
         apex_request(&app, "GET", path, "", String::new()).await;
     }
-    let queries = rustango::test_assertions::QueryCounter::scope(async {
+    let queries = rustango::testkit::assertions::QueryCounter::scope(async {
         for _ in 0..5 {
             for path in paths {
                 apex_request(&app, "GET", path, "", String::new()).await;
             }
         }
-        rustango::test_assertions::QueryCounter::current()
+        rustango::testkit::assertions::QueryCounter::current()
     })
     .await;
     assert_eq!(queries, 0, "registry queries for 15 cached apex requests");
@@ -1365,7 +1365,7 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
         async move {
             let body = format!(
                 "username=alice&password=first-password&_csrf=t&next={}",
-                rustango::url_codec::url_encode(next)
+                rustango::http::url_codec::url_encode(next)
             );
             let resp = env.post("/t1/__login", "", &body).await;
             assert_eq!(resp.status(), StatusCode::SEE_OTHER, "next={next}");

@@ -3,7 +3,7 @@
 //! Build a [`FlatPageMap`] (path → `FlatPage { title, body }`) and mount
 //! [`flatpages_middleware`] on your axum router. A matching request is
 //! answered with `200 OK` and the page body as `text/html`; everything
-//! else passes through. Same shape as [`crate::redirects`].
+//! else passes through. Same shape as [`crate::http::redirects`].
 //!
 //! ```ignore
 //! use axum::Router;

@@ -450,7 +450,7 @@ Frameworks.
 
 ```rust
 use std::sync::Arc;
-use rustango::errors::ErrorPagesLayer;
+use rustango::http::error_pages::ErrorPagesLayer;
 
 let tera = Arc::new(rustango::template_extensions::html_tera_from_glob("templates/**/*.html")?);
 let app = rustango::server::Builder::from_env().await?
@@ -463,11 +463,11 @@ eigenen Router hängst du ihn mit `ErrorPagesRouterExt` an und ergänzt den
 404-Fallback:
 
 ```rust
-use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
 
 let app = Router::new()
     .route("/projects", get(projects))
-    .fallback(rustango::errors::not_found)
+    .fallback(rustango::http::error_pages::not_found)
     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 ```
 
@@ -496,7 +496,7 @@ parst, wird mit einer Warnung geloggt. In beiden Fällen gelten die eingebauten 
 | Jeder andere Client (`fetch`, curl) | Body unverändert; ein leerer Body bekommt die Meldung als Klartext |
 | JSON / problem+json | Unverändert, außer es trägt eine `Message` und ein Browser oder htmx fragt |
 | `HEAD` | Unverändert |
-| Eine mit `rustango::errors::KeepBody` markierte Antwort | Unverändert |
+| Eine mit `rustango::http::error_pages::KeepBody` markierte Antwort | Unverändert |
 
 **Auch ein `text/html`-Fehler-Body wird ersetzt**, außer die Antwort ist mit
 `KeepBody` markiert: markiere jede HTML-Fehlerseite, die du selbst baust.
@@ -576,11 +576,11 @@ macht dasselbe im Code.
 
 ### Die Meldung
 
-Ein Handler gibt der Seite Worte mit `rustango::errors::Message`, einer
+Ein Handler gibt der Seite Worte mit `rustango::http::error_pages::Message`, einer
 Response-Extension, oder mit `PageError`, das eine trägt:
 
 ```rust
-use rustango::errors::{Message, PageError};
+use rustango::http::error_pages::{Message, PageError};
 
 async fn project(Path(slug): Path<String>) -> Result<Html<String>, PageError> {
     let project = find_project(&slug)
@@ -631,7 +631,7 @@ required" (sie hat ein Abmelde-Formular) und die Seite „table not migrated". M
 Eine App mit eigener `error_pages`-Middleware kann löschen:
 
 - die Middleware (`from_fn(error_pages)`) und ihr `.fallback(not_found)`;
-- ihre Titel/Meldungs-Tabelle: `rustango::errors::error_words` ist dieselbe Tabelle;
+- ihre Titel/Meldungs-Tabelle: `rustango::http::error_pages::error_words` ist dieselbe Tabelle;
 - ihre private Meldungs-Extension: gib `PageError` oder `Message` zurück;
 - das Klonen von Headern/Extensions, um CSRF zu stempeln und den Nutzer zu finden.
 

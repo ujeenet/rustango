@@ -381,14 +381,17 @@ fn url_user_and_database(url: &str) -> (Option<String>, Option<String>) {
     let (user, rest) = match crate::sql::connect_diagnosis::split_userinfo(url) {
         Some((_, userinfo, rest)) => {
             let user = userinfo.split(':').next().unwrap_or(userinfo);
-            (Some(crate::url_codec::percent_decode_path(user)), rest)
+            (
+                Some(crate::http::url_codec::percent_decode_path(user)),
+                rest,
+            )
         }
         None => (None, url.split_once("://").map_or(url, |(_, r)| r)),
     };
     let path = rest.split('?').next().unwrap_or(rest);
     let db = path
         .split_once('/')
-        .map(|(_, d)| crate::url_codec::percent_decode_path(d))
+        .map(|(_, d)| crate::http::url_codec::percent_decode_path(d))
         .filter(|d| !d.is_empty());
     (user.filter(|u| !u.is_empty()), db)
 }
@@ -1108,7 +1111,7 @@ fn tenant_url(
         .next()
         .filter(|h| !h.is_empty())
         .ok_or_else(bad)?;
-    let enc = crate::url_codec::url_encode;
+    let enc = crate::http::url_codec::url_encode;
     Ok(format!(
         "{scheme}://{}:{}@{host}/{db}{}",
         enc(login.name().as_str()),

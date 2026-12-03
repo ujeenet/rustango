@@ -2,11 +2,11 @@
 # One line per edge: `from -> to: reason`. Delete a line when its edge is gone.
 access -> extractors: MountedTenantContext lives in the app layer
 access -> tenancy: Principal/Org/RequestTenant live in tenancy (tenancy public-homes split)
-aead -> session: key file loader lives in session
-api_errors -> error: server_error_body lives in the root error aggregate
-atomic_request -> error: OPAQUE_SERVER_ERROR/disclose_server_errors live in error
-atomic_request -> extractors: MountedTenantContext lives in the app layer
-atomic_request -> tenancy: RequestTenant lives in tenancy (public-homes split)
+crypto::aead -> session: key file loader lives in session
+http::api_errors -> error: server_error_body lives in the root error aggregate
+middleware::atomic_request -> error: OPAQUE_SERVER_ERROR/disclose_server_errors live in error
+middleware::atomic_request -> extractors: MountedTenantContext lives in the app layer
+middleware::atomic_request -> tenancy: RequestTenant lives in tenancy (public-homes split)
 auth_decorators -> extractors: SessionUser/TenantScope extractors live in the app layer
 auth_decorators -> tenancy: tenancy::auth::User and has_perm live in tenancy (public-homes split)
 auth_flows -> admin: AdminUser model lives in admin
@@ -20,24 +20,24 @@ cli_args -> tenancy: TenancyError in a CLI parse result
 config -> login_field: LoginField setting type lives in auth
 config -> shutdown: DEFAULT_DRAIN_TIMEOUT lives in server::shutdown
 config -> sql: PoolTuning and redact live in sql
-config -> test_settings: settings overlay lives in testkit
-dateformat -> i18n: timezone::localtime lives in i18n
+config -> testkit::settings: settings overlay lives in testkit
+text::dateformat -> i18n: timezone::localtime lives in i18n
 env -> sql: connect_diagnosis::redact lives in sql
-errors -> error: server_error_body/disclose_server_errors live in error
-errors -> extractors: error pages read SessionUser/MountedTenantContext
-errors -> tenancy: error pages render tenant branding
+http::error_pages -> error: server_error_body/disclose_server_errors live in error
+http::error_pages -> extractors: error pages read SessionUser/MountedTenantContext
+http::error_pages -> tenancy: error pages render tenant branding
 feature_flags -> tenancy: TenantSlug keys flags (public-homes split)
 forms -> admin: object_permissions::default_locked_flags lives under admin
 hmac_auth -> extractors: MountedTenantContext lives in the app layer
 hmac_auth -> tenancy: TenantSlug lives in tenancy (public-homes split)
 i18n -> admin: i18n admin editor uses admin session/CSRF
-i18n -> cookies: cookie_from_headers lives in http
+i18n -> http::cookies: cookie_from_headers lives in http
 i18n -> error: i18n admin editor uses server_error_body
-i18n -> vary: i18n middleware adds Vary
-login_throttle -> rate_limit_cache: CacheRateLimitLayer is app-layer middleware
+i18n -> http::vary: i18n middleware adds Vary
+login_throttle -> middleware::rate_limit_cache: CacheRateLimitLayer is app-layer middleware
 login_throttle -> tenancy: TenantSlug keys throttles (public-homes split)
 mailable -> email_templates: mailables render email templates
-media -> api_errors: media router returns ApiError
+media -> http::api_errors: media router returns ApiError
 media -> forms: media router uses NulFreeJson/NulFreePath extractors
 media -> tenancy: media router checks AuthenticatedUser/has_perm (public-homes split)
 migrate -> account_lockout: migrate/manage check (CLI, moves to manage::migrate in P7)
@@ -52,36 +52,36 @@ migrate -> session: migrate/manage deploy audit (P7)
 migrate -> shutdown: migrate v2 CLI stops on signal
 migrate -> sso: migrate/manage check (P7)
 migrate -> tenancy: migrate/manage deploy audit (P7)
-migrate -> urls: migrate/manage show_urls (P7)
-notifications -> outbound: Slack channel uses the outbound HTTP guard
+migrate -> http::urls: migrate/manage show_urls (P7)
+notifications -> http::outbound: Slack channel uses the outbound HTTP guard
 oauth2 -> error: server_error_body lives in error
 oauth2 -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
 object_permissions -> admin: actor reads AdminSession
 object_permissions -> mcp: actor reads McpAgent
 object_permissions -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
 panic_guard -> error: OPAQUE_SERVER_ERROR lives in error
-panic_guard -> request_id: panic log carries RequestId
+panic_guard -> middleware::request_id: panic log carries RequestId
 permissions -> tenancy: permissions facade over tenancy::permissions
-rate_limit -> tenancy: TenantSlug keys rate limits (public-homes split)
+middleware::rate_limit -> tenancy: TenantSlug keys rate limits (public-homes split)
 sessions -> tenancy: TenantSlug/RequestTenant key sessions (public-homes split)
-shortcuts -> error: server_error_body lives in error
-signals -> real_ip: auth signals record client_ip
+http::shortcuts -> error: server_error_body lives in error
+signals -> middleware::real_ip: auth signals record client_ip
 signals -> tenancy: admin signals note org_host routing writes
 sql -> openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 task_context -> i18n: snapshots the i18n timezone task-local
-task_context -> tenant_log: snapshots the tenant log label task-local
-task_context -> test_settings: snapshots the settings overlay task-local
+task_context -> middleware::tenant_log: snapshots the tenant log label task-local
+task_context -> testkit::settings: snapshots the settings overlay task-local
 template_debug -> error: debug_details_enabled lives in error
 template_views -> admin: object_permissions::default_locked_flags lives under admin
 template_views -> error: error bodies live in error
 template_views -> extractors: SessionUser/TenantScope extractors live in the app layer
 validators -> email: email validator uses email::parseaddr
-validators -> urls: url validator uses urls::split_host_port
+validators -> http::urls: url validator uses urls::split_host_port
 viewset -> admin: object_permissions::default_locked_flags lives under admin
 viewset -> error: client_error_body lives in error
 viewset -> extractors: TenantRejection lives in the app layer
 viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
-webhook_delivery -> outbound: delivery uses the outbound HTTP guard
-webhook_delivery -> webhook: delivery signs with webhook
-ws -> shutdown: ws closes on server Shutdown
+webhook_delivery -> http::outbound: delivery uses the outbound HTTP guard
+webhook_delivery -> http::webhook: delivery signs with webhook
+http::ws -> shutdown: ws closes on server Shutdown

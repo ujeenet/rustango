@@ -56,8 +56,10 @@ async fn basic_auth_middleware(
         Err(refused) => return refused.into_response(),
     };
     // Both compares always run, so the timing does not say which field is wrong.
-    let user_ok = crate::crypto::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
-    let pass_ok = crate::crypto::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
+    let user_ok =
+        crate::crypto::internal::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
+    let pass_ok =
+        crate::crypto::internal::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
     let right = user_ok & pass_ok;
     attempt.settle(right).await;
     if right {

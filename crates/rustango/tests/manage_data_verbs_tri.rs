@@ -1174,7 +1174,7 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
     }
     let args = ["dumpdata", "--model", "cli2317.M2mPost", "--indent", "0"];
     // Per page: one select of posts, one of their links.
-    let dumped = rustango::test_assertions::assert_num_queries(4, manage(pool, &args)).await;
+    let dumped = rustango::testkit::assertions::assert_num_queries(4, manage(pool, &args)).await;
     rustango::testkit::matrix::drop_table(pool, "cli2317_post_tags").await;
     let dumped = dumped.expect("dumpdata");
     let rows: serde_json::Value = serde_json::from_str(dumped.trim()).expect("json");

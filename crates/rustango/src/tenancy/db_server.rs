@@ -398,7 +398,7 @@ impl DbServer {
             ),
             None => None,
         };
-        let enc = crate::url_codec::url_encode;
+        let enc = crate::http::url_codec::url_encode;
         let host = spec.host.as_deref().unwrap_or_default();
         let host = if host.contains(':') {
             format!("[{host}]")
@@ -1047,7 +1047,7 @@ impl DbServer {
 /// Seal `pw`, and check it opens back to the same text.
 fn sealed(pw: &LoginPassword) -> Result<String, DbServerError> {
     let sealed = super::seal(pw.expose()).map_err(|e| DbServerError::Seal(e.to_string()))?;
-    let current = crate::aead::env_key();
+    let current = crate::crypto::aead::env_key();
     match super::secrets::open_sealed(&sealed, current.as_deref(), None) {
         Ok(back) if back == pw.expose() => Ok(sealed),
         _ => Err(DbServerError::Seal("the sealed value does not open".into())),
@@ -1189,7 +1189,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_admin_url_opens_the_password_and_masks_it() {
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
         let mut s = pg("db.internal");
         s.admin_password = Some(sealed(&LoginPassword::new("p@ss/w0rd").unwrap()).unwrap());
         let url = s.admin_url().await.unwrap().unwrap();
@@ -1211,7 +1211,7 @@ mod tests {
     #[tokio::test]
     async fn a_reseal_never_overwrites_a_newer_password() {
         use crate::sql::UpdaterPool as _;
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
         let dir = tempfile::tempdir().unwrap();
         let pool = Pool::connect(&format!(
             "sqlite://{}?mode=rwc",

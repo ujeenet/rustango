@@ -73,7 +73,7 @@ use axum::http::{Request, Response, StatusCode};
 use axum::response::IntoResponse as _;
 use base64::Engine;
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 use subtle::ConstantTimeEq;
 use tower::Service;
 
@@ -331,7 +331,7 @@ async fn verify_request(
     let method = req.method().clone();
     // The URL the client signed: a path-prefix tenant's prefix is cut from
     // `req.uri()` before the app's routes, never from `OriginalUri`.
-    let signed = crate::urls::original_uri(req.uri(), req.extensions());
+    let signed = crate::http::urls::original_uri(req.uri(), req.extensions());
     let path = signed.path().to_owned();
     let query = signed.query().unwrap_or("").to_owned();
 
@@ -567,8 +567,8 @@ fn sort_query(q: &str) -> String {
     pairs.join("&")
 }
 
-// The SHA-256, HMAC and hex helpers live in `crate::crypto`.
-use crate::crypto::{hmac_sha256, sha256_hex};
+// The SHA-256, HMAC and hex helpers live in `crate::crypto::internal`.
+use crate::crypto::internal::{hmac_sha256, sha256_hex};
 
 fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date_str) else {

@@ -386,7 +386,7 @@ async fn pluck_pairs_null_needs_an_option(pool: &Pool) {
 
 /// Each values-family read is one counted query.
 async fn values_reads_are_counted(pool: &Pool) {
-    use rustango::test_assertions::QueryCounter;
+    use rustango::testkit::assertions::QueryCounter;
     QueryCounter::scope(async {
         let qs = || Post::objects().order_by(&[("id", false)]);
         qs().values_dict(&["id"]).fetch(pool).await.expect("dict");

@@ -66,7 +66,7 @@ pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String 
     // Inline tags carry it so a strict `[security] csp` runs them (#1703).
     tera_ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     templates()
         .render(template, &tera_ctx)

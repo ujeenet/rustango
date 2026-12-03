@@ -707,17 +707,18 @@ pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .and_then(crate::urls::HostAuthority::parse)
+        .and_then(crate::http::urls::HostAuthority::parse)
         .map_or_else(|| "localhost".to_owned(), |h| h.to_string());
-    let scheme = crate::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if crate::urls::is_loopback_host(&host) {
-                "http".into()
-            } else {
-                "https".into()
-            }
-        });
+    let scheme =
+        crate::middleware::real_ip::trusted_forwarded(headers, extensions, "x-forwarded-proto")
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if crate::http::urls::is_loopback_host(&host) {
+                    "http".into()
+                } else {
+                    "https".into()
+                }
+            });
     format!("{scheme}://{host}")
 }
 
@@ -1023,7 +1024,7 @@ mod tests {
             Err(MintError::Refused(_)) => panic!("mint: refused"),
         };
         // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-        let agent = crate::test_assertions::assert_num_queries(
+        let agent = crate::testkit::assertions::assert_num_queries(
             6,
             authenticate_bearer(
                 &jwt,
@@ -1058,7 +1059,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     fn client(ip: [u8; 4]) -> ClientIp {
         let mut ext = no_ext();
-        ext.insert(crate::real_ip::TrustedRealIp(ip.into()));
+        ext.insert(crate::middleware::real_ip::TrustedRealIp(ip.into()));
         ClientIp::from_parts(&ext, &HeaderMap::new())
     }
 
@@ -1240,7 +1241,9 @@ mod tests {
         h.insert("x-forwarded-proto", "http".parse().unwrap());
         assert_eq!(origin(&h, &no_ext()), "https://app.example");
         let mut ext = no_ext();
-        ext.insert(crate::real_ip::TrustedRealIp([10, 0, 0, 1].into()));
+        ext.insert(crate::middleware::real_ip::TrustedRealIp(
+            [10, 0, 0, 1].into(),
+        ));
         assert_eq!(origin(&h, &ext), "http://app.example");
     }
 
@@ -1266,7 +1269,9 @@ mod tests {
         let mut h = headers("acme.localhost:8080");
         h.insert("x-forwarded-proto", "https".parse().unwrap());
         let mut ext = no_ext();
-        ext.insert(crate::real_ip::TrustedRealIp([10, 0, 0, 1].into()));
+        ext.insert(crate::middleware::real_ip::TrustedRealIp(
+            [10, 0, 0, 1].into(),
+        ));
         assert_eq!(origin(&h, &ext), "https://acme.localhost:8080");
     }
 

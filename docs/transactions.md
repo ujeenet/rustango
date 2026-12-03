@@ -504,7 +504,7 @@ block on the request's pool. A response that is not 2xx or 3xx, or a panic,
 rolls back every write the handler made there.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.

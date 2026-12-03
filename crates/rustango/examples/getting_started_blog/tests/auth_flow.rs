@@ -12,7 +12,7 @@ use std::sync::Once;
 use getting_started_blog::urls;
 use rustango::jwt::{self, Claims};
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::{json, Value};
 
 const SECRET: &str = "test-only-jwt-secret-at-least-32-bytes-long";
@@ -71,7 +71,7 @@ async fn register(c: &TestClient, username: &str) -> Value {
     r.json_value()
 }
 
-async fn login(c: &TestClient, username: &str, password: &str) -> rustango::test_client::TestResponse {
+async fn login(c: &TestClient, username: &str, password: &str) -> rustango::testkit::client::TestResponse {
     c.post("/api/login")
         .json(&json!({ "username": username, "password": password }))
         .send()
@@ -87,7 +87,7 @@ async fn signed_in(c: &TestClient) -> (i64, String) {
     (id, r.json_value()["access_token"].as_str().unwrap().to_owned())
 }
 
-async fn create_post(c: &TestClient, token: &str, body: Value) -> rustango::test_client::TestResponse {
+async fn create_post(c: &TestClient, token: &str, body: Value) -> rustango::testkit::client::TestResponse {
     c.post("/api/posts")
         .header("authorization", &format!("Bearer {token}"))
         .json(&body)

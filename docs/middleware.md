@@ -10,8 +10,8 @@ router.
 [![Middleware in Rustango: a request flows down through a stack of tower layers (request-id, locale, security headers, CSRF) into the handler and back up through the response side of each layer](img/middleware.png)](img/middleware.png)
 
 > **Source:** middleware is built on [`tower::Layer`](https://docs.rs/tower) +
-> `axum::middleware::from_fn`. Built-ins live across `rustango::{access_log,
-> rate_limit, cors, security_headers, request_id, …}`, plus
+> `axum::middleware::from_fn`. Built-ins live across `rustango::{middleware::access_log,
+> rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`, plus
 > `rustango::forms::csrf` (the `csrf` feature) and `rustango::i18n`
 > (`middleware::LocaleMiddleware`, `timezone`). Most are on by default.
 >
@@ -50,7 +50,7 @@ There are two shapes, and you'll use both:
    are all this shape, so `.layer(…)` on them does not compile:
 
    ```rust
-   use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+   use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
 
    // The RouterExt method is the only form — the name ends in `Layer`, but the
    // type does not implement `tower::Layer`.
@@ -322,7 +322,7 @@ Behavior, verified:
 Content-Security-Policy — onto every response, in one line.
 
 ```rust
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 
 let app = Router::new()
     .route("/", get(|| async { "ok" }))
@@ -363,7 +363,7 @@ JS `eval` does not), no inline script or style, `blob:` images and media, and
 `require-trusted-types-for 'script'`. Widen it only where you need to:
 
 ```rust
-use rustango::security_headers::CspBuilder;
+use rustango::middleware::security_headers::CspBuilder;
 
 let csp = CspBuilder::strict_wasm_app()
     // A storage bucket the client uploads to.
@@ -454,7 +454,7 @@ let app = router.layer(from_fn(add_app_version));
 Reach for a full **`tower::Layer`** when the middleware is reusable and
 configurable — when you'd ship it as part of a library. The pattern is a small
 `Layer` struct that builds a `Service`, plus (by convention) a `…RouterExt`
-extension trait for the one-liner. `rustango::request_id` is the smallest module to read, but note it is the
+extension trait for the one-liner. `rustango::middleware::request_id` is the smallest module to read, but note it is the
 `from_fn` shape above rather than a real `Layer` — for the genuine
 `Layer` + `Service` pair copy `rustango::cache_page` (`CachePageLayer` +
 `CachePageService<S>`) or `rustango::forms::csrf`:

@@ -729,7 +729,7 @@ fn render_tests_template(crate_root: &str) -> String {
     format!(
         "//! App-level integration tests.
 //!
-//! Run with `cargo test`. Uses `{crate_root}::test_client::TestClient` to
+//! Run with `cargo test`. Uses `{crate_root}::testkit::client::TestClient` to
 //! exercise the app's router in-process — no network, no real socket.
 
 use super::urls::api;

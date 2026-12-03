@@ -220,7 +220,7 @@ fn meta_from_parts_ignores_forged_forwarding_headers() {
     let meta = meta_from_parts(&ext, &headers, None);
     assert_eq!(meta.ip_address.as_deref(), Some("192.0.2.5"));
 
-    ext.insert(rustango::real_ip::TrustedRealIp(
+    ext.insert(rustango::middleware::real_ip::TrustedRealIp(
         "198.51.100.9".parse().unwrap(),
     ));
     let meta = meta_from_parts(&ext, &headers, None);

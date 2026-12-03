@@ -313,7 +313,7 @@ async fn callback_handler(
     let Some(provider) = state.registry.get(&tenant, &provider_name) else {
         return (StatusCode::NOT_FOUND, "unknown provider").into_response();
     };
-    let Some(sealed) = crate::cookies::cookie_from_headers(&headers, FLOW_COOKIE) else {
+    let Some(sealed) = crate::http::cookies::cookie_from_headers(&headers, FLOW_COOKIE) else {
         return (
             StatusCode::BAD_REQUEST,
             "missing flow cookie — start at /login",

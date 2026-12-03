@@ -27,9 +27,9 @@ use axum::Router;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
 use rustango::cache_page::CachePageLayer;
 use rustango::extractors::TenantScope;
-use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
-use rustango::rate_limit::KeyBy;
-use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
+use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+use rustango::middleware::rate_limit::KeyBy;
+use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
 use rustango::sessions::Session;
 use rustango::sql::sqlx;
 use rustango::tenancy::{Org, RequestTenant, TenantPathPrefix, TenantPools, TenantSlug};
@@ -349,7 +349,7 @@ async fn scenario(app: &Router, a: &str, b: &str) {
             gate.headers()["location"].to_str().unwrap(),
             format!(
                 "{pre}/login?next={}",
-                rustango::url_codec::url_encode(&format!("{pre}/admin"))
+                rustango::http::url_codec::url_encode(&format!("{pre}/admin"))
             ),
             "{routing:?}"
         );

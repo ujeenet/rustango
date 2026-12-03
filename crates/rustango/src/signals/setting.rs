@@ -1,5 +1,5 @@
 //! The `setting_changed` signal. It is sent when a
-//! [`crate::test_settings::with_overridden`] scope is entered or
+//! [`crate::testkit::settings::with_overridden`] scope is entered or
 //! left.
 //!
 //! An overlay replaces the whole `Settings` at once rather than one
@@ -98,7 +98,7 @@ pub fn disconnect_setting_changed(id: ReceiverId) -> bool {
     remove_receiver(id)
 }
 
-/// Send `setting_changed`. [`crate::test_settings::with_overridden`]
+/// Send `setting_changed`. [`crate::testkit::settings::with_overridden`]
 /// calls this; it is public so your own overlay code can too.
 pub async fn send_setting_changed(ctx: SettingChangedContext) {
     let receivers: Vec<ChangedReceiver> = snapshot();

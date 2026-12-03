@@ -30,8 +30,8 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
 use tower::ServiceExt;
 
 /// The operator's ingress, named in `trust_proxies` below.

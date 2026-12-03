@@ -1531,7 +1531,7 @@ pub(crate) fn validate_new_path_prefix(prefix: &str) -> Result<(), String> {
     let console = super::operator_console::CONSOLE_SEGMENTS
         .iter()
         .any(|seg| prefix.strip_prefix('/') == Some(seg));
-    if console || crate::health::PROBE_PATHS.contains(&prefix) {
+    if console || crate::http::health::PROBE_PATHS.contains(&prefix) {
         return Err(format!(
             "path prefix `{prefix}` is an operator console route on the apex, which would \
              hide the tenant — choose another"
@@ -1686,10 +1686,10 @@ async fn checked_server(
     // Before any DDL: the login rustango mints is stored only sealed,
     // whatever the registry's strictness.
     if backend != BackendKind::Sqlite {
-        if crate::aead::env_key().is_none() {
+        if crate::crypto::aead::env_key().is_none() {
             return Err(TenancyError::Validation(format!(
                 "{} is not set: the login rustango creates for a tenant is stored only sealed",
-                crate::aead::KEY_VAR
+                crate::crypto::aead::KEY_VAR
             )));
         }
         let probe = format!("{backend}://tenant:password@localhost/{slug}");
@@ -2000,7 +2000,9 @@ pub(crate) fn sqlite_file(name: &Path) -> std::path::PathBuf {
         Some(rest) => rest.find('/').map_or("", |i| &rest[i..]),
         None => uri,
     };
-    file_identity(Path::new(&crate::url_codec::percent_decode_path(path)))
+    file_identity(Path::new(&crate::http::url_codec::percent_decode_path(
+        path,
+    )))
 }
 
 /// The file `path` opens, walked as SQLite's unix VFS does: `..` pops by
@@ -2137,7 +2139,7 @@ pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
         .split('&')
         .filter(|chunk| {
             let key = chunk.split_once('=').map_or(*chunk, |(k, _)| k);
-            TLS_QUERY_KEYS.contains(&crate::url_codec::url_decode(key).as_str())
+            TLS_QUERY_KEYS.contains(&crate::http::url_codec::url_decode(key).as_str())
         })
         .collect();
     if tls.is_empty() {

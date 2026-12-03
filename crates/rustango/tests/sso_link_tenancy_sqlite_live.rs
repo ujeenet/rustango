@@ -561,7 +561,7 @@ impl Env {
     async fn shared_provider(&self, slug: &str, allow_email_link: bool) {
         let mut form = format!(
             "slug={slug}&label={slug}&kind=oidc&issuer_url={}&client_id=cid&client_secret=cs&enabled=on",
-            rustango::url_codec::url_encode(&self.idp.issuer)
+            rustango::http::url_codec::url_encode(&self.idp.issuer)
         );
         if allow_email_link {
             form.push_str("&allow_email_link=on");
@@ -2957,7 +2957,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
     let form = |subject: &str| {
         format!(
             "provider_source=tenant&provider_id=1&issuer={}&subject={subject}&user_id={ann}",
-            rustango::url_codec::url_encode(&issuer)
+            rustango::http::url_codec::url_encode(&issuer)
         )
     };
     let links = || async { SsoLink::objects().fetch(env.pool()).await.unwrap() };
@@ -4267,7 +4267,7 @@ async fn landing_rules_lead_a_tenant_sso_sign_in() {
         );
         let next = format!(
             "{begin}?next={}",
-            rustango::url_codec::url_encode(&format!("{pre}/cms-admin"))
+            rustango::http::url_codec::url_encode(&format!("{pre}/cms-admin"))
         );
         assert_eq!(
             env.sso_landing(h, &next, "ann").await,
@@ -4320,14 +4320,14 @@ async fn landing_rules_lead_a_tenant_password_sign_in() {
             location(&get(format!("{pre}/")).await),
             format!(
                 "{pre}/__login?next={}",
-                rustango::url_codec::url_encode(&format!("{pre}/"))
+                rustango::http::url_codec::url_encode(&format!("{pre}/"))
             )
         );
         assert_eq!(
             location(&get(format!("{pre}/__admin/x")).await),
             format!(
                 "{pre}/__login?next={}",
-                rustango::url_codec::url_encode(&format!("{pre}/__admin/x"))
+                rustango::http::url_codec::url_encode(&format!("{pre}/__admin/x"))
             )
         );
         let html = body_of(get(format!("{pre}/__login")).await).await;
@@ -4343,7 +4343,7 @@ async fn landing_rules_lead_a_tenant_password_sign_in() {
         );
         let next = format!(
             "&next={}",
-            rustango::url_codec::url_encode(&format!("{pre}/cms-admin"))
+            rustango::http::url_codec::url_encode(&format!("{pre}/cms-admin"))
         );
         assert_eq!(
             env.password_landing(h, &login, "ann", &next).await,

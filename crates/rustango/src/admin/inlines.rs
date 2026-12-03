@@ -396,7 +396,7 @@ pub(crate) async fn render_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
                     "cells": cells,
                 })
             })
@@ -558,7 +558,7 @@ pub(crate) async fn render_generic_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
                     "cells": cells,
                 })
             })
@@ -2512,11 +2512,11 @@ mod tests {
             .await
             .unwrap();
         assert!(first.is_some());
-        let (again, queries) = crate::test_assertions::QueryCounter::scope(async {
+        let (again, queries) = crate::testkit::assertions::QueryCounter::scope(async {
             let id = resolve_ct_id_for_schema(&pool, CtParent::SCHEMA)
                 .await
                 .unwrap();
-            (id, crate::test_assertions::QueryCounter::current())
+            (id, crate::testkit::assertions::QueryCounter::current())
         })
         .await;
         assert_eq!((again, queries), (first, 0));

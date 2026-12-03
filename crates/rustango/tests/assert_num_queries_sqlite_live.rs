@@ -16,7 +16,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool};
-use rustango::test_assertions::{assert_num_queries, QueryCounter};
+use rustango::testkit::assertions::{assert_num_queries, QueryCounter};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

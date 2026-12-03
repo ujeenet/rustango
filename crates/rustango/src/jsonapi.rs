@@ -50,7 +50,7 @@
 //!   [`with_included`](crate::jsonapi::with_included).
 //! - Sparse fieldsets, sorting and filtering. Those belong in your
 //!   ViewSet or handler.
-//! - The errors envelope. Use [`crate::problem_details`] (RFC 7807).
+//! - The errors envelope. Use [`crate::http::problem_details`] (RFC 7807).
 
 use serde_json::{json, Map, Value};
 

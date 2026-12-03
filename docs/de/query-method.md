@@ -9,11 +9,11 @@ routet `QUERY` neben `GET` im gesamten Framework: Routing, einen
 methodenadaptiven Extraktor, CSRF-/CORS-/Retry-Policy, Caching pro View, ViewSets,
 den Testclient und OpenAPI.
 
-> **Quelle:** `rustango::http_query` (`query`, `QueryRouterExt`, `QUERY`) und
-> `rustango::params` (`Params`) — hinter dem `admin`-Feature. Verwandte Oberfläche:
+> **Quelle:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) und
+> `rustango::http::params` (`Params`) — hinter dem `admin`-Feature. Verwandte Oberfläche:
 > `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Wann man dazu greift
 
@@ -39,7 +39,7 @@ stellt rustango `query()` und eine `.query()`-Kette bereit, die axums eigene
 `get()` / `post()` widerspiegeln:
 
 ```rust
-use rustango::http_query::{query, QueryRouterExt};
+use rustango::http::query_string::{query, QueryRouterExt};
 use axum::routing::get;
 
 let app = axum::Router::new()
@@ -58,8 +58,8 @@ Ein `405` auf einer gemischten Route meldet die vollständige Methodenmenge, z. 
 Anfrage-Body, sodass ein einziger Handler beide ohne Verzweigung bedient:
 
 ```rust
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 use serde::Deserialize;
 

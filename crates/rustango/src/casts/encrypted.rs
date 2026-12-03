@@ -6,7 +6,7 @@
 //! XChaCha nonce is random per write, so nonce reuse isn't a concern even
 //! across many encryptions under one key.
 
-use crate::aead::AeadError;
+use crate::crypto::aead::AeadError;
 
 use super::{CastError, CastValue};
 
@@ -70,7 +70,7 @@ pub(crate) fn sealed_key_problem() -> Option<String> {
         .flat_map(|e| e.schema.fields.iter().map(move |f| (e.schema.table, f)))
         .find(|(_, f)| f.cast == Some(crate::core::FieldCast::Sealed))
         .map(|(table, f)| (table, f.column));
-    missing_key_problem(sealed, || crate::aead::env_key().is_some())
+    missing_key_problem(sealed, || crate::crypto::aead::env_key().is_some())
 }
 
 fn missing_key_problem(
@@ -84,7 +84,7 @@ fn missing_key_problem(
     Some(format!(
         "`{table}.{column}` is sealed but {} is not set, so its first write would fail; \
          set 32+ random bytes (`openssl rand -base64 48`)",
-        crate::aead::KEY_VAR
+        crate::crypto::aead::KEY_VAR
     ))
 }
 
@@ -103,11 +103,11 @@ fn cast_error(e: AeadError) -> CastError {
 
 /// No AAD: rows written before AEAD was shared must still open.
 pub(crate) fn encrypt(plaintext: &[u8]) -> Result<String, CastError> {
-    crate::aead::encrypt(plaintext, b"").map_err(cast_error)
+    crate::crypto::aead::encrypt(plaintext, b"").map_err(cast_error)
 }
 
 fn decrypt(stored: &str) -> Result<Vec<u8>, CastError> {
-    crate::aead::decrypt(stored, b"").map_err(cast_error)
+    crate::crypto::aead::decrypt(stored, b"").map_err(cast_error)
 }
 
 #[cfg(test)]
@@ -118,7 +118,7 @@ mod tests {
     /// Set a key for the duration of these (serial) unit tests.
     fn with_key() {
         // SAFETY: single-threaded unit test process for this module.
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
     }
 
     /// A sealed field with no key is reported up front, before a write panics.
@@ -153,8 +153,9 @@ mod tests {
     /// Mid-rotation, a value written under the old key still opens.
     #[test]
     fn the_previous_key_opens_old_values() {
-        let old = crate::aead::encrypt_with(Some("old-key"), b"client-secret", b"").unwrap();
-        let open = |cur, prev| crate::aead::decrypt_either(cur, prev, &old, b"");
+        let old =
+            crate::crypto::aead::encrypt_with(Some("old-key"), b"client-secret", b"").unwrap();
+        let open = |cur, prev| crate::crypto::aead::decrypt_either(cur, prev, &old, b"");
         assert_eq!(
             open(Some("new-key"), Some("old-key")).unwrap(),
             b"client-secret"
@@ -168,11 +169,12 @@ mod tests {
     fn the_cast_opens_a_value_under_the_previous_key() {
         let mut g = crate::error::test_env::lock();
         with_key();
-        let old = crate::aead::encrypt_with(Some("rotated-out"), b"client-secret", b"").unwrap();
+        let old =
+            crate::crypto::aead::encrypt_with(Some("rotated-out"), b"client-secret", b"").unwrap();
         assert!(EncryptedString::from_db(&old).is_err());
-        g.set(crate::aead::PREVIOUS_KEY_VAR, "rotated-out");
+        g.set(crate::crypto::aead::PREVIOUS_KEY_VAR, "rotated-out");
         let back = EncryptedString::from_db(&old);
-        g.remove(crate::aead::PREVIOUS_KEY_VAR);
+        g.remove(crate::crypto::aead::PREVIOUS_KEY_VAR);
         assert_eq!(back.unwrap(), "client-secret");
     }
 

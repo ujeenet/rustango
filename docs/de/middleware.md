@@ -11,7 +11,7 @@ weniger Zeilen. Jede ist eine Schicht, die an deinen Router angehängt wird.
 
 > **Quelle:** Middleware baut auf [`tower::Layer`](https://docs.rs/tower) +
 > `axum::middleware::from_fn` auf. Die eingebauten Bausteine verteilen sich über
-> `rustango::{access_log, rate_limit, cors, security_headers, request_id, …}`,
+> `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > plus `rustango::forms::csrf` (die `csrf`-Feature) und `rustango::i18n`
 > (`middleware::LocaleMiddleware`, `timezone`). Die meisten sind standardmäßig
 > aktiv.
@@ -52,7 +52,7 @@ Es gibt zwei Formen, und du wirst beide verwenden:
    haben alle diese Form, `.layer(…)` darauf kompiliert also nicht:
 
    ```rust
-   use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+   use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
 
    // Die RouterExt-Methode ist die einzige Form — der Name endet auf `Layer`,
    // der Typ implementiert `tower::Layer` aber nicht.
@@ -335,7 +335,7 @@ HSTS, `X-Frame-Options`, `X-Content-Type-Options`, Referrer-Policy und eine
 optionale Content-Security-Policy — auf jede Response, in einer Zeile.
 
 ```rust
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 
 let app = Router::new()
     .route("/", get(|| async { "ok" }))
@@ -447,7 +447,7 @@ Greife zu einem vollständigen **`tower::Layer`**, wenn die Middleware
 wiederverwendbar und konfigurierbar ist — wenn du sie als Teil einer Bibliothek
 ausliefern würdest. Das Muster ist ein kleines `Layer`-Struct, das einen
 `Service` baut, plus (per Konvention) einen `…RouterExt`-Extension-Trait für den
-Einzeiler. `rustango::request_id` ist die kleinste vollständige Referenz zum
+Einzeiler. `rustango::middleware::request_id` ist die kleinste vollständige Referenz zum
 Kopieren:
 
 - `RequestIdLayer` — der konfigurierbare Layer (`::default()`,

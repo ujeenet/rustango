@@ -250,7 +250,7 @@ async fn former_pg_only_on_methods_run_on_a_held_conn(pool: &Pool) {
     use rustango::sql::{
         annotate_count_children_on, explain_pool, fetch_aggregate_on, ExplainOptions,
     };
-    use rustango::test_assertions::assert_num_queries as one;
+    use rustango::testkit::assertions::assert_num_queries as one;
     let mut conn = pool.acquire().await.expect("acquire");
     let c = &mut conn;
 

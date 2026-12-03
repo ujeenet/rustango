@@ -285,7 +285,7 @@ async fn too_long_key_is_an_error(pool: &Pool) {
     );
     // Refused before any statement runs, so no DELETE goes out (#2152).
     let tags = long.tags_m2m();
-    let res = rustango::test_assertions::assert_num_queries(0, tags.set(&[1], pool)).await;
+    let res = rustango::testkit::assertions::assert_num_queries(0, tags.set(&[1], pool)).await;
     assert!(res.is_err(), "set accepted it");
     assert_eq!(PostTag::objects().count(pool).await.expect("count"), 0);
 }

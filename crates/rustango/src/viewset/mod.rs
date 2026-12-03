@@ -186,7 +186,7 @@ impl ThrottleRule {
 /// Per-action request throttles for a ViewSet. Any action left `None`
 /// is unthrottled.
 ///
-/// Counters are **process-local**, like [`crate::rate_limit`]. Behind
+/// Counters are **process-local**, like [`crate::middleware::rate_limit`]. Behind
 /// N replicas the real limit is N×. For a shared limit, put a gateway
 /// throttle in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1342,7 +1342,7 @@ impl ViewSet {
         // holds the routing shim.
         #[cfg(feature = "_http_layers")]
         let collection_route = {
-            use crate::http_query::QueryRouterExt as _;
+            use crate::http::query_string::QueryRouterExt as _;
             collection_route.query(handle_query)
         };
 
@@ -1838,10 +1838,11 @@ fn page_response(mut head: Value, results: Vec<Value>) -> Response {
     json_response(head)
 }
 
-/// An [`ApiError`](crate::api_errors::ApiError) body; a 5xx message is
+/// An [`ApiError`](crate::http::api_errors::ApiError) body; a 5xx message is
 /// logged rather than sent.
 fn json_error(status: StatusCode, msg: &str) -> Response {
-    let mut resp = crate::api_errors::ApiError::logged(status, "viewset", msg).into_response();
+    let mut resp =
+        crate::http::api_errors::ApiError::logged(status, "viewset", msg).into_response();
     if status == StatusCode::SERVICE_UNAVAILABLE {
         resp.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
@@ -1853,7 +1854,7 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 
 /// A 500 whose cause is logged under `context`, not sent.
 fn json_server_error(context: &str, e: &dyn std::fmt::Display) -> Response {
-    crate::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
+    crate::http::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
         .into_response()
 }
 
@@ -1872,7 +1873,7 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
     if !errs.non_field().is_empty() {
         map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
     }
-    crate::api_errors::ApiError::validation(message)
+    crate::http::api_errors::ApiError::validation(message)
         .with_details(Value::Object(map))
         .into_response()
 }
@@ -2471,7 +2472,7 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
             json_error(StatusCode::UNAUTHORIZED, "authentication required"),
             crate::bearer::Sent::of(&parts.headers),
         ),
-        PermOutcome::Unavailable(e) => crate::api_errors::ApiError::logged(
+        PermOutcome::Unavailable(e) => crate::http::api_errors::ApiError::logged(
             StatusCode::SERVICE_UNAVAILABLE,
             "viewset permission check",
             e,
@@ -2541,20 +2542,23 @@ impl ThrottleClient {
     /// (IPv6 by /64), else one shared `"global"` bucket. Never a raw
     /// forwarding header (#1745).
     fn new(parts: &axum::http::request::Parts, scope: &Scope) -> Self {
-        let ip = crate::real_ip::client_ip(&parts.extensions, &parts.headers).map_or_else(
-            || {
-                crate::rate_limit::warn_missing_discriminator("IP (ConnectInfo missing)");
-                "global".to_owned()
-            },
-            crate::rate_limit::ip_bucket,
-        );
+        let ip = crate::middleware::real_ip::client_ip(&parts.extensions, &parts.headers)
+            .map_or_else(
+                || {
+                    crate::middleware::rate_limit::warn_missing_discriminator(
+                        "IP (ConnectInfo missing)",
+                    );
+                    "global".to_owned()
+                },
+                crate::middleware::rate_limit::ip_bucket,
+            );
         Self(format!("{}:{ip}", scope.throttle_label()))
     }
 }
 
 /// A `429 Too Many Requests` with a `Retry-After` header.
 fn throttled_response(retry_after_secs: u64) -> Response {
-    crate::api_errors::ApiError::rate_limited_response("request throttled", retry_after_secs)
+    crate::http::api_errors::ApiError::rate_limited_response("request throttled", retry_after_secs)
 }
 
 /// Parse a path capture into the primary key's type, or a `400`, bound
@@ -3785,7 +3789,7 @@ async fn handle_create(
         .create
         .map(|_| ThrottleClient::new(&parts, &acq.scope));
     // The detail route is the collection path plus the pk, nest prefix included.
-    let collection = crate::urls::original_uri(&parts.uri, &parts.extensions)
+    let collection = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path()
         .to_owned();
     // A JSON array body means a bulk create.
@@ -4248,7 +4252,7 @@ async fn create_one(
             let location = format!(
                 "{}/{}",
                 collection.trim_end_matches('/'),
-                crate::url_codec::url_encode(&pk.to_display_string())
+                crate::http::url_codec::url_encode(&pk.to_display_string())
             );
             if let Ok(v) = axum::http::HeaderValue::from_str(&location) {
                 resp.headers_mut().insert(header::LOCATION, v);
@@ -4389,7 +4393,7 @@ async fn create_many(
                     }
                     Ok(false) => {
                         let _ = tx.rollback().await;
-                        return crate::api_errors::ApiError::forbidden(format!(
+                        return crate::http::api_errors::ApiError::forbidden(format!(
                             "bulk entry {i}: forbidden"
                         ))
                         .with_details(json!({ "index": i }))
@@ -5030,7 +5034,7 @@ async fn read_capped(
 ) -> Result<axum::body::Bytes, BodyError> {
     // A `BodyLimitLayer`'s cap, raised or lowered, replaces the default.
     #[cfg(feature = "_http_layers")]
-    let cap = crate::body_limit::stream_cap(&parts.extensions);
+    let cap = crate::middleware::body_limit::stream_cap(&parts.extensions);
     #[cfg(not(feature = "_http_layers"))]
     let cap = {
         let _ = parts;
@@ -5041,7 +5045,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::body_limit::over_cap(&e) {
+            if crate::middleware::body_limit::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())
@@ -5271,7 +5275,7 @@ mod body_tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_body_limit_layer_sets_the_cap() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let route = || {
             axum::Router::new().route(

@@ -7,7 +7,7 @@ use rustango::sql::{
     atomic_with, in_atomic, outside_atomic, raw_query_pool, AtomicOptions, ExecError, Isolation,
     Pool, SqlError, TxSetting,
 };
-use rustango::test_assertions::QueryCounter;
+use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

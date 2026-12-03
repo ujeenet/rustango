@@ -154,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_secret: SessionSecret::from_env_or_random(),
         // The demo never signs operator sessions; a throwaway key.
         operator_secret: SessionSecret::from_bytes(
-            rustango::random::get_random_token_urlsafe(48).into_bytes(),
+            rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
     });
 
@@ -196,6 +196,6 @@ fn jwt_secret() -> Vec<u8> {
     match std::env::var("MCP_DEMO_JWT_SECRET") {
         Ok(s) if s.len() >= 32 => s.into_bytes(),
         Ok(_) => panic!("MCP_DEMO_JWT_SECRET must be at least 32 bytes"),
-        Err(_) => rustango::random::get_random_token_urlsafe(64).into_bytes(),
+        Err(_) => rustango::crypto::random::get_random_token_urlsafe(64).into_bytes(),
     }
 }

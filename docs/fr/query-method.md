@@ -9,11 +9,11 @@ comprimée dans une chaîne de requête, et il n'y a pas de plafond de longueur 
 un extracteur adaptatif à la méthode, la politique CSRF/CORS/retentative, la mise
 en cache par vue, les ViewSets, le client de test et OpenAPI.
 
-> **Source :** `rustango::http_query` (`query`, `QueryRouterExt`, `QUERY`) et
-> `rustango::params` (`Params`) — derrière la fonctionnalité `admin`. Surface
+> **Source :** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) et
+> `rustango::http::params` (`Params`) — derrière la fonctionnalité `admin`. Surface
 > connexe : `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## Quand y recourir
 
@@ -39,7 +39,7 @@ rustango fournit `query()` et une chaîne `.query()` qui reflètent les propres
 `get()` / `post()` d'axum :
 
 ```rust
-use rustango::http_query::{query, QueryRouterExt};
+use rustango::http::query_string::{query, QueryRouterExt};
 use axum::routing::get;
 
 let app = axum::Router::new()
@@ -59,8 +59,8 @@ de la requête sur `QUERY`, de sorte qu'un seul handler sert les deux sans
 branchement :
 
 ```rust
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 use serde::Deserialize;
 

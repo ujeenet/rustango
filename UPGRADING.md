@@ -197,6 +197,82 @@ Removed (each was `#[deprecated]`):
 - `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
 - `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
 
+### Module moves in 0.80.0
+
+Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
+
+| old path | new path |
+|---|---|
+| `rustango::test_client` | `rustango::testkit::client` |
+| `rustango::test_server` | `rustango::testkit::server` |
+| `rustango::test_assertions` | `rustango::testkit::assertions` |
+| `rustango::test_filter` | `rustango::testkit::filter` |
+| `rustango::test_data` | `rustango::testkit::data` |
+| `rustango::test_factory` | `rustango::testkit::factory` |
+| `rustango::test_settings` | `rustango::testkit::settings` |
+| `rustango::test_db` | `rustango::testkit::db` |
+| `rustango::numberformat` | `rustango::text::numberformat` |
+| `rustango::timesince` | `rustango::text::timesince` |
+| `rustango::dateformat` | `rustango::text::dateformat` |
+| `rustango::dateparse` | `rustango::text::dateparse` |
+| `rustango::dates` | `rustango::text::dates` |
+| `rustango::http_date` | `rustango::text::http_date` |
+| `rustango::base36` | `rustango::text::base36` |
+| `rustango::base62` | `rustango::text::base62` |
+| `rustango::lorem` | `rustango::text::lorem` |
+| `rustango::csv` | `rustango::text::csv` |
+| `rustango::signing` | `rustango::crypto::signing` |
+| `rustango::signed_url` | `rustango::crypto::signed_url` |
+| `rustango::secrets` | `rustango::crypto::secrets` |
+| `rustango::sealed` | `rustango::crypto::sealed` |
+| `rustango::random` | `rustango::crypto::random` |
+| `rustango::cors` | `rustango::middleware::cors` |
+| `rustango::rate_limit` | `rustango::middleware::rate_limit` |
+| `rustango::rate_limit_cache` | `rustango::middleware::rate_limit_cache` |
+| `rustango::request_id` | `rustango::middleware::request_id` |
+| `rustango::ip_filter` | `rustango::middleware::ip_filter` |
+| `rustango::host_validation` | `rustango::middleware::host_validation` |
+| `rustango::ssl_redirect` | `rustango::middleware::ssl_redirect` |
+| `rustango::body_limit` | `rustango::middleware::body_limit` |
+| `rustango::request_timeout` | `rustango::middleware::request_timeout` |
+| `rustango::atomic_request` | `rustango::middleware::atomic_request` |
+| `rustango::real_ip` | `rustango::middleware::real_ip` |
+| `rustango::idempotency` | `rustango::middleware::idempotency` |
+| `rustango::maintenance` | `rustango::middleware::maintenance` |
+| `rustango::trailing_slash` | `rustango::middleware::trailing_slash` |
+| `rustango::method_override` | `rustango::middleware::method_override` |
+| `rustango::security_headers` | `rustango::middleware::security_headers` |
+| `rustango::csp_nonce` | `rustango::middleware::csp_nonce` |
+| `rustango::compression` | `rustango::middleware::compression` |
+| `rustango::etag` | `rustango::middleware::etag` |
+| `rustango::access_log` | `rustango::middleware::access_log` |
+| `rustango::tenant_log` | `rustango::middleware::tenant_log` |
+| `rustango::tracing_layer` | `rustango::middleware::tracing_layer` |
+| `rustango::server_timing` | `rustango::middleware::server_timing` |
+| `rustango::debug_panel` | `rustango::middleware::debug_panel` |
+| `rustango::livereload` | `rustango::middleware::livereload` |
+| `rustango::errors` | `rustango::http::error_pages` |
+| `rustango::api_errors` | `rustango::http::api_errors` |
+| `rustango::problem_details` | `rustango::http::problem_details` |
+| `rustango::content_negotiation` | `rustango::http::content_negotiation` |
+| `rustango::cookies` | `rustango::http::cookies` |
+| `rustango::http_methods` | `rustango::http::methods` |
+| `rustango::http_query` | `rustango::http::query_string` |
+| `rustango::params` | `rustango::http::params` |
+| `rustango::shortcuts` | `rustango::http::shortcuts` |
+| `rustango::redirects` | `rustango::http::redirects` |
+| `rustango::urls` | `rustango::http::urls` |
+| `rustango::url_codec` | `rustango::http::url_codec` |
+| `rustango::csv_response` | `rustango::http::csv_response` |
+| `rustango::messages` | `rustango::http::messages` |
+| `rustango::sse` | `rustango::http::sse` |
+| `rustango::ws` | `rustango::http::ws` |
+| `rustango::webhook` | `rustango::http::webhook` |
+| `rustango::http_client` | `rustango::http::http_client` |
+| `rustango::outbound` | `rustango::http::outbound` |
+| `rustango::static_files` | `rustango::http::static_files` |
+| `rustango::health` | `rustango::http::health` |
+
 ---
 
 ## 0.73.0

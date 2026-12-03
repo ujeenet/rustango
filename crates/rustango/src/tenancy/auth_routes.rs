@@ -264,7 +264,7 @@ struct AuthState {
     session_cap_secs: i64,
     reuse_grace_secs: i64,
     /// Per-user refresh buckets; `None` when the limit is off.
-    refresh_limit: Option<crate::rate_limit::RateLimitLayer>,
+    refresh_limit: Option<crate::middleware::rate_limit::RateLimitLayer>,
     extra_claims: Option<ClaimsHook>,
     prefix: String,
 }
@@ -303,7 +303,10 @@ impl JwtAuth {
             reuse_grace_secs: cfg.refresh_reuse_grace_secs,
             refresh_limit: (cfg.refresh_per_minute > 0).then(|| {
                 let minute = std::time::Duration::from_secs(60);
-                crate::rate_limit::RateLimitLayer::global(cfg.refresh_per_minute, minute)
+                crate::middleware::rate_limit::RateLimitLayer::global(
+                    cfg.refresh_per_minute,
+                    minute,
+                )
             }),
             extra_claims: cfg.extra_claims,
             prefix: cfg.prefix,
@@ -337,7 +340,9 @@ impl JwtAuth {
             .route(&format!("{p}/me"), get(me::<T>))
             .with_state(self.clone())
             // Tokens and the user's identity: no cache keeps them.
-            .layer(axum::middleware::map_response(crate::vary::token_reply))
+            .layer(axum::middleware::map_response(
+                crate::http::vary::token_reply,
+            ))
     }
 
     /// The lifecycle behind this auth, e.g. to mint a token in a test.
@@ -796,7 +801,7 @@ async fn refresh_in(
             .take(&format!("{}:{}", tenant.org_id, claims.sub))
             .await
         {
-            return Err(crate::api_errors::ApiError::rate_limited_response(
+            return Err(crate::http::api_errors::ApiError::rate_limited_response(
                 "too many token refreshes",
                 retry,
             ));
@@ -1197,7 +1202,7 @@ fn missing_bearer() -> Response {
 const LOGOUT_RETRY_SECS: u64 = 5;
 
 fn err(status: StatusCode, msg: impl std::fmt::Display) -> Response {
-    crate::api_errors::ApiError::logged(status, "auth_routes", msg).into_response()
+    crate::http::api_errors::ApiError::logged(status, "auth_routes", msg).into_response()
 }
 
 // ---------------------------------------------------------------- Bearer

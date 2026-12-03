@@ -11,7 +11,7 @@ der Server ihren Parametern vertrauen kann, ohne irgendetwas zu speichern.
 
 > **Ein Begriff hier neu für Sie?** *HMAC*, *Token*, *Ablauf* — siehe das [Glossar](glossary.md).
 
-> **Quelle:** `rustango::signed_url` (`sign`, `verify`, `SignedUrlError`) und
+> **Quelle:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) und
 > `rustango::auth_flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — hinter den Features `signed_url` / `auth_flows`
 > (standardmäßig aktiv; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
@@ -40,7 +40,7 @@ URL, nicht `req.uri()` (ohne Schema und Host). `verify` berechnet sie neu: Manip
 falsche Secret oder lassen Sie sie ablaufen, und sie schlägt fehl.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 
 let url = "https://app.example.com/files/42?user_id=7";
 let signed = sign(url, secret, None);     // None = never expires
@@ -55,7 +55,7 @@ Fügen Sie eine TTL hinzu, und ein abgelaufener Link wird abgewiesen (`sign_at` 
 nehmen explizite Unix-Sekunden für deterministische Tests):
 
 ```rust
-use rustango::signed_url::{sign_at, verify_at, SignedUrlError};
+use rustango::crypto::signed_url::{sign_at, verify_at, SignedUrlError};
 
 let signed = sign_at(url, secret, Some(100));         // expires at t=100
 assert!(verify_at(&signed, secret, 50).is_ok());      // before → ok

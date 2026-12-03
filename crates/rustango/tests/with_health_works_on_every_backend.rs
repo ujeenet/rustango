@@ -133,7 +133,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
 
 async fn health_app() -> axum::Router {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::health::health_router(pool)
+    rustango::http::health::health_router(pool)
 }
 
 #[tokio::test]

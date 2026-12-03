@@ -11,7 +11,7 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 
 > **¿Algún término aquí es nuevo para ti?** *HMAC*, *token*, *caducidad* — consulta el [glosario](glossary.md).
 
-> **Fuente:** `rustango::signed_url` (`sign`, `verify`, `SignedUrlError`) y
+> **Fuente:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) y
 > `rustango::auth_flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — tras las funcionalidades `signed_url` / `auth_flows`
 > (activadas por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
@@ -41,7 +41,7 @@ fragmento: esquema, host, ruta y query. Verifica la URL pública completa, no
 caduque, y falla.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 
 let url = "https://app.example.com/files/42?user_id=7";
 let signed = sign(url, secret, None);     // None = never expires
@@ -56,7 +56,7 @@ Añade un TTL y un enlace caducado se rechaza (`sign_at` / `verify_at` toman seg
 explícitos para pruebas deterministas):
 
 ```rust
-use rustango::signed_url::{sign_at, verify_at, SignedUrlError};
+use rustango::crypto::signed_url::{sign_at, verify_at, SignedUrlError};
 
 let signed = sign_at(url, secret, Some(100));         // expires at t=100
 assert!(verify_at(&signed, secret, 50).is_ok());      // before → ok

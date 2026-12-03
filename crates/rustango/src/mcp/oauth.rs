@@ -119,7 +119,7 @@ fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let creds = String::from_utf8(decoded).ok()?;
     let (id, secret) = creds.split_once(':')?;
-    let decode = crate::url_codec::url_decode_strict;
+    let decode = crate::http::url_codec::url_decode_strict;
     Some((decode(id)?, decode(secret)?))
 }
 

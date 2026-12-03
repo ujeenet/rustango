@@ -169,13 +169,13 @@ pub struct CsrfConfig {
     ///   as safe + idempotent; mount only read-only handlers on it (a
     ///   mutation on QUERY would have no token check under the default).
     /// - **`QUERY` is never added to the method-override allow-list**
-    ///   ([`crate::method_override`], default `[PUT, PATCH, DELETE]`).
+    ///   ([`crate::middleware::method_override`], default `[PUT, PATCH, DELETE]`).
     ///   Allowing a form POST to be rewritten to QUERY would manufacture
     ///   the ambient-credential request the exemption assumes can't exist.
     ///
     /// If you can't guarantee both, set this to `true`.
     pub require_csrf_on_query: bool,
-    /// Exact paths of [`crate::security_headers::csp_report_router`]
+    /// Exact paths of [`crate::middleware::security_headers::csp_report_router`]
     /// endpoints. There, and only there, a browser report body needs no
     /// token. Default `["/__csp-report"]`.
     pub report_paths: Vec<String>,
@@ -422,8 +422,8 @@ fn origin_allowed_in(
 /// that reads as flaky rather than as a config problem (#1529).
 fn wildcard_matches(authority: &str, wild: &str) -> bool {
     let (Some((host, _)), Some((wild_host, _))) = (
-        crate::urls::split_host_port(authority),
-        crate::urls::split_host_port(wild),
+        crate::http::urls::split_host_port(authority),
+        crate::http::urls::split_host_port(wild),
     ) else {
         return false;
     };
@@ -532,7 +532,7 @@ impl Rejection {
         match self {
             Self::Text => forbid_response(failure.detail()),
             Self::Json => {
-                axum::response::IntoResponse::into_response(crate::api_errors::ApiError::new(
+                axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::new(
                     StatusCode::FORBIDDEN,
                     "csrf_failed",
                     failure.detail(),
@@ -582,7 +582,7 @@ impl CsrfLayer {
         }
     }
 
-    /// Refuse with the JSON error shape of [`crate::api_errors::ApiError`]
+    /// Refuse with the JSON error shape of [`crate::http::api_errors::ApiError`]
     /// (`403`, code `csrf_failed`), for API routes.
     #[must_use]
     pub fn json_rejection(mut self) -> Self {
@@ -866,7 +866,7 @@ const UNBOUNDED_FORM_CAP: usize = 2 * 1024 * 1024;
 fn cap_an_unbounded_read(req: &mut Request) {
     use axum::RequestExt as _;
     #[cfg(feature = "_http_layers")]
-    if crate::body_limit::stream_capped(req.extensions()) {
+    if crate::middleware::body_limit::stream_capped(req.extensions()) {
         return;
     }
     // axum keeps the limit private: read it as the bound it puts on an unsized body.
@@ -887,7 +887,7 @@ fn cap_an_unbounded_read(req: &mut Request) {
 fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
     prefixes
         .iter()
-        .any(|p| crate::urls::path_under_prefix(path, p))
+        .any(|p| crate::http::urls::path_under_prefix(path, p))
 }
 
 /// Whether `m` is exempt from CSRF token enforcement: a safe method. The
@@ -896,7 +896,7 @@ fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
 fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
     match m.as_str() {
         "QUERY" => !cfg.require_csrf_on_query,
-        name => crate::urls::is_safe_method(name),
+        name => crate::http::urls::is_safe_method(name),
     }
 }
 
@@ -934,7 +934,7 @@ fn read_csrf_cookie(req: &Request<Body>, name: &str) -> Option<String> {
 }
 
 fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
 /// `true` when the request body is `application/x-www-form-urlencoded`
@@ -991,7 +991,7 @@ fn read_form_field(body: &[u8], name: &str) -> Option<String> {
     None
 }
 
-use crate::url_codec::url_decode_strict;
+use crate::http::url_codec::url_decode_strict;
 
 /// Generate a fresh 32-byte token, base64url-encoded (no padding).
 pub(crate) fn mint_token() -> String {
@@ -1140,7 +1140,7 @@ fn verify_form_token_named(
 fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     match (cookie, submitted) {
         (Some(c), Some(s)) if !c.is_empty() => {
-            crate::crypto::constant_time_compare(c.as_bytes(), s.as_bytes())
+            crate::crypto::internal::constant_time_compare(c.as_bytes(), s.as_bytes())
         }
         _ => false,
     }
@@ -1464,10 +1464,16 @@ mod tests {
 
     #[test]
     fn ct_eq_matches_eq() {
-        assert!(crate::crypto::constant_time_compare(b"abc", b"abc"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abd"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abcd"));
-        assert!(crate::crypto::constant_time_compare(b"", b""));
+        assert!(crate::crypto::internal::constant_time_compare(
+            b"abc", b"abc"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abd"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abcd"
+        ));
+        assert!(crate::crypto::internal::constant_time_compare(b"", b""));
     }
 
     #[test]
@@ -1926,7 +1932,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_form_over_2_mib_passes_under_a_raised_body_limit() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2011,7 +2017,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_stricter_outer_default_limit_caps_the_csrf_read() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2045,7 +2051,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn nested_body_limits_keep_the_smaller_cap() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))

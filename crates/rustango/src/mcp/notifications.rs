@@ -25,7 +25,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::json;
 
-use crate::sse::EventBus;
+use crate::http::sse::EventBus;
 use crate::tenancy::TenantSlug;
 
 /// A notification plus the scope it belongs to.
