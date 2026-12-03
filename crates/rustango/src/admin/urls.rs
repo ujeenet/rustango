@@ -247,7 +247,7 @@ pub(crate) struct Config {
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
     /// `None`: the request's Host. Set it with [`Builder::allowed_hosts`].
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
-    pub(crate) allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
+    pub(crate) allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
 }
 
 impl Builder {
@@ -384,8 +384,8 @@ impl Builder {
             .map(|h| h.as_ref().trim().to_owned())
             .filter(|h| !h.is_empty())
             .collect();
-        self.config.allowed_hosts =
-            (!hosts.is_empty()).then(|| crate::host_validation::AllowedHostsLayer::new(hosts));
+        self.config.allowed_hosts = (!hosts.is_empty())
+            .then(|| crate::middleware::host_validation::AllowedHostsLayer::new(hosts));
         self
     }
 

@@ -22,7 +22,7 @@
 //! but was not recorded. `fields` lists the *names* that changed, never
 //! the values, because logs travel further than the database does.
 //!
-//! **Requests** — one event per request from [`crate::access_log`]
+//! **Requests** — one event per request from [`crate::middleware::access_log`]
 //! (method, path, status, duration, IP), with `next` and `token`
 //! redacted out of query strings.
 //!
@@ -112,7 +112,7 @@ const RUSTANGO_PNG: &[u8] = include_bytes!("../static/rustango.png");
 /// It has its own target so a deployment can route or silence console
 /// activity on its own:
 /// `RUST_LOG=rustango::tenancy::operator_console::action=info`.
-/// Request logs come from [`crate::access_log`] under a separate
+/// Request logs come from [`crate::middleware::access_log`] under a separate
 /// `rustango::access_log` target.
 pub const ACTION_TARGET: &str = "rustango::tenancy::operator_console::action";
 
@@ -275,7 +275,7 @@ impl LocalLogo {
         let fresh = headers
             .get(header::IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|inm| crate::etag::if_none_match(inm, &etag));
+            .is_some_and(|inm| crate::middleware::etag::if_none_match(inm, &etag));
         let builder = Response::builder()
             .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
             .header(header::ETAG, etag);
@@ -663,7 +663,7 @@ fn router_inner(
     tenant_session_secret: Option<SessionSecret>,
     tenant_handoff_url: String,
 ) -> Router {
-    use crate::access_log::AccessLogRouterExt as _;
+    use crate::middleware::access_log::AccessLogRouterExt as _;
     router_unlogged(
         registry,
         pools,
@@ -680,8 +680,8 @@ fn router_inner(
 
 /// The console's own access log. `next` is redacted because the login
 /// bounce carries the attempted URL, `token` for the impersonation handoff.
-pub(crate) fn access_log_layer() -> crate::access_log::AccessLogLayer {
-    crate::access_log::AccessLogLayer::new()
+pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLayer {
+    crate::middleware::access_log::AccessLogLayer::new()
         .redact_additional("next")
         .redact_additional("token")
 }
@@ -1224,7 +1224,7 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     let mut ctx = ctx.clone();
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     // The `/db-servers` routes mount with the provisioner.
     ctx.insert("nav_db_servers", &state.provisioner.is_some());

@@ -1087,7 +1087,7 @@ Add the sign-in routes to `src/blog/urls.rs`. They need the database pool, so th
 use std::time::Duration;
 
 use axum::routing::post;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 use super::auth;
@@ -1226,11 +1226,11 @@ Two things you may notice while trying this:
 Middleware wraps every request to add cross-cutting behavior. This one goes in `src/main.rs`: it replaces the `/api` `nest_with` line from Step 14d, so the layers wrap every route under `/api`. Here you stack request IDs, access logging, rate limiting, CORS, and security headers in one chain. Each `.method(...)` adds one layer. See the [Middleware guide](middleware.md) for the full layer catalog and ordering rules.
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
-use rustango::cors::{CorsLayer, CorsRouterExt};
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use std::time::Duration;
 
 .nest_with("/api", |pool| urls::rest_api(pool)

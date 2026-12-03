@@ -912,7 +912,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                         r#"}})();</script>"#,
                     ),
                     datalist = datalist_id,
-                    nonce = crate::csp_nonce::nonce_attr(),
+                    nonce = crate::middleware::csp_nonce::nonce_attr(),
                     name = escaped_name,
                     prefix = render::escape(admin_prefix),
                     target = escaped_target,

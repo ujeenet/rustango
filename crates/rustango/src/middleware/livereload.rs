@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::livereload::{LiveReloadLayer, LiveReloadRouterExt, livereload_router};
+//! use rustango::middleware::livereload::{LiveReloadLayer, LiveReloadRouterExt, livereload_router};
 //!
 //! let app = Router::new()
 //!     .route("/", get(index))
@@ -189,7 +189,7 @@ async fn handle(cfg: Arc<LiveReloadLayer>, req: Request<Body>, next: Next) -> Re
 
     let html = String::from_utf8_lossy(&bytes);
     // Inside `.csp_nonce(...)`, so a strict CSP runs the script.
-    let nonce = crate::csp_nonce::nonce_attr();
+    let nonce = crate::middleware::csp_nonce::nonce_attr();
     let injected = inject_script(&html, &cfg.session, cfg.poll_ms, &nonce);
     let mut response = Response::from_parts(parts, Body::from(injected));
     // The body grew, so the old Content-Length is wrong: drop it.
@@ -292,7 +292,7 @@ mod tests {
     /// Under a strict CSP the injected script needs the request's nonce.
     #[tokio::test]
     async fn injected_script_carries_the_csp_nonce() {
-        use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt};
+        use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt};
         use tower::ServiceExt;
         let app = Router::new()
             .route("/", get(|| async { axum::response::Html("<body></body>") }))

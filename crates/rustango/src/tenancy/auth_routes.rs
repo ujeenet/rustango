@@ -264,7 +264,7 @@ struct AuthState {
     session_cap_secs: i64,
     reuse_grace_secs: i64,
     /// Per-user refresh buckets; `None` when the limit is off.
-    refresh_limit: Option<crate::rate_limit::RateLimitLayer>,
+    refresh_limit: Option<crate::middleware::rate_limit::RateLimitLayer>,
     extra_claims: Option<ClaimsHook>,
     prefix: String,
 }
@@ -303,7 +303,10 @@ impl JwtAuth {
             reuse_grace_secs: cfg.refresh_reuse_grace_secs,
             refresh_limit: (cfg.refresh_per_minute > 0).then(|| {
                 let minute = std::time::Duration::from_secs(60);
-                crate::rate_limit::RateLimitLayer::global(cfg.refresh_per_minute, minute)
+                crate::middleware::rate_limit::RateLimitLayer::global(
+                    cfg.refresh_per_minute,
+                    minute,
+                )
             }),
             extra_claims: cfg.extra_claims,
             prefix: cfg.prefix,

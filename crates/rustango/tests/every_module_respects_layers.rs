@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 mod module_moves;
 
 /// Root modules whose children are units of their own.
-const GROUPS: &[&str] = &["testkit", "text", "crypto"];
+const GROUPS: &[&str] = &["testkit", "text", "crypto", "middleware"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -178,27 +178,28 @@ const LAYERS: &[(&str, Layer)] = &[
     ("health", L3),
     ("vary", L3),
     // middleware::
-    ("cors", L3),
-    ("rate_limit", L3),
-    ("request_id", L3),
-    ("ip_filter", L3),
-    ("host_validation", L3),
-    ("ssl_redirect", L3),
-    ("body_limit", L3),
-    ("request_timeout", L3),
-    ("atomic_request", L3),
-    ("real_ip", L3),
-    ("maintenance", L3),
-    ("trailing_slash", L3),
-    ("method_override", L3),
-    ("security_headers", L3),
-    ("csp_nonce", L3),
-    ("compression", L3),
-    ("etag", L3),
-    ("access_log", L3),
-    ("tenant_log", L3),
-    ("tracing_layer", L3),
-    ("server_timing", L3),
+    ("middleware", L3),
+    ("middleware::cors", L3),
+    ("middleware::rate_limit", L3),
+    ("middleware::request_id", L3),
+    ("middleware::ip_filter", L3),
+    ("middleware::host_validation", L3),
+    ("middleware::ssl_redirect", L3),
+    ("middleware::body_limit", L3),
+    ("middleware::request_timeout", L3),
+    ("middleware::atomic_request", L3),
+    ("middleware::real_ip", L3),
+    ("middleware::maintenance", L3),
+    ("middleware::trailing_slash", L3),
+    ("middleware::method_override", L3),
+    ("middleware::security_headers", L3),
+    ("middleware::csp_nonce", L3),
+    ("middleware::compression", L3),
+    ("middleware::etag", L3),
+    ("middleware::access_log", L3),
+    ("middleware::tenant_log", L3),
+    ("middleware::tracing_layer", L3),
+    ("middleware::server_timing", L3),
     ("cache_page", L3),
     ("metrics", L3),
     // templates::
@@ -227,10 +228,10 @@ const LAYERS: &[(&str, Layer)] = &[
     // `RustangoError` has a `From` impl for every framework error.
     ("error", L4),
     // middleware that reads admin or tenancy state
-    ("debug_panel", L4),
-    ("livereload", L4),
-    ("idempotency", L4),
-    ("rate_limit_cache", L4),
+    ("middleware::debug_panel", L4),
+    ("middleware::livereload", L4),
+    ("middleware::idempotency", L4),
+    ("middleware::rate_limit_cache", L4),
     // testkit::
     ("testkit", L4),
     ("testkit::support", L4),

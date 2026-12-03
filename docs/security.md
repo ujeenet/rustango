@@ -62,7 +62,7 @@ Security headers tell the browser how to protect your users (block clickjacking,
 > Deep dive: [Middleware](middleware.md) covers how layers work, ordering, the full built-in catalog, and writing your own (locale-, timezone-aware, headers, CSRF).
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
 
 let app = router.security_headers(SecurityHeadersLayer::strict());
 ```
@@ -122,7 +122,7 @@ After verifying no console errors → flip `csp_report_only(false)` to enforce.
 CORS controls which other websites are allowed to call your API from a browser. By default browsers block these calls; you opt specific origins back in. List your real front-end domains in production and never open it up to everyone.
 
 ```rust
-use rustango::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 
 // Production
 let layer = CorsLayer::new()
@@ -151,7 +151,7 @@ Use `.allow_origins([...])` with the origins you actually serve. That path is un
 Rate limiting caps how many requests a client can make in a window of time. Use it to slow down brute-force logins, scraping, and abuse. You can limit per IP, per API key, or globally for one expensive endpoint.
 
 ```rust
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 // Per-IP
 router.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)));
@@ -170,7 +170,7 @@ When exhausted: `429 Too Many Requests` with `Retry-After` header. Every success
 > Mount `RealIpLayer` **and tell it which hops to believe**:
 >
 > ```rust
-> use rustango::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
+> use rustango::middleware::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
 >
 > app.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
 >    .real_ip(
@@ -203,8 +203,8 @@ Tune them under `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `login_globa
 
 ```rust
 use rustango::cache::RedisCache;
-use rustango::rate_limit::KeyBy;
-use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
+use rustango::middleware::rate_limit::KeyBy;
+use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 
 let cache: rustango::cache::BoxedCache =
     std::sync::Arc::new(RedisCache::new("redis://localhost").await?);
@@ -232,7 +232,7 @@ It counts in fixed windows, so a burst across a window edge can reach twice the 
 Lock down sensitive routes (like your admin) to a known set of IP addresses, or block specific abusers. An allowlist permits only the listed networks; a blocklist denies the listed ones.
 
 ```rust
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt};
 
 // Internal admin only
 let admin_router = admin_router
@@ -268,7 +268,7 @@ proxy named in `RealIpLayer::trust_proxies` forwarded the request, else the
 connecting socket. A forwarded header from anyone else is ignored.
 
 ```rust
-use rustango::real_ip::ClientAddr;
+use rustango::middleware::real_ip::ClientAddr;
 
 async fn sign_in(ClientAddr(ip): ClientAddr) { /* … */ }        // 500 without ConnectInfo
 async fn audit(ip: Option<ClientAddr>) { /* … */ }             // None without ConnectInfo
@@ -803,7 +803,7 @@ It reuses an inbound `X-Request-Id` only from a proxy named in `RealIpLayer::tru
 In handlers:
 
 ```rust
-async fn handler(id: rustango::request_id::RequestId) -> String {
+async fn handler(id: rustango::middleware::request_id::RequestId) -> String {
     tracing::info!(req_id = %id.0, "handling /me");
     format!("req {}", id.0)
 }

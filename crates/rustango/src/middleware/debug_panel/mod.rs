@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! use rustango::access::RouteAccess;
-//! use rustango::debug_panel::{DebugPanelLayer, DebugPanelRouterExt, debug_router};
+//! use rustango::middleware::debug_panel::{DebugPanelLayer, DebugPanelRouterExt, debug_router};
 //!
 //! let app = Router::new()
 //!     .route("/api/...", ...)
@@ -32,7 +32,7 @@
 //!
 //! **DO NOT mount in production** — the panel exposes request paths,
 //! query patterns, and timing data that an attacker could use for
-//! reconnaissance. [`debug_router`](crate::debug_panel::debug_router) takes a [`RouteAccess`] saying who may
+//! reconnaissance. [`debug_router`](crate::middleware::debug_panel::debug_router) takes a [`RouteAccess`] saying who may
 //! read it; also gate the mount on `RUSTANGO_ENV != "prod"`:
 //!
 //! ```ignore
@@ -227,7 +227,7 @@ async fn capture(state: DebugPanelState, req: Request<Body>, next: Next) -> Resp
     let path = req.uri().path().to_owned();
     let request_id = req
         .extensions()
-        .get::<crate::request_id::RequestId>()
+        .get::<crate::middleware::request_id::RequestId>()
         .map_or_else(|| "-".to_owned(), |id| id.0.clone());
 
     // Snapshot counters before
@@ -341,7 +341,7 @@ fn render_panel(records: &[RequestRecord]) -> String {
     }
     let count = records.len();
     // Inline tags need the request's nonce under a strict CSP.
-    let nonce = crate::csp_nonce::nonce_attr();
+    let nonce = crate::middleware::csp_nonce::nonce_attr();
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -565,7 +565,7 @@ mod tests {
     /// Every inline tag carries the nonce; no inline handler is left.
     #[tokio::test]
     async fn render_panel_inline_tags_carry_the_csp_nonce() {
-        let html = crate::csp_nonce::scoped("n0nce", async { render_panel(&[]) }).await;
+        let html = crate::middleware::csp_nonce::scoped("n0nce", async { render_panel(&[]) }).await;
         assert!(html.contains(r#"<style nonce="n0nce">"#), "{html}");
         assert!(html.contains(r#"<script nonce="n0nce">"#), "{html}");
         assert!(!html.contains("onclick"), "{html}");

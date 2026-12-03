@@ -1274,7 +1274,7 @@ impl SessionGate {
 fn forbidden_page(session: &AdminSession, logout_path: &str) -> Response {
     let username = crate::text::html_escape(&session.username);
     let logout_path = crate::text::html_escape(logout_path);
-    let nonce = crate::csp_nonce::nonce_attr();
+    let nonce = crate::middleware::csp_nonce::nonce_attr();
     // `/logout` sits behind the CSRF layer.
     let csrf_input = super::helpers::current_csrf_input();
     let body = format!(
@@ -1580,8 +1580,10 @@ mod prefix_tests {
     #[tokio::test]
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);
-        let res =
-            crate::csp_nonce::scoped("N0nce", async { forbidden_page(&session, "/logout") }).await;
+        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
+            forbidden_page(&session, "/logout")
+        })
+        .await;
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();

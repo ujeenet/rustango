@@ -310,7 +310,7 @@ pub struct Cli {
     csrf: Option<CsrfMount>,
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the
     /// access log and every per-IP limit see the client.
-    real_ip: Option<crate::real_ip::RealIpLayer>,
+    real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
     /// When `true`, mounts [`crate::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -838,12 +838,13 @@ impl Cli {
     pub fn with_trusted_proxies<I, S>(
         mut self,
         nets: I,
-    ) -> Result<Self, crate::ip_filter::IpFilterError>
+    ) -> Result<Self, crate::middleware::ip_filter::IpFilterError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.real_ip = Some(crate::real_ip::RealIpLayer::default().trust_proxies(nets)?);
+        self.real_ip =
+            Some(crate::middleware::real_ip::RealIpLayer::default().trust_proxies(nets)?);
         Ok(self)
     }
 
@@ -1004,7 +1005,9 @@ impl Cli {
 
         // `[server] trusted_proxies`; an earlier `with_trusted_proxies` wins.
         if self.real_ip.is_none() && !s.server.trusted_proxies.is_empty() {
-            match crate::real_ip::RealIpLayer::default().trust_proxies(&s.server.trusted_proxies) {
+            match crate::middleware::real_ip::RealIpLayer::default()
+                .trust_proxies(&s.server.trusted_proxies)
+            {
                 Ok(layer) => self.real_ip = Some(layer),
                 Err(e) => {
                     self.settings_error = Some(crate::config::ConfigError::Shape(
@@ -1619,7 +1622,7 @@ impl Cli {
         let api = self.mount_observability(api);
         let api = match self.real_ip.clone() {
             Some(layer) => {
-                use crate::real_ip::RealIpRouterExt as _;
+                use crate::middleware::real_ip::RealIpRouterExt as _;
                 api.real_ip(layer)
             }
             None => api,
@@ -1685,16 +1688,14 @@ impl Cli {
         if let Some(layer) = self
             .settings_for_layers
             .as_ref()
-            .and_then(|s| crate::body_limit::BodyLimitLayer::from_settings(&s.server))
+            .and_then(|s| crate::middleware::body_limit::BodyLimitLayer::from_settings(&s.server))
         {
             builder = builder.body_limit(layer);
         }
         #[cfg(feature = "config")]
-        if let Some(layer) = self
-            .settings_for_layers
-            .as_ref()
-            .and_then(|s| crate::request_timeout::RequestTimeoutLayer::from_settings(&s.server))
-        {
+        if let Some(layer) = self.settings_for_layers.as_ref().and_then(|s| {
+            crate::middleware::request_timeout::RequestTimeoutLayer::from_settings(&s.server)
+        }) {
             builder = builder.request_timeout(layer);
         }
         #[cfg(all(feature = "config", feature = "template_views"))]
@@ -1722,7 +1723,7 @@ impl Cli {
     /// added after `layer` is called will not have the middleware
     /// added"). The builder takes this layer and applies it to the
     /// outermost router instead, where every branch inherits it.
-    fn access_log_layer(&self) -> Option<crate::access_log::AccessLogLayer> {
+    fn access_log_layer(&self) -> Option<crate::middleware::access_log::AccessLogLayer> {
         self.access_log_enabled()
             .then(|| self.configured_access_log())
     }
@@ -1733,10 +1734,10 @@ impl Cli {
     /// Separate from [`Self::access_log_layer`] because the span needs
     /// the same redact list even when the log is off, and building it
     /// a second way is how the two drifted apart (#1610).
-    fn configured_access_log(&self) -> crate::access_log::AccessLogLayer {
+    fn configured_access_log(&self) -> crate::middleware::access_log::AccessLogLayer {
         // Only a `TrustedRealIp` is logged, never a raw header.
-        let log_layer =
-            crate::access_log::AccessLogLayer::default().use_real_ip(self.real_ip.is_some());
+        let log_layer = crate::middleware::access_log::AccessLogLayer::default()
+            .use_real_ip(self.real_ip.is_some());
         #[cfg(feature = "config")]
         let log_layer = match self.settings_for_layers.as_ref() {
             Some(s) => log_layer.with_audit_settings(&s.audit),
@@ -1791,7 +1792,7 @@ impl Cli {
         // `server::Builder`. The two used to carry near-verbatim copies
         // of the same three ordering rules and had already drifted into
         // opposite relative order.
-        crate::access_log::mount_observability(
+        crate::middleware::access_log::mount_observability(
             api,
             self.access_log_layer(),
             self.span_redact_params(),
@@ -2356,9 +2357,9 @@ fn warn_if_settings_inert() {
 
 #[cfg(feature = "config")]
 fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, OuterLayers) {
-    use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
-    use crate::cors::{CorsLayer, CorsRouterExt as _};
-    use crate::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
+    use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+    use crate::middleware::cors::{CorsLayer, CorsRouterExt as _};
+    use crate::middleware::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
 
     let mut app = api;
 
@@ -2399,9 +2400,9 @@ fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, O
 #[cfg(any(feature = "config", feature = "tenancy"))]
 #[must_use = "these must wrap the served router, or the server has none of them"]
 pub(crate) struct OuterLayers {
-    headers: crate::security_headers::SecurityHeadersLayer,
-    allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
-    ssl_redirect: Option<crate::ssl_redirect::SslRedirectLayer>,
+    headers: crate::middleware::security_headers::SecurityHeadersLayer,
+    allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
+    ssl_redirect: Option<crate::middleware::ssl_redirect::SslRedirectLayer>,
 }
 
 #[cfg(any(feature = "config", feature = "tenancy"))]
@@ -2410,14 +2411,14 @@ impl OuterLayers {
     /// allowlist, so a bad Host is refused before it is redirected to.
     #[cfg(feature = "config")]
     fn apply(self, mut app: Router) -> Router {
-        use crate::host_validation::AllowedHostsRouterExt as _;
-        use crate::security_headers::SecurityHeadersRouterExt as _;
-        use crate::ssl_redirect::SslRedirectRouterExt as _;
+        use crate::middleware::host_validation::AllowedHostsRouterExt as _;
+        use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
+        use crate::middleware::ssl_redirect::SslRedirectRouterExt as _;
         app = app.security_headers(self.headers);
         // Fills the CSP nonce placeholder; the bundled admin nonces its tags (#1703).
         #[cfg(feature = "admin")]
         {
-            use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+            use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
             app = app.csp_nonce(CspNonceLayer::default());
         }
         if let Some(l) = self.ssl_redirect {
@@ -2433,8 +2434,8 @@ impl OuterLayers {
     /// probes send the pod IP over plain HTTP.
     #[cfg(feature = "config")]
     fn exempt_probes(mut self) -> Self {
-        use crate::host_validation::AllowedHostsLayer;
-        use crate::ssl_redirect::SslRedirectLayer;
+        use crate::middleware::host_validation::AllowedHostsLayer;
+        use crate::middleware::ssl_redirect::SslRedirectLayer;
         self.allowed_hosts = self.allowed_hosts.map(AllowedHostsLayer::exempt_probes);
         self.ssl_redirect = self.ssl_redirect.map(SslRedirectLayer::exempt_probes);
         self
@@ -2509,8 +2510,8 @@ fn dress_errors(
 
 #[cfg(feature = "config")]
 fn outer_layers(s: &crate::config::SecuritySettings) -> OuterLayers {
-    use crate::host_validation::AllowedHostsLayer;
-    use crate::ssl_redirect::SslRedirectLayer;
+    use crate::middleware::host_validation::AllowedHostsLayer;
+    use crate::middleware::ssl_redirect::SslRedirectLayer;
     // An empty list is the opt-out; the layer would enforce nothing.
     let allowed_hosts = (!s.allowed_hosts.is_empty())
         .then(|| AllowedHostsLayer::from_settings_list(s.allowed_hosts.iter().map(String::as_str)));
@@ -2529,7 +2530,7 @@ fn outer_layers(s: &crate::config::SecuritySettings) -> OuterLayers {
     });
     OuterLayers {
         // `SecuritySettings::default()` is strict(), so this always mounts.
-        headers: crate::security_headers::SecurityHeadersLayer::from_settings(s),
+        headers: crate::middleware::security_headers::SecurityHeadersLayer::from_settings(s),
         allowed_hosts,
         ssl_redirect,
     }
@@ -4924,14 +4925,14 @@ mod assemble_app_tests {
         let mut s = crate::config::Settings::default();
         s.security.csp = Some(format!(
             "script-src {}",
-            crate::csp_nonce::CSP_NONCE_PLACEHOLDER
+            crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
         ));
         let app = Cli::new()
             .with_settings(&s)
             .api(Router::new().route(
                 "/page",
                 axum::routing::get(|| async {
-                    let n = crate::csp_nonce::current().unwrap_or_default();
+                    let n = crate::middleware::csp_nonce::current().unwrap_or_default();
                     axum::response::Html(format!(r#"<script nonce="{n}"></script>"#))
                 }),
             ))
@@ -5029,7 +5030,7 @@ mod observability_without_admin_tests {
     /// key on the client; a forwarded header from any other peer is ignored.
     #[test]
     fn trusted_proxies_resolve_the_client_for_limits_and_the_log() {
-        use crate::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
         use tracing_subscriber::layer::SubscriberExt as _;
         let _serial = serialized();
         let rt = tokio::runtime::Builder::new_current_thread()

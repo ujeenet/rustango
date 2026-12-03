@@ -364,7 +364,7 @@ max_body_bytes = 5242880   # 5 MiB: room for a 2 MiB file and the form
 ```
 
 or with the environment variable `RUSTANGO__SERVER__MAX_BODY_BYTES=5242880`.
-The `Cli` turns it into a `BodyLimitLayer` (`rustango::body_limit`) on the API
+The `Cli` turns it into a `BodyLimitLayer` (`rustango::middleware::body_limit`) on the API
 and on every router added with `nest_with`, and it replaces axum's 2 MiB cap.
 A request whose `Content-Length` is larger gets `413 Payload Too Large`
 before your handler runs. Set it a little above your largest `max_bytes`.

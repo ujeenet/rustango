@@ -45,7 +45,7 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
             #[cfg(feature = "_http_layers")]
             let request_id = req
                 .extensions()
-                .get::<crate::request_id::RequestId>()
+                .get::<crate::middleware::request_id::RequestId>()
                 .map(|id| id.0.clone());
             #[cfg(not(feature = "_http_layers"))]
             let request_id: Option<String> = None;

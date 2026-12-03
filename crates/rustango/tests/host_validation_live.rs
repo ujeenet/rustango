@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt};
+use rustango::middleware::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt};
 use tower::ServiceExt;
 
 fn build_app(layer: AllowedHostsLayer) -> Router {

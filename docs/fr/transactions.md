@@ -522,7 +522,7 @@ n'est pas 2xx ni 3xx, ou un panic, annule toutes les écritures que le handler y
 a faites.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.

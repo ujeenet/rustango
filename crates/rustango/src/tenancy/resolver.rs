@@ -970,8 +970,8 @@ impl OrgResolver for ChainResolver {
                     // The one funnel every request path goes through —
                     // extractors, tenant admin, operator console. Publish
                     // the identity here and every log line downstream can
-                    // name it. See `crate::tenant_log`.
-                    crate::tenant_log::record(&org.slug, org.id.get().copied());
+                    // name it. See `crate::middleware::tenant_log`.
+                    crate::middleware::tenant_log::record(&org.slug, org.id.get().copied());
                     return Ok(Some(org));
                 }
                 None => continue,

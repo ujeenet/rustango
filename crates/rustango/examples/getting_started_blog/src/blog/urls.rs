@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use axum::routing::post;
 use axum::Router;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 #[allow(unused_imports)]

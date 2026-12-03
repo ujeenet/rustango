@@ -582,7 +582,7 @@ fn shared_error(e: &TenancyError) -> TenancyError {
 /// many start per minute, from [`TenantPoolsConfig`].
 pub(crate) struct BuildGate {
     slots: tokio::sync::Semaphore,
-    per_minute: Option<crate::rate_limit::RateLimitLayer>,
+    per_minute: Option<crate::middleware::rate_limit::RateLimitLayer>,
     wait: std::time::Duration,
 }
 
@@ -596,7 +596,10 @@ impl BuildGate {
         Self {
             slots: tokio::sync::Semaphore::new(slots),
             per_minute: (config.max_pool_builds_per_minute > 0).then(|| {
-                crate::rate_limit::RateLimitLayer::global(config.max_pool_builds_per_minute, minute)
+                crate::middleware::rate_limit::RateLimitLayer::global(
+                    config.max_pool_builds_per_minute,
+                    minute,
+                )
             }),
             wait: config.database_pool_acquire_timeout,
         }

@@ -438,8 +438,8 @@ pub async fn service_token(headers: HeaderMap) -> ProbeResult {
 
 /// What `RealIpLayer` resolved: the claimed and the trusted client (#1673).
 pub async fn client_ip(
-    real: Option<axum::Extension<rustango::real_ip::RealIp>>,
-    trusted: Option<axum::Extension<rustango::real_ip::TrustedRealIp>>,
+    real: Option<axum::Extension<rustango::middleware::real_ip::RealIp>>,
+    trusted: Option<axum::Extension<rustango::middleware::real_ip::TrustedRealIp>>,
 ) -> Json<Value> {
     Json(json!({
         "real_ip": real.map(|r| r.0 .0.to_string()),

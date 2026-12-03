@@ -709,7 +709,7 @@ pub struct ErrorsSettings {
 #[serde(default)]
 pub struct SecuritySettings {
     /// `"strict"` (default), `"relaxed"`, `"dev"`, `"none"`. Picks
-    /// the [`SecurityHeadersLayer`](crate::security_headers::SecurityHeadersLayer)
+    /// the [`SecurityHeadersLayer`](crate::middleware::security_headers::SecurityHeadersLayer)
     /// preset.
     pub headers_preset: Option<String>,
     /// Content-Security-Policy header. `None` sends no CSP. You can
@@ -732,7 +732,7 @@ pub struct SecuritySettings {
     /// refused, with a logged error, next to `"*"` origins.
     pub cors_allow_credentials: Option<bool>,
     /// Allowed Host headers, enforced by
-    /// [`crate::host_validation::AllowedHostsLayer`]. An entry is a
+    /// [`crate::middleware::host_validation::AllowedHostsLayer`]. An entry is a
     /// hostname, a `.example.com` wildcard, or `*`. Empty turns the
     /// layer off, which `manage check --deploy` warns about in prod.
     pub allowed_hosts: Vec<String>,
@@ -743,7 +743,7 @@ pub struct SecuritySettings {
     /// the request's own Host only. Applied by `Cli::with_csrf` and
     /// `Cli::with_csrf_config` (added to the config's own list).
     pub csrf_trusted_origins: Vec<String>,
-    /// `true` mounts [`crate::ssl_redirect::SslRedirectLayer`], which
+    /// `true` mounts [`crate::middleware::ssl_redirect::SslRedirectLayer`], which
     /// redirects plain HTTP to HTTPS. Default `false`.
     pub secure_ssl_redirect: Option<bool>,
     /// Path prefixes that skip the SSL redirect even when
@@ -752,7 +752,7 @@ pub struct SecuritySettings {
     pub secure_redirect_exempt: Vec<String>,
     /// The header name and value a reverse proxy sets to say the
     /// original request was HTTPS. It feeds
-    /// [`crate::ssl_redirect::SslRedirectLayer::proxy_ssl_header`],
+    /// [`crate::middleware::ssl_redirect::SslRedirectLayer::proxy_ssl_header`],
     /// so there is no redirect loop behind a TLS-terminating load
     /// balancer, and the real-IP and Host checks. Must hold exactly
     /// two entries; otherwise it is ignored.

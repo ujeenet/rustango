@@ -1179,7 +1179,7 @@ async fn login_form(
     // template-include resolution bug from the operator.
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     let html = axum::response::Html(match cfg.tera.render("tenant_login.html", &ctx) {
         Ok(html) => html,
@@ -1718,7 +1718,7 @@ fn password_page_ctx(
     );
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     ctx
 }

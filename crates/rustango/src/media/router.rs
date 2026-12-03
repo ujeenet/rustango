@@ -377,7 +377,7 @@ impl From<bool> for MediaDecision {
 /// - **There is no timeout here.** A policy that hangs pins its
 ///   request. The gate touches no pool, but a policy that queries holds
 ///   a connection from its own pool while it hangs. Mount
-///   [`crate::request_timeout`] on the outer router for a bound.
+///   [`crate::middleware::request_timeout`] on the outer router for a bound.
 /// - **Do not hold a lock across the `.await`.** "Check a cache, else
 ///   hit the database" compiles, but a `tokio::sync::Mutex` held across
 ///   the await serializes the whole media surface. Take the lock, read,

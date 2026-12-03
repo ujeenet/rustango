@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+//! use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 //! use std::time::Duration;
 //!
 //! let app = Router::new()
@@ -79,11 +79,11 @@ pub(crate) fn warn_missing_discriminator(what: &str) {
 /// `X-Forwarded-For` themselves. IPv6 is keyed by its /64, as in
 /// [`ip_bucket`].
 ///
-/// [`TrustedRealIp`]: crate::real_ip::TrustedRealIp
-/// [`RealIp`]: crate::real_ip::RealIp
-/// [`RealIpLayer::trust_proxies`]: crate::real_ip::RealIpLayer::trust_proxies
+/// [`TrustedRealIp`]: crate::middleware::real_ip::TrustedRealIp
+/// [`RealIp`]: crate::middleware::real_ip::RealIp
+/// [`RealIpLayer::trust_proxies`]: crate::middleware::real_ip::RealIpLayer::trust_proxies
 pub(crate) fn client_ip_key(req: &Request<Body>) -> String {
-    crate::real_ip::client_ip(req.extensions(), req.headers()).map_or_else(
+    crate::middleware::real_ip::client_ip(req.extensions(), req.headers()).map_or_else(
         || {
             warn_missing_discriminator("IP (ConnectInfo missing)");
             "<no-ip>".to_owned()

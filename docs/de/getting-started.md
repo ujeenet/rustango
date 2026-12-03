@@ -1092,7 +1092,7 @@ Füge die Anmelderouten zu `src/blog/urls.rs` hinzu. Sie brauchen den Datenbank-
 use std::time::Duration;
 
 use axum::routing::post;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 use super::auth;
@@ -1231,11 +1231,11 @@ Zwei Dinge, die dir beim Ausprobieren auffallen können:
 Middleware umschließt jede Anfrage, um querschnittliches Verhalten zu ergänzen. Dieser Code gehört in `src/main.rs`: Er ersetzt die `/api`-`nest_with`-Zeile aus Schritt 14d, sodass die Schichten jede Route unter `/api` umschließen. Hier stapelst du Request-IDs, Access-Logging, Rate-Limiting, CORS und Security-Header in einer Kette. Jedes `.method(...)` fügt eine Schicht hinzu; die Reihenfolge der Aufrufe bestimmt die Reihenfolge im Stack. Siehe den [Middleware-Leitfaden](middleware.md) für den vollständigen Schichtenkatalog und die Reihenfolgeregeln.
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
-use rustango::cors::{CorsLayer, CorsRouterExt};
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use std::time::Duration;
 
 .nest_with("/api", |pool| urls::rest_api(pool)

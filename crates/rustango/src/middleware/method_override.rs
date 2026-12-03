@@ -13,7 +13,7 @@
 //! whole Router. Use [`tower::ServiceBuilder`]:
 //!
 //! ```ignore
-//! use rustango::method_override::MethodOverrideLayer;
+//! use rustango::middleware::method_override::MethodOverrideLayer;
 //! use tower::ServiceBuilder;
 //!
 //! let inner: axum::Router = axum::Router::new()

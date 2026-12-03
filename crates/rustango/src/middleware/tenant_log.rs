@@ -19,7 +19,7 @@
 //! ```
 //!
 //! [`record`] also puts `tenant` and `org_id` on the current `tracing`
-//! span, so with [`crate::tracing_layer::TracingLayer`] installed every
+//! span, so with [`crate::middleware::tracing_layer::TracingLayer`] installed every
 //! event in the request carries the tenant, the ORM's events included.
 //!
 //! ## Scope and safety
@@ -32,10 +32,10 @@
 //! fresh [`scope`] per request and never hold a [`TenantLabel`] past
 //! it. Background jobs need their own mechanism.
 //!
-//! [`scope`]: crate::tenant_log::scope
-//! [`record`]: crate::tenant_log::record
-//! [`current`]: crate::tenant_log::current
-//! [`TenantLabel`]: crate::tenant_log::TenantLabel
+//! [`scope`]: crate::middleware::tenant_log::scope
+//! [`record`]: crate::middleware::tenant_log::record
+//! [`current`]: crate::middleware::tenant_log::current
+//! [`TenantLabel`]: crate::middleware::tenant_log::TenantLabel
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantLabel {
     /// `Org.slug`. Often a customer name, so treat logs holding it as
-    /// customer data. See [`crate::access_log::TenantField`] to log the
+    /// customer data. See [`crate::middleware::access_log::TenantField`] to log the
     /// id instead.
     pub slug: String,
     /// `Org.id`. `None` only for an unsaved org, because `Auto<i64>` is

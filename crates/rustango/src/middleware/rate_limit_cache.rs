@@ -15,14 +15,14 @@
 //!
 //! The cost: a burst that straddles a window edge can reach
 //! `2 * capacity` in one second. If you need smoothing, use the
-//! in-process [`crate::rate_limit::RateLimitLayer`] or build a
+//! in-process [`crate::middleware::rate_limit::RateLimitLayer`] or build a
 //! sliding-window counter on the same `Cache` trait.
 //!
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::rate_limit::KeyBy;
-//! use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
+//! use rustango::middleware::rate_limit::KeyBy;
+//! use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 //! use rustango::cache::RedisCache;
 //! use std::sync::Arc;
 //! use std::time::Duration;
@@ -50,7 +50,7 @@ use axum::Router;
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::BoxedCache;
-use crate::rate_limit::{KeyBy, TenantBucket};
+use crate::middleware::rate_limit::{KeyBy, TenantBucket};
 
 /// Where a request counts.
 enum Bucket {
@@ -121,7 +121,7 @@ impl CacheRateLimitLayer {
 
     fn extract_key(&self, req: &Request<Body>) -> String {
         match &self.key_by {
-            KeyBy::Ip => crate::rate_limit::client_ip_key(req),
+            KeyBy::Ip => crate::middleware::rate_limit::client_ip_key(req),
             // Hash the header value, never store it raw. With
             // `authorization` or `x-api-key` the value is a live
             // credential, and this counter lives in a shared cache, so
@@ -131,7 +131,7 @@ impl CacheRateLimitLayer {
                 .headers()
                 .get(*name)
                 .and_then(|v| v.to_str().ok())
-                .map(crate::rate_limit::hash_discriminator)
+                .map(crate::middleware::rate_limit::hash_discriminator)
                 .unwrap_or_else(|| {
                     warn_missing_discriminator(name);
                     "<no-header>".to_owned()
@@ -143,7 +143,7 @@ impl CacheRateLimitLayer {
     /// The bucket; [`KeyBy::Tenant`] may resolve the tenant first.
     async fn bucket(&self, req: Request<Body>) -> (Request<Body>, Bucket) {
         if matches!(self.key_by, KeyBy::Tenant) {
-            let (req, bucket) = crate::rate_limit::tenant_bucket(req).await;
+            let (req, bucket) = crate::middleware::rate_limit::tenant_bucket(req).await;
             let bucket = match bucket {
                 #[cfg(feature = "tenancy")]
                 TenantBucket::Tenant(t) => Bucket::Tenant(t),
@@ -375,7 +375,7 @@ mod tests {
         // A secret header value must never appear verbatim in a
         // cache key.
         let secret = "super-secret-api-key-abc123";
-        let h = crate::rate_limit::hash_discriminator(secret);
+        let h = crate::middleware::rate_limit::hash_discriminator(secret);
         assert_ne!(h, secret, "value must be transformed");
         assert!(
             !h.contains("secret"),
@@ -384,9 +384,12 @@ mod tests {
         assert_eq!(h.len(), 16, "expected a 16-hex-char digest prefix");
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
         // Deterministic: the same client hashes to the same bucket.
-        assert_eq!(h, crate::rate_limit::hash_discriminator(secret));
+        assert_eq!(h, crate::middleware::rate_limit::hash_discriminator(secret));
         // Distinct values → distinct keys.
-        assert_ne!(h, crate::rate_limit::hash_discriminator("a-different-key"));
+        assert_ne!(
+            h,
+            crate::middleware::rate_limit::hash_discriminator("a-different-key")
+        );
     }
 
     /// `KeyBy::Tenant`: a bucket per tenant, one for unresolved tenants,

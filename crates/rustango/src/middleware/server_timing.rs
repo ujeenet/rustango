@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::server_timing::{ServerTimingLayer, ServerTimingRouterExt, Timings};
+//! use rustango::middleware::server_timing::{ServerTimingLayer, ServerTimingRouterExt, Timings};
 //! use axum::Extension;
 //!
 //! let app = axum::Router::new()

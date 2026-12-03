@@ -99,9 +99,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use tower::Service;
 
-use crate::body_limit::collect_capped;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, CacheError};
+use crate::middleware::body_limit::collect_capped;
 
 // ---------------------------------------------------------------- Wire format
 
@@ -595,8 +595,13 @@ where
             ) else {
                 return inner.call(req).await;
             };
-            let nonce = req.extensions().get::<crate::csp_nonce::Nonce>().cloned();
-            let nonce = nonce.as_ref().map(crate::csp_nonce::Nonce::value);
+            let nonce = req
+                .extensions()
+                .get::<crate::middleware::csp_nonce::Nonce>()
+                .cloned();
+            let nonce = nonce
+                .as_ref()
+                .map(crate::middleware::csp_nonce::Nonce::value);
 
             // Cache hit?
             if let Ok(Some(frame)) = cache.get_bytes(&key).await {
@@ -1154,7 +1159,7 @@ impl CachedPage {
         .flat_map(|name| self.headers.get_all(*name))
         .any(|v| {
             String::from_utf8_lossy(v.as_bytes())
-                .replace(crate::csp_nonce::CSP_NONCE_PLACEHOLDER, "")
+                .replace(crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER, "")
                 .replace(&ours, "")
                 .to_ascii_lowercase()
                 .contains("'nonce-")

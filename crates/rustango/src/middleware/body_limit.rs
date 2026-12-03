@@ -12,7 +12,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
+//! use rustango::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
 //!
 //! let app = axum::Router::new()
 //!     .route("/api/upload", axum::routing::post(upload))
@@ -23,7 +23,7 @@
 //! the pattern it was registered with:
 //!
 //! ```
-//! # use rustango::body_limit::BodyLimitLayer;
+//! # use rustango::middleware::body_limit::BodyLimitLayer;
 //! let layer = BodyLimitLayer::new(10 << 20).route("/api/uploads", 1 << 30);
 //! ```
 //!

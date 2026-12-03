@@ -412,24 +412,24 @@ let auth = rustango::tenancy::auth_routes::Config::default()
 api.merge(rustango::tenancy::auth_routes::JwtAuth::new(auth).router());
 
 // security_headers — preset + csp + hsts override
-use rustango::security_headers::SecurityHeadersRouterExt as _;
-let sec = rustango::security_headers::SecurityHeadersLayer::from_settings(&cfg.security);
+use rustango::middleware::security_headers::SecurityHeadersRouterExt as _;
+let sec = rustango::middleware::security_headers::SecurityHeadersLayer::from_settings(&cfg.security);
 let app = app.security_headers(sec);
 
 // CORS — empty list = skip, "*" = permissive, otherwise allowlist
-use rustango::cors::CorsRouterExt as _;
-let app = match rustango::cors::CorsLayer::from_settings(&cfg.security) {
+use rustango::middleware::cors::CorsRouterExt as _;
+let app = match rustango::middleware::cors::CorsLayer::from_settings(&cfg.security) {
     Some(cors) => app.cors(cors),
     None => app,
 };
 
 // access_log — extends the redact list with project additions
-let log = rustango::access_log::AccessLogLayer::default()
+let log = rustango::middleware::access_log::AccessLogLayer::default()
     .with_audit_settings(&cfg.audit);   // redact_query_params extras
 let app = app.access_log(log);
 
 // body_limit — opt-in (returns None when max_body_bytes is unset)
-let app = match rustango::body_limit::BodyLimitLayer::from_settings(&cfg.server) {
+let app = match rustango::middleware::body_limit::BodyLimitLayer::from_settings(&cfg.server) {
     Some(layer) => app.body_limit(layer),
     None => app,
 };
@@ -3182,7 +3182,7 @@ client can forge them.
 
 **API**: [`config::LoggingSettings`](../../src/config/sections.rs),
 [`logging::Setup::from_settings`](../../src/logging.rs),
-[`access_log::AccessLogLayer::use_real_ip`](../../src/access_log.rs).
+[`access_log::AccessLogLayer::use_real_ip`](../../src/middleware/access_log.rs).
 
 ---
 
@@ -3634,7 +3634,7 @@ in-process `Translator` core.
 
 ## Chapter 19 — Rate limiting
 
-2 tests, **no DB** — `rustango::rate_limit::RateLimitLayer`, a token-bucket
+2 tests, **no DB** — `rustango::middleware::rate_limit::RateLimitLayer`, a token-bucket
 middleware. Run with `cargo test --test cookbook_chapter19_rate_limit`.
 
 Three keying strategies: `per_ip` (needs `ConnectInfo` — mount with
@@ -3646,7 +3646,7 @@ with `Retry-After` and a JSON body — the handler never runs.
 
 ```rust,ignore
 use std::time::Duration;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 let app = Router::new()
     .route("/api", get(handler))

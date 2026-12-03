@@ -143,7 +143,7 @@ _http_layers  = [
 ]
 
 # Small public HTTP features for apps without `admin` (an API plus a WASM
-# client, say): `rustango::static_files`, `rustango::security_headers`, and
+# client, say): `rustango::static_files`, `rustango::middleware::security_headers`, and
 # `rustango::testkit::client` / `server` for tests.
 static-files     = ["_http_layers"]
 security-headers = ["_http_layers"]
@@ -254,13 +254,13 @@ oauth2 = ["_signing", "dep:reqwest", "_rand", "_async_trait"]
 # wrapper that any rustango app can use directly.
 http-client = ["dep:reqwest"]
 
-# Response compression middleware (`rustango::compression`) — gzip +
+# Response compression middleware (`rustango::middleware::compression`) — gzip +
 # deflate via flate2 (miniz_oxide by default, no C deps). Honors the
 # client's `Accept-Encoding`, skips already-compressed and binary
 # content-types. Implies axum, not `admin`.
 compression = ["_http_layers", "dep:flate2"]
 
-# Per-request CSP nonce middleware (`rustango::csp_nonce`) — generates
+# Per-request CSP nonce middleware (`rustango::middleware::csp_nonce`) — generates
 # a fresh CSPRNG nonce per request, stuffs it into request extensions
 # for handlers to consume, and substitutes it into the
 # Content-Security-Policy header so inline `<script nonce="…">` blocks

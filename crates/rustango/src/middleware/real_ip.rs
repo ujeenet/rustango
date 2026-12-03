@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::real_ip::{RealIpLayer, RealIpRouterExt, RealIp};
+//! use rustango::middleware::real_ip::{RealIpLayer, RealIpRouterExt, RealIp};
 //! use axum::Extension;
 //!
 //! // No proxies trusted: RealIp is the header's claim, for logs only.
@@ -28,7 +28,7 @@
 //! request and rewrites the header, and set that proxy to strip any
 //! header the client sent.
 //!
-//! [`RealIp`]: crate::real_ip::RealIp
+//! [`RealIp`]: crate::middleware::real_ip::RealIp
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ pub enum HeaderStrategy {
 /// A [`RealIp`] only means "a header claimed this", and any client can
 /// claim anything, so never base a security decision on it. This type
 /// adds the fact that the claim came over a hop the operator trusts,
-/// which is what makes it safe for [`crate::rate_limit`] to key on.
+/// which is what makes it safe for [`crate::middleware::rate_limit`] to key on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrustedRealIp(pub IpAddr);
 
@@ -190,7 +190,7 @@ pub struct RealIpLayer {
     pub strategy: HeaderStrategy,
     /// Networks whose forwarding headers are believed. `None` (the
     /// default) means none are, and only [`RealIp`] is inserted.
-    trusted_proxies: Option<Vec<crate::ip_filter::CidrRange>>,
+    trusted_proxies: Option<Vec<crate::middleware::ip_filter::CidrRange>>,
 }
 
 impl Default for RealIpLayer {
@@ -218,7 +218,7 @@ impl RealIpLayer {
     /// is safe for logging alone. List the addresses your ingress
     /// connects from: the load balancer, nginx, your CDN egress ranges.
     /// A request from one of those also gets a [`TrustedRealIp`], which
-    /// [`crate::rate_limit::RateLimitLayer::per_ip`] keys on.
+    /// [`crate::middleware::rate_limit::RateLimitLayer::per_ip`] keys on.
     ///
     /// The client is the rightmost hop not in these networks, since
     /// proxies append; hops a client wrote further left are ignored.
@@ -227,21 +227,24 @@ impl RealIpLayer {
     /// `RealIp` but never `TrustedRealIp`.
     ///
     /// ```no_run
-    /// # use rustango::real_ip::RealIpLayer;
+    /// # use rustango::middleware::real_ip::RealIpLayer;
     /// let layer = RealIpLayer::default()
     ///     .trust_proxies(["10.0.0.0/8", "172.16.0.0/12"])
     ///     .expect("valid CIDRs");
     /// ```
     ///
     /// # Errors
-    /// [`crate::ip_filter::IpFilterError::InvalidCidr`] if an entry is
+    /// [`crate::middleware::ip_filter::IpFilterError::InvalidCidr`] if an entry is
     /// not an IP or CIDR block.
-    pub fn trust_proxies<I, S>(mut self, nets: I) -> Result<Self, crate::ip_filter::IpFilterError>
+    pub fn trust_proxies<I, S>(
+        mut self,
+        nets: I,
+    ) -> Result<Self, crate::middleware::ip_filter::IpFilterError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.trusted_proxies = Some(crate::ip_filter::parse_all(nets)?);
+        self.trusted_proxies = Some(crate::middleware::ip_filter::parse_all(nets)?);
         Ok(self)
     }
 

@@ -13,7 +13,7 @@
 //! build the server without `Cli`:
 //!
 //! ```ignore
-//! use rustango::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
+//! use rustango::middleware::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
 //! use std::time::Duration;
 //!
 //! let app = Router::new()
@@ -29,7 +29,7 @@
 //! own timeout, or none, by the pattern it was registered with:
 //!
 //! ```
-//! # use rustango::request_timeout::RequestTimeoutLayer;
+//! # use rustango::middleware::request_timeout::RequestTimeoutLayer;
 //! # use std::time::Duration;
 //! let layer = RequestTimeoutLayer::new(Duration::from_secs(30))
 //!     .route("/api/exports", Duration::from_secs(300))

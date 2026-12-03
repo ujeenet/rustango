@@ -50,4 +50,55 @@ moved_modules! {
     sealed => crypto::sealed;
     #[cfg(feature = "_rand")]
     random => crypto::random;
+    // middleware
+    #[cfg(feature = "_http_layers")]
+    cors => middleware::cors;
+    #[cfg(feature = "_http_layers")]
+    rate_limit => middleware::rate_limit;
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    rate_limit_cache => middleware::rate_limit_cache;
+    #[cfg(feature = "_http_layers")]
+    request_id => middleware::request_id;
+    #[cfg(feature = "_http_layers")]
+    ip_filter => middleware::ip_filter;
+    #[cfg(feature = "_http_layers")]
+    host_validation => middleware::host_validation;
+    #[cfg(feature = "_http_layers")]
+    ssl_redirect => middleware::ssl_redirect;
+    #[cfg(feature = "_http_layers")]
+    body_limit => middleware::body_limit;
+    #[cfg(feature = "_http_layers")]
+    request_timeout => middleware::request_timeout;
+    #[cfg(feature = "_axum")]
+    atomic_request => middleware::atomic_request;
+    #[cfg(feature = "_http_layers")]
+    real_ip => middleware::real_ip;
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    idempotency => middleware::idempotency;
+    #[cfg(feature = "admin")]
+    maintenance => middleware::maintenance;
+    #[cfg(feature = "admin")]
+    trailing_slash => middleware::trailing_slash;
+    #[cfg(feature = "admin")]
+    method_override => middleware::method_override;
+    #[cfg(feature = "_http_layers")]
+    security_headers => middleware::security_headers;
+    #[cfg(any(feature = "admin", feature = "csp-nonce"))]
+    csp_nonce => middleware::csp_nonce;
+    #[cfg(feature = "compression")]
+    compression => middleware::compression;
+    #[cfg(feature = "_http_layers")]
+    etag => middleware::etag;
+    #[cfg(feature = "_http_layers")]
+    access_log => middleware::access_log;
+    #[cfg(feature = "_http_layers")]
+    tenant_log => middleware::tenant_log;
+    #[cfg(feature = "_http_layers")]
+    tracing_layer => middleware::tracing_layer;
+    #[cfg(feature = "admin")]
+    server_timing => middleware::server_timing;
+    #[cfg(all(feature = "admin", feature = "tenancy"))]
+    debug_panel => middleware::debug_panel;
+    #[cfg(all(feature = "admin", feature = "tenancy"))]
+    livereload => middleware::livereload;
 }

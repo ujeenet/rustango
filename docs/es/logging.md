@@ -17,8 +17,8 @@ cómo distinguir el tráfico de un inquilino del de otro.
 > **Fuente:** `rustango::logging` (`setup`, `setup_for_env`, `Setup`,
 > `Rotation`, `DEFAULT_FILTER`) — el módulo no está tras una feature, pero todo
 > instalador necesita la feature `runtime`. `Setup::from_settings` necesita
-> además `config`. `rustango::access_log`, `rustango::tenant_log`,
-> `rustango::tracing_layer` y `rustango::request_id` necesitan `manage`,
+> además `config`. `rustango::middleware::access_log`, `rustango::middleware::tenant_log`,
+> `rustango::middleware::tracing_layer` y `rustango::middleware::request_id` necesitan `manage`,
 > `admin` **o** `tenancy`.
 >
 > **Versión ejecutable:** los ajustes y valores por defecto de aquí están
@@ -376,7 +376,7 @@ terminal o un proceso demonizado, donde nadie lee stdout de todos modos.
 Un evento por petición completada, con los campos que un operador busca:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 
 let app = router.access_log(AccessLogLayer::default());
 ```
@@ -430,7 +430,7 @@ inquilino» se lee distinto de un campo que se perdió.
 
 No hay nada que cablear: `ChainResolver` publica la identidad cuando resuelve
 una, y el log de acceso la lee de vuelta. El mecanismo es
-[`rustango::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenant_log.rs),
+[`rustango::middleware::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/middleware/tenant_log.rs),
 una ranura por petición que existe porque la identidad del inquilino vive en un
 extractor — dentro del handler, por debajo del middleware que necesita
 registrarla.
@@ -439,7 +439,7 @@ El slug lo elige el operador y a menudo es el nombre del cliente. Cuando los
 logs salen de tu infraestructura, etiqueta por id:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, TenantField};
+use rustango::middleware::access_log::{AccessLogLayer, TenantField};
 
 AccessLogLayer::default().tenant_field(TenantField::Id)     // tenant=42
 AccessLogLayer::default().tenant_field(TenantField::Both)   // tenant=acme#42
@@ -457,7 +457,7 @@ AccessLogLayer::default().tenant_field(TenantField::Off)    // tenant=-
 de modo que un colector no necesita reglas de renombrado de atributos:
 
 ```rust,ignore
-use rustango::tracing_layer::TracingLayer;
+use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceBuilder;
 
 let app = ServiceBuilder::new().layer(TracingLayer::new()).service(router);

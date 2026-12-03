@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use axum::Router;
-use rustango::atomic_request::AtomicRequestLayer;
+use rustango::middleware::atomic_request::AtomicRequestLayer;
 use rustango::sql::{atomic_with, AtomicOptions, Pool};
 use rustango::Model;
 use tower::ServiceExt as _;

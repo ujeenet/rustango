@@ -5,7 +5,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::maintenance::{MaintenanceFlag, MaintenanceLayer, MaintenanceRouterExt};
+//! use rustango::middleware::maintenance::{MaintenanceFlag, MaintenanceLayer, MaintenanceRouterExt};
 //! use std::time::Duration;
 //!
 //! let flag = MaintenanceFlag::new();

@@ -404,7 +404,7 @@ fn add_vary(headers: &mut HeaderMap) {
 
 #[cfg(feature = "admin")]
 fn request_nonce(ext: &axum::http::Extensions) -> String {
-    ext.get::<crate::csp_nonce::Nonce>()
+    ext.get::<crate::middleware::csp_nonce::Nonce>()
         .map(|n| n.value().to_owned())
         .unwrap_or_default()
 }
@@ -897,8 +897,10 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn framework_layers_inside_it_are_dressed() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
-        use crate::request_timeout::{RequestTimeoutLayer, RequestTimeoutRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::request_timeout::{
+            RequestTimeoutLayer, RequestTimeoutRouterExt as _,
+        };
         let app = Router::new()
             .route("/up", axum::routing::post(|| async { "ok" }))
             .route(
@@ -929,7 +931,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_rate_limit_429_is_dressed_and_keeps_retry_after() {
-        use crate::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
         let app = Router::new()
             .route("/", get(|| async { "ok" }))
             .rate_limit(RateLimitLayer::global(
@@ -975,7 +977,7 @@ mod tests {
     #[cfg(feature = "admin")]
     #[tokio::test]
     async fn the_inline_style_carries_the_csp_nonce() {
-        use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+        use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
         let app = app(ErrorPagesLayer::new()).csp_nonce(CspNonceLayer::default());
         let got = call(app, get_req("/nowhere", "text/html", false)).await;
         let nonce = got

@@ -7,7 +7,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+//! use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
 //!
 //! let app = Router::new()
 //!     .route("/api/posts", get(list_posts))
@@ -34,9 +34,9 @@
 //! let layer = SecurityHeadersLayer::strict().csp(csp);
 //! ```
 //!
-//! [`SecurityHeadersLayer::strict`]: crate::security_headers::SecurityHeadersLayer::strict
-//! [`SecurityHeadersLayer::relaxed`]: crate::security_headers::SecurityHeadersLayer::relaxed
-//! [`SecurityHeadersLayer::dev`]: crate::security_headers::SecurityHeadersLayer::dev
+//! [`SecurityHeadersLayer::strict`]: crate::middleware::security_headers::SecurityHeadersLayer::strict
+//! [`SecurityHeadersLayer::relaxed`]: crate::middleware::security_headers::SecurityHeadersLayer::relaxed
+//! [`SecurityHeadersLayer::dev`]: crate::middleware::security_headers::SecurityHeadersLayer::dev
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -234,7 +234,7 @@ impl SecurityHeadersLayer {
     ///   directives; a preset with no HSTS gets a bare `max-age`.
     ///
     /// ```no_run
-    /// # use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+    /// # use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
     /// # fn wire(app: axum::Router) -> Result<axum::Router, Box<dyn std::error::Error>> {
     /// let cfg = rustango::config::Settings::load_from_env()?;
     /// let layer = SecurityHeadersLayer::from_settings(&cfg.security);
@@ -353,7 +353,7 @@ async fn handle(cfg: Arc<SecurityHeadersLayer>, req: Request<Body>, next: Next) 
 /// ## Quick start
 ///
 /// ```ignore
-/// use rustango::security_headers::{csp_report_router, SecurityHeadersLayer, CspBuilder};
+/// use rustango::middleware::security_headers::{csp_report_router, SecurityHeadersLayer, CspBuilder};
 ///
 /// let app = Router::new()
 ///     .route("/", get(home))
@@ -449,7 +449,7 @@ fn log_csp_violation(document_uri: &str, violated: &str, blocked: &str) {
 /// Builder for a Content-Security-Policy header value.
 ///
 /// ```
-/// use rustango::security_headers::CspBuilder;
+/// use rustango::middleware::security_headers::CspBuilder;
 /// let csp = CspBuilder::new()
 ///     .default_src(&["'self'"])
 ///     .script_src(&["'self'", "https://cdn.example.com"])
@@ -564,7 +564,7 @@ impl CspBuilder {
     /// page embeds):
     ///
     /// ```
-    /// use rustango::security_headers::CspBuilder;
+    /// use rustango::middleware::security_headers::CspBuilder;
     /// let import_map = r#"{"imports":{}}"#;
     /// let csp = CspBuilder::strict_wasm_app()
     ///     .add_source("connect-src", "https://bucket.example.com")

@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! # fn demo(pool: rustango::sql::Pool, routes: axum::Router) -> axum::Router {
-//! use rustango::atomic_request::AtomicRequestLayer;
+//! use rustango::middleware::atomic_request::AtomicRequestLayer;
 //! use rustango::sql::{AtomicOptions, Isolation};
 //!
 //! routes.layer(AtomicRequestLayer::new(pool).options(
@@ -240,7 +240,10 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
 
 fn request_id(req: &Request<Body>) -> String {
     #[cfg(feature = "_http_layers")]
-    if let Some(id) = req.extensions().get::<crate::request_id::RequestId>() {
+    if let Some(id) = req
+        .extensions()
+        .get::<crate::middleware::request_id::RequestId>()
+    {
         return id.0.clone();
     }
     let _ = req;

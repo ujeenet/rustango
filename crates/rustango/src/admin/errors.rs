@@ -212,7 +212,7 @@ applied yet for this tenant / database.</p>
 </body></html>
 "##,
                     table = html_escape(&table),
-                    nonce = crate::csp_nonce::nonce_attr(),
+                    nonce = crate::middleware::csp_nonce::nonce_attr(),
                 );
                 // Its migrate hint beats a generic error page.
                 (
@@ -299,7 +299,7 @@ mod tests {
     /// #1703 — the table-missing page's inline style carries the CSP nonce.
     #[tokio::test]
     async fn table_missing_page_style_carries_the_nonce() {
-        let res = crate::csp_nonce::scoped("N0nce", async {
+        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
             AdminError::TableMissing { table: "t".into() }.into_response()
         })
         .await;

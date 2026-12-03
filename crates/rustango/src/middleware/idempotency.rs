@@ -15,7 +15,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt};
+//! use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt};
 //! use rustango::cache::{BoxedCache, InMemoryCache};
 //! use std::sync::Arc;
 //!
@@ -58,9 +58,9 @@
 //! [`IdempotencyLayer::body_cap`] gets `413`. A retry that arrives while
 //! the first request still runs gets `409` with `Retry-After`.
 //!
-//! [`IdempotencyLayer::scope`]: crate::idempotency::IdempotencyLayer::scope
-//! [`IdempotencyLayer::cache_status_codes`]: crate::idempotency::IdempotencyLayer::cache_status_codes
-//! [`IdempotencyLayer::body_cap`]: crate::idempotency::IdempotencyLayer::body_cap
+//! [`IdempotencyLayer::scope`]: crate::middleware::idempotency::IdempotencyLayer::scope
+//! [`IdempotencyLayer::cache_status_codes`]: crate::middleware::idempotency::IdempotencyLayer::cache_status_codes
+//! [`IdempotencyLayer::body_cap`]: crate::middleware::idempotency::IdempotencyLayer::body_cap
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,9 +77,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::api_errors::ApiError;
-use crate::body_limit::{collect_capped, over_cap};
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::BoxedCache;
+use crate::middleware::body_limit::{collect_capped, over_cap};
 use crate::vary::CREDENTIAL_HEADERS;
 
 const DEFAULT_HEADER: &str = "idempotency-key";
@@ -1590,7 +1590,7 @@ mod tests {
 
     #[tokio::test]
     async fn capped_collect_gives_back_every_frame() {
-        let whole = Body::new(crate::body_limit::Prefixed {
+        let whole = Body::new(crate::middleware::body_limit::Prefixed {
             head: Some(axum::body::Bytes::from_static(b"abc")),
             rest: Body::from("defgh"),
         });

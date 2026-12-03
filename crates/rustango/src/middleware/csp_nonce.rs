@@ -9,9 +9,9 @@
 //! ## Wire-up
 //!
 //! ```ignore
-//! use rustango::csp_nonce::{CspNonceLayer, CspNonceRouterExt, Nonce};
-//! use rustango::security_headers::{SecurityHeadersLayer, CspBuilder};
-//! use rustango::csp_nonce::CSP_NONCE_PLACEHOLDER;
+//! use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt, Nonce};
+//! use rustango::middleware::security_headers::{SecurityHeadersLayer, CspBuilder};
+//! use rustango::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER;
 //!
 //! // 1. Reference the placeholder in your CSP. The middleware
 //! //    substitutes the real nonce per-request.
@@ -41,7 +41,7 @@
 //! copy of [`CSP_NONCE_PLACEHOLDER`] becomes this request's nonce.
 //! If the placeholder is absent, the header is left as it is.
 //!
-//! [`CSP_NONCE_PLACEHOLDER`]: crate::csp_nonce::CSP_NONCE_PLACEHOLDER
+//! [`CSP_NONCE_PLACEHOLDER`]: crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
 
 use std::sync::Arc;
 

@@ -304,7 +304,7 @@ pub enum RustangoError {
 
     /// IP filter could not be parsed, such as a bad CIDR.
     #[cfg(feature = "admin")]
-    IpFilter(crate::ip_filter::IpFilterError),
+    IpFilter(crate::middleware::ip_filter::IpFilterError),
 
     /// Job queue error.
     #[cfg(feature = "jobs")]
@@ -520,8 +520,8 @@ impl From<crate::auth_flows::AuthFlowError> for RustangoError {
 }
 
 #[cfg(feature = "admin")]
-impl From<crate::ip_filter::IpFilterError> for RustangoError {
-    fn from(e: crate::ip_filter::IpFilterError) -> Self {
+impl From<crate::middleware::ip_filter::IpFilterError> for RustangoError {
+    fn from(e: crate::middleware::ip_filter::IpFilterError) -> Self {
         Self::IpFilter(e)
     }
 }

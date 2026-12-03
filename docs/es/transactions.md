@@ -521,7 +521,7 @@ que no es 2xx ni 3xx, o un panic, deshace todas las escrituras que el handler
 hizo allí.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.

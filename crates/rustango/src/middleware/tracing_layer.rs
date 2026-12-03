@@ -11,7 +11,7 @@
 //! - `http.response.status_code`   — set after the handler returns
 //! - `http.response.body.size`     — Content-Length when emitted
 //! - `duration_ms`                 — full request lifetime
-//! - `request_id`                  — set by [`crate::request_id::record`]
+//! - `request_id`                  — set by [`crate::middleware::request_id::record`]
 //! - `tenant` / `org_id`           — set when a tenant resolves
 //!
 //! `url.query` is always redacted, using the **configured**
@@ -26,7 +26,7 @@
 //! list now reaches the span directly, and `server::Builder` derives
 //! it from the access log only when no explicit list was given.
 //!
-//! [`crate::tenant_log::record`] and [`crate::request_id::record`] set
+//! [`crate::middleware::tenant_log::record`] and [`crate::middleware::request_id::record`] set
 //! `tenant` and `request_id` partway through the request, so every
 //! later event, the ORM's included, carries them. `tenant` is left out
 //! when no tenant resolves.
@@ -46,7 +46,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::tracing_layer::TracingLayer;
+//! use rustango::middleware::tracing_layer::TracingLayer;
 //! use tower::ServiceBuilder;
 //!
 //! let inner: axum::Router = axum::Router::new()
@@ -77,7 +77,7 @@ use tracing::{field, info_span, Instrument};
 #[derive(Clone, Debug)]
 pub struct TracingLayer {
     /// Query parameters whose values are redacted out of `url.query`
-    /// on the span. Defaults to the [`crate::access_log`] list.
+    /// on the span. Defaults to the [`crate::middleware::access_log`] list.
     ///
     /// It is a field, not a constant, because a project can extend
     /// the list through `[audit] redact_query_params`. The span must
@@ -96,8 +96,8 @@ impl TracingLayer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            redact_query_params: std::sync::Arc::new(crate::access_log::query_names(
-                &crate::access_log::default_redact_params(),
+            redact_query_params: std::sync::Arc::new(crate::middleware::access_log::query_names(
+                &crate::middleware::access_log::default_redact_params(),
             )),
         }
     }
@@ -108,7 +108,8 @@ impl TracingLayer {
     /// agree. The framework's serving paths already do that.
     #[must_use]
     pub fn redact(mut self, params: Vec<String>) -> Self {
-        self.redact_query_params = std::sync::Arc::new(crate::access_log::query_names(&params));
+        self.redact_query_params =
+            std::sync::Arc::new(crate::middleware::access_log::query_names(&params));
         self
     }
 }
@@ -218,7 +219,7 @@ fn build_request_span(
         // same line as the access-log event, so a raw value would put
         // the cleartext credential right beside the redacted copy.
         // `redact` is the caller's configured list, not the defaults.
-        let redacted = crate::access_log::redact_query(query, redact);
+        let redacted = crate::middleware::access_log::redact_query(query, redact);
         span.record("url.query", redacted.as_ref());
     }
     if let Some(tp) = parse_traceparent(req.headers()) {
@@ -426,7 +427,9 @@ mod tests {
             .unwrap();
         let span = build_request_span(
             &req,
-            &crate::access_log::query_names(&crate::access_log::default_redact_params()),
+            &crate::middleware::access_log::query_names(
+                &crate::middleware::access_log::default_redact_params(),
+            ),
         );
         let _enter = span.enter();
         let resp: Response<Body> = Response::builder()
@@ -448,10 +451,11 @@ mod tests {
             .uri("/cb?client_secret=shhh&page=2")
             .body(Body::empty())
             .unwrap();
-        let span = build_request_span(&req, &crate::access_log::query_names(&redact));
+        let span = build_request_span(&req, &crate::middleware::access_log::query_names(&redact));
         drop(span);
 
-        let out = crate::access_log::redact_query_list("client_secret=shhh&page=2", &redact);
+        let out =
+            crate::middleware::access_log::redact_query_list("client_secret=shhh&page=2", &redact);
         assert!(!out.contains("shhh"), "configured key not redacted: {out}");
         assert!(out.contains("page=2"), "non-credential param lost: {out}");
     }
@@ -462,8 +466,10 @@ mod tests {
     fn the_defaults_cover_the_oauth_parameters_this_framework_emits() {
         let raw = "code=AUTHCODE&state=STATEVAL&id_token=IDTOK&code_verifier=VERIFIER\
 &client_secret=CS&page=2";
-        let out =
-            crate::access_log::redact_query_list(raw, &crate::access_log::default_redact_params());
+        let out = crate::middleware::access_log::redact_query_list(
+            raw,
+            &crate::middleware::access_log::default_redact_params(),
+        );
         for leaked in ["AUTHCODE", "STATEVAL", "IDTOK", "VERIFIER", "CS"] {
             assert!(
                 !out.contains(leaked),
@@ -500,7 +506,9 @@ mod tests {
                 .unwrap();
             let span = build_request_span(
                 &req,
-                &crate::access_log::query_names(&crate::access_log::default_redact_params()),
+                &crate::middleware::access_log::query_names(
+                    &crate::middleware::access_log::default_redact_params(),
+                ),
             );
             let _e = span.enter();
             // Any event inside the span renders the span's context,
@@ -544,7 +552,7 @@ mod tests {
                 .header(header::USER_AGENT, ua.as_str())
                 .body(Body::empty())
                 .unwrap();
-            let span = build_request_span(&req, &crate::access_log::query_names(&[]));
+            let span = build_request_span(&req, &crate::middleware::access_log::query_names(&[]));
             let _e = span.enter();
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });

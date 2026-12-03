@@ -3,12 +3,12 @@
 //! It sets an `X-Request-Id` response header and exposes the value
 //! through the [`RequestId`] extractor. By default an inbound
 //! `X-Request-Id` is reused only from a proxy named in
-//! [`crate::real_ip::RealIpLayer::trust_proxies`], so an ID can follow a
+//! [`crate::middleware::real_ip::RealIpLayer::trust_proxies`], so an ID can follow a
 //! call across services. [`RequestIdLayer::always_generate`] ignores it.
 //!
 //! ## Getting the id into your logs
 //!
-//! Mount [`crate::tracing_layer::TracingLayer`] as well. Its request
+//! Mount [`crate::middleware::tracing_layer::TracingLayer`] as well. Its request
 //! span declares a `request_id` field and [`record`] fills it, so
 //! every event during the request carries the id, including events
 //! from the ORM. Without that layer [`record`] does nothing and you
@@ -18,8 +18,8 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::request_id::{RequestIdLayer, RequestIdRouterExt, RequestId};
-//! use rustango::tracing_layer::TracingLayer;
+//! use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt, RequestId};
+//! use rustango::middleware::tracing_layer::TracingLayer;
 //!
 //! let app = Router::new()
 //!     .route("/me", get(handler))
@@ -34,9 +34,9 @@
 //! }
 //! ```
 //!
-//! [`RequestId`]: crate::request_id::RequestId
-//! [`RequestIdLayer::always_generate`]: crate::request_id::RequestIdLayer::always_generate
-//! [`record`]: crate::request_id::record
+//! [`RequestId`]: crate::middleware::request_id::RequestId
+//! [`RequestIdLayer::always_generate`]: crate::middleware::request_id::RequestIdLayer::always_generate
+//! [`record`]: crate::middleware::request_id::record
 
 use std::sync::Arc;
 
@@ -120,7 +120,7 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
     // Any client can send the header, so only a trusted proxy's is kept.
     let trusted = req
         .extensions()
-        .get::<crate::real_ip::TrustedPeer>()
+        .get::<crate::middleware::real_ip::TrustedPeer>()
         .is_some();
     let id = if cfg.always_generate || !trusted {
         generate_id()
@@ -147,7 +147,7 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
 
 /// Record `id` on the current request span.
 ///
-/// Like [`crate::tenant_log::record`]: the span declares an empty
+/// Like [`crate::middleware::tenant_log::record`]: the span declares an empty
 /// `request_id` field and this fills it, so every event under the
 /// span carries the id. It does nothing if no such span is active.
 pub fn record(id: &str) {
@@ -214,7 +214,7 @@ mod tests {
 
     /// The id served for `id` sent from `peer`, behind a layer trusting 10/8.
     async fn served_id_from(id: &str, peer: [u8; 4], xff: Option<&str>) -> String {
-        use crate::real_ip::{RealIpLayer, RealIpRouterExt as _};
+        use crate::middleware::real_ip::{RealIpLayer, RealIpRouterExt as _};
         use tower::ServiceExt as _;
         let app = Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))

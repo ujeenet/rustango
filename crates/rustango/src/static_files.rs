@@ -3,7 +3,7 @@
 //! to `If-Modified-Since`.
 //!
 //! Each file gets a strong `ETag` from its size and mtime, which
-//! [`crate::etag::EtagLayer`] keeps, so `If-Range` resumes match it.
+//! [`crate::middleware::etag::EtagLayer`] keeps, so `If-Range` resumes match it.
 //!
 //! ## Quick start
 //!
@@ -309,7 +309,7 @@ async fn serve(
     // `If-None-Match` wins over `If-Modified-Since` (RFC 9110 §13.1.3).
     if let Some(inm) = headers.get(header::IF_NONE_MATCH) {
         let inm = inm.to_str().unwrap_or("");
-        if etag.is_some_and(|e| crate::etag::if_none_match(inm, e)) {
+        if etag.is_some_and(|e| crate::middleware::etag::if_none_match(inm, e)) {
             return not_modified(mtime, etag, cache_control);
         }
     } else if let Some(secs) = mtime {
@@ -1166,7 +1166,7 @@ mod tests {
     /// also behind `EtagLayer`, and a changed validator gets the whole file.
     #[tokio::test]
     async fn if_range_matches_etag_or_last_modified() {
-        use crate::etag::{EtagLayer, EtagRouterExt as _};
+        use crate::middleware::etag::{EtagLayer, EtagRouterExt as _};
         let dir = TempDir::new().unwrap();
         write_file(&dir, "r.txt", b"0123456789");
         let app = server(&dir).etag(EtagLayer::new());

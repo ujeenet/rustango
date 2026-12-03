@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::cors::CorsLayer;
+//! use rustango::middleware::cors::CorsLayer;
 //! use axum::Router;
 //!
 //! let app = Router::new()
@@ -17,7 +17,7 @@
 //! ## Production config
 //!
 //! ```ignore
-//! use rustango::cors::CorsLayer;
+//! use rustango::middleware::cors::CorsLayer;
 //! use std::time::Duration;
 //!
 //! let cors = CorsLayer::new()
@@ -172,7 +172,7 @@ impl CorsLayer {
     ///   framework's lists; `cors_allow_credentials` sets credentials.
     ///
     /// ```no_run
-    /// # use rustango::cors::{CorsLayer, CorsRouterExt};
+    /// # use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
     /// # fn wire(mut app: axum::Router) -> Result<axum::Router, Box<dyn std::error::Error>> {
     /// let cfg = rustango::config::Settings::load_from_env()?;
     /// if let Some(layer) = CorsLayer::from_settings(&cfg.security) {

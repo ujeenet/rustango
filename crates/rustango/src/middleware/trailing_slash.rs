@@ -6,7 +6,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::trailing_slash::{TrailingSlashLayer, TrailingSlashRouterExt, SlashStyle};
+//! use rustango::middleware::trailing_slash::{TrailingSlashLayer, TrailingSlashRouterExt, SlashStyle};
 //!
 //! // Force every URL to end with `/`
 //! let app = axum::Router::new()

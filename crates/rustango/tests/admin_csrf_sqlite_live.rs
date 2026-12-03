@@ -442,7 +442,7 @@ async fn a_signed_in_admin_passes_the_session_gate() {
 /// 2 MiB default save.
 #[tokio::test]
 async fn a_form_over_2_mib_saves_under_a_raised_body_limit() {
-    use rustango::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+    use rustango::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
     let (app, cookie, token) = signed_in().await;
     let app = app.body_limit(BodyLimitLayer::new(8 << 20));
     let big = "a".repeat(3 << 20);

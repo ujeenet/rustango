@@ -382,8 +382,12 @@ pub fn admin_user() -> crate::admin::AdminUser {
 #[cfg(feature = "admin")]
 #[must_use]
 pub fn with_strict_csp(router: axum::Router) -> axum::Router {
-    use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _, CSP_NONCE_PLACEHOLDER};
-    use crate::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt as _};
+    use crate::middleware::csp_nonce::{
+        CspNonceLayer, CspNonceRouterExt as _, CSP_NONCE_PLACEHOLDER,
+    };
+    use crate::middleware::security_headers::{
+        SecurityHeadersLayer, SecurityHeadersRouterExt as _,
+    };
     let csp = format!(
         "default-src 'self'; script-src {CSP_NONCE_PLACEHOLDER}; style-src {CSP_NONCE_PLACEHOLDER}"
     );

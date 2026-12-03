@@ -18,7 +18,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use rustango::atomic_request::AtomicRequestLayer;
+use rustango::middleware::atomic_request::AtomicRequestLayer;
 use rustango::sql::{
     atomic, atomic_with, in_atomic, on_commit, outside_atomic, raw_execute_pool, AtomicOptions,
     DialectKind, ExecError, FetcherPool as _, Pool, SqlError,
@@ -337,7 +337,7 @@ async fn a_failed_commit_drops_the_response(pool: &Pool) {
 /// the retry after a failed COMMIT runs again instead of replaying.
 #[cfg(all(feature = "admin", feature = "cache"))]
 async fn a_failed_commit_is_never_replayed(pool: &Pool) {
-    use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+    use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
     if kind(pool) == DialectKind::Mysql {
         return;
     }

@@ -169,13 +169,13 @@ pub struct CsrfConfig {
     ///   as safe + idempotent; mount only read-only handlers on it (a
     ///   mutation on QUERY would have no token check under the default).
     /// - **`QUERY` is never added to the method-override allow-list**
-    ///   ([`crate::method_override`], default `[PUT, PATCH, DELETE]`).
+    ///   ([`crate::middleware::method_override`], default `[PUT, PATCH, DELETE]`).
     ///   Allowing a form POST to be rewritten to QUERY would manufacture
     ///   the ambient-credential request the exemption assumes can't exist.
     ///
     /// If you can't guarantee both, set this to `true`.
     pub require_csrf_on_query: bool,
-    /// Exact paths of [`crate::security_headers::csp_report_router`]
+    /// Exact paths of [`crate::middleware::security_headers::csp_report_router`]
     /// endpoints. There, and only there, a browser report body needs no
     /// token. Default `["/__csp-report"]`.
     pub report_paths: Vec<String>,
@@ -866,7 +866,7 @@ const UNBOUNDED_FORM_CAP: usize = 2 * 1024 * 1024;
 fn cap_an_unbounded_read(req: &mut Request) {
     use axum::RequestExt as _;
     #[cfg(feature = "_http_layers")]
-    if crate::body_limit::stream_capped(req.extensions()) {
+    if crate::middleware::body_limit::stream_capped(req.extensions()) {
         return;
     }
     // axum keeps the limit private: read it as the bound it puts on an unsized body.
@@ -1932,7 +1932,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_form_over_2_mib_passes_under_a_raised_body_limit() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2017,7 +2017,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_stricter_outer_default_limit_caps_the_csrf_read() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2051,7 +2051,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn nested_body_limits_keep_the_smaller_cap() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))

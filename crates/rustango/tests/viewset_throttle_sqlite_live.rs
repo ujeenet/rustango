@@ -187,7 +187,7 @@ async fn ipv6_clients_share_a_bucket_per_64() {
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn trusted_clients_behind_one_proxy_get_their_own_buckets() {
-    use rustango::real_ip::TrustedRealIp;
+    use rustango::middleware::real_ip::TrustedRealIp;
     let app = router(ViewSetThrottle::all(2, 60)).await;
     let via_proxy = |client: &str| {
         let mut req = get(Some("10.0.0.1"));

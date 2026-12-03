@@ -31,7 +31,7 @@
 //! [`crate::account_lockout::shared`]. Back both with a shared cache at
 //! boot when you run more than one replica.
 //!
-//! Behind a reverse proxy, mount [`crate::real_ip::RealIpLayer`] with
+//! Behind a reverse proxy, mount [`crate::middleware::real_ip::RealIpLayer`] with
 //! trusted proxies. Without it every client shares the proxy's per-IP
 //! bucket (a warning is logged once when forwarding headers arrive).
 
@@ -47,8 +47,8 @@ use tokio::sync::Notify;
 
 use crate::account_lockout::{Reservation, ReservedSlot};
 use crate::cache::BoxedCache;
-use crate::rate_limit::RateLimitLayer;
-use crate::rate_limit_cache::CacheRateLimitLayer;
+use crate::middleware::rate_limit::RateLimitLayer;
+use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
 
 /// Default failed attempts per IP per [`DEFAULT_IP_WINDOW_SECS`].
 pub const DEFAULT_IP_LIMIT: u32 = 20;
@@ -234,10 +234,13 @@ impl axum::response::IntoResponse for LoginRefused {
 pub struct ClientIp(Option<String>);
 
 impl ClientIp {
-    /// Resolve from request parts, as [`crate::rate_limit`] does.
+    /// Resolve from request parts, as [`crate::middleware::rate_limit`] does.
     #[must_use]
     pub fn from_parts(extensions: &Extensions, headers: &HeaderMap) -> Self {
-        Self(crate::real_ip::client_ip(extensions, headers).map(crate::rate_limit::ip_bucket))
+        Self(
+            crate::middleware::real_ip::client_ip(extensions, headers)
+                .map(crate::middleware::rate_limit::ip_bucket),
+        )
     }
 }
 

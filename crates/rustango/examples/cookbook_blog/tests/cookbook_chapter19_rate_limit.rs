@@ -1,6 +1,6 @@
 //! Cookbook Chapter 19 — Rate limiting.
 //!
-//! `rustango::rate_limit::RateLimitLayer` is a token-bucket middleware:
+//! `rustango::middleware::rate_limit::RateLimitLayer` is a token-bucket middleware:
 //! `per_ip`, `per_header`, or `global`. Under the limit it passes the
 //! request through and stamps `X-RateLimit-Limit` / `X-RateLimit-Remaining`;
 //! over it, it returns `429 Too Many Requests` with `Retry-After` and a
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::routing::get;
 use axum::Router;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::testkit::client::TestClient;
 
 // §19.146 — a global bucket: the first N requests pass, the next is 429.

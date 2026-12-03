@@ -174,12 +174,12 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
 
     // An empty allow-list means no CORS layer, so same-origin only.
     if !settings.allowed_origins.is_empty() {
-        use crate::cors::{CorsLayer, CorsRouterExt};
+        use crate::middleware::cors::{CorsLayer, CorsRouterExt};
         router = router.cors(CorsLayer::new().allow_origins(settings.allowed_origins.clone()));
     }
     // Per-IP limit, counted over a 60-second window.
     if let Some(rpm) = settings.rate_limit() {
-        use crate::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
         router = router.rate_limit(RateLimitLayer::per_ip(
             rpm.get(),
             std::time::Duration::from_secs(60),
@@ -187,7 +187,7 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
     }
     // Body cap on every MCP route.
     {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
         router = router.body_limit(BodyLimitLayer::new(settings.max_body_bytes()));
     }
     router

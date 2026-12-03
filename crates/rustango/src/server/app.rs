@@ -40,7 +40,7 @@ pub struct AppBuilder {
     schemas: Vec<&'static ModelSchema>,
     #[cfg(feature = "template_views")]
     error_pages: Option<crate::errors::ErrorPagesLayer>,
-    atomic_requests: Option<crate::atomic_request::AtomicRequests>,
+    atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
 }
 
 impl AppBuilder {
@@ -169,9 +169,12 @@ impl AppBuilder {
 
     /// Run each write request to `api` in one `atomic` block on the pool: a
     /// response that is not 2xx/3xx, or a panic, rolls back every write it
-    /// made there. See [`crate::atomic_request`].
+    /// made there. See [`crate::middleware::atomic_request`].
     #[must_use]
-    pub fn atomic_requests(mut self, requests: crate::atomic_request::AtomicRequests) -> Self {
+    pub fn atomic_requests(
+        mut self,
+        requests: crate::middleware::atomic_request::AtomicRequests,
+    ) -> Self {
         self.atomic_requests = Some(requests);
         self
     }
@@ -210,7 +213,8 @@ impl AppBuilder {
         let app = self.api.unwrap_or_else(Router::new);
         let app = match &self.atomic_requests {
             Some(requests) => app.layer(
-                crate::atomic_request::AtomicRequestLayer::new(self.pool.clone()).with(requests),
+                crate::middleware::atomic_request::AtomicRequestLayer::new(self.pool.clone())
+                    .with(requests),
             ),
             None => app,
         };

@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+//! use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 //!
 //! let app = Router::new()
 //!     .route("/api/posts", get(list_posts))
@@ -18,7 +18,7 @@
 //! ```
 //!
 //! Field names follow the OpenTelemetry HTTP semantic conventions, the
-//! same ones [`crate::tracing_layer`] uses, so an app running both
+//! same ones [`crate::middleware::tracing_layer`] uses, so an app running both
 //! layers logs one request under one schema. `url.path` holds the path
 //! alone and `url.query` the query, kept apart so a collector grouping
 //! by `url.path` does not see one bucket per query string.
@@ -31,9 +31,9 @@
 //! `tenant` is the tenant the request resolved to, or `-` when none
 //! did: an apex or operator-console request, or a single-tenant app.
 //! [`TenantField`] switches it to the org id, or off. See
-//! [`crate::tenant_log`] for how the identity leaves the handler.
+//! [`crate::middleware::tenant_log`] for how the identity leaves the handler.
 //!
-//! [`TenantField`]: crate::access_log::TenantField
+//! [`TenantField`]: crate::middleware::access_log::TenantField
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -201,7 +201,7 @@ impl AccessLogLayer {
     /// Use [`AccessLogLayer::redact`] to replace the list instead.
     ///
     /// ```no_run
-    /// # use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+    /// # use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
     /// # fn wire(app: axum::Router) -> Result<axum::Router, Box<dyn std::error::Error>> {
     /// let cfg = rustango::config::Settings::load_from_env()?;
     /// let app = app.access_log(AccessLogLayer::default().with_audit_settings(&cfg.audit));
@@ -260,13 +260,13 @@ pub(crate) fn mount_observability(
     access_log: Option<AccessLogLayer>,
     redact: Vec<String>,
 ) -> Router {
-    use crate::request_id::RequestIdRouterExt as _;
+    use crate::middleware::request_id::RequestIdRouterExt as _;
     // One arm, not two. The span used to fall back to the default
     // list whenever the access log was off, so `[logging]
     // access_log = false` silently narrowed an `[audit]` setting
     // and a configured param was logged in clear text (#1610).
-    let span = crate::tracing_layer::TracingLayer::new().redact(redact);
-    let router = router.request_id(crate::request_id::RequestIdLayer::default());
+    let span = crate::middleware::tracing_layer::TracingLayer::new().redact(redact);
+    let router = router.request_id(crate::middleware::request_id::RequestIdLayer::default());
     let router = match access_log {
         Some(l) => router.access_log(l),
         None => router,
@@ -325,12 +325,12 @@ async fn handle(
     // The handler below resolves the tenant. Hold a slot open across
     // it so the identity can come back out, and read it *inside* the
     // scope: a read after the scope future resolves sees nothing.
-    // See `crate::tenant_log`.
+    // See `crate::middleware::tenant_log`.
     let want_tenant = cfg.tenant_field != TenantField::Off;
-    let (response, tenant) = crate::tenant_log::scope(async {
+    let (response, tenant) = crate::middleware::tenant_log::scope(async {
         let response = next.run(req).await;
         let tenant = if want_tenant {
-            crate::tenant_log::current()
+            crate::middleware::tenant_log::current()
         } else {
             None
         };
@@ -395,7 +395,10 @@ async fn handle(
 /// Render the request's tenant for the log line, or `-` when none
 /// resolved. Never blank, so "no tenant" does not look like a field
 /// that went missing.
-fn tenant_label(field: TenantField, tenant: Option<crate::tenant_log::TenantLabel>) -> String {
+fn tenant_label(
+    field: TenantField,
+    tenant: Option<crate::middleware::tenant_log::TenantLabel>,
+) -> String {
     const NONE: &str = "-";
     let Some(t) = tenant else {
         return NONE.to_owned();
@@ -412,11 +415,11 @@ fn tenant_label(field: TenantField, tenant: Option<crate::tenant_log::TenantLabe
 }
 
 /// The client IP for the line. With `use_real_ip` on it is
-/// [`crate::rate_limit::client_ip`] (a `TrustedRealIp`, else the
+/// [`crate::middleware::rate_limit::client_ip`] (a `TrustedRealIp`, else the
 /// socket); off, the socket. Never a raw forwarding header (#1745).
 fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<String> {
     let ip = if use_real_ip {
-        crate::real_ip::client_ip(req.extensions(), req.headers())
+        crate::middleware::real_ip::client_ip(req.extensions(), req.headers())
     } else {
         req.extensions()
             .get::<ConnectInfo<std::net::SocketAddr>>()
@@ -453,7 +456,7 @@ pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretN
 /// query string. A key matches by word, so `X-Api-Key` and
 /// `reset_token` count.
 ///
-/// `pub(crate)` so [`crate::tracing_layer`] can redact the span's
+/// `pub(crate)` so [`crate::middleware::tracing_layer`] can redact the span's
 /// `url.query` the same way. The span renders next to the event
 /// fields, so a raw span value would put the secrets back on the line
 /// this function just cleaned.
@@ -568,9 +571,10 @@ mod tests {
             .insert(ConnectInfo("10.0.0.5:4000".parse::<SocketAddr>().unwrap()));
         assert_eq!(resolve_client_ip(&req, false).as_deref(), Some("10.0.0.5"));
         assert_eq!(resolve_client_ip(&req, true).as_deref(), Some("10.0.0.5"));
-        req.extensions_mut().insert(crate::real_ip::TrustedRealIp(
-            "198.51.100.1".parse().unwrap(),
-        ));
+        req.extensions_mut()
+            .insert(crate::middleware::real_ip::TrustedRealIp(
+                "198.51.100.1".parse().unwrap(),
+            ));
         assert_eq!(
             resolve_client_ip(&req, true).as_deref(),
             Some("198.51.100.1")

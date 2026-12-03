@@ -57,7 +57,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "the admin signs users in and checks codenames per model",
     ),
     (
-        "debug_panel/mod.rs",
+        "middleware/debug_panel/mod.rs",
         "",
         "debug_router",
         "takes a `RouteAccess` argument, so it cannot mount undecided",
@@ -75,13 +75,13 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "liveness and readiness probes carry no data",
     ),
     (
-        "livereload.rs",
+        "middleware/livereload.rs",
         "",
         "livereload_router",
         "serves a build version for development reloads",
     ),
     (
-        "livereload.rs",
+        "middleware/livereload.rs",
         "",
         "livereload_router_with",
         "serves a build version for development reloads",
@@ -165,7 +165,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "wraps the caller's router; that router decides access",
     ),
     (
-        "security_headers.rs",
+        "middleware/security_headers.rs",
         "",
         "csp_report_router",
         "receives browser CSP reports, which carry no credentials",

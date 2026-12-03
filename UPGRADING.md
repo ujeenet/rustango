@@ -199,7 +199,7 @@ Removed (each was `#[deprecated]`):
 
 ### Module moves in 0.80.0
 
-Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones.
+Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
 
 | old path | new path |
 |---|---|
@@ -226,6 +226,31 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::secrets` | `rustango::crypto::secrets` |
 | `rustango::sealed` | `rustango::crypto::sealed` |
 | `rustango::random` | `rustango::crypto::random` |
+| `rustango::cors` | `rustango::middleware::cors` |
+| `rustango::rate_limit` | `rustango::middleware::rate_limit` |
+| `rustango::rate_limit_cache` | `rustango::middleware::rate_limit_cache` |
+| `rustango::request_id` | `rustango::middleware::request_id` |
+| `rustango::ip_filter` | `rustango::middleware::ip_filter` |
+| `rustango::host_validation` | `rustango::middleware::host_validation` |
+| `rustango::ssl_redirect` | `rustango::middleware::ssl_redirect` |
+| `rustango::body_limit` | `rustango::middleware::body_limit` |
+| `rustango::request_timeout` | `rustango::middleware::request_timeout` |
+| `rustango::atomic_request` | `rustango::middleware::atomic_request` |
+| `rustango::real_ip` | `rustango::middleware::real_ip` |
+| `rustango::idempotency` | `rustango::middleware::idempotency` |
+| `rustango::maintenance` | `rustango::middleware::maintenance` |
+| `rustango::trailing_slash` | `rustango::middleware::trailing_slash` |
+| `rustango::method_override` | `rustango::middleware::method_override` |
+| `rustango::security_headers` | `rustango::middleware::security_headers` |
+| `rustango::csp_nonce` | `rustango::middleware::csp_nonce` |
+| `rustango::compression` | `rustango::middleware::compression` |
+| `rustango::etag` | `rustango::middleware::etag` |
+| `rustango::access_log` | `rustango::middleware::access_log` |
+| `rustango::tenant_log` | `rustango::middleware::tenant_log` |
+| `rustango::tracing_layer` | `rustango::middleware::tracing_layer` |
+| `rustango::server_timing` | `rustango::middleware::server_timing` |
+| `rustango::debug_panel` | `rustango::middleware::debug_panel` |
+| `rustango::livereload` | `rustango::middleware::livereload` |
 
 ---
 

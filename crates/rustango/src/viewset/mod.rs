@@ -186,7 +186,7 @@ impl ThrottleRule {
 /// Per-action request throttles for a ViewSet. Any action left `None`
 /// is unthrottled.
 ///
-/// Counters are **process-local**, like [`crate::rate_limit`]. Behind
+/// Counters are **process-local**, like [`crate::middleware::rate_limit`]. Behind
 /// N replicas the real limit is N×. For a shared limit, put a gateway
 /// throttle in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2541,13 +2541,16 @@ impl ThrottleClient {
     /// (IPv6 by /64), else one shared `"global"` bucket. Never a raw
     /// forwarding header (#1745).
     fn new(parts: &axum::http::request::Parts, scope: &Scope) -> Self {
-        let ip = crate::real_ip::client_ip(&parts.extensions, &parts.headers).map_or_else(
-            || {
-                crate::rate_limit::warn_missing_discriminator("IP (ConnectInfo missing)");
-                "global".to_owned()
-            },
-            crate::rate_limit::ip_bucket,
-        );
+        let ip = crate::middleware::real_ip::client_ip(&parts.extensions, &parts.headers)
+            .map_or_else(
+                || {
+                    crate::middleware::rate_limit::warn_missing_discriminator(
+                        "IP (ConnectInfo missing)",
+                    );
+                    "global".to_owned()
+                },
+                crate::middleware::rate_limit::ip_bucket,
+            );
         Self(format!("{}:{ip}", scope.throttle_label()))
     }
 }
@@ -5030,7 +5033,7 @@ async fn read_capped(
 ) -> Result<axum::body::Bytes, BodyError> {
     // A `BodyLimitLayer`'s cap, raised or lowered, replaces the default.
     #[cfg(feature = "_http_layers")]
-    let cap = crate::body_limit::stream_cap(&parts.extensions);
+    let cap = crate::middleware::body_limit::stream_cap(&parts.extensions);
     #[cfg(not(feature = "_http_layers"))]
     let cap = {
         let _ = parts;
@@ -5041,7 +5044,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::body_limit::over_cap(&e) {
+            if crate::middleware::body_limit::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())
@@ -5271,7 +5274,7 @@ mod body_tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_body_limit_layer_sets_the_cap() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let route = || {
             axum::Router::new().route(

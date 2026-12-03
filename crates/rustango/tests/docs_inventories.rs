@@ -20,6 +20,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
+#[path = "support/module_moves.rs"]
+mod module_moves;
+
 /// Pages carrying the inventory — the English one and its translations.
 const TESTING_PAGES: &[&str] = &[
     "docs/testing.md",
@@ -139,9 +143,11 @@ const LOGGING_PAGES: &[&str] = &[
 
 /// Every `target: "rustango::…"` in the source: `(all, named)`, where
 /// `named` leaves out targets that only pin their module path (`all`
-/// still holds them, so a documented module-path target is real).
+/// still holds them, so a documented module-path target is real). A
+/// module moved into a group keeps its old path as its target.
 fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let src = root.join("crates/rustango/src");
+    let moves = module_moves::moves(&src);
     let mut all = BTreeSet::new();
     let mut named = BTreeSet::new();
     let mut stack = vec![src.clone()];
@@ -158,7 +164,13 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
                     continue;
                 };
                 let module = module_path_of(&src, &path);
-                let pinned = |t: &str| {
+                let old = moves.iter().find_map(|m| {
+                    let new = format!("rustango::{}", m.target());
+                    let rest = module.strip_prefix(&new)?;
+                    (rest.is_empty() || rest.starts_with("::"))
+                        .then(|| format!("rustango::{}{rest}", m.old))
+                });
+                let pinned_to = |t: &str, module: &str| {
                     t == module
                         || t.strip_prefix(&format!("{module}::")).is_some_and(|m| {
                             text.lines().any(|l| {
@@ -167,6 +179,9 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
                                     .starts_with(&format!("mod {m} {{"))
                             })
                         })
+                };
+                let pinned = |t: &str| {
+                    pinned_to(t, &module) || old.as_deref().is_some_and(|o| pinned_to(t, o))
                 };
                 for line in text.lines() {
                     let mut rest = line;

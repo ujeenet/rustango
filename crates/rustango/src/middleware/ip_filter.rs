@@ -7,7 +7,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt};
+//! use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt};
 //!
 //! // Allow only internal admin network
 //! let admin_router = Router::new()
@@ -26,7 +26,7 @@
 //! `allow_no_ip` path.
 //!
 //! Behind a proxy the peer is the proxy, not the client. To gate the
-//! client instead, call [`IpFilterLayer::behind_trusted_proxy`](crate::ip_filter::IpFilterLayer::behind_trusted_proxy). This
+//! client instead, call [`IpFilterLayer::behind_trusted_proxy`](crate::middleware::ip_filter::IpFilterLayer::behind_trusted_proxy). This
 //! filter never reads a forwarded header itself: any client can forge one.
 
 use std::net::{IpAddr, SocketAddr};
@@ -59,7 +59,7 @@ enum Mode {
 enum Source {
     /// The socket peer from `ConnectInfo`. The default.
     Peer,
-    /// [`crate::rate_limit::client_ip`]: a `TrustedRealIp`, else the peer.
+    /// [`crate::middleware::rate_limit::client_ip`]: a `TrustedRealIp`, else the peer.
     ClientIp,
 }
 
@@ -166,7 +166,7 @@ async fn handle(cfg: Arc<IpFilterLayer>, req: Request<Body>, next: Next) -> Resp
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.ip()),
-        Source::ClientIp => crate::real_ip::client_ip(req.extensions(), req.headers()),
+        Source::ClientIp => crate::middleware::real_ip::client_ip(req.extensions(), req.headers()),
     };
     if cfg.allow(ip) {
         next.run(req).await
@@ -346,7 +346,7 @@ mod tests {
 
     /// `filtered(layer)` inside a `RealIpLayer` trusting 10.0.0.0/8.
     fn proxied(layer: IpFilterLayer) -> Router {
-        use crate::real_ip::{RealIpLayer, RealIpRouterExt as _};
+        use crate::middleware::real_ip::{RealIpLayer, RealIpRouterExt as _};
         let real_ip = RealIpLayer::default()
             .trust_proxies(["10.0.0.0/8"])
             .unwrap();

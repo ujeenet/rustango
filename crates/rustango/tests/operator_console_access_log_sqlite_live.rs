@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::Request;
-use rustango::access_log::AccessLogLayer;
+use rustango::middleware::access_log::AccessLogLayer;
 use rustango::sql::sqlx;
 use rustango::testkit::CaptureWriter;
 use tower::ServiceExt;

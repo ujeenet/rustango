@@ -10,14 +10,14 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::compression::{CompressionLayer, CompressionRouterExt};
+//! use rustango::middleware::compression::{CompressionLayer, CompressionRouterExt};
 //!
 //! let app = axum::Router::new()
 //!     .route("/api/posts", axum::routing::get(list_posts))
 //!     .compression(CompressionLayer::default());
 //! ```
 //!
-//! Install [`crate::etag::EtagLayer`] first (closer to your handlers) so
+//! Install [`crate::middleware::etag::EtagLayer`] first (closer to your handlers) so
 //! the hash covers the uncompressed body. Otherwise it changes whenever
 //! the compressor's output shifts.
 //!
@@ -50,7 +50,7 @@ use axum::Router;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 
-use crate::body_limit::collect_capped;
+use crate::middleware::body_limit::collect_capped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -238,7 +238,7 @@ async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> R
 /// the output buffer cannot be allocated.
 ///
 /// ```ignore
-/// use rustango::compression::{compress_string, decompress_string};
+/// use rustango::middleware::compression::{compress_string, decompress_string};
 /// let original = b"hello world".repeat(100);
 /// let compressed = compress_string(&original)?;
 /// let restored = decompress_string(&compressed)?;
@@ -256,7 +256,7 @@ pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 /// so out-of-range input never panics.
 ///
 /// ```
-/// use rustango::compression::{compress_string_with_level, decompress_string};
+/// use rustango::middleware::compression::{compress_string_with_level, decompress_string};
 /// let payload = b"hello world".repeat(100);
 /// let fast = compress_string_with_level(&payload, 1)?;
 /// let best = compress_string_with_level(&payload, 9)?;
@@ -711,7 +711,7 @@ mod tests {
                 "/stream",
                 get(|| async {
                     // No size hint: a stream.
-                    let body = Body::new(crate::body_limit::Prefixed {
+                    let body = Body::new(crate::middleware::body_limit::Prefixed {
                         head: Some("y".repeat(32 * 1024).into()),
                         rest: Body::from("y".repeat(32 * 1024)),
                     });
@@ -736,7 +736,7 @@ mod tests {
             .route(
                 "/stream",
                 get(|| async {
-                    let body = Body::new(crate::body_limit::Prefixed {
+                    let body = Body::new(crate::middleware::body_limit::Prefixed {
                         head: Some("y".repeat(2048).into()),
                         rest: Body::from("y".repeat(2048)),
                     });

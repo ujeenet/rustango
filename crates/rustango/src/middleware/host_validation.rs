@@ -14,7 +14,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt};
+//! use rustango::middleware::host_validation::{AllowedHostsLayer, AllowedHostsRouterExt};
 //!
 //! let app = Router::new()
 //!     .route("/", get(home))
@@ -37,7 +37,7 @@
 //! `/health` and `/ready`, those two skip the check: probes send the
 //! pod IP as host.
 //!
-//! [`AllowedHostsLayer::from_settings_list`]: crate::host_validation::AllowedHostsLayer::from_settings_list
+//! [`AllowedHostsLayer::from_settings_list`]: crate::middleware::host_validation::AllowedHostsLayer::from_settings_list
 
 use std::sync::Arc;
 

@@ -55,3 +55,18 @@ mod crypto {
         e
     }
 }
+
+#[cfg(feature = "_http_layers")]
+mod middleware {
+    use rustango::access_log::AccessLogRouterExt as _;
+    use rustango::cors::CorsLayer;
+    use rustango::rate_limit::*;
+
+    fn item(c: CorsLayer) -> CorsLayer {
+        c
+    }
+
+    fn glob(l: RateLimitLayer) -> RateLimitLayer {
+        l
+    }
+}

@@ -4,7 +4,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::etag::{EtagLayer, EtagRouterExt};
+//! use rustango::middleware::etag::{EtagLayer, EtagRouterExt};
 //!
 //! let app = Router::new()
 //!     .route("/api/posts", get(list_posts))

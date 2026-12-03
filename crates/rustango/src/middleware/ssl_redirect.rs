@@ -8,7 +8,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt};
+//! use rustango::middleware::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt};
 //!
 //! let app = Router::new()
 //!     .route("/", get(home))
@@ -26,8 +26,8 @@
 //! `/healthz`. This suits health checks reached over plain HTTP. By
 //! default nothing is exempt.
 //!
-//! [`SslRedirectLayer::exempt`]: crate::ssl_redirect::SslRedirectLayer::exempt
-//! [`SslRedirectLayer::proxy_ssl_header`]: crate::ssl_redirect::SslRedirectLayer::proxy_ssl_header
+//! [`SslRedirectLayer::exempt`]: crate::middleware::ssl_redirect::SslRedirectLayer::exempt
+//! [`SslRedirectLayer::proxy_ssl_header`]: crate::middleware::ssl_redirect::SslRedirectLayer::proxy_ssl_header
 
 use std::sync::Arc;
 

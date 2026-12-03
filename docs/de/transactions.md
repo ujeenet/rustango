@@ -527,7 +527,7 @@ oder 3xx ist, oder ein Panic rollt jeden Schreibvorgang zurück, den der
 Handler dort gemacht hat.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.
