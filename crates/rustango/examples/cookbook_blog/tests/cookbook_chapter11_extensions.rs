@@ -72,7 +72,7 @@ fn webhook_github_prefix_format() {
 // §11.92 — signed URL: sign + verify_at honors expiry.
 #[test]
 fn signed_url_sign_then_verify_at_respects_expiry() {
-    use rustango::signed_url::{sign_at, verify_at};
+    use rustango::crypto::signed_url::{sign_at, verify_at};
     let secret = b"signed-url-32-bytes-or-more!!!!!!!!!!!!!";
     let signed = sign_at(
         "https://blog.example.com/admin/import?file=2026-Q2.csv",
@@ -89,7 +89,7 @@ fn signed_url_sign_then_verify_at_respects_expiry() {
 // §11.92 — signed URL without expiry (`None` ttl) verifies forever.
 #[test]
 fn signed_url_no_expiry_always_verifies() {
-    use rustango::signed_url::{sign, verify};
+    use rustango::crypto::signed_url::{sign, verify};
     let secret = b"signed-url-32-bytes-or-more!!!!!!!!!!!!!";
     let signed = sign("https://blog.example.com/feed.atom", secret, None);
     verify(&signed, secret).expect("no-expiry signed URL verifies");

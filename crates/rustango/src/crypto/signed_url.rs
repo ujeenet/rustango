@@ -19,7 +19,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::signed_url::{sign, verify};
+//! use rustango::crypto::signed_url::{sign, verify};
 //! use std::time::Duration;
 //!
 //! let secret = b"my-app-secret";
@@ -44,7 +44,7 @@
 //! same URL always signs the same, whatever order the params arrive
 //! in.
 //!
-//! [`verify`]: crate::signed_url::verify
+//! [`verify`]: crate::crypto::signed_url::verify
 
 use std::time::Duration;
 

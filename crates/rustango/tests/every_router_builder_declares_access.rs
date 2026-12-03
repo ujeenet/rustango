@@ -267,7 +267,7 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "verifies the webhook signature on every request",
     ),
     (
-        "testkit/mod.rs",
+        "testkit/support.rs",
         "",
         "with_strict_csp",
         "test helper that wraps the caller's router",

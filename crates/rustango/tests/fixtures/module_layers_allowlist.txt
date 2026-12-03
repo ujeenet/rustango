@@ -2,7 +2,7 @@
 # One line per edge: `from -> to: reason`. Delete a line when its edge is gone.
 access -> extractors: MountedTenantContext lives in the app layer
 access -> tenancy: Principal/Org/RequestTenant live in tenancy (tenancy public-homes split)
-aead -> session: key file loader lives in session
+crypto::aead -> session: key file loader lives in session
 api_errors -> error: server_error_body lives in the root error aggregate
 atomic_request -> error: OPAQUE_SERVER_ERROR/disclose_server_errors live in error
 atomic_request -> extractors: MountedTenantContext lives in the app layer

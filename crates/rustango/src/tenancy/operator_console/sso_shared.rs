@@ -126,7 +126,7 @@ impl SharedSsoForm {
         if !can_seal {
             return Err(format!(
                 "{} is not set, so the client secret cannot be stored",
-                crate::aead::KEY_VAR
+                crate::crypto::aead::KEY_VAR
             ));
         }
         let label = self.label.trim();
@@ -441,7 +441,7 @@ pub(super) async fn create(
         if row.slug.len() > 64 || crate::validators::validate_slug(&row.slug).is_err() {
             return Err("slug must be 1-64 letters, digits, `_` or `-`".to_owned());
         }
-        form.apply(&mut row, true, crate::aead::env_key().is_some())?;
+        form.apply(&mut row, true, crate::crypto::aead::env_key().is_some())?;
         let taken = format!("a shared provider `{}` already exists", row.slug);
         use crate::sql::ExistsPool as _;
         let exists = SharedSsoProvider::objects()
@@ -590,7 +590,7 @@ pub(super) async fn edit_submit(
         Err(resp) => return resp,
     };
     form.slug = row.slug.clone();
-    if let Err(msg) = form.apply(&mut row, false, crate::aead::env_key().is_some()) {
+    if let Err(msg) = form.apply(&mut row, false, crate::crypto::aead::env_key().is_some()) {
         let callbacks = Callbacks::load(&state, &headers, apex.map(|Extension(a)| a)).await;
         return render_edit(
             &state,

@@ -1,8 +1,8 @@
 //! Small lowercase-hex codec with no dependencies.
 //!
-//! It sits outside [`crate::crypto`] so callers that do not build
+//! It sits outside [`crate::crypto::internal`] so callers that do not build
 //! `hmac` and `sha2`, such as pagination cursors and `row_to_json`,
-//! can share the same code. `crate::crypto` re-exports it.
+//! can share the same code. `crate::crypto::internal` re-exports it.
 
 /// Render `bytes` as a lowercase hex string (no separator).
 #[must_use]

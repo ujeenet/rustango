@@ -1140,7 +1140,7 @@ fn verify_form_token_named(
 fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     match (cookie, submitted) {
         (Some(c), Some(s)) if !c.is_empty() => {
-            crate::crypto::constant_time_compare(c.as_bytes(), s.as_bytes())
+            crate::crypto::internal::constant_time_compare(c.as_bytes(), s.as_bytes())
         }
         _ => false,
     }
@@ -1464,10 +1464,16 @@ mod tests {
 
     #[test]
     fn ct_eq_matches_eq() {
-        assert!(crate::crypto::constant_time_compare(b"abc", b"abc"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abd"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abcd"));
-        assert!(crate::crypto::constant_time_compare(b"", b""));
+        assert!(crate::crypto::internal::constant_time_compare(
+            b"abc", b"abc"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abd"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abcd"
+        ));
+        assert!(crate::crypto::internal::constant_time_compare(b"", b""));
     }
 
     #[test]

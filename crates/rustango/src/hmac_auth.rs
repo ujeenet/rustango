@@ -567,8 +567,8 @@ fn sort_query(q: &str) -> String {
     pairs.join("&")
 }
 
-// The SHA-256, HMAC and hex helpers live in `crate::crypto`.
-use crate::crypto::{hmac_sha256, sha256_hex};
+// The SHA-256, HMAC and hex helpers live in `crate::crypto::internal`.
+use crate::crypto::internal::{hmac_sha256, sha256_hex};
 
 fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date_str) else {

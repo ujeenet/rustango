@@ -5,7 +5,7 @@
 //! signed cookies.
 //!
 //! ```ignore
-//! use rustango::signing::{Signer, TimestampSigner};
+//! use rustango::crypto::signing::{Signer, TimestampSigner};
 //! use std::time::Duration;
 //!
 //! // Generic Signer — value + HMAC tag.
@@ -25,7 +25,7 @@
 //! How it works:
 //!
 //! * Tags come from `salted_hmac(salt, value, secret)` in
-//!   [`crate::crypto`]. A different `salt` gives a different key, so
+//!   [`crate::crypto::internal`]. A different `salt` gives a different key, so
 //!   one purpose cannot forge another's tokens.
 //! * The tag is URL-safe base64, no padding.
 //! * Format is `<value><sep><tag>`, or
@@ -37,7 +37,7 @@
 
 use std::time::Duration;
 
-use crate::crypto::{constant_time_compare, salted_hmac};
+use crate::crypto::internal::{constant_time_compare, salted_hmac};
 use crate::url_codec::urlsafe_base64_encode;
 
 /// Errors returned by [`Signer::unsign`] / [`TimestampSigner::unsign`].
@@ -267,7 +267,7 @@ impl TimestampSigner {
 /// example a struct that rejects NaN floats.
 ///
 /// ```ignore
-/// use rustango::signing::{dumps, loads};
+/// use rustango::crypto::signing::{dumps, loads};
 /// use std::time::Duration;
 /// #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 /// struct Reset { user_id: u64, action: String }

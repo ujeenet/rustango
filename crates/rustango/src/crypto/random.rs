@@ -11,7 +11,7 @@
 //! character. Never swap either for a fast, non-crypto PRNG.
 //!
 //! ```ignore
-//! use rustango::random::{get_random_string, get_random_string_default,
+//! use rustango::crypto::random::{get_random_string, get_random_string_default,
 //!                       get_random_token_urlsafe, ALPHANUM_CHARS};
 //!
 //! // Default alphabet — 12 alphanumeric chars.
@@ -39,7 +39,7 @@
 //! | URL-safe base64 (64)        | 6 bits           | 22 chars       |
 //!
 //! `get_random_string_default(N)` uses the mixed-case alphanumeric
-//! alphabet, [`ALPHANUM_CHARS`](crate::random::ALPHANUM_CHARS).
+//! alphabet, [`ALPHANUM_CHARS`](crate::crypto::random::ALPHANUM_CHARS).
 
 use rand::{Rng, RngCore};
 
@@ -60,7 +60,7 @@ pub const ALPHANUM_CHARS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRST
 /// meaning, so this is always a caller bug.
 ///
 /// ```ignore
-/// use rustango::random::get_random_string;
+/// use rustango::crypto::random::get_random_string;
 /// let pin = get_random_string(6, "0123456789");
 /// assert_eq!(pin.len(), 6);
 /// assert!(pin.chars().all(|c| c.is_ascii_digit()));
@@ -117,7 +117,7 @@ pub const LETTERS_CHARS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU
 /// and reset URLs.
 ///
 /// ```ignore
-/// use rustango::random::get_random_token_urlsafe;
+/// use rustango::crypto::random::get_random_token_urlsafe;
 /// let token = get_random_token_urlsafe(32);
 /// assert_eq!(token.len(), 32);
 /// // Every char is in the URL-safe alphabet — safe to drop into
@@ -142,7 +142,7 @@ pub fn get_random_token_urlsafe(length: usize) -> String {
 /// opaque IDs, idempotency keys and short state tokens.
 ///
 /// ```ignore
-/// use rustango::random::random_hex;
+/// use rustango::crypto::random::random_hex;
 /// let id = random_hex(32);
 /// assert_eq!(id.len(), 32);
 /// assert!(id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
@@ -158,7 +158,7 @@ pub fn random_hex(length: usize) -> String {
 /// About 5.95 bits per char, so `length = 22` is roughly 128 bits.
 ///
 /// ```ignore
-/// use rustango::random::random_alphanum;
+/// use rustango::crypto::random::random_alphanum;
 /// let s = random_alphanum(22);
 /// assert_eq!(s.len(), 22);
 /// assert!(s.chars().all(|c| c.is_ascii_alphanumeric()));
@@ -174,7 +174,7 @@ pub fn random_alphanum(length: usize) -> String {
 /// About 5.7 bits per char, so `length = 23` is roughly 128 bits.
 ///
 /// ```ignore
-/// use rustango::random::random_letters;
+/// use rustango::crypto::random::random_letters;
 /// let s = random_letters(8);
 /// assert_eq!(s.len(), 8);
 /// assert!(s.chars().all(|c| c.is_ascii_alphabetic()));
@@ -190,7 +190,7 @@ pub fn random_letters(length: usize) -> String {
 /// About 4.7 bits per char, so `length = 28` is roughly 128 bits.
 ///
 /// ```ignore
-/// use rustango::random::random_lowercase;
+/// use rustango::crypto::random::random_lowercase;
 /// let s = random_lowercase(8);
 /// assert!(s.chars().all(|c| c.is_ascii_lowercase()));
 /// ```
@@ -203,7 +203,7 @@ pub fn random_lowercase(length: usize) -> String {
 /// `get_random_string(length, UPPERCASE_CHARS)`.
 ///
 /// ```ignore
-/// use rustango::random::random_uppercase;
+/// use rustango::crypto::random::random_uppercase;
 /// let s = random_uppercase(8);
 /// assert!(s.chars().all(|c| c.is_ascii_uppercase()));
 /// ```
@@ -217,7 +217,7 @@ pub fn random_uppercase(length: usize) -> String {
 /// PINs and short SMS verification tokens.
 ///
 /// ```ignore
-/// use rustango::random::random_digits;
+/// use rustango::crypto::random::random_digits;
 /// let otp = random_digits(6);
 /// assert_eq!(otp.len(), 6);
 /// assert!(otp.chars().all(|c| c.is_ascii_digit()));

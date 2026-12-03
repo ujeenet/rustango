@@ -604,7 +604,7 @@ The operator console has the same second factor, optional per operator or requir
 A signed URL carries a tamper-proof signature, so you can trust it without a session — perfect for magic-link logins, password resets, and time-limited download links. You `sign` a URL (optionally with an expiry) and `verify` it when the user clicks.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -828,7 +828,7 @@ Your `config/*.toml` files are committed to git, so keep passwords out of them t
 Read the secrets your own code needs at runtime through the `Secrets` trait, which abstracts over where they actually live. (A "trait" is Rust's version of an interface.) The built-in `EnvSecrets` reads from environment variables.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)

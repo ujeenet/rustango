@@ -181,7 +181,7 @@ fn signed_messages(
         }
     }
     let expected = signature(secret, path, &msgs, exp);
-    if !crate::crypto::constant_time_compare(given.as_bytes(), expected.as_bytes()) {
+    if !crate::crypto::internal::constant_time_compare(given.as_bytes(), expected.as_bytes()) {
         return None;
     }
     let get = |key: &str| {

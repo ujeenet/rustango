@@ -650,7 +650,7 @@ fn tagged_mac(scheme: &str, key: &crate::session::SessionSecret, secret: &str) -
 }
 
 fn mac_eq(stored: &str, mac: &str) -> bool {
-    crate::crypto::constant_time_compare(stored.as_bytes(), mac.as_bytes())
+    crate::crypto::internal::constant_time_compare(stored.as_bytes(), mac.as_bytes())
 }
 
 /// Swap a verified argon2 hash for the MAC. A failure only costs one more

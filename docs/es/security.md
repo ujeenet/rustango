@@ -584,7 +584,7 @@ La consola de operadores tiene el mismo segundo factor, opcional por operador u 
 Una URL firmada lleva una firma a prueba de manipulaciones, de modo que puedes confiar en ella sin una sesión — perfecta para inicios de sesión con enlace mágico, restablecimientos de contraseña y enlaces de descarga de tiempo limitado. Firmas una URL con `sign` (opcionalmente con una caducidad) y la verificas con `verify` cuando el usuario hace clic.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -810,7 +810,7 @@ Tus archivos `config/*.toml` se suben a git, así que tampoco pongas contraseña
 Los secretos que necesita tu propio código léelos en tiempo de ejecución a través del trait `Secrets`, que abstrae dónde viven realmente. (Un "trait" es la versión de Rust de una interfaz.) El `EnvSecrets` incorporado lee de las variables de entorno.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)

@@ -39,4 +39,15 @@ moved_modules! {
     #[cfg(feature = "_rand")]
     lorem => text::lorem;
     csv => text::csv;
+    // crypto
+    #[cfg(feature = "_signing")]
+    signing => crypto::signing;
+    #[cfg(feature = "signed_url")]
+    signed_url => crypto::signed_url;
+    #[cfg(feature = "secrets")]
+    secrets => crypto::secrets;
+    #[cfg(any(feature = "csrf", feature = "passkey", feature = "oauth2"))]
+    sealed => crypto::sealed;
+    #[cfg(feature = "_rand")]
+    random => crypto::random;
 }

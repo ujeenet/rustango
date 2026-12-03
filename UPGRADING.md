@@ -221,6 +221,11 @@ Root modules moved into groups. The old paths still work (hidden aliases, remove
 | `rustango::base62` | `rustango::text::base62` |
 | `rustango::lorem` | `rustango::text::lorem` |
 | `rustango::csv` | `rustango::text::csv` |
+| `rustango::signing` | `rustango::crypto::signing` |
+| `rustango::signed_url` | `rustango::crypto::signed_url` |
+| `rustango::secrets` | `rustango::crypto::secrets` |
+| `rustango::sealed` | `rustango::crypto::sealed` |
+| `rustango::random` | `rustango::crypto::random` |
 
 ---
 

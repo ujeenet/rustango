@@ -108,11 +108,11 @@ impl Key {
             Material::Rsa { n, e } => s::RsaPublicKeyComponents { n, e }
                 .verify(&s::RSA_PKCS1_2048_8192_SHA256, input, sig)
                 .is_ok(),
-            Material::P256(point) => crate::crypto::es256_verifies(
+            Material::P256(point) => crate::crypto::internal::es256_verifies(
                 point,
                 input,
                 sig,
-                crate::crypto::Es256Encoding::Fixed,
+                crate::crypto::internal::Es256Encoding::Fixed,
             ),
         }
     }

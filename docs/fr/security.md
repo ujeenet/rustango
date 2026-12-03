@@ -580,7 +580,7 @@ La console opérateur a le même second facteur, facultatif par opérateur ou ob
 Une URL signée porte une signature infalsifiable, de sorte que vous pouvez lui faire confiance sans session — parfait pour les connexions par lien magique, les réinitialisations de mot de passe et les liens de téléchargement à durée limitée. Vous `sign` une URL (optionnellement avec une expiration) et la `verify` quand l'utilisateur clique.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -806,7 +806,7 @@ Vos fichiers `config/*.toml` sont commités dans git, donc n'y mettez pas non pl
 Les secrets dont votre propre code a besoin, lisez-les à l'exécution via le trait `Secrets`, qui abstrait l'endroit où ils vivent réellement. (Un « trait » est la version Rust d'une interface.) Le `EnvSecrets` intégré lit depuis les variables d'environnement.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)

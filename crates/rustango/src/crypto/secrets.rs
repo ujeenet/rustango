@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::secrets::{Secrets, EnvSecrets};
+//! use rustango::crypto::secrets::{Secrets, EnvSecrets};
 //! use std::sync::Arc;
 //!
 //! let secrets: Arc<dyn Secrets> = Arc::new(EnvSecrets::with_prefix("MYAPP_"));
@@ -22,7 +22,7 @@
 //! ## Example: AWS Secrets Manager
 //!
 //! ```ignore
-//! use rustango::secrets::{Secrets, SecretsError};
+//! use rustango::crypto::secrets::{Secrets, SecretsError};
 //! use async_trait::async_trait;
 //!
 //! pub struct AwsSecrets { client: aws_sdk_secretsmanager::Client }
@@ -37,8 +37,8 @@
 //! }
 //! ```
 //!
-//! [`EnvSecrets`]: crate::secrets::EnvSecrets
-//! [`InMemorySecrets`]: crate::secrets::InMemorySecrets
+//! [`EnvSecrets`]: crate::crypto::secrets::EnvSecrets
+//! [`InMemorySecrets`]: crate::crypto::secrets::InMemorySecrets
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

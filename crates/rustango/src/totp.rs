@@ -141,7 +141,7 @@ pub fn matched_step_at(
             Ok(c) => c,
             Err(_) => continue,
         };
-        if crate::crypto::constant_time_compare(
+        if crate::crypto::internal::constant_time_compare(
             hotp(&secret.0, counter, digits).as_bytes(),
             code.as_bytes(),
         ) {

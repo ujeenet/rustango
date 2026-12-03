@@ -30,7 +30,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
-use crate::sealed::{Expiring, SealedToken};
+use crate::crypto::sealed::{Expiring, SealedToken};
 
 /// How long a sealed challenge stays valid (#1841).
 pub const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);

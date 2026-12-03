@@ -53,7 +53,7 @@ use super::{
     Storage, StorageError,
 };
 use super::{encode_key, encode_query};
-use crate::crypto::hmac_sha256;
+use crate::crypto::internal::hmac_sha256;
 
 /// REST version sent on every request and signed into every SAS.
 /// 2019-12-12 raised Put Blob to 5000 MiB; 2020-12-06 set the SAS

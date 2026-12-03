@@ -1273,7 +1273,7 @@ where
         &mut out,
     );
     if facts.provisioning {
-        secret_key_audit(crate::aead::key_status(), &mut out);
+        secret_key_audit(crate::crypto::aead::key_status(), &mut out);
     }
     let timeout = pools.pool_config().database_pool_acquire_timeout;
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
@@ -1370,10 +1370,10 @@ async fn role_schema_audit(
 
 /// Provisioning seals server passwords and tenant URLs with this key.
 fn secret_key_audit(
-    status: crate::aead::KeyStatus,
+    status: crate::crypto::aead::KeyStatus,
     out: &mut rustango::migrate::manage::DeployAuditFindings,
 ) {
-    use crate::aead::KeyStatus;
+    use crate::crypto::aead::KeyStatus;
     match status {
         KeyStatus::Missing => out.warnings.push(
             "RUSTANGO_SECRET_KEY is unset — tenant provisioning is mounted but cannot save \
@@ -1447,7 +1447,7 @@ mod deploy_tests {
     /// A missing or short secret key is flagged when provisioning is mounted.
     #[test]
     fn a_missing_or_short_secret_key_is_flagged() {
-        use crate::aead::KeyStatus;
+        use crate::crypto::aead::KeyStatus;
         for (status, flagged) in [
             (KeyStatus::Missing, true),
             (KeyStatus::Short, true),

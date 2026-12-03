@@ -41,3 +41,17 @@ mod text {
         unimplemented!()
     }
 }
+
+#[cfg(feature = "_signing")]
+mod crypto {
+    use rustango::signing::Signer;
+    use rustango::signing::*;
+
+    fn item(s: Signer) -> Signer {
+        s
+    }
+
+    fn glob(e: SignError) -> SignError {
+        e
+    }
+}

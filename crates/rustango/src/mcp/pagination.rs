@@ -15,7 +15,7 @@
 use serde_json::Value;
 
 use super::types::JsonRpcError;
-use crate::signing::Signer;
+use crate::crypto::signing::Signer;
 
 /// Paginate a `{ "<key>": [...] }` result. Returns one page, with a
 /// `nextCursor` when items remain. The cursor is signed and tied to

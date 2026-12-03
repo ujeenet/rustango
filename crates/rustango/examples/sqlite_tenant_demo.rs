@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // never signs operator sessions, so that key is throwaway.
         session_secret: SessionSecret::from_env_or_random(),
         operator_secret: SessionSecret::from_bytes(
-            rustango::random::get_random_token_urlsafe(48).into_bytes(),
+            rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
         // v0.34 B.2 — the demo's registry is itself SQLite, proving
         // a pure-SQLite stack works end-to-end (no Postgres anywhere).

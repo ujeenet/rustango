@@ -54,7 +54,7 @@
 
 use std::time::Duration;
 
-use crate::signed_url::{sign, verify, SignedUrlError};
+use crate::crypto::signed_url::{sign, verify, SignedUrlError};
 
 /// Errors from auth-flow helpers.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -962,7 +962,7 @@ fn single_use_ttl(url: &str) -> Duration {
 // (RFC 3986 unreserved set — the right alphabet for OAuth-style
 // `?next=...` redirect targets). Route through the canonical codec.
 // Percent-decoder consolidated into [`crate::url_codec`] — see the
-// note in [`crate::signed_url`]. Re-imported under the `url_decode`
+// note in [`crate::crypto::signed_url`]. Re-imported under the `url_decode`
 // name to keep the local call sites unchanged.
 use crate::url_codec::{url_decode, url_encode};
 

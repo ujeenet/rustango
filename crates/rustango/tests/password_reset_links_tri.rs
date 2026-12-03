@@ -137,7 +137,7 @@ async fn a_link_asked_for_just_after_a_change_works(pool: &Pool) {
 async fn a_link_without_an_issue_time_is_refused(pool: &Pool) {
     let id = user(pool, None).await;
     let url = format!("https://x/reset?user_id={id}&purpose=pwreset&scope=aud%3Aapp");
-    let url = rustango::signed_url::sign(&url, SECRET, Some(Duration::from_secs(600)));
+    let url = rustango::crypto::signed_url::sign(&url, SECRET, Some(Duration::from_secs(600)));
     let res = confirm_password_reset_pool(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,

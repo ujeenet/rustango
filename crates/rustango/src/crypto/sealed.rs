@@ -63,7 +63,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
         let sig = URL_SAFE_NO_PAD
             .decode(sig)
             .map_err(|_| SealError::Malformed)?;
-        if !crate::crypto::constant_time_compare(&mac(key, tag, body), &sig) {
+        if !crate::crypto::internal::constant_time_compare(&mac(key, tag, body), &sig) {
             return Err(SealError::BadSignature);
         }
         let json = URL_SAFE_NO_PAD
@@ -79,7 +79,7 @@ impl<T: Serialize + DeserializeOwned + Expiring> SealedToken<T> {
 
 /// `HMAC(key, tag "." body)`: the tag and body cannot run into each other.
 pub(crate) fn mac(key: &[u8], tag: &[u8], body: &str) -> Vec<u8> {
-    crate::crypto::hmac_sha256(key, &[tag, b".", body.as_bytes()].concat())
+    crate::crypto::internal::hmac_sha256(key, &[tag, b".", body.as_bytes()].concat())
 }
 
 #[cfg(test)]

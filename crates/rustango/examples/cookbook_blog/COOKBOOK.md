@@ -3690,7 +3690,7 @@ app.merge(health);
 downstreams; `.skip_db_probe()` drops the built-in `SELECT 1`.)
 ## Chapter 21 — Secrets manager
 
-2 tests, **no DB** — `rustango::secrets::Secrets`, a pluggable secrets
+2 tests, **no DB** — `rustango::crypto::secrets::Secrets`, a pluggable secrets
 backend. Run with `cargo test --test cookbook_chapter21_secrets`.
 
 Pull secrets out of code and config: `EnvSecrets` (env vars, optional
@@ -3701,7 +3701,7 @@ first use. Store it as `BoxedSecrets` (`Arc<dyn Secrets>`) and the rest of
 the app is backend-agnostic.
 
 ```rust,ignore
-use rustango::secrets::{BoxedSecrets, EnvSecrets, Secrets};
+use rustango::crypto::secrets::{BoxedSecrets, EnvSecrets, Secrets};
 use std::sync::Arc;
 
 let secrets: BoxedSecrets = Arc::new(EnvSecrets::with_prefix("MYAPP_"));

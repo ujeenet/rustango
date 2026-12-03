@@ -173,21 +173,21 @@ const SEALED_AAD: &[u8] = b"rustango:tenancy-secret:v1";
 /// # Errors
 /// [`SecretsError::Backend`] when `RUSTANGO_SECRET_KEY` is not set.
 pub fn seal(plaintext: &str) -> Result<String, SecretsError> {
-    if crate::aead::key_status() == crate::aead::KeyStatus::Short {
+    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Short {
         tracing::warn!(
             target: "rustango::tenancy::secrets",
-            min = crate::aead::MIN_KEY_LEN,
+            min = crate::crypto::aead::MIN_KEY_LEN,
             "RUSTANGO_SECRET_KEY is shorter than the minimum; use 32 or more random bytes"
         );
     }
-    crate::aead::encrypt(plaintext.as_bytes(), SEALED_AAD)
+    crate::crypto::aead::encrypt(plaintext.as_bytes(), SEALED_AAD)
         .map(|b64| format!("{SEALED_V1}{b64}"))
         .map_err(sealed_error)
 }
 
 /// Decrypt-only fallback key, so a rotation or rollback can still open
 /// values sealed under the old key until `reseal-tenant-secrets` runs.
-pub const PREVIOUS_KEY_VAR: &str = crate::aead::PREVIOUS_KEY_VAR;
+pub const PREVIOUS_KEY_VAR: &str = crate::crypto::aead::PREVIOUS_KEY_VAR;
 
 /// Open an `enc:` reference made by [`seal`]. In the standard chain.
 /// Falls back to `RUSTANGO_SECRET_KEY_PREVIOUS` when the current key fails.
@@ -196,7 +196,7 @@ pub struct SealedSecretsResolver;
 #[async_trait]
 impl SecretsResolver for SealedSecretsResolver {
     async fn resolve(&self, reference: &str) -> Result<String, SecretsError> {
-        let current = crate::aead::env_key();
+        let current = crate::crypto::aead::env_key();
         let previous = std::env::var(PREVIOUS_KEY_VAR).ok();
         open_sealed(reference, current.as_deref(), previous.as_deref())
     }
@@ -210,8 +210,8 @@ pub(crate) fn open_sealed(
     let b64 = reference.strip_prefix(SEALED_V1).ok_or_else(|| {
         SecretsError::Invalid("unsupported sealed secret; expected `enc:v1:`".into())
     })?;
-    let plain =
-        crate::aead::decrypt_either(current, previous, b64, SEALED_AAD).map_err(sealed_error)?;
+    let plain = crate::crypto::aead::decrypt_either(current, previous, b64, SEALED_AAD)
+        .map_err(sealed_error)?;
     String::from_utf8(plain).map_err(|_| SecretsError::Invalid("sealed secret is not UTF-8".into()))
 }
 
@@ -264,13 +264,13 @@ impl SecretsResolver for TenantSecrets {
 }
 
 /// Never carries the plaintext or the ciphertext.
-fn sealed_error(e: crate::aead::AeadError) -> SecretsError {
-    use crate::aead::AeadError;
+fn sealed_error(e: crate::crypto::aead::AeadError) -> SecretsError {
+    use crate::crypto::aead::AeadError;
     match e {
         AeadError::MissingKey => SecretsError::Backend(
             format!(
                 "{} is not set or blank; it is needed to seal and open `enc:` secrets",
-                crate::aead::KEY_VAR
+                crate::crypto::aead::KEY_VAR
             )
             .into(),
         ),
@@ -279,7 +279,7 @@ fn sealed_error(e: crate::aead::AeadError) -> SecretsError {
         AeadError::Short => SecretsError::Invalid("sealed secret is too short".into()),
         AeadError::Decrypt => SecretsError::Invalid(format!(
             "sealed secret does not open: wrong {} or a tampered value",
-            crate::aead::KEY_VAR
+            crate::crypto::aead::KEY_VAR
         )),
     }
 }
@@ -370,7 +370,7 @@ mod tests {
     }
 
     fn with_key() {
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
     }
 
     #[tokio::test]
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_names_the_variable() {
-        let err = sealed_error(crate::aead::AeadError::MissingKey);
+        let err = sealed_error(crate::crypto::aead::AeadError::MissingKey);
         assert!(err.to_string().contains("RUSTANGO_SECRET_KEY"), "{err}");
     }
 
@@ -467,7 +467,8 @@ mod tests {
     #[test]
     fn the_previous_key_opens_what_the_old_key_sealed() {
         let b64 =
-            crate::aead::encrypt_with(Some("old-key"), b"postgres://u:p@h/db", SEALED_AAD).unwrap();
+            crate::crypto::aead::encrypt_with(Some("old-key"), b"postgres://u:p@h/db", SEALED_AAD)
+                .unwrap();
         let sealed = format!("{SEALED_V1}{b64}");
         assert!(open_sealed(&sealed, Some("new-key"), None).is_err());
         assert_eq!(

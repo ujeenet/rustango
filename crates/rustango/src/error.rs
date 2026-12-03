@@ -296,7 +296,7 @@ pub enum RustangoError {
 
     /// Signed URL could not be parsed or verified.
     #[cfg(feature = "signed_url")]
-    SignedUrl(crate::signed_url::SignedUrlError),
+    SignedUrl(crate::crypto::signed_url::SignedUrlError),
 
     /// Auth flow error: password reset, email verify, magic link.
     #[cfg(feature = "auth_flows")]
@@ -321,7 +321,7 @@ pub enum RustangoError {
 
     /// Secrets backend error.
     #[cfg(feature = "secrets")]
-    Secrets(crate::secrets::SecretsError),
+    Secrets(crate::crypto::secrets::SecretsError),
 
     /// File, network or other I/O.
     Io(std::io::Error),
@@ -506,8 +506,8 @@ impl From<crate::api_keys::ApiKeyError> for RustangoError {
 }
 
 #[cfg(feature = "signed_url")]
-impl From<crate::signed_url::SignedUrlError> for RustangoError {
-    fn from(e: crate::signed_url::SignedUrlError) -> Self {
+impl From<crate::crypto::signed_url::SignedUrlError> for RustangoError {
+    fn from(e: crate::crypto::signed_url::SignedUrlError) -> Self {
         Self::SignedUrl(e)
     }
 }
@@ -552,8 +552,8 @@ impl From<crate::env::EnvError> for RustangoError {
 }
 
 #[cfg(feature = "secrets")]
-impl From<crate::secrets::SecretsError> for RustangoError {
-    fn from(e: crate::secrets::SecretsError) -> Self {
+impl From<crate::crypto::secrets::SecretsError> for RustangoError {
+    fn from(e: crate::crypto::secrets::SecretsError) -> Self {
         Self::Secrets(e)
     }
 }
@@ -824,8 +824,8 @@ mod tests {
             crate::storage::StorageError::NotFound("f".into()),
         ));
         #[cfg(feature = "_signing")]
-        assert_each_cause_once(&crate::signing::LoadsError::Sign(
-            crate::signing::SignError::BadSignature,
+        assert_each_cause_once(&crate::crypto::signing::LoadsError::Sign(
+            crate::crypto::signing::SignError::BadSignature,
         ));
     }
 

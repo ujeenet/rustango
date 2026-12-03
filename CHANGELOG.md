@@ -24,7 +24,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend (a Postgres build injected `sqlx::PgPool`).
 - `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name.
-- Root modules moved into groups (`testkit`, `text`); the old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
+- Root modules moved into groups (`testkit`, `text`, `crypto`); the old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
 
 ### Removed
 

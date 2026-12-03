@@ -628,34 +628,16 @@ pub mod mailable;
 /// [`jsonapi::to_resource`] + [`jsonapi::to_collection`].
 pub mod jsonapi;
 
-/// Shared HMAC-SHA256 / SHA-256 / hex primitives, plus `constant_time_compare`.
-/// Internal: for raw HMAC, depend on `hmac` + `sha2` directly. The cfg list
-/// covers every feature that needs one of these primitives.
-#[cfg(any(
-    feature = "_signing",
-    feature = "storage-s3",
-    feature = "csrf",
-    feature = "totp",
-    feature = "tenancy",
-    feature = "passkey",
-))]
-pub(crate) mod crypto;
-
-/// The one codec for signed, expiring cookies and tokens (`SealedToken`).
-#[cfg(any(feature = "csrf", feature = "passkey", feature = "oauth2"))]
-pub mod sealed;
-
-/// AEAD sealing shared by `EncryptedString` and sealed tenant secrets.
-#[cfg(feature = "_aead")]
-pub(crate) mod aead;
-
 /// Attribute casts — `Cast<C>` field wrapper + `CastValue` trait, with the
 /// `EncryptedString` AEAD-at-rest built-in.
 #[cfg(feature = "casts")]
 pub mod casts;
 
+/// Cryptography helpers — signing, signed URLs, secrets, sealed tokens, random strings.
+pub mod crypto;
+
 /// Lowercase-hex codec, no external deps. It sits outside
-/// [`crate::crypto`] so always-on callers (pagination cursors,
+/// [`crate::crypto::internal`] so always-on callers (pagination cursors,
 /// `row_to_json` binary arms) can use it without the crypto deps.
 pub(crate) mod hex;
 /// Owner-only files created without following a link.
@@ -770,11 +752,6 @@ pub mod api_version;
 /// download. See [`csv_response::CsvResponse`].
 #[cfg(feature = "admin")]
 pub mod csv_response;
-
-/// Pluggable secrets backend — [`secrets::Secrets`] trait + [`secrets::EnvSecrets`]
-/// + [`secrets::InMemorySecrets`].
-#[cfg(feature = "secrets")]
-pub mod secrets;
 
 /// HTTP access log middleware — one tracing event per request with
 /// method / path / status / duration / IP. See [`access_log::AccessLogLayer`].
@@ -984,11 +961,6 @@ pub mod security_headers;
 #[cfg(any(feature = "admin", feature = "csp-nonce"))]
 pub mod csp_nonce;
 
-/// Signed URL helpers — HMAC-SHA256 with optional expiry.
-/// See [`signed_url::sign`] / [`signed_url::verify`].
-#[cfg(feature = "signed_url")]
-pub mod signed_url;
-
 /// First-run welcome page — confidence signal that rustango is wired up.
 /// Mount under `/` while bootstrapping; replace once you have content.
 /// See [`welcome::welcome_router`].
@@ -1186,18 +1158,6 @@ pub mod composite_pk;
 /// Named URL reversal — build a URL from a route name and its params,
 /// instead of formatting paths by hand. Pair with [`register_url!`].
 pub mod urls;
-
-/// Random-string helpers — `get_random_string`,
-/// `get_random_token_urlsafe`. CSPRNG-backed, so they suit session IDs,
-/// reset tokens and verification codes.
-#[cfg(feature = "_rand")]
-pub mod random;
-
-/// Value signer — `signing::Signer::sign(value)` and
-/// `signing::TimestampSigner` with a TTL. Use it for signed payloads such
-/// as password reset tokens, magic links and signed cookies.
-#[cfg(feature = "_signing")]
-pub mod signing;
 
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.

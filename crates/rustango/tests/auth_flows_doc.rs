@@ -12,7 +12,7 @@ use rustango::auth_flows::{
     confirm_password_reset_pool_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::core::SqlValue;
-use rustango::signed_url::{sign, sign_at, verify, verify_at, SignedUrlError};
+use rustango::crypto::signed_url::{sign, sign_at, verify, verify_at, SignedUrlError};
 use rustango::sql::Pool;
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here!";

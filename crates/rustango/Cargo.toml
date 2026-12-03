@@ -334,7 +334,7 @@ storage = ["_async_trait", "dep:bytes"]
 # `dep:tokio` until tokio became unconditional.
 scheduler = []
 
-# Secrets manager (`rustango::secrets`) — Secrets trait + EnvSecrets +
+# Secrets manager (`rustango::crypto::secrets`) — Secrets trait + EnvSecrets +
 # InMemorySecrets. Vault / AWS / GCP plug in via the trait.
 secrets = ["_async_trait"]
 # Attribute casts (#819) — `Cast<C>` field wrapper + `CastValue` trait;
@@ -368,7 +368,7 @@ api_keys = ["passwords", "_rand"]
 # `getrandom` for the salt's `OsRng`; other features only got it through `rand` (#1739).
 passwords = ["dep:argon2", "dep:password-hash", "password-hash/getrandom"]
 
-# Signed URL helpers (`rustango::signed_url`) — HMAC-SHA256 signed URLs
+# Signed URL helpers (`rustango::crypto::signed_url`) — HMAC-SHA256 signed URLs
 # with optional expiry. For magic-link login, password resets, etc.
 signed_url = ["_signing"]
 
