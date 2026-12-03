@@ -1,8 +1,6 @@
-//! The tenant a request or a query belongs to: the registry [`Org`]
-//! record, its [`TenantSlug`] and the per-request [`RequestTenant`].
-//!
-//! Low-level on purpose, so cache keys, rate limits, sessions and auth
-//! can name the tenant without the fleet code in [`crate::tenancy`].
+//! The tenant a request or a query belongs to. Low-level on purpose, so
+//! cache keys, rate limits, sessions and auth can name the tenant without
+//! the fleet code in [`crate::tenancy`].
 
 mod org;
 mod request;
