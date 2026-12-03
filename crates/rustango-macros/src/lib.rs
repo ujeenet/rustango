@@ -15692,7 +15692,8 @@ mod field_attr_tests {
             }
         };
         let out = expand(&input).expect("derives").to_string();
-        assert_eq!(out.matches("message_set_pool").count(), 1, "{out}");
+        // Only `sender` adds `User::message_set`; the `+` FKs add none.
+        assert_eq!(out.matches("fn message_set").count(), 1, "{out}");
         assert!(!out.contains("impl other :: Account {"), "{out}");
     }
 
