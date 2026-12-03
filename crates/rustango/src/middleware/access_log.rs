@@ -368,7 +368,10 @@ async fn handle(
     // The level is part of the static callsite, hence the macro.
     macro_rules! emit {
         ($level:ident $(, $msg:literal)?) => {
-            tracing::$level!(
+            // An explicit target keeps the filter name stable across module moves.
+            tracing::event!(
+                target: "rustango::access_log",
+                tracing::Level::$level,
                 "http.request.method" = %method,
                 "url.path" = %path,
                 "url.query" = url_query,
@@ -382,11 +385,11 @@ async fn handle(
     }
 
     if is_slow {
-        emit!(warn, "slow request");
+        emit!(WARN, "slow request");
     } else if is_error {
-        emit!(warn);
+        emit!(WARN);
     } else {
-        emit!(info);
+        emit!(INFO);
     }
 
     response

@@ -8,7 +8,7 @@
 //!
 //! A `"view"` hook also drops denied rows from lists. A list runs it over
 //! every row its filters and search match, so totals leave denied rows out;
-//! past a scan cap it withholds those. A [`register_queryset_scope!`]
+//! past a scan cap it withholds those. A [`register_queryset_scope!`](crate::register_queryset_scope)
 //! filter does the same in SQL and scales.
 //!
 //! `row` is `None` for a collection-level check, such as "may this

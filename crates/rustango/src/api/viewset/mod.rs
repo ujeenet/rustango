@@ -1,6 +1,6 @@
 //! Router viewsets: five REST endpoints from one model.
 //!
-//! A [`ViewSet`] wires five standard REST endpoints for any [`Model`]
+//! A [`ViewSet`](crate::ViewSet) wires five standard REST endpoints for any [`Model`](crate::Model)
 //! table in ~5 lines. No hand-written handlers, no SQL, no repetition.
 //!
 //! ## Quick start

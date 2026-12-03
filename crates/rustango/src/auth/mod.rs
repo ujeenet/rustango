@@ -66,7 +66,7 @@ pub mod bearer;
 pub mod decorators;
 
 /// Pre-built auth flows — password reset, email verification, magic-link login.
-/// See [`auth_flows::PasswordReset`] / [`auth_flows::EmailVerification`].
+/// See [`flows::PasswordReset`] / [`flows::EmailVerification`].
 #[cfg(feature = "auth_flows")]
 pub mod flows;
 
@@ -104,7 +104,7 @@ pub mod oauth2;
 
 /// Signed-cookie session primitives — an HMAC-SHA256 key wrapper and a
 /// `sign(secret, msg)` helper, shared by every layer that sets a signed
-/// cookie so the crypto lives in one place. See [`session::SessionSecret`].
+/// cookie so the crypto lives in one place. See [`signed_cookie::SessionSecret`].
 /// `csrf` too: its cookie reads `session::secure_cookies` (#1608).
 #[cfg(any(
     feature = "admin",
@@ -114,9 +114,9 @@ pub mod oauth2;
 ))]
 pub mod signed_cookie;
 
-/// Server-side sessions backed by [`cache::Cache`] — opaque cookie
+/// Server-side sessions backed by [`crate::cache::Cache`] — opaque cookie
 /// ID, server-stored bag of typed values, revocable per-session.
-/// See [`sessions::Session`] + [`sessions::SessionStore`].
+/// See [`session_store::Session`] + [`session_store::SessionStore`].
 #[cfg(feature = "sessions")]
 pub mod session_store;
 

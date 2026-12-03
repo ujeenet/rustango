@@ -1,6 +1,6 @@
 //! Serializers — typed JSON built from model instances.
 //!
-//! A serializer is a struct that maps a [`Model`] to a JSON shape.
+//! A serializer is a struct that maps a [`Model`](crate::Model) to a JSON shape.
 //! Field attributes decide what is included, renamed or left out.
 //!
 //! ## Quick start
