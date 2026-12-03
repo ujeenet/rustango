@@ -11,32 +11,42 @@ use crate::sql::temp::{Held, NO_TEMPS};
 use crate::sql::{DeletePlan, Pool};
 
 /// sqlx's depth-tracked transaction control on a [`PoolConn`]'s driver
-/// connection: `depth`, or a `TransactionManager` method and its args.
+/// connection. SPIKE: `sqlx::TransactionManager` is no longer re-exported in
+/// 0.9; the associated type's bound on `Database` still resolves generically.
+use sqlx_core::transaction::TransactionManager as _;
+
+fn tx_depth<DB: sqlx::Database>(c: &DB::Connection) -> usize {
+    DB::TransactionManager::get_transaction_depth(c)
+}
+async fn tx_begin<DB: sqlx::Database>(c: &mut DB::Connection) -> Result<(), sqlx::Error> {
+    DB::TransactionManager::begin(c, None).await
+}
+async fn tx_commit<DB: sqlx::Database>(c: &mut DB::Connection) -> Result<(), sqlx::Error> {
+    DB::TransactionManager::commit(c).await
+}
+async fn tx_rollback<DB: sqlx::Database>(c: &mut DB::Connection) -> Result<(), sqlx::Error> {
+    DB::TransactionManager::rollback(c).await
+}
+
 macro_rules! held_tx {
     ($conn:expr, depth) => {
         match &$conn.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => <<sqlx::Postgres as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::get_transaction_depth(c),
+            PooledConn::Postgres(c) => tx_depth::<sqlx::Postgres>(c),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => <<sqlx::MySql as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::get_transaction_depth(c),
+            PooledConn::Mysql(c) => tx_depth::<sqlx::MySql>(c),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => <<sqlx::Sqlite as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::get_transaction_depth(c),
+            PooledConn::Sqlite(c) => tx_depth::<sqlx::Sqlite>(c),
         }
     };
-    ($conn:expr, $op:ident $(, $arg:expr)*) => {
+    ($conn:expr, $op:ident) => {
         match &mut $conn.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => <<sqlx::Postgres as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+            PooledConn::Postgres(c) => $op::<sqlx::Postgres>(&mut **c).await,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => <<sqlx::MySql as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+            PooledConn::Mysql(c) => $op::<sqlx::MySql>(&mut **c).await,
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => <<sqlx::Sqlite as sqlx::Database>::TransactionManager
-                as sqlx::TransactionManager>::$op(&mut **c $(, $arg)*).await,
+            PooledConn::Sqlite(c) => $op::<sqlx::Sqlite>(&mut **c).await,
         }
     };
 }
@@ -159,11 +169,20 @@ impl PoolConn {
         use sqlx::Executor as _;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+            PooledConn::Postgres(c) => (&mut **c)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+            PooledConn::Mysql(c) => (&mut **c)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+            PooledConn::Sqlite(c) => (&mut **c)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
         }
     }
 
@@ -171,18 +190,18 @@ impl PoolConn {
     /// driver, so a later [`Self::begin`] on this connection is a savepoint.
     /// End it with [`Self::commit_held`] or [`Self::rollback_all`].
     pub(crate) async fn begin_held(&mut self) -> Result<(), sqlx::Error> {
-        held_tx!(self, begin, None)
+        held_tx!(self, tx_begin)
     }
 
     /// Commit the transaction [`Self::begin_held`] opened.
     pub(crate) async fn commit_held(&mut self) -> Result<(), sqlx::Error> {
-        held_tx!(self, commit)
+        held_tx!(self, tx_commit)
     }
 
     /// Roll back every transaction level open on this connection.
     pub(crate) async fn rollback_all(&mut self) -> Result<(), sqlx::Error> {
         while held_tx!(self, depth) > 0 {
-            held_tx!(self, rollback)?;
+            held_tx!(self, tx_rollback)?;
         }
         Ok(())
     }
@@ -475,7 +494,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_pg(sqlx::query(sql), params, held) {
+    let q = match super::bind_pg(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -495,7 +514,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_my(sqlx::query(sql), params, held) {
+    let q = match super::bind_my(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -515,7 +534,7 @@ where
     U: Send + 'e,
     F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
 {
-    let q = match super::bind_sqlite(sqlx::query(sql), params, held) {
+    let q = match super::bind_sqlite(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -532,7 +551,7 @@ fn pg_exec<'c: 'e, 'e, 'q: 'e, E>(
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
 {
-    let q = match super::bind_pg(sqlx::query(sql), params, held) {
+    let q = match super::bind_pg(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -551,7 +570,7 @@ fn my_exec<'c: 'e, 'e, 'q: 'e, E>(
 where
     E: sqlx::Executor<'c, Database = sqlx::MySql>,
 {
-    let q = match super::bind_my(sqlx::query(sql), params, held) {
+    let q = match super::bind_my(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -570,7 +589,7 @@ fn sq_exec<'c: 'e, 'e, 'q: 'e, E>(
 where
     E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
 {
-    let q = match super::bind_sqlite(sqlx::query(sql), params, held) {
+    let q = match super::bind_sqlite(crate::sql::audited::query(sql), params, held) {
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
@@ -1226,7 +1245,11 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
             }
             let stmt = stmts.remove(0);
             crate::sql::query_counter::bump();
-            let q = super::bind_pg(sqlx::query(&stmt.sql), stmt.params, &NO_TEMPS)?;
+            let q = super::bind_pg(
+                crate::sql::audited::query(&stmt.sql),
+                stmt.params,
+                &NO_TEMPS,
+            )?;
             if !returns {
                 q.execute(self).await?;
                 return Ok(Vec::new());

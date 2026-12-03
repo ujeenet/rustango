@@ -1127,7 +1127,7 @@ async fn outside_dependents(
     #[allow(unreachable_patterns)]
     match registry {
         #[cfg(feature = "postgres")]
-        crate::sql::Pool::Postgres(pg) => Ok(crate::sql::sqlx::query_as(OUTSIDE_DEPENDENTS)
+        crate::sql::Pool::Postgres(pg) => Ok(crate::sql::audited::query_as(OUTSIDE_DEPENDENTS)
             .bind(schema)
             .fetch_all(pg)
             .await?),
@@ -1271,7 +1271,7 @@ impl PgDropTarget {
     /// Refuse while any session not tagged as this tenant is open. Not an
     /// autovacuum worker: the drop ends that one itself.
     async fn refuse_foreign_sessions(&mut self) -> Result<(), TenancyError> {
-        let foreign: i64 = crate::sql::sqlx::query_scalar(
+        let foreign: i64 = crate::sql::audited::query_scalar(
             "SELECT count(*) FROM pg_stat_activity \
              WHERE datname = $1 AND application_name IS DISTINCT FROM $2 \
              AND backend_type IS DISTINCT FROM 'autovacuum worker'",
@@ -1289,7 +1289,7 @@ impl PgDropTarget {
     /// End this tenant's own sessions, on any pod, then a plain drop: a
     /// session that appeared since the check still blocks it (#2291).
     async fn drop(&mut self) -> Result<(), TenancyError> {
-        crate::sql::sqlx::query(
+        crate::sql::audited::query(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
              WHERE datname = $1 AND application_name = $2",
         )
@@ -1302,7 +1302,10 @@ impl PgDropTarget {
             "DROP DATABASE IF EXISTS \"{}\"",
             self.dbname.replace('"', "\"\"")
         );
-        match crate::sql::sqlx::query(&sql).execute(&mut self.admin).await {
+        match crate::sql::audited::query(&sql)
+            .execute(&mut self.admin)
+            .await
+        {
             Ok(_) => Ok(()),
             // 55006 object_in_use.
             Err(crate::sql::sqlx::Error::Database(e)) if e.code().as_deref() == Some("55006") => {

@@ -189,10 +189,11 @@ impl TableRebuild {
             )));
         }
         // A column the snapshot doesn't know would be lost without a word.
-        let live: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
-            .bind(self.table())
-            .fetch_all(&mut *tx.tx)
-            .await?;
+        let live: Vec<String> =
+            crate::sql::audited::query_scalar("SELECT name FROM pragma_table_info(?)")
+                .bind(self.table())
+                .fetch_all(&mut *tx.tx)
+                .await?;
         if let Some(lost) = live
             .iter()
             .find(|c| !self.dropping.contains(c) && self.target.field(c).is_none())
@@ -204,7 +205,7 @@ impl TableRebuild {
             )));
         }
         // Step 3: what DROP TABLE takes with it, minus what CREATE re-adds.
-        let mut saved: Vec<(String, String)> = sqlx::query_as(
+        let mut saved: Vec<(String, String)> = crate::sql::audited::query_as(
             "SELECT name, sql FROM sqlite_master \
              WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL \
              ORDER BY type = 'trigger', rowid",
@@ -214,7 +215,7 @@ impl TableRebuild {
         .await?;
         let mut inline = self.inline_uniques();
         if let Some((column, keep)) = &self.unique_drop {
-            let names: Vec<String> = sqlx::query_scalar(
+            let names: Vec<String> = crate::sql::audited::query_scalar(
                 "SELECT il.name FROM pragma_index_list(?) il \
                  WHERE il.\"unique\" = 1 AND il.origin = 'c' \
                  AND (SELECT COUNT(*) FROM pragma_index_info(il.name)) = 1 \
@@ -290,12 +291,12 @@ pub(crate) async fn orphans(
         return Ok(Vec::new());
     }
     let Some(table) = table else {
-        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK} c"))
+        let rows: Vec<OrphanRow> = crate::sql::audited::query_as(&format!("{FK_CHECK} c"))
             .fetch_all(&mut *tx.tx)
             .await?;
         return Ok(rows.into_iter().map(Orphan::from).collect());
     };
-    let mut tables: Vec<String> = sqlx::query_scalar(
+    let mut tables: Vec<String> = crate::sql::audited::query_scalar(
         "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
          WHERE m.type = 'table' AND f.\"table\" = ?",
     )
@@ -305,7 +306,7 @@ pub(crate) async fn orphans(
     tables.push(table.to_owned());
     let mut out = Vec::new();
     for t in &tables {
-        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK}(?) c"))
+        let rows: Vec<OrphanRow> = crate::sql::audited::query_as(&format!("{FK_CHECK}(?) c"))
             .bind(t)
             .fetch_all(&mut *tx.tx)
             .await?;
@@ -356,28 +357,32 @@ pub(crate) async fn swap(
 ) -> Result<(), super::MigrateError> {
     let views = working_views(tx).await?;
     // Else RENAME TO fails on a view or trigger naming the dropped table.
-    sqlx::query("PRAGMA legacy_alter_table = ON")
+    crate::sql::audited::query("PRAGMA legacy_alter_table = ON")
         .execute(&mut *tx.tx)
         .await?;
     let mut ran = Ok(());
     for stmt in statements {
-        ran = sqlx::query(stmt).execute(&mut *tx.tx).await.map(drop);
+        ran = crate::sql::audited::query(stmt)
+            .execute(&mut *tx.tx)
+            .await
+            .map(drop);
         if ran.is_err() {
             break;
         }
     }
     // A connection setting that sqlx never resets, so restore it on every path.
-    sqlx::query("PRAGMA legacy_alter_table = OFF")
+    crate::sql::audited::query("PRAGMA legacy_alter_table = OFF")
         .execute(&mut *tx.tx)
         .await?;
     ran?;
     for (name, sql) in saved {
-        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
-            .bind(name)
-            .fetch_one(&mut *tx.tx)
-            .await?;
+        let left: i64 =
+            crate::sql::audited::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
+                .bind(name)
+                .fetch_one(&mut *tx.tx)
+                .await?;
         if left == 0 {
-            sqlx::query(sql).execute(&mut *tx.tx).await?;
+            crate::sql::audited::query(sql).execute(&mut *tx.tx).await?;
         }
     }
     for view in &views {
@@ -394,7 +399,7 @@ pub(crate) async fn swap(
 /// takes the rebuilt table's along.
 #[cfg(feature = "sqlite")]
 pub(crate) async fn triggers(tx: &mut RebuildTx<'_>) -> Result<Vec<(String, String)>, sqlx::Error> {
-    sqlx::query_as(
+    crate::sql::audited::query_as(
         "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL \
          ORDER BY rowid",
     )
@@ -405,10 +410,11 @@ pub(crate) async fn triggers(tx: &mut RebuildTx<'_>) -> Result<Vec<(String, Stri
 /// The views that compile now, so a rebuild can tell the ones it broke.
 #[cfg(feature = "sqlite")]
 async fn working_views(tx: &mut RebuildTx<'_>) -> Result<Vec<String>, sqlx::Error> {
-    let all: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY rowid")
-            .fetch_all(&mut *tx.tx)
-            .await?;
+    let all: Vec<String> = crate::sql::audited::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY rowid",
+    )
+    .fetch_all(&mut *tx.tx)
+    .await?;
     let mut out = Vec::with_capacity(all.len());
     for view in all {
         if probe_view(tx, &view).await.is_ok() {
@@ -425,7 +431,10 @@ async fn probe_view(tx: &mut RebuildTx<'_>, view: &str) -> Result<(), sqlx::Erro
         "SELECT * FROM {} LIMIT 0",
         crate::sql::quote_with(view, '"')
     );
-    sqlx::query(&probe).execute(&mut *tx.tx).await.map(drop)
+    crate::sql::audited::query(&probe)
+        .execute(&mut *tx.tx)
+        .await
+        .map(drop)
 }
 
 /// `after` with `table` as it is after the op that `later` follows: its
@@ -689,11 +698,11 @@ impl RebuildConn {
         let mut conn = pool.acquire().await?;
         let mut was_on = false;
         if rebuilds {
-            was_on = sqlx::query_scalar::<_, i64>("PRAGMA foreign_keys")
+            was_on = crate::sql::audited::query_scalar::<_, i64>("PRAGMA foreign_keys")
                 .fetch_one(&mut *conn)
                 .await?
                 == 1;
-            sqlx::query("PRAGMA foreign_keys = OFF")
+            crate::sql::audited::query("PRAGMA foreign_keys = OFF")
                 .execute(&mut *conn)
                 .await?;
         }
@@ -712,7 +721,7 @@ impl RebuildConn {
         let mut tx = self.conn.begin_with("BEGIN IMMEDIATE").await?;
         // A connection idle while another one ran DDL prepares `RENAME COLUMN`
         // against its cached schema; reading `sqlite_master` reloads it.
-        sqlx::query(crate::sql::SQLITE_SCHEMA_RELOAD)
+        crate::sql::audited::query(crate::sql::SQLITE_SCHEMA_RELOAD)
             .fetch_all(&mut *tx)
             .await?;
         Ok(RebuildTx {
@@ -725,7 +734,7 @@ impl RebuildConn {
     /// Step 12: FK enforcement back as it was.
     pub(crate) async fn finish(mut self) -> Result<(), sqlx::Error> {
         if self.was_on {
-            sqlx::query("PRAGMA foreign_keys = ON")
+            crate::sql::audited::query("PRAGMA foreign_keys = ON")
                 .execute(&mut *self.conn)
                 .await?;
         }
@@ -795,7 +804,7 @@ mod tests {
         let mut conns = [sq.acquire().await.unwrap(), sq.acquire().await.unwrap()];
         let mut on = 0;
         for c in &mut conns {
-            let v: i64 = sqlx::query_scalar("PRAGMA legacy_alter_table")
+            let v: i64 = crate::sql::audited::query_scalar("PRAGMA legacy_alter_table")
                 .fetch_one(&mut **c)
                 .await
                 .unwrap();
@@ -843,7 +852,7 @@ mod tests {
             "CREATE TRIGGER lt AFTER INSERT ON log BEGIN \
              INSERT INTO widgets (code) VALUES ('t'); END",
         ] {
-            sqlx::query(sql).execute(&sq).await.unwrap();
+            crate::sql::audited::query(sql).execute(&sq).await.unwrap();
         }
 
         let defaulted = [id.clone(), code.clone(), name(Some("'x'"))];
@@ -859,12 +868,12 @@ mod tests {
         crate::migrate::migrate_pool(&pool, &dir)
             .await
             .expect("a view and a trigger naming the table do not block the rebuild");
-        let names: Vec<String> = sqlx::query_scalar("SELECT name FROM wv")
+        let names: Vec<String> = crate::sql::audited::query_scalar("SELECT name FROM wv")
             .fetch_all(&sq)
             .await
             .unwrap();
         assert_eq!(names, ["first"]);
-        sqlx::query("INSERT INTO log VALUES (1)")
+        crate::sql::audited::query("INSERT INTO log VALUES (1)")
             .execute(&sq)
             .await
             .expect("the trigger still finds the table");
@@ -877,7 +886,7 @@ mod tests {
             .expect_err("dropping the view's column breaks it");
         assert!(err.to_string().contains("breaks the view `wv`"), "{err}");
         assert_eq!(legacy_alter_table(&sq).await, 0);
-        sqlx::query("SELECT name FROM wv")
+        crate::sql::audited::query("SELECT name FROM wv")
             .fetch_all(&sq)
             .await
             .expect("the failed rebuild rolled back");
@@ -896,13 +905,13 @@ mod tests {
             .connect_with(opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal))
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE t (a INTEGER)")
+        crate::sql::audited::query("CREATE TABLE t (a INTEGER)")
             .execute(&sq)
             .await
             .unwrap();
         let stale = sq.acquire().await.unwrap();
         let mut other = sq.acquire().await.unwrap();
-        sqlx::query("ALTER TABLE t ADD COLUMN nick TEXT")
+        crate::sql::audited::query("ALTER TABLE t ADD COLUMN nick TEXT")
             .execute(&mut *other)
             .await
             .unwrap();
@@ -910,7 +919,7 @@ mod tests {
         drop(stale);
         let mut conn = super::RebuildConn::acquire(&sq, false).await.unwrap();
         let mut tx = conn.begin().await.unwrap();
-        sqlx::query("ALTER TABLE t RENAME COLUMN nick TO nick2")
+        crate::sql::audited::query("ALTER TABLE t RENAME COLUMN nick TO nick2")
             .execute(&mut *tx)
             .await
             .expect("the rename sees the column another connection added");
@@ -928,7 +937,7 @@ mod tests {
             .connect_with(opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal))
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE t (a INTEGER)")
+        crate::sql::audited::query("CREATE TABLE t (a INTEGER)")
             .execute(&sq)
             .await
             .unwrap();
@@ -936,10 +945,14 @@ mod tests {
         let mut tx = conn.begin().await.unwrap();
         let writer = {
             let sq = sq.clone();
-            tokio::spawn(async move { sqlx::query("INSERT INTO t VALUES (1)").execute(&sq).await })
+            tokio::spawn(async move {
+                crate::sql::audited::query("INSERT INTO t VALUES (1)")
+                    .execute(&sq)
+                    .await
+            })
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        sqlx::query("CREATE TABLE u (b INTEGER)")
+        crate::sql::audited::query("CREATE TABLE u (b INTEGER)")
             .execute(&mut *tx)
             .await
             .expect("the migration keeps its write lock");

@@ -116,7 +116,7 @@ pub(crate) async fn can_use(
     role: &TenantRole,
     schema: &str,
 ) -> Result<bool, TenancyError> {
-    Ok(sqlx::query_scalar(
+    Ok(crate::sql::audited::query_scalar(
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) \
          THEN has_schema_privilege($1, $2, 'USAGE') ELSE false END",
     )
@@ -171,15 +171,16 @@ pub(crate) async fn ensure(
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
     // One process at a time per role, so two first logins don't race.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+    crate::sql::audited::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(format!("rustango.tenant-role:{}", role.name))
         .execute(&mut *tx)
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
-            .bind(&role.name)
-            .fetch_one(&mut *tx)
-            .await?;
+    let exists: bool = crate::sql::audited::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+    )
+    .bind(&role.name)
+    .fetch_one(&mut *tx)
+    .await?;
     // The emitters send a SCRAM verifier, so the server never sees the password.
     let login = if exists {
         vec![pg
@@ -211,11 +212,12 @@ pub(crate) async fn ensure(
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {r}"),
     ];
     for ext in extension_schemas {
-        let usable: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
-            .bind(&role.name)
-            .bind(ext)
-            .fetch_one(&mut *tx)
-            .await?;
+        let usable: bool =
+            crate::sql::audited::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
+                .bind(&role.name)
+                .bind(ext)
+                .fetch_one(&mut *tx)
+                .await?;
         if !usable {
             stmts.push(format!("GRANT USAGE ON SCHEMA {} TO {r}", q(ext)));
         }
@@ -251,7 +253,7 @@ async fn lock_ledgers(
 pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<(), TenancyError> {
     let mut conn = pool.acquire().await?;
     // Taking a database over needs superuser or CREATEDB; say so before trying.
-    let (db, owner, can_take): (String, String, bool) = sqlx::query_as(
+    let (db, owner, can_take): (String, String, bool) = crate::sql::audited::query_as(
         "SELECT d.datname::text, pg_catalog.pg_get_userbyid(d.datdba)::text, \
                 (r.rolsuper OR r.rolcreatedb) \
          FROM pg_catalog.pg_database d, pg_catalog.pg_roles r \
@@ -267,7 +269,7 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
             q(&db)
         )));
     }
-    let owns: Option<bool> = sqlx::query_scalar(
+    let owns: Option<bool> = crate::sql::audited::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = r.oid \
                  UNION ALL SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = r.oid \
                  UNION ALL SELECT 1 FROM pg_catalog.pg_type WHERE typowner = r.oid \
@@ -282,7 +284,7 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
     let l = q(login);
     if owns == Some(true) {
         let sql = format!("REASSIGN OWNED BY {l} TO CURRENT_USER");
-        if let Err(e) = sqlx::query(&sql).execute(&mut *conn).await {
+        if let Err(e) = crate::sql::audited::query(&sql).execute(&mut *conn).await {
             return Err(TenancyError::Validation(format!(
                 "tenant login `{login}` owns objects in its database, which the migrator must \
                  own before it runs anything there: grant it the login's rights (`GRANT {l} TO \
@@ -298,7 +300,7 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
     for s in creatable_schemas(&mut conn, login).await? {
         stmts.push(format!("REVOKE CREATE ON SCHEMA {} FROM {l}", q(&s)));
     }
-    let used: Vec<String> = sqlx::query_scalar(
+    let used: Vec<String> = crate::sql::audited::query_scalar(
         "SELECT nspname::text FROM pg_catalog.pg_namespace \
          WHERE nspname IN ('public', 'extensions') ORDER BY 1",
     )
@@ -321,7 +323,7 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
         ]);
     }
     for sql in &stmts {
-        sqlx::query(sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(sql).execute(&mut *conn).await?;
     }
     lock_ledgers(&mut conn, None, login).await?;
     refuse_writable(&mut conn, login, "then migrate again").await
@@ -335,7 +337,7 @@ const SEQUENCE_RIGHTS: &str = "USAGE, SELECT, UPDATE";
 pub(crate) async fn revoke_public_writes(
     conn: &mut sqlx::PgConnection,
 ) -> Result<(), TenancyError> {
-    let (database, temp): (String, bool) = sqlx::query_as(
+    let (database, temp): (String, bool) = crate::sql::audited::query_as(
         "SELECT current_database()::text, \
          has_database_privilege('public', current_database(), 'TEMP')",
     )
@@ -343,11 +345,11 @@ pub(crate) async fn revoke_public_writes(
     .await?;
     if temp {
         let sql = format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", q(&database));
-        sqlx::query(&sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(&sql).execute(&mut *conn).await?;
     }
     for schema in creatable_schemas(&mut *conn, "public").await? {
         let sql = format!("REVOKE CREATE ON SCHEMA {} FROM PUBLIC", q(&schema));
-        sqlx::query(&sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(&sql).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -374,7 +376,7 @@ async fn creatable_schemas(
     conn: &mut sqlx::PgConnection,
     grantee: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
+    crate::sql::audited::query_scalar(
         "SELECT nspname::text FROM pg_catalog.pg_namespace \
          WHERE has_schema_privilege($1, oid, 'CREATE') ORDER BY 1",
     )
@@ -390,7 +392,7 @@ pub(crate) async fn refuse_writable(
     grantee: &str,
     then: &str,
 ) -> Result<(), TenancyError> {
-    let (database, temp): (String, bool) = sqlx::query_as(
+    let (database, temp): (String, bool) = crate::sql::audited::query_as(
         "SELECT current_database()::text, has_database_privilege($1, current_database(), 'TEMP')",
     )
     .bind(grantee)
@@ -428,7 +430,7 @@ async fn run(
     sql: &str,
     schema: &str,
 ) -> Result<(), TenancyError> {
-    match sqlx::query(sql).execute(&mut **tx).await {
+    match crate::sql::audited::query(sql).execute(&mut **tx).await {
         Ok(_) => Ok(()),
         Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("42501") => {
             Err(TenancyError::Validation(format!(
@@ -445,15 +447,16 @@ async fn run(
 /// such as the copy a storage move leaves behind.
 pub(crate) async fn drop_role(registry: &PgPool, name: &str) -> Result<(), TenancyError> {
     // PG checks CREATEROLE before IF EXISTS: with no role, touch nothing.
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
-            .bind(name)
-            .fetch_one(registry)
-            .await?;
+    let exists: bool = crate::sql::audited::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+    )
+    .bind(name)
+    .fetch_one(registry)
+    .await?;
     if !exists {
         return Ok(());
     }
-    let held: Vec<String> = sqlx::query_scalar(
+    let held: Vec<String> = crate::sql::audited::query_scalar(
         "SELECT n.nspname::text FROM pg_catalog.pg_namespace n \
          CROSS JOIN LATERAL aclexplode(n.nspacl) a \
          JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE r.rolname = $1",
@@ -474,10 +477,10 @@ pub(crate) async fn drop_role(registry: &PgPool, name: &str) -> Result<(), Tenan
             format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} REVOKE ALL ON TYPES FROM {r}"),
             format!("REVOKE ALL ON SCHEMA {s} FROM {r}"),
         ] {
-            sqlx::query(&sql).execute(registry).await?;
+            crate::sql::audited::query(&sql).execute(registry).await?;
         }
     }
-    sqlx::query(&format!("DROP ROLE IF EXISTS {}", q(name)))
+    crate::sql::audited::query(&format!("DROP ROLE IF EXISTS {}", q(name)))
         .execute(registry)
         .await?;
     Ok(())
@@ -488,8 +491,9 @@ pub(crate) async fn check_can_create_roles(registry: &PgPool) -> Result<(), Tena
     let sql = crate::sql::Postgres
         .login_privileges_sql()
         .expect("Postgres reads login privileges");
-    let (superuser, _createdb, createrole): (bool, bool, bool) =
-        sqlx::query_as(sql).fetch_one(registry).await?;
+    let (superuser, _createdb, createrole): (bool, bool, bool) = crate::sql::audited::query_as(sql)
+        .fetch_one(registry)
+        .await?;
     if superuser || createrole {
         return Ok(());
     }

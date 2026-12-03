@@ -31,7 +31,7 @@ where
     }
     query.validate()?;
     let stmt = Postgres.compile_insert_cow(query)?;
-    let q: Query<'_, sqlx::Postgres, PgArguments> = sqlx::query(&stmt.sql);
+    let q: Query<'_, sqlx::Postgres, PgArguments> = crate::sql::audited::query(&stmt.sql);
     let q = bind_pg(q, stmt.params, held)?;
     let row = q.fetch_one(executor).await?;
     Ok(row)

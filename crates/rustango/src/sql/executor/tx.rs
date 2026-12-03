@@ -175,11 +175,20 @@ impl<'a> PoolTx<'a> {
         use sqlx::Executor as _;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Postgres(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
             #[cfg(feature = "mysql")]
-            TxConn::Mysql(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Mysql(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
             #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Sqlite(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql))
+                .await
+                .map(drop),
         }
     }
 
@@ -281,12 +290,12 @@ impl<'a> PoolTx<'a> {
 /// match tx.conn() {
 ///     #[cfg(feature = "postgres")]
 ///     rustango::sql::TxConn::Postgres(t) => {
-///         sqlx::query("UPDATE accounts SET balance = balance - $1 WHERE id = $2")
+///         crate::sql::audited::query("UPDATE accounts SET balance = balance - $1 WHERE id = $2")
 ///             .bind(amount).bind(from).execute(&mut **t).await?;
 ///     }
 ///     #[cfg(feature = "mysql")]
 ///     rustango::sql::TxConn::Mysql(t) => {
-///         sqlx::query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
+///         crate::sql::audited::query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
 ///             .bind(amount).bind(from).execute(&mut **t).await?;
 ///     }
 ///     _ => unreachable!(),

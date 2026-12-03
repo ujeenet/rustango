@@ -1244,8 +1244,11 @@ async fn begin_block(
         #[cfg(feature = "postgres")]
         (Pool::Postgres(pg), Some(level)) => PoolTx::new(
             super::TxConn::Postgres(
-                pg.begin_with(format!("BEGIN ISOLATION LEVEL {}", level.sql()))
-                    .await?,
+                pg.begin_with(sqlx::AssertSqlSafe(format!(
+                    "BEGIN ISOLATION LEVEL {}",
+                    level.sql()
+                )))
+                .await?,
             ),
             PoolId::of(pool),
         ),
@@ -1253,10 +1256,10 @@ async fn begin_block(
         #[cfg(feature = "mysql")]
         (Pool::Mysql(my), Some(level)) => PoolTx::new(
             super::TxConn::Mysql(
-                my.begin_with(format!(
+                my.begin_with(sqlx::AssertSqlSafe(format!(
                     "SET TRANSACTION ISOLATION LEVEL {}; START TRANSACTION",
                     level.sql()
-                ))
+                )))
                 .await?,
             ),
             PoolId::of(pool),

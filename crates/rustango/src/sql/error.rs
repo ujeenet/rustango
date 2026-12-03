@@ -817,9 +817,9 @@ mod refusal_tests {
             "INSERT INTO p VALUES (1)",
             "INSERT INTO c VALUES (1, 1)",
         ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
+            crate::sql::audited::query(sql).execute(&pool).await.unwrap();
         }
-        let err = sqlx::query("DELETE FROM p")
+        let err = crate::sql::audited::query("DELETE FROM p")
             .execute(&pool)
             .await
             .unwrap_err();

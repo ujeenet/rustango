@@ -10,6 +10,7 @@
 pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_master";
 
 mod array;
+pub(crate) mod audited;
 mod auto;
 // `pub(crate)` so the hidden `__rt` module can name the derive-only traits.
 pub(crate) mod backend;

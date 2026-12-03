@@ -307,7 +307,9 @@ async fn connect_step(
                 po = po.after_connect(|conn, _| {
                     Box::pin(async move {
                         use sqlx::Executor as _;
-                        conn.execute(sqlx::raw_sql(MIGRATOR_PATH)).await.map(drop)
+                        conn.execute(crate::sql::audited::raw_sql(MIGRATOR_PATH))
+                            .await
+                            .map(drop)
                     })
                 });
             }
@@ -376,7 +378,9 @@ async fn schema_only_pool(
             let path = path.clone();
             Box::pin(async move {
                 use sqlx::Executor as _;
-                conn.execute(sqlx::raw_sql(&path)).await.map(drop)
+                conn.execute(crate::sql::audited::raw_sql(&path))
+                    .await
+                    .map(drop)
             })
         })
         .connect(registry_url)

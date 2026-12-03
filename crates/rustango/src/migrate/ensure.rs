@@ -304,11 +304,13 @@ pub(crate) async fn live_column_types(
 pub(crate) async fn creation_schema(pool: &Pool) -> Result<Option<String>, sqlx::Error> {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => sqlx::query_scalar::<_, Option<String>>("SELECT current_schema()")
-            .fetch_one(pg)
-            .await?
-            .map(Some)
-            .ok_or_else(|| sqlx::Error::Protocol("search_path names no existing schema".into())),
+        Pool::Postgres(pg) => {
+            crate::sql::audited::query_scalar::<_, Option<String>>("SELECT current_schema()")
+                .fetch_one(pg)
+                .await?
+                .map(Some)
+                .ok_or_else(|| sqlx::Error::Protocol("search_path names no existing schema".into()))
+        }
         #[allow(unreachable_patterns)]
         _ => Ok(None),
     }
@@ -783,9 +785,12 @@ mod tests {
             "CREATE TABLE t (id INTEGER PRIMARY KEY)",
             "INSERT INTO t VALUES (1)",
         ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
+            crate::sql::audited::query(sql)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
-        let run = |sql| sqlx::query(sql).execute(&pool);
+        let run = |sql| crate::sql::audited::query(sql).execute(&pool);
         let refused = run("ALTER TABLE t ADD COLUMN c BLOB DEFAULT (randomblob(16))").await;
         assert!(super::is_non_constant_default(&refused.unwrap_err()));
         let other = run("ALTER TABLE t ADD COLUMN id BLOB DEFAULT (randomblob(16))").await;

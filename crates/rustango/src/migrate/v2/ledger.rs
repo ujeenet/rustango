@@ -795,7 +795,7 @@ pub(crate) async fn refuse_unsupported(pool: &Pool) -> Result<(), MigrateError> 
     #[cfg(feature = "mysql")]
     #[allow(irrefutable_let_patterns)] // MySQL-only builds
     if let Pool::Mysql(my) = pool {
-        let version: String = sqlx::query_scalar("SELECT CAST(VERSION() AS CHAR)")
+        let version: String = crate::sql::audited::query_scalar("SELECT CAST(VERSION() AS CHAR)")
             .fetch_one(my)
             .await?;
         refuse_server(&version)?;
@@ -811,7 +811,7 @@ impl Ledger {
         #[cfg(feature = "mysql")]
         #[allow(irrefutable_let_patterns)] // MySQL-only builds
         if let Pool::Mysql(my) = pool {
-            let (version, n): (String, i64) = sqlx::query_as(
+            let (version, n): (String, i64) = crate::sql::audited::query_as(
                 "SELECT CAST(VERSION() AS CHAR), (SELECT COUNT(*) FROM information_schema.tables \
                  WHERE table_schema = DATABASE() AND table_name = ?)",
             )
@@ -908,7 +908,7 @@ impl Ledger {
             .map(|t| name(t))
             .collect();
         let readable: Vec<String> = ledgers.iter().map(|l| name(&l.table)).collect();
-        let present: Vec<String> = sqlx::query_scalar(
+        let present: Vec<String> = crate::sql::audited::query_scalar(
             "SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL",
         )
         .bind(&all)
@@ -928,9 +928,9 @@ impl Ledger {
             stmts.push(format!("GRANT SELECT ON TABLE {} TO {r}", list.join(", ")));
         }
         for sql in &stmts {
-            sqlx::query(sql).execute(&mut *conn).await?;
+            crate::sql::audited::query(sql).execute(&mut *conn).await?;
         }
-        let writable: Vec<String> = sqlx::query_scalar(
+        let writable: Vec<String> = crate::sql::audited::query_scalar(
             "SELECT t FROM unnest($1::text[]) t \
              WHERE has_table_privilege($2, t, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",
         )

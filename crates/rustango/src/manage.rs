@@ -2834,11 +2834,12 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
         let pool = crate::sql::Pool::connect(&url).await.expect("connect");
         auto_migrate(&pool, &dir).await.expect("auto-migrate");
-        let applied: i64 =
-            crate::sql::sqlx::query_scalar("SELECT COUNT(*) FROM __rustango_system_migrations__")
-                .fetch_one(pool.as_sqlite().unwrap())
-                .await
-                .expect("system ledger");
+        let applied: i64 = crate::sql::audited::query_scalar(
+            "SELECT COUNT(*) FROM __rustango_system_migrations__",
+        )
+        .fetch_one(pool.as_sqlite().unwrap())
+        .await
+        .expect("system ledger");
         assert!(applied > 0, "no system migration applied");
     }
 

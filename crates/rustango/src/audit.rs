@@ -332,7 +332,7 @@ async fn emit_one_pg<'c, E>(
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
 {
-    sqlx::query(
+    crate::sql::audited::query(
         r#"INSERT INTO "rustango_audit_log"
               ("entity_table", "entity_pk", "operation", "source", "changes", "occurred_at")
            VALUES ($1, $2, $3, $4, $5, $6)"#,
@@ -664,7 +664,7 @@ where
     E: sqlx::Executor<'c, Database = sqlx::MySql>,
 {
     // `occurred_at` is bound, not defaulted — see `emit_one`.
-    sqlx::query(
+    crate::sql::audited::query(
         r#"INSERT INTO `rustango_audit_log`
               (`entity_table`, `entity_pk`, `operation`, `source`, `changes`, `occurred_at`)
            VALUES (?, ?, ?, ?, ?, ?)"#,
@@ -693,7 +693,7 @@ where
     // dialect the rule exists for: an upgraded database's default cannot
     // be replaced, so a defaulted write here would store a legacy-shaped
     // value among canonical ones, forever.
-    sqlx::query(
+    crate::sql::audited::query(
         r#"INSERT INTO "rustango_audit_log"
               ("entity_table", "entity_pk", "operation", "source", "changes", "occurred_at")
            VALUES (?, ?, ?, ?, ?, ?)"#,
@@ -2248,7 +2248,7 @@ where
     let before_pairs: Option<Vec<(&'static str, serde_json::Value)>> = match &mut tx.conn {
         #[cfg(feature = "postgres")]
         crate::sql::TxConn::Postgres(t) => crate::sql::bind_pg(
-            sqlx::query(&before_sql),
+            crate::sql::audited::query(&before_sql),
             before_params,
             &crate::sql::temp::NO_TEMPS,
         )?
@@ -2257,7 +2257,7 @@ where
         .map(|row| decode_before_pg(&row)),
         #[cfg(feature = "mysql")]
         crate::sql::TxConn::Mysql(t) => crate::sql::bind_my(
-            sqlx::query(&before_sql),
+            crate::sql::audited::query(&before_sql),
             before_params,
             &crate::sql::temp::NO_TEMPS,
         )?
@@ -2266,7 +2266,7 @@ where
         .map(|row| decode_before_my(&row)),
         #[cfg(feature = "sqlite")]
         crate::sql::TxConn::Sqlite(t) => crate::sql::bind_sqlite(
-            sqlx::query(&before_sql),
+            crate::sql::audited::query(&before_sql),
             before_params,
             &crate::sql::temp::NO_TEMPS,
         )?
@@ -2365,7 +2365,7 @@ mod tx_pool_tests {
             #[allow(unreachable_patterns)]
             _ => unreachable!(),
         };
-        sqlx::query_scalar("SELECT source FROM rustango_audit_log")
+        crate::sql::audited::query_scalar("SELECT source FROM rustango_audit_log")
             .fetch_one(sq)
             .await
             .unwrap()

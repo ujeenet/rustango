@@ -766,11 +766,11 @@ mod tests {
         crate::sql::raw_execute_pool(t.pool(), "CREATE TABLE t (id INTEGER)", Vec::new())
             .await
             .unwrap();
-        sqlx::query("INSERT INTO t VALUES (1)")
+        crate::sql::audited::query("INSERT INTO t VALUES (1)")
             .execute(&mut **t.pool_conn().await.unwrap())
             .await
             .unwrap();
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t")
+        let n: i64 = crate::sql::audited::query_scalar("SELECT COUNT(*) FROM t")
             .fetch_one(t.pool().as_sqlite().unwrap())
             .await
             .unwrap();

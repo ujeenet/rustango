@@ -1183,7 +1183,7 @@ pub(crate) async fn tenant_schema_exists(
     schema: &str,
 ) -> Result<bool, TenancyError> {
     let probe = PgPool::connect(registry_url).await?;
-    let found = rustango::sql::sqlx::query_scalar::<_, bool>(
+    let found = crate::sql::audited::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
     )
     .bind(schema)
@@ -1221,7 +1221,7 @@ async fn ensure_schema(
         .iter()
         .map(|t| t.name)
         .collect();
-    let (tables, ledgers): (i64, i64) = rustango::sql::sqlx::query_as(
+    let (tables, ledgers): (i64, i64) = crate::sql::audited::query_as(
         "SELECT count(*), count(*) FILTER (WHERE c.relname = ANY($2)) \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')",
@@ -1316,7 +1316,7 @@ mod schema_pool_tests {
                 .await
                 .expect("b"),
         );
-        let current: (String,) = sqlx::query_as("SELECT current_schema()::text")
+        let current: (String,) = crate::sql::audited::query_as("SELECT current_schema()::text")
             .fetch_one(pa.as_postgres().expect("pg"))
             .await
             .expect("current_schema");
@@ -1330,7 +1330,7 @@ mod schema_pool_tests {
                 "DROP SCHEMA IF EXISTS {} CASCADE",
                 crate::sql::quote_with(s, '"')
             );
-            let _ = sqlx::query(&drop)
+            let _ = crate::sql::audited::query(&drop)
                 .execute(registry.as_postgres().expect("pg"))
                 .await;
         }
@@ -1351,7 +1351,7 @@ mod schema_pool_tests {
             .expect("registry");
         let s = format!("origin_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
-        let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
+        let _ = crate::sql::audited::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
             .execute(&pg)
             .await;
         assert_eq!(
@@ -1366,7 +1366,7 @@ mod schema_pool_tests {
                 .unwrap(),
             SchemaOrigin::Kept
         );
-        sqlx::query(&format!("CREATE TABLE {q}.app_data (id INT)"))
+        crate::sql::audited::query(&format!("CREATE TABLE {q}.app_data (id INT)"))
             .execute(&pg)
             .await
             .unwrap();
@@ -1384,7 +1384,7 @@ mod schema_pool_tests {
             "{refused:?}"
         );
         let ledger = crate::migrate::LEDGER_TABLE;
-        sqlx::query(&format!("CREATE TABLE {q}.\"{ledger}\" (name TEXT)"))
+        crate::sql::audited::query(&format!("CREATE TABLE {q}.\"{ledger}\" (name TEXT)"))
             .execute(&pg)
             .await
             .unwrap();
@@ -1394,7 +1394,7 @@ mod schema_pool_tests {
                 .unwrap(),
             SchemaOrigin::Kept
         );
-        let _ = sqlx::query(&format!("DROP SCHEMA {q} CASCADE"))
+        let _ = crate::sql::audited::query(&format!("DROP SCHEMA {q} CASCADE"))
             .execute(&pg)
             .await;
     }
@@ -1411,21 +1411,21 @@ mod schema_pool_tests {
             .expect("registry");
         let s = format!("origin_v2_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
-        let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
+        let _ = crate::sql::audited::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
             .execute(&pg)
             .await;
-        sqlx::query(&format!("CREATE SCHEMA {q}"))
+        crate::sql::audited::query(&format!("CREATE SCHEMA {q}"))
             .execute(&pg)
             .await
             .unwrap();
         for t in ["app_data", "__rustango_migrations_v2"] {
-            sqlx::query(&format!("CREATE TABLE {q}.\"{t}\" (id INT)"))
+            crate::sql::audited::query(&format!("CREATE TABLE {q}.\"{t}\" (id INT)"))
                 .execute(&pg)
                 .await
                 .unwrap();
         }
         let origin = ensure_schema(&pg, &s, std::time::Duration::from_secs(30)).await;
-        let _ = sqlx::query(&format!("DROP SCHEMA {q} CASCADE"))
+        let _ = crate::sql::audited::query(&format!("DROP SCHEMA {q} CASCADE"))
             .execute(&pg)
             .await;
         assert_eq!(origin.unwrap(), SchemaOrigin::Kept);

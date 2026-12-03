@@ -910,7 +910,7 @@ pub(crate) async fn registry_shadow(pg: &PgPool) -> Result<Option<(String, Strin
         .filter(|s| s.scope == crate::core::ModelScope::Registry && s.managed && !s.is_view)
         .map(|s| s.table.to_owned())
         .collect();
-    sqlx::query_as(
+    crate::sql::audited::query_as(
         "SELECT n.nspname::text, c.relname::text \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_user AND c.relname = ANY($1) \
@@ -977,7 +977,7 @@ pub(crate) async fn boot_checks<DB: Database>(pools: &TenantPools<DB>) -> Result
 async fn warn_over_connection_budget(pg: &TenantPools<sqlx::Postgres>) {
     // PG-only server settings; schema mode is Postgres-only. Reserved slots
     // are not for this login (`reserved_connections` is PG 16+, NULL before).
-    let server: Result<i32, _> = sqlx::query_scalar(
+    let server: Result<i32, _> = crate::sql::audited::query_scalar(
         "SELECT current_setting('max_connections')::int \
          - current_setting('superuser_reserved_connections')::int \
          - COALESCE(current_setting('reserved_connections', true)::int, 0)",
@@ -1876,7 +1876,7 @@ impl TenantPools<sqlx::Postgres> {
                 // Statements prepared under another `search_path` keep its
                 // result type: reused here they fail with 0A000.
                 sqlx::Connection::clear_cached_statements(&mut **tc).await?;
-                rustango::sql::sqlx::query(&path.set_sql())
+                crate::sql::audited::query(&path.set_sql())
                     .execute(&mut **tc)
                     .await?;
                 Ok(tc)
@@ -2171,7 +2171,7 @@ impl TenantPools<sqlx::Postgres> {
         let name = self
             .database_name
             .get_or_try_init(|| async {
-                sqlx::query_scalar::<_, String>("SELECT current_database()::text")
+                crate::sql::audited::query_scalar::<_, String>("SELECT current_database()::text")
                     .fetch_one(&self.registry)
                     .await
             })
@@ -2384,7 +2384,7 @@ impl TenantSearchPath {
             Vec<String>,
             bool,
             bool,
-        ) = sqlx::query_as(&sql)
+        ) = crate::sql::audited::query_as(&sql)
             .bind(schema)
             .bind(tenant_tables())
             .bind(crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE))
@@ -2557,7 +2557,7 @@ pub(crate) async fn create_tenant_schema(
 ) -> Result<bool, TenancyError> {
     TenantSearchPath::open(pg, schema.as_str(), FallThrough::BeforeCreate, timeout).await?;
     let sql = schema.create_sql();
-    match sqlx::query(&sql).execute(pg).await {
+    match crate::sql::audited::query(&sql).execute(pg).await {
         Ok(_) => Ok(true),
         // duplicate_schema, or a concurrent create's unique_violation.
         Err(sqlx::Error::Database(e))
@@ -2592,7 +2592,7 @@ pub(crate) async fn connect_schema_scoped(
         .after_connect(move |conn, _meta| {
             let stmt = Arc::clone(&stmt);
             Box::pin(async move {
-                sqlx::query(&stmt).execute(conn).await?;
+                crate::sql::audited::query(&stmt).execute(conn).await?;
                 Ok(())
             })
         })
@@ -2891,7 +2891,7 @@ fn reset_pg_search_path(
 /// Run `reset` on a released connection; close it when that fails.
 #[cfg(feature = "postgres")]
 async fn reset_or_close(mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>, reset: &'static str) {
-    match sqlx::query(reset).execute(&mut *conn).await {
+    match crate::sql::audited::query(reset).execute(&mut *conn).await {
         Ok(_) => drop(conn),
         Err(error) => {
             tracing::warn!(
@@ -2955,7 +2955,7 @@ mod tests {
             .await
             .expect("a missing registry file is created");
         assert!(file.exists());
-        let (mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
+        let (mode,): (String,) = crate::sql::audited::query_as("PRAGMA journal_mode")
             .fetch_one(&pool)
             .await
             .unwrap();

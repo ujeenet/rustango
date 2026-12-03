@@ -605,14 +605,17 @@ mod db_cmd_tests {
         let private = format!("{base}/{db}");
         let admin = sqlx::PgPool::connect(&url).await.expect("connect");
         let drop_db = format!(r#"DROP DATABASE IF EXISTS "{db}" WITH (FORCE)"#);
-        sqlx::query(&drop_db).execute(&admin).await.unwrap();
-        sqlx::query(&format!(r#"CREATE DATABASE "{db}""#))
+        crate::sql::audited::query(&drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::sql::audited::query(&format!(r#"CREATE DATABASE "{db}""#))
             .execute(&admin)
             .await
             .unwrap();
         let p = sqlx::PgPool::connect(&private).await.expect("private db");
         for sql in ["CREATE TABLE keep (id int)", "INSERT INTO keep VALUES (1)"] {
-            sqlx::query(sql).execute(&p).await.unwrap();
+            crate::sql::audited::query(sql).execute(&p).await.unwrap();
         }
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("bad.sql");
@@ -625,11 +628,15 @@ mod db_cmd_tests {
         let plan = RestorePlan::check(restore_args(bad.to_str().unwrap(), true, true), |_| true)
             .expect("plan");
         let res = run_psql_restore(&psql, &plan, &private, &mut Vec::new());
-        let kept: Result<i64, _> = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM keep")
-            .fetch_one(&p)
-            .await;
+        let kept: Result<i64, _> =
+            crate::sql::audited::query_scalar("SELECT COUNT(*)::bigint FROM keep")
+                .fetch_one(&p)
+                .await;
         p.close().await;
-        sqlx::query(&drop_db).execute(&admin).await.unwrap();
+        crate::sql::audited::query(&drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
         assert_eq!(kept.ok(), Some(1), "the bad dump left the DROP committed");
         assert!(res.unwrap_err().to_string().contains("psql exited"));
     }

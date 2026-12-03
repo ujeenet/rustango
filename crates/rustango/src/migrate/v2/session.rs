@@ -63,16 +63,18 @@ impl DdlConn {
                 use sqlx::Executor as _;
                 // The DDL lock timeout (6.6); session-wide, the connection closes after.
                 (&mut **c)
-                    .execute(sqlx::raw_sql(&format!(
+                    .execute(crate::sql::audited::raw_sql(&format!(
                         "SET lock_timeout = {}",
                         lock.as_millis()
                     )))
                     .await?;
                 // PG 14+; older servers lack the setting and keep the default.
                 let _ = (&mut **c)
-                    .execute(sqlx::raw_sql("SET client_connection_check_interval = 1000"))
+                    .execute(crate::sql::audited::raw_sql(
+                        "SET client_connection_check_interval = 1000",
+                    ))
                     .await;
-                let (pid, backend_start): (i32, String) = sqlx::query_as(
+                let (pid, backend_start): (i32, String) = crate::sql::audited::query_as(
                     "SELECT pid, backend_start::text FROM pg_stat_activity \
                      WHERE pid = pg_backend_pid()",
                 )
@@ -87,12 +89,12 @@ impl DdlConn {
             PooledConn::Mysql(c) => {
                 use sqlx::Executor as _;
                 (&mut **c)
-                    .execute(sqlx::raw_sql(&format!(
+                    .execute(crate::sql::audited::raw_sql(&format!(
                         "SET SESSION lock_wait_timeout = {}",
                         lock.as_secs().max(1)
                     )))
                     .await?;
-                let (id, user): (u64, String) = sqlx::query_as(
+                let (id, user): (u64, String) = crate::sql::audited::query_as(
                     "SELECT CONNECTION_ID(), SUBSTRING_INDEX(CURRENT_USER(), '@', 1)",
                 )
                 .fetch_one(&mut **c)
@@ -124,7 +126,7 @@ impl DdlConn {
 /// MySQL server identity: `@@server_uuid` and its start time (now - Uptime).
 #[cfg(feature = "mysql")]
 async fn mysql_server(c: &mut sqlx::MySqlConnection) -> Result<(String, i64), sqlx::Error> {
-    sqlx::query_as(
+    crate::sql::audited::query_as(
         "SELECT @@server_uuid, CAST(UNIX_TIMESTAMP() - VARIABLE_VALUE AS SIGNED) \
          FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'",
     )
@@ -139,11 +141,20 @@ async fn execute(conn: &mut PoolConn, sql: &str) -> Result<(), sqlx::Error> {
     use sqlx::Executor as _;
     match conn.conn() {
         #[cfg(feature = "postgres")]
-        PooledConn::Postgres(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Postgres(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql))
+            .await
+            .map(drop),
         #[cfg(feature = "mysql")]
-        PooledConn::Mysql(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Mysql(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql))
+            .await
+            .map(drop),
         #[cfg(feature = "sqlite")]
-        PooledConn::Sqlite(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Sqlite(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql))
+            .await
+            .map(drop),
     }
 }
 
@@ -347,12 +358,15 @@ async fn mysql_now(conn: &mut PoolConn, id: u64) -> Result<MysqlNow, sqlx::Error
              OR EXISTS (SELECT 1 FROM information_schema.PROCESSLIST WHERE USER <> {me})",
             super::ledger::GRANTEE_USER
         );
-        let (user, sees_all): (String, bool) = sqlx::query_as(&sql).fetch_one(&mut **c).await?;
-        let seen: Option<(String, Option<String>)> =
-            sqlx::query_as("SELECT USER, INFO FROM information_schema.PROCESSLIST WHERE ID = ?")
-                .bind(id)
-                .fetch_optional(&mut **c)
-                .await?;
+        let (user, sees_all): (String, bool) = crate::sql::audited::query_as(&sql)
+            .fetch_one(&mut **c)
+            .await?;
+        let seen: Option<(String, Option<String>)> = crate::sql::audited::query_as(
+            "SELECT USER, INFO FROM information_schema.PROCESSLIST WHERE ID = ?",
+        )
+        .bind(id)
+        .fetch_optional(&mut **c)
+        .await?;
         return Ok(MysqlNow {
             uuid,
             started,

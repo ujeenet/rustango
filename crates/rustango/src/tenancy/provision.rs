@@ -2258,7 +2258,7 @@ pub(crate) async fn release_schema<DB: Database>(pools: &TenantPools<DB>, schema
     {
         let sql = schema.drop_sql(super::SchemaDrop::Restrict);
         let schema = schema.as_str();
-        if let Err(e) = rustango::sql::sqlx::query(&sql)
+        if let Err(e) = crate::sql::audited::query(&sql)
             .execute(pg_pools.registry())
             .await
         {

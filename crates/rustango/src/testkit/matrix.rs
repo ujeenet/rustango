@@ -1137,7 +1137,7 @@ mod tests {
                 let mut conn = sq.acquire().await.expect("acquire");
                 barrier.wait().await;
                 let _turn = turn.lock().await;
-                sqlx::query("INSERT INTO matrix_selftest_row (label) VALUES (?)")
+                crate::sql::audited::query("INSERT INTO matrix_selftest_row (label) VALUES (?)")
                     .bind(format!("row-{i}"))
                     .execute(&mut *conn)
                     .await

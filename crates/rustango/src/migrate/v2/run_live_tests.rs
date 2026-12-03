@@ -2944,11 +2944,11 @@ impl LockProbeV1 {
         let mut other = sqlx::SqliteConnection::connect(url)
             .await
             .map_err(|e| StepError::Message(e.to_string()))?;
-        sqlx::query("PRAGMA busy_timeout = 0")
+        crate::sql::audited::query("PRAGMA busy_timeout = 0")
             .execute(&mut other)
             .await
             .map_err(|e| StepError::Message(e.to_string()))?;
-        let taken = sqlx::query("BEGIN IMMEDIATE")
+        let taken = crate::sql::audited::query("BEGIN IMMEDIATE")
             .execute(&mut other)
             .await
             .is_err();
@@ -3939,7 +3939,7 @@ async fn hung_sqlite_holder(b: B) {
                 let mut unit = crate::sql::sqlx::SqliteConnection::connect(&url)
                     .await
                     .unwrap();
-                crate::sql::sqlx::query("BEGIN IMMEDIATE")
+                crate::sql::audited::query("BEGIN IMMEDIATE")
                     .execute(&mut unit)
                     .await
                     .unwrap();
@@ -7196,13 +7196,14 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
 /// FK checks are on and no table is locked on `conn`.
 #[cfg(feature = "mysql")]
 async fn checks_and_locks_back(conn: &mut sqlx::MySqlConnection) {
-    let checks: i64 = sqlx::query_scalar("SELECT CAST(@@foreign_key_checks AS SIGNED)")
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
+    let checks: i64 =
+        crate::sql::audited::query_scalar("SELECT CAST(@@foreign_key_checks AS SIGNED)")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
     assert_eq!(checks, 1, "FK checks left off");
     // A table outside the lock reads only once the lock is released.
-    sqlx::query("SELECT COUNT(*) FROM rl_x")
+    crate::sql::audited::query("SELECT COUNT(*) FROM rl_x")
         .execute(&mut *conn)
         .await
         .expect("tables left locked");
@@ -7243,11 +7244,11 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
         let url = db.url.clone();
         let insert_waits = async move {
             let mut other = sqlx::MySqlConnection::connect(&url).await.unwrap();
-            sqlx::query("SET SESSION lock_wait_timeout = 1")
+            crate::sql::audited::query("SET SESSION lock_wait_timeout = 1")
                 .execute(&mut other)
                 .await
                 .unwrap();
-            let r = sqlx::query("INSERT INTO rl_c (id, p_id) VALUES (9, 99)")
+            let r = crate::sql::audited::query("INSERT INTO rl_c (id, p_id) VALUES (9, 99)")
                 .execute(&mut other)
                 .await;
             let _ = other.close().await;
@@ -8203,7 +8204,7 @@ async fn the_sqlite_beat_file_comes_before_the_ledger_beat() {
     let mut unit = crate::sql::sqlx::SqliteConnection::connect(&db.url)
         .await
         .unwrap();
-    crate::sql::sqlx::query("BEGIN IMMEDIATE")
+    crate::sql::audited::query("BEGIN IMMEDIATE")
         .execute(&mut unit)
         .await
         .unwrap();

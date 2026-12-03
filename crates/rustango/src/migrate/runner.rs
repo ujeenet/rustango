@@ -321,7 +321,7 @@ const MIGRATE_LOCK_KEY: i64 = 0x5255_5354_4d49_4754;
 /// for every schema made a tenant's run wait on all the others.
 #[cfg(feature = "postgres")]
 async fn pg_migrate_lock_key(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    let schema: Option<String> = sqlx::query_scalar("SELECT current_schema()::text")
+    let schema: Option<String> = crate::sql::audited::query_scalar("SELECT current_schema()::text")
         .fetch_one(pool)
         .await?;
     Ok(lock_key_for_schema(schema.as_deref()))
@@ -2206,7 +2206,7 @@ pub(crate) async fn try_table_exists_here(
         crate::sql::Pool::Postgres(pg) => pg_table_exists(pg, None, table).await?,
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
-            sqlx::query_scalar::<_, i64>(
+            crate::sql::audited::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM information_schema.tables \
              WHERE table_schema = DATABASE() AND table_name = ?",
             )
@@ -2217,7 +2217,7 @@ pub(crate) async fn try_table_exists_here(
         }
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(sq) => {
-            sqlx::query_scalar::<_, i64>(
+            crate::sql::audited::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
             )
             .bind(table)
@@ -2243,14 +2243,14 @@ pub(crate) async fn try_table_resolves(
     Ok(match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
-            sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+            crate::sql::audited::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
                 .bind(crate::sql::quote_qualified(&crate::sql::Postgres, table))
                 .fetch_one(pg)
                 .await?
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
-            sqlx::query_scalar::<_, i64>(
+            crate::sql::audited::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM information_schema.tables \
                  WHERE table_schema = COALESCE(?, DATABASE()) AND table_name = ?",
             )
@@ -2265,7 +2265,7 @@ pub(crate) async fn try_table_resolves(
         crate::sql::Pool::Sqlite(sq) => {
             // An unknown schema is no table, as on PG and MySQL, not an error.
             if let Some(s) = schema {
-                let n = sqlx::query_scalar::<_, i64>(
+                let n = crate::sql::audited::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pragma_database_list WHERE name = ? COLLATE NOCASE",
                 )
                 .bind(s)
@@ -2282,7 +2282,7 @@ pub(crate) async fn try_table_resolves(
                 ),
                 None => "sqlite_master".to_owned(),
             };
-            sqlx::query_scalar::<_, i64>(&format!(
+            crate::sql::audited::query_scalar::<_, i64>(&format!(
                 "SELECT COUNT(*) FROM {master} WHERE type IN ('table', 'view') \
                  AND name = ? COLLATE NOCASE"
             ))
@@ -2313,7 +2313,7 @@ async fn pg_table_exists(
     schema: Option<&str>,
     table: &str,
 ) -> Result<bool, sqlx::Error> {
-    let n = sqlx::query_scalar::<_, i64>(
+    let n = crate::sql::audited::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = COALESCE($1::name, current_schema()) AND c.relname = $2 \
@@ -2635,7 +2635,7 @@ where
                 LockSession::<sqlx::PgConnection>::wait(&opts, connect_timeout, |conn| {
                     let sql = acquire.clone();
                     Box::pin(async move {
-                        sqlx::query_scalar::<_, bool>(&sql)
+                        crate::sql::audited::query_scalar::<_, bool>(&sql)
                             .bind(key)
                             .fetch_one(&mut *conn)
                             .await
@@ -2645,7 +2645,7 @@ where
             // Boxed, like `body`: these futures sit in every migrate's stack.
             let result = Box::pin(while_held(held.conn(), body, |conn| {
                 Box::pin(async move {
-                    sqlx::query_scalar::<_, bool>("SELECT TRUE")
+                    crate::sql::audited::query_scalar::<_, bool>("SELECT TRUE")
                         .fetch_one(&mut *conn)
                         .await
                 })
@@ -2653,7 +2653,7 @@ where
             .await;
             // A failed release means the session, and so the lock, went mid-run.
             let released = Box::pin(
-                sqlx::query_scalar::<_, bool>(&release)
+                crate::sql::audited::query_scalar::<_, bool>(&release)
                     .bind(key)
                     .fetch_one(held.conn()),
             )
@@ -2675,7 +2675,7 @@ where
                 LockSession::<sqlx::MySqlConnection>::wait(&opts, connect_timeout, |conn| {
                     let (sql, database) = (acquire.clone(), database.clone());
                     Box::pin(async move {
-                        let got: Option<i64> = sqlx::query_scalar(&sql)
+                        let got: Option<i64> = crate::sql::audited::query_scalar(&sql)
                             .bind(name)
                             .bind(database)
                             .fetch_one(&mut *conn)
@@ -2685,14 +2685,17 @@ where
                 })
                 .await?;
             // A server `wait_timeout` would end the idle session and free the lock.
-            Box::pin(sqlx::query("SET SESSION wait_timeout = 31536000").execute(held.conn()))
-                .await?;
+            Box::pin(
+                crate::sql::audited::query("SET SESSION wait_timeout = 31536000")
+                    .execute(held.conn()),
+            )
+            .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
             let result = Box::pin(while_held(held.conn(), body, |conn| {
                 let (sql, database) = (check.clone(), database.clone());
                 Box::pin(async move {
-                    let held: Option<i64> = sqlx::query_scalar(&sql)
+                    let held: Option<i64> = crate::sql::audited::query_scalar(&sql)
                         .bind(name)
                         .bind(database)
                         .fetch_one(&mut *conn)
@@ -2703,7 +2706,7 @@ where
             .await;
             // 1: released; 0 or NULL: another session had it, or nobody.
             let released: Result<Option<i64>, _> = Box::pin(
-                sqlx::query_scalar(&release)
+                crate::sql::audited::query_scalar(&release)
                     .bind(name)
                     .bind(&database)
                     .fetch_one(held.conn()),
@@ -2733,7 +2736,7 @@ where
                                 .and_then(|d| d.code()?.parse::<i32>().ok())
                                 .is_some_and(|c| c & 0xff == 5)
                         };
-                        match sqlx::query(&sql).execute(&mut *conn).await {
+                        match crate::sql::audited::query(&sql).execute(&mut *conn).await {
                             Ok(_) => Ok(true),
                             Err(e) if busy(&e) => Ok(false),
                             Err(e) => Err(e),
@@ -2789,7 +2792,9 @@ impl SqliteLockGuard {
     }
 
     async fn unlock(mut held: LockSession<sqlx::SqliteConnection>, release: &str) {
-        let _ = sqlx::query(release).execute(held.conn()).await;
+        let _ = crate::sql::audited::query(release)
+            .execute(held.conn())
+            .await;
         held.close().await;
     }
 }
@@ -2855,10 +2860,11 @@ async fn sqlite_lock_options(
     sq: &sqlx::SqlitePool,
     suffix: &str,
 ) -> Result<Option<sqlx::sqlite::SqliteConnectOptions>, MigrateError> {
-    let file: String =
-        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
-            .fetch_one(sq)
-            .await?;
+    let file: String = crate::sql::audited::query_scalar(
+        "SELECT file FROM pragma_database_list WHERE name = 'main'",
+    )
+    .fetch_one(sq)
+    .await?;
     if file.is_empty() {
         return Ok(None);
     }
@@ -2877,11 +2883,12 @@ pub(crate) async fn sqlite_beat_file(pool: &crate::sql::Pool) -> Option<std::pat
     #[cfg(feature = "sqlite")]
     #[allow(irrefutable_let_patterns)] // Pool has one variant in SQLite-only builds.
     if let crate::sql::Pool::Sqlite(sq) = pool {
-        let file: Option<String> =
-            sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
-                .fetch_one(sq)
-                .await
-                .ok();
+        let file: Option<String> = crate::sql::audited::query_scalar(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+        )
+        .fetch_one(sq)
+        .await
+        .ok();
         return file
             .filter(|f| !f.is_empty())
             .map(|f| std::path::PathBuf::from(format!("{f}{SQLITE_BEAT_SUFFIX}")));
@@ -4535,7 +4542,7 @@ async fn run_step_sqlite(
 ) -> Result<Vec<String>, MigrateError> {
     let Step { batch, retry, .. } = step;
     for (i, stmt) in batch.immediate.iter().enumerate() {
-        let Err(e) = sqlx::query(stmt).execute(&mut **tx).await else {
+        let Err(e) = crate::sql::audited::query(stmt).execute(&mut **tx).await else {
             continue;
         };
         // The ADD COLUMN is the first statement; nothing ran before it.
@@ -4545,7 +4552,7 @@ async fn run_step_sqlite(
         };
         tracing::warn!(target: "rustango::migrate", "column {}", retry.warning);
         for stmt in &retry.batch.immediate {
-            sqlx::query(stmt).execute(&mut **tx).await?;
+            crate::sql::audited::query(stmt).execute(&mut **tx).await?;
         }
         return Ok(retry.batch.deferred_fks);
     }
@@ -4567,7 +4574,7 @@ macro_rules! step_statements {
         let schema = step.schema.as_deref();
         let mut out = Vec::new();
         if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql()) {
-            let rows: Vec<LiveFkRow> = sqlx::query_as(sql)
+            let rows: Vec<LiveFkRow> = crate::sql::audited::query_as(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &mv.table)))
                 .bind(&mv.column)
                 .bind(schema)
@@ -4578,7 +4585,7 @@ macro_rules! step_statements {
             readds.into_iter().for_each(|sql| $moved.push(sql));
         }
         if let (Some(fk), Some(sql)) = (&step.drop_fks, dialect.foreign_key_names_sql()) {
-            let names: Vec<String> = sqlx::query_scalar(sql)
+            let names: Vec<String> = crate::sql::audited::query_scalar(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                 .bind(&fk.column)
                 .fetch_all(&mut *$conn)
@@ -4590,7 +4597,7 @@ macro_rules! step_statements {
             );
         }
         if let (Some(u), Some(sql)) = (&step.drop_unique, dialect.unique_index_names_sql()) {
-            let names: Vec<String> = sqlx::query_scalar(sql)
+            let names: Vec<String> = crate::sql::audited::query_scalar(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &u.table)))
                 .bind(&u.column)
                 .fetch_all(&mut *$conn)
@@ -4604,7 +4611,7 @@ macro_rules! step_statements {
         }
         if let Some(sql) = dialect.foreign_key_columns_sql() {
             for fk in &step.drop_composite_fks {
-                let rows: Vec<(String, String, String)> = sqlx::query_as(sql)
+                let rows: Vec<(String, String, String)> = crate::sql::audited::query_as(sql)
                     .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                     .fetch_all(&mut *$conn)
                     .await?;
@@ -4629,7 +4636,7 @@ macro_rules! step_statements {
                 // The index MySQL made for the FK outlives it; no snapshot has it.
                 if let Some(ix_sql) = dialect.foreign_key_index_sql() {
                     for n in &names {
-                        let cols: Vec<String> = sqlx::query_scalar(ix_sql)
+                        let cols: Vec<String> = crate::sql::audited::query_scalar(ix_sql)
                             .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
                             .bind(n)
                             .fetch_all(&mut *$conn)
@@ -4687,14 +4694,14 @@ async fn mysql_index_fks(
     ) else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let lead: Option<String> = sqlx::query_scalar(lead_sql)
+    let lead: Option<String> = crate::sql::audited::query_scalar(lead_sql)
         .bind(&ix.table)
         .bind(&ix.index)
         .fetch_optional(&mut *conn)
         .await?;
     let (mut drops, mut readds) = (Vec::new(), Vec::new());
     if let Some(column) = lead {
-        let names: Vec<String> = sqlx::query_scalar(names_sql)
+        let names: Vec<String> = crate::sql::audited::query_scalar(names_sql)
             .bind(&ix.table)
             .bind(&column)
             .fetch_all(&mut *conn)
@@ -4703,7 +4710,7 @@ async fn mysql_index_fks(
         drops.extend(d);
         readds.extend(r);
     }
-    let names: Vec<String> = sqlx::query_scalar(composite_sql)
+    let names: Vec<String> = crate::sql::audited::query_scalar(composite_sql)
         .bind(&ix.table)
         .bind(&ix.index)
         .bind(&ix.index)
@@ -4712,7 +4719,7 @@ async fn mysql_index_fks(
     let live: Vec<(String, Vec<String>)> = if names.is_empty() {
         Vec::new()
     } else {
-        let rows = sqlx::query_as(columns_sql)
+        let rows = crate::sql::audited::query_as(columns_sql)
             .bind(&ix.table)
             .fetch_all(&mut *conn)
             .await?;
@@ -4837,7 +4844,7 @@ async fn atomic_mysql(
                         ddl_sent = true;
                         tx = my.begin().await.map_err(|e| stuck!(e))?;
                     }
-                    sqlx::query(&stmt)
+                    crate::sql::audited::query(&stmt)
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| stuck!(e))?;
@@ -4846,7 +4853,7 @@ async fn atomic_mysql(
                 deferred_fks.extend(step.batch.deferred_fks);
             }
             Operation::Data(d) => {
-                sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(&d.sql))
+                sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(&d.sql))
                     .await
                     .map_err(|e| stuck!(e))?;
             }
@@ -4855,30 +4862,34 @@ async fn atomic_mysql(
         applied += 1;
     }
     for stmt in deferred_fks {
-        sqlx::query(&stmt)
+        crate::sql::audited::query(&stmt)
             .execute(&mut *tx)
             .await
             .map_err(|e| stuck!(e))?;
     }
     while let Some(stmt) = dropped.next() {
-        sqlx::query(&stmt)
+        crate::sql::audited::query(&stmt)
             .execute(&mut *tx)
             .await
             .map_err(|e| stuck!(e))?;
         dropped.restored();
     }
     match ledger {
-        LedgerWrite::Insert(ledger) => sqlx::query(&ledger_insert_sql(&crate::sql::MySql, ledger))
-            .bind(name)
-            .bind(chrono::Utc::now())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| stuck!(e))?,
-        LedgerWrite::Delete(ledger) => sqlx::query(&format!("DELETE FROM {ledger} WHERE name = ?"))
-            .bind(name)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| stuck!(e))?,
+        LedgerWrite::Insert(ledger) => {
+            crate::sql::audited::query(&ledger_insert_sql(&crate::sql::MySql, ledger))
+                .bind(name)
+                .bind(chrono::Utc::now())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| stuck!(e))?
+        }
+        LedgerWrite::Delete(ledger) => {
+            crate::sql::audited::query(&format!("DELETE FROM {ledger} WHERE name = ?"))
+                .bind(name)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| stuck!(e))?
+        }
     };
     tx.commit().await.map_err(|e| stuck!(e))?;
     Ok(())
@@ -4921,25 +4932,26 @@ pub(crate) async fn replace_fk_locked(
     between: impl std::future::Future<Output = ()>,
 ) -> Result<(), sqlx::Error> {
     // LOCK and UNLOCK TABLES do not run as prepared statements.
-    sqlx::Executor::execute(&mut *conn, sqlx::raw_sql(lock)).await?;
+    sqlx::Executor::execute(&mut *conn, crate::sql::audited::raw_sql(lock)).await?;
     let ran = async {
-        sqlx::query("SET foreign_key_checks = 0")
+        crate::sql::audited::query("SET foreign_key_checks = 0")
             .execute(&mut *conn)
             .await?;
         for s in drops {
-            sqlx::query(s).execute(&mut *conn).await?;
+            crate::sql::audited::query(s).execute(&mut *conn).await?;
         }
         between.await;
         for s in adds {
-            sqlx::query(s).execute(&mut *conn).await?;
+            crate::sql::audited::query(s).execute(&mut *conn).await?;
         }
         Ok::<(), sqlx::Error>(())
     }
     .await;
-    let checks = sqlx::query("SET foreign_key_checks = 1")
+    let checks = crate::sql::audited::query("SET foreign_key_checks = 1")
         .execute(&mut *conn)
         .await;
-    let unlock = sqlx::Executor::execute(&mut *conn, sqlx::raw_sql("UNLOCK TABLES")).await;
+    let unlock =
+        sqlx::Executor::execute(&mut *conn, crate::sql::audited::raw_sql("UNLOCK TABLES")).await;
     ran?;
     checks?;
     unlock?;
@@ -5109,7 +5121,7 @@ async fn atomic_sqlite_segment(
                     deferred_fks.extend(run_step_sqlite(&mut tx, step).await?);
                 }
                 Operation::Data(d) => {
-                    sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(&d.sql)).await?;
+                    sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(&d.sql)).await?;
                 }
                 Operation::Callback(c) => return Err(callback_in_atomic(name, c)),
             }
@@ -5118,21 +5130,21 @@ async fn atomic_sqlite_segment(
             return Ok(tx.commit().await?);
         };
         for stmt in std::mem::take(deferred_fks) {
-            sqlx::query(&stmt).execute(&mut *tx).await?;
+            crate::sql::audited::query(&stmt).execute(&mut *tx).await?;
         }
         match ledger {
             // `encode_datetime`, not a bare `DateTime<Utc>`: sqlx-sqlite
             // has its own RFC3339 formatter with a variable-width
             // fraction, which is a second spelling of the same instant.
             LedgerWrite::Insert(ledger) => {
-                sqlx::query(&ledger_insert_sql(&crate::sql::Sqlite, ledger))
+                crate::sql::audited::query(&ledger_insert_sql(&crate::sql::Sqlite, ledger))
                     .bind(name)
                     .bind(crate::sql::encode_datetime(chrono::Utc::now()))
                     .execute(&mut *tx)
                     .await?;
             }
             LedgerWrite::Delete(ledger) => {
-                sqlx::query(&format!("DELETE FROM {ledger} WHERE name = ?"))
+                crate::sql::audited::query(&format!("DELETE FROM {ledger} WHERE name = ?"))
                     .bind(name)
                     .execute(&mut *tx)
                     .await?;
@@ -5176,7 +5188,9 @@ async fn run_step_pool(
         crate::sql::Pool::Mysql(my) => {
             let mut conn = my.acquire().await?;
             for stmt in mysql_statements(&mut conn, &step, dropped).await? {
-                sqlx::query(&stmt).execute(&mut *conn).await?;
+                crate::sql::audited::query(&stmt)
+                    .execute(&mut *conn)
+                    .await?;
             }
             Ok(step.batch.deferred_fks)
         }
@@ -5187,7 +5201,9 @@ async fn run_step_pool(
             let stmts = pg_statements(&mut conn, &step, &mut readds).await?;
             readds.into_iter().for_each(|sql| dropped.push(sql));
             for stmt in stmts {
-                sqlx::query(&stmt).execute(&mut *conn).await?;
+                crate::sql::audited::query(&stmt)
+                    .execute(&mut *conn)
+                    .await?;
             }
             Ok(step.batch.deferred_fks)
         }
@@ -5240,20 +5256,21 @@ async fn apply_atomic_pool(
                             &empty,
                         )?;
                         for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            sqlx::query(&stmt).execute(&mut *tx).await?;
+                            crate::sql::audited::query(&stmt).execute(&mut *tx).await?;
                         }
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
-                        sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(&d.sql)).await?;
+                        sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(&d.sql))
+                            .await?;
                     }
                     Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
             }
             for stmt in deferred_fks.into_iter().chain(moved) {
-                sqlx::query(&stmt).execute(&mut *tx).await?;
+                crate::sql::audited::query(&stmt).execute(&mut *tx).await?;
             }
-            sqlx::query(&ledger_insert_sql(&crate::sql::Postgres, ledger))
+            crate::sql::audited::query(&ledger_insert_sql(&crate::sql::Postgres, ledger))
                 .bind(&mig.name)
                 .bind(chrono::Utc::now())
                 .execute(&mut *tx)
@@ -5932,20 +5949,21 @@ async fn unapply_atomic_pool(
                             &empty,
                         )?;
                         for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            sqlx::query(&stmt).execute(&mut *tx).await?;
+                            crate::sql::audited::query(&stmt).execute(&mut *tx).await?;
                         }
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
-                        sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(&d.sql)).await?;
+                        sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(&d.sql))
+                            .await?;
                     }
                     Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
             }
             for stmt in deferred_fks.into_iter().chain(moved) {
-                sqlx::query(&stmt).execute(&mut *tx).await?;
+                crate::sql::audited::query(&stmt).execute(&mut *tx).await?;
             }
-            sqlx::query(&format!("DELETE FROM {ledger} WHERE name = $1"))
+            crate::sql::audited::query(&format!("DELETE FROM {ledger} WHERE name = $1"))
                 .bind(&target.name)
                 .execute(&mut *tx)
                 .await?;

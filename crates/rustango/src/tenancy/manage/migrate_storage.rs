@@ -586,7 +586,7 @@ impl MoveCtx<'_> {
                 )));
             };
             let drop = s.drop_sql(crate::tenancy::SchemaDrop::IfExistsCascade);
-            crate::sql::sqlx::query(&drop)
+            crate::sql::audited::query(&drop)
                 .execute(self.pools.registry())
                 .await?;
             return Err(TenancyError::Validation(format!(
@@ -849,7 +849,7 @@ async fn fetch_extensions(
     sql: &str,
     bind: &str,
 ) -> Result<Vec<Extension>, TenancyError> {
-    let rows: Vec<(String, String, bool)> = crate::sql::sqlx::query_as(sql)
+    let rows: Vec<(String, String, bool)> = crate::sql::audited::query_as(sql)
         .bind(bind)
         .fetch_all(pool)
         .await?;
@@ -910,7 +910,7 @@ async fn extensions_used_by(
     let one = format!("{EXTENSIONS} WHERE e.extname = $1");
     let mut i = 0;
     while i < used.len() {
-        let requires: Option<Option<Vec<String>>> = crate::sql::sqlx::query_scalar(
+        let requires: Option<Option<Vec<String>>> = crate::sql::audited::query_scalar(
             "SELECT v.requires::text[] FROM pg_available_extension_versions v \
              JOIN pg_extension e ON e.extname = v.name AND e.extversion = v.version \
              WHERE v.name = $1",
@@ -972,7 +972,7 @@ async fn refuse_untrusted(
 ) -> Result<(), TenancyError> {
     let mut refused = Vec::new();
     for e in creating.iter().filter(|e| !allowed.contains(&e.name)) {
-        let trusted: Option<bool> = crate::sql::sqlx::query_scalar(
+        let trusted: Option<bool> = crate::sql::audited::query_scalar(
             "SELECT v.trusted FROM pg_available_extension_versions v \
              JOIN pg_available_extensions a ON a.name = v.name \
               AND a.default_version = v.version WHERE v.name = $1",
@@ -1002,7 +1002,7 @@ async fn refuse_foreign_owned<'e>(
 ) -> Result<(), TenancyError> {
     let mut foreign = Vec::new();
     for e in present {
-        let mine: Option<bool> = crate::sql::sqlx::query_scalar(
+        let mine: Option<bool> = crate::sql::audited::query_scalar(
             "SELECT pg_has_role(extowner, 'USAGE') FROM pg_extension WHERE extname = $1",
         )
         .bind(&e.name)
@@ -1110,7 +1110,7 @@ async fn run_into_schema(
         .map_or(0, |d| d.as_nanos());
     let staging = format!("rustango_stage_{nanos}");
     let quoted = crate::sql::Postgres.quote_ident(&staging);
-    crate::sql::sqlx::query(&format!("CREATE DATABASE {quoted}"))
+    crate::sql::audited::query(&format!("CREATE DATABASE {quoted}"))
         .execute(registry)
         .await?;
     let stage = target.database(&staging);
@@ -1124,7 +1124,7 @@ async fn run_into_schema(
             pg_dump_to_psql(&stage, Some(&plan.schema), &[], target, &before, &[]).await
         })
         .await;
-    let dropped = crate::sql::sqlx::query(&format!("DROP DATABASE {quoted} WITH (FORCE)"))
+    let dropped = crate::sql::audited::query(&format!("DROP DATABASE {quoted} WITH (FORCE)"))
         .execute(registry)
         .await;
     moved?;
@@ -1259,13 +1259,13 @@ async fn check_public_is_replaceable(target_url: &str) -> Result<(), TenancyErro
         .max_connections(1)
         .connect(target_url)
         .await?;
-    let owned: Option<bool> = crate::sql::sqlx::query_scalar(
+    let owned: Option<bool> = crate::sql::audited::query_scalar(
         "SELECT pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'public'",
     )
     .fetch_optional(&pool)
     .await?;
     // What DROP SCHEMA would refuse on, without an extension's members.
-    let objects: Vec<String> = crate::sql::sqlx::query_scalar(
+    let objects: Vec<String> = crate::sql::audited::query_scalar(
         "SELECT pg_describe_object(d.classid, d.objid, d.objsubid) FROM pg_depend d \
          WHERE d.refclassid = 'pg_namespace'::regclass \
            AND d.refobjid = 'public'::regnamespace AND d.deptype = 'n' \
@@ -1312,7 +1312,9 @@ async fn smoke_check(target_url: &str, target_schema: Option<&str>) -> Result<()
         "SELECT 1 FROM {}.rustango_users LIMIT 1",
         crate::sql::Postgres.quote_ident(target_schema.unwrap_or("public"))
     );
-    let res = crate::sql::sqlx::query(&stmt).fetch_optional(&pool).await;
+    let res = crate::sql::audited::query(&stmt)
+        .fetch_optional(&pool)
+        .await;
     pool.close().await;
     res?;
     Ok(())
@@ -1576,8 +1578,11 @@ mod tests {
         };
         let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
         let drop_db = "DROP DATABASE IF EXISTS rustango_t1864 WITH (FORCE)";
-        sqlx::query(drop_db).execute(&admin).await.unwrap();
-        sqlx::query("CREATE DATABASE rustango_t1864")
+        crate::sql::audited::query(drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::sql::audited::query("CREATE DATABASE rustango_t1864")
             .execute(&admin)
             .await
             .unwrap();
@@ -1590,20 +1595,26 @@ mod tests {
             "CREATE SCHEMA moved",
             "CREATE TABLE moved.rustango_users (id BIGINT)",
         ] {
-            sqlx::query(stmt).execute(&pool).await.unwrap();
+            crate::sql::audited::query(stmt)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
 
         assert!(smoke_check(&url, Some("acme")).await.is_err());
         smoke_check(&url, Some("moved")).await.unwrap();
         smoke_check(&url, None).await.unwrap();
-        sqlx::query("DROP TABLE public.rustango_users")
+        crate::sql::audited::query("DROP TABLE public.rustango_users")
             .execute(&pool)
             .await
             .unwrap();
         assert!(smoke_check(&url, None).await.is_err());
 
         pool.close().await;
-        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        crate::sql::audited::query(drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 
     /// A move away from a database rustango made deletes its record with the
@@ -1616,8 +1627,11 @@ mod tests {
         };
         let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
         let drop_db = "DROP DATABASE IF EXISTS rustango_t_switch WITH (FORCE)";
-        sqlx::query(drop_db).execute(&admin).await.unwrap();
-        sqlx::query("CREATE DATABASE rustango_t_switch")
+        crate::sql::audited::query(drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::sql::audited::query("CREATE DATABASE rustango_t_switch")
             .execute(&admin)
             .await
             .unwrap();
@@ -1663,7 +1677,10 @@ mod tests {
         let left = TenantDatabase::of_org(&registry, &org).await.unwrap();
         let moved: Vec<Org> = Org::objects().fetch_on(&pg).await.unwrap();
         pg.close().await;
-        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        crate::sql::audited::query(drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
         assert!(left.is_none(), "the record is still linked");
         assert_eq!(moved[0].storage_mode, StorageMode::Schema);
         let advice = old_copy_advice(None, "postgres://acme:pw@db.example/acme", Some(&record));

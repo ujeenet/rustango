@@ -324,7 +324,7 @@ pub(super) async fn index_columns(
     let rows: Vec<(String, String)> = match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
-            sqlx::query_as(
+            crate::sql::audited::query_as(
                 "SELECT t.relname::text, a.attname::text FROM pg_index x \
                 JOIN pg_class i ON i.oid = x.indexrelid \
                 JOIN pg_class t ON t.oid = x.indrelid \
@@ -341,7 +341,7 @@ pub(super) async fn index_columns(
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
-            sqlx::query_as(
+            crate::sql::audited::query_as(
                 "SELECT CAST(TABLE_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR) \
                 FROM information_schema.STATISTICS \
                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? \
@@ -354,7 +354,7 @@ pub(super) async fn index_columns(
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
-            sqlx::query_as(
+            crate::sql::audited::query_as(
                 "SELECT m.tbl_name, i.name FROM sqlite_master m, pragma_index_info(m.name) i \
                 WHERE m.type = 'index' AND m.name = ? ORDER BY i.seqno",
             )
@@ -382,7 +382,7 @@ pub(super) async fn index_exists(
     let n: i64 =
         match pool {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(pg) => sqlx::query_scalar(
+            Pool::Postgres(pg) => crate::sql::audited::query_scalar(
                 "SELECT COUNT(*) FROM pg_class i JOIN pg_namespace n ON n.oid = i.relnamespace \
                  WHERE i.relkind IN ('i', 'I') AND n.nspname = $1 AND i.relname = $2",
             )
@@ -392,7 +392,7 @@ pub(super) async fn index_exists(
             .await,
             #[cfg(feature = "mysql")]
             Pool::Mysql(my) => {
-                sqlx::query_scalar(
+                crate::sql::audited::query_scalar(
                     "SELECT COUNT(*) FROM information_schema.STATISTICS \
                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
                 )
@@ -403,7 +403,7 @@ pub(super) async fn index_exists(
             }
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(sq) => {
-                sqlx::query_scalar(
+                crate::sql::audited::query_scalar(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
                 )
                 .bind(name)
@@ -471,7 +471,7 @@ async fn list_tables_pg(
            WHERE table_schema = $1 AND table_type = 'BASE TABLE'
            ORDER BY table_name"#
     };
-    let mut q = sqlx::query(sql).bind(schema);
+    let mut q = crate::sql::audited::query(sql).bind(schema);
     if let Some(t) = only {
         q = q.bind(t);
     }
@@ -489,7 +489,7 @@ async fn list_columns_pg(
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
-    let rows = sqlx::query(
+    let rows = crate::sql::audited::query(
         r#"SELECT column_name, udt_name, is_nullable, character_maximum_length, column_default,
                   COALESCE(is_identity, 'NO') AS is_identity
            FROM information_schema.columns
@@ -533,7 +533,7 @@ async fn list_pk_columns_pg(
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
     // pg_catalog: information_schema hides constraints from a SELECT-only role.
-    let rows = sqlx::query(
+    let rows = crate::sql::audited::query(
         r#"SELECT a.attname::text AS column_name
            FROM pg_index x
            JOIN pg_class t ON t.oid = x.indrelid
@@ -561,7 +561,7 @@ async fn list_fks_pg(
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
     use sqlx::Row as _;
-    let rows = sqlx::query(
+    let rows = crate::sql::audited::query(
         r#"SELECT kcu.column_name AS local_column, ccu.table_name AS foreign_table
            FROM information_schema.table_constraints tc
            JOIN information_schema.key_column_usage kcu
@@ -604,7 +604,7 @@ async fn list_views_pg(
            WHERE table_schema = $1
            ORDER BY table_name"#
     };
-    let mut q = sqlx::query(sql).bind(schema);
+    let mut q = crate::sql::audited::query(sql).bind(schema);
     if let Some(v) = only {
         q = q.bind(v);
     }
@@ -621,7 +621,7 @@ async fn view_definition_pg(
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
-    let def: Option<String> = sqlx::query_scalar(
+    let def: Option<String> = crate::sql::audited::query_scalar(
         r#"SELECT view_definition FROM information_schema.views
            WHERE table_schema = $1 AND table_name = $2"#,
     )
@@ -671,7 +671,7 @@ async fn list_tables_my(
                ORDER BY TABLE_NAME"#
         }
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -717,7 +717,7 @@ async fn list_columns_my(
            WHERE TABLE_SCHEMA = {schema_filter} AND TABLE_NAME = ?
            ORDER BY ORDINAL_POSITION"#
     );
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -788,7 +788,7 @@ async fn list_pk_columns_my(
              AND tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
            ORDER BY kcu.ORDINAL_POSITION"#
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -822,7 +822,7 @@ async fn list_fks_my(
            WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
            ORDER BY ORDINAL_POSITION"#
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -871,7 +871,7 @@ async fn list_views_my(
                ORDER BY TABLE_NAME"#
         }
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -901,7 +901,7 @@ async fn view_definition_my(
            FROM information_schema.views
            WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"#
     };
-    let mut q = sqlx::query_scalar::<_, Option<String>>(sql);
+    let mut q = crate::sql::audited::query_scalar::<_, Option<String>>(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -924,7 +924,7 @@ async fn list_tables_sqlite(
     } else {
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if let Some(t) = only {
         q = q.bind(t);
     }
@@ -946,13 +946,13 @@ async fn list_columns_sqlite(
     // default and the PK flag; `sqlite_master` gives the declared
     // type and whether AUTOINCREMENT is set.
     let pragma = format!("PRAGMA table_info({})", crate::sql::quote_with(table, '"'));
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(&pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
     // PRAGMA does not report AUTOINCREMENT, so read the stored
     // CREATE TABLE text instead.
-    let create_sql: Option<String> = sqlx::query_scalar::<_, String>(
+    let create_sql: Option<String> = crate::sql::audited::query_scalar::<_, String>(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
     )
     .bind(table)
@@ -996,7 +996,7 @@ async fn list_pk_columns_sqlite(
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
     let pragma = format!("PRAGMA table_info({})", crate::sql::quote_with(table, '"'));
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(&pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
@@ -1028,7 +1028,7 @@ async fn list_fks_sqlite(
         "PRAGMA foreign_key_list({})",
         crate::sql::quote_with(table, '"')
     );
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(&pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
@@ -1052,7 +1052,7 @@ async fn list_views_sqlite(
     } else {
         "SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(&sql);
     if let Some(v) = only {
         q = q.bind(v);
     }
@@ -1068,13 +1068,14 @@ async fn view_definition_sqlite(
     pool: &sqlx::SqlitePool,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
-    let def: Option<String> =
-        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?")
-            .bind(view)
-            .fetch_optional(pool)
-            .await
-            .map_err(MigrateError::Driver)?
-            .flatten();
+    let def: Option<String> = crate::sql::audited::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
+    )
+    .bind(view)
+    .fetch_optional(pool)
+    .await
+    .map_err(MigrateError::Driver)?
+    .flatten();
     Ok(def)
 }
 

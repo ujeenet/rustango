@@ -154,6 +154,7 @@
 //! is a runnable multi-tenant blog with one chapter per feature.
 
 // Sync argon2 calls in `clippy.toml` must go through the `*_async` variants (#1709).
+#![recursion_limit = "256"] // SPIKE: sqlx 0.9 unboxed tx futures deepen async layouts
 #![deny(clippy::disallowed_methods)]
 
 // Name the real problem first; the empty `match pool` errors still follow (#1509).
