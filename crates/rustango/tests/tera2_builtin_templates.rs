@@ -211,3 +211,133 @@ fn every_builtin_template_parses() {
     }
     assert!(failures.is_empty(), "{} template failures", failures.len());
 }
+
+fn render(src: &str, ctx: &tera::Context) -> Result<String, String> {
+    let mut t = engine();
+    rustango::default_filters::register_filters(&mut t);
+    t.add_raw_template("p", src).map_err(|e| e.to_string())?;
+    t.render("p", ctx).map_err(|e| e.to_string())
+}
+
+/// Prints each behaviour so the spike report can quote it.
+#[test]
+fn tera2_behaviour_probes() {
+    let mut ctx = tera::Context::new();
+    ctx.insert("obj", &serde_json::json!({"a": 1}));
+    ctx.insert("html", "<b>x</b>");
+    ctx.insert("n", &2);
+    #[derive(serde::Serialize)]
+    struct Ordered {
+        zeta: i32,
+        alpha: i32,
+        mid: i32,
+    }
+    ctx.insert(
+        "st",
+        &Ordered {
+            zeta: 1,
+            alpha: 2,
+            mid: 3,
+        },
+    );
+    ctx.insert("js", &serde_json::json!({"zeta": 1, "alpha": 2, "mid": 3}));
+    let cases = [
+        (
+            "default on undefined",
+            r#"{{ missing | default(value="d") }}"#,
+        ),
+        (
+            "default on undefined attr",
+            r#"{{ obj.missing | default(value="d") }}"#,
+        ),
+        (
+            "default on attr of undefined",
+            r#"{{ missing.x | default(value="d") }}"#,
+        ),
+        ("bare undefined", r#"{{ missing }}"#),
+        ("bare undefined attr", r#"{{ obj.missing }}"#),
+        ("if undefined", r#"{% if missing %}y{% else %}n{% endif %}"#),
+        (
+            "if undefined attr",
+            r#"{% if obj.missing %}y{% else %}n{% endif %}"#,
+        ),
+        (
+            "if attr of undefined",
+            r#"{% if missing.x %}y{% else %}n{% endif %}"#,
+        ),
+        (
+            "struct order",
+            r#"{% for k, v in st %}{{ k }} {% endfor %}"#,
+        ),
+        (
+            "serde_json obj order",
+            r#"{% for k, v in js %}{{ k }} {% endfor %}"#,
+        ),
+        ("autoescape", r#"{{ html }}"#),
+        ("safe last", r#"{{ html | safe }}"#),
+        ("safe then upper", r#"{{ html | safe | upper }}"#),
+        (
+            "safe then adapter filter",
+            r#"{{ html | safe | capfirst }}"#,
+        ),
+        (
+            "adapter html filter, no safe",
+            r#"{{ "a\nb" | linebreaks }}"#,
+        ),
+        ("help_html, no safe", r#"{{ "use `<x>`" | help_html }}"#),
+        (
+            "pluralize ours",
+            r#"{{ n | pluralize }}|{{ n | pluralize(suffix="es") }}"#,
+        ),
+        (
+            "pluralize tera2 kwargs",
+            r#"{{ n | pluralize(singular="", plural="s") }}"#,
+        ),
+        ("wordcount ours", r#"{{ "a b  c" | wordcount }}"#),
+        ("json_encode", r#"{{ obj | json_encode | safe }}"#),
+        ("dot index", r#"{% set a = [1,2] %}{{ a.0 }}"#),
+        ("bracket index", r#"{% set a = [1,2] %}{{ a[0] }}"#),
+        ("truncate no length", r#"{{ "abcdef" | truncate }}"#),
+        ("date filter", r#"{{ "2024-01-01" | date }}"#),
+        ("default positional", r#"{{ missing | default("d") }}"#),
+    ];
+    for (name, src) in cases {
+        eprintln!("PROBE {name:32} {src:60} => {:?}", render(src, &ctx));
+    }
+}
+
+/// Rough cost of the JSON adapter vs a native filter (debug build, ratio only).
+#[test]
+fn adapter_cost_probe() {
+    fn capfirst_json(
+        v: &serde_json::Value,
+        _: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> rustango::template_extensions::Result<serde_json::Value> {
+        let s = v.as_str().unwrap_or_default();
+        let mut c = s.chars();
+        Ok(c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+            .into())
+    }
+    let mut t = engine();
+    t.register_filter(
+        "cap_json",
+        rustango::template_extensions::adapt_filter(capfirst_json),
+    );
+    t.register_filter("cap_native", |s: &str, _: tera::Kwargs, _: &tera::State| {
+        let mut c = s.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    });
+    for f in ["cap_json", "cap_native"] {
+        let src = format!(
+            r#"{{% for i in range(end=20000) %}}{{{{ "hello world" | {f} }}}}{{% endfor %}}"#
+        );
+        t.add_raw_template(f, &src).unwrap();
+        let start = std::time::Instant::now();
+        t.render(f, &tera::Context::new()).unwrap();
+        eprintln!("PROBE cost {f}: {:?} per call", start.elapsed() / 20000);
+    }
+}
