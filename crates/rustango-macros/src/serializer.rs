@@ -1,0 +1,1111 @@
+//! `#[derive(Serializer)]`.
+
+use crate::rustango_root;
+use crate::util::parse::{ident_from_name, ident_name};
+use proc_macro2::TokenStream as TokenStream2;
+use quote::quote;
+use syn::{Data, DeriveInput, Fields, LitStr};
+
+pub(crate) struct SerializerContainerAttrs {
+    model: syn::Path,
+    /// `#[serializer(validate = "fn_name")]` on the struct — the
+    /// cross-field validation hook (#436). The named inherent method
+    /// must take `&self` and return
+    /// `Result<(), rustango::forms::FormErrors>`. The macro-emitted
+    /// `validate()` runs every per-field validator first; then calls
+    /// the cross-field method if declared; aggregates all errors into
+    /// one `FormErrors`.
+    cross_validate: Option<syn::Ident>,
+}
+
+#[derive(Default)]
+pub(crate) struct SerializerFieldAttrs {
+    read_only: bool,
+    write_only: bool,
+    source: Option<String>,
+    skip: bool,
+    /// `#[serializer(method = "fn_name")]` — computed field. The macro
+    /// emits a `from_model` initializer that calls
+    /// `Self::fn_name(&model)` and stores the return value.
+    method: Option<String>,
+    /// `#[serializer(validate = "fn_name")]` — per-field validator
+    /// callable run by `Self::validate(&self)`. Must return
+    /// `Result<(), String>`. Errors land in `FormErrors` keyed by
+    /// the field name.
+    validate: Option<String>,
+    /// `#[serializer(nested)]` on a field whose type is another
+    /// `Serializer` — the macro emits `from_model` initializer that
+    /// reads the parent via `model.<source>.value()` then calls the
+    /// child serializer's `from_model(parent)`. When the FK is
+    /// unloaded the field falls back to `Default::default()` (does
+    /// NOT panic) so a missing prefetch in prod degrades gracefully.
+    /// Source field on the model defaults to the field name; override
+    /// with `source = "..."`. Combine with `strict` to keep the v0.18.1
+    /// panic-on-unloaded behavior for tests.
+    nested: bool,
+    /// `#[serializer(nested, strict)]` — opt back into the v0.18.1
+    /// strict behavior: panic when the FK isn't loaded. Useful in
+    /// test code where forgetting select_related must trip a hard
+    /// failure rather than render a blank nested object.
+    nested_strict: bool,
+    /// `#[serializer(many = TagSerializer)]` — declare the field as
+    /// a list of nested serializers. Field type must be `Vec<S>`
+    /// where `S` is the inner serializer. The macro initializes the
+    /// field to `Vec::new()` in `from_model` and emits a typed
+    /// `set_<field>(&mut self, models: &[<S::Model>])` helper that
+    /// maps each model row through `S::from_model`. Auto-load isn't
+    /// possible (the M2M / one-to-many accessor is async); callers
+    /// fetch the children + call the setter post-from_model.
+    many: Option<syn::Type>,
+    /// `#[serializer(slug = "name")]` — render a relation as one of
+    /// its fields.
+    /// Source field on the model must be a `ForeignKey<T>`; the
+    /// macro emits `from_model` glue that walks
+    /// `model.<source>.value()?.<slug>` and clones it. Field type on
+    /// the serializer is typically `String` (whatever type the slug
+    /// column has). When the FK is unloaded the field falls back to
+    /// `Default::default()`, same graceful-degrade contract as
+    /// `nested`. Source defaults to the field name; override with
+    /// `source = "..."`. v0.44.
+    slug: Option<String>,
+    /// `#[serializer(max_length = N)]` — caps
+    /// the character count of a string field on write. Overrides the
+    /// model's `max_length`; when absent the model value is inherited.
+    max_length: Option<u64>,
+    /// `#[serializer(min_length = N)]` — minimum character count.
+    /// Serializer-only (the model has no `min_length` column).
+    min_length: Option<u64>,
+    /// `#[serializer(min = N)]` — inclusive
+    /// integer lower bound; overrides the model's `min` when given.
+    min: Option<i64>,
+    /// `#[serializer(max = N)]` — inclusive
+    /// integer upper bound; overrides the model's `max` when given.
+    max: Option<i64>,
+}
+
+pub(crate) fn parse_serializer_container_attrs(
+    input: &DeriveInput,
+) -> syn::Result<SerializerContainerAttrs> {
+    let mut model: Option<syn::Path> = None;
+    let mut cross_validate: Option<syn::Ident> = None;
+    for attr in &input.attrs {
+        if !attr.path().is_ident("serializer") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("model") {
+                let _eq: syn::Token![=] = meta.input.parse()?;
+                model = Some(meta.input.parse()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("validate") {
+                // #436 — container-level `validate = "fn_name"` for
+                // cross-field validation. Field-level
+                // `#[serializer(validate = "...")]` on a field is
+                // parsed separately in `parse_serializer_field_attrs`.
+                let s: LitStr = meta.value()?.parse()?;
+                cross_validate = Some(syn::Ident::new(&s.value(), s.span()));
+                return Ok(());
+            }
+            Err(meta.error(
+                "unknown serializer container attribute \
+                 (supported: `model`, `validate`)",
+            ))
+        })?;
+    }
+    let model = model.ok_or_else(|| {
+        syn::Error::new_spanned(
+            &input.ident,
+            "`#[serializer(model = SomeModel)]` is required",
+        )
+    })?;
+    Ok(SerializerContainerAttrs {
+        model,
+        cross_validate,
+    })
+}
+
+/// The `#[serde(...)]` keys the Serializer derive honours. Its own
+/// `Serialize` impl would otherwise drop them silently.
+#[derive(Default)]
+pub(crate) struct SerdeWireAttrs {
+    rename_ser: Option<String>,
+    rename_de: Option<String>,
+    skip_ser: bool,
+    skip_de: bool,
+    skip_ser_if: Option<syn::ExprPath>,
+}
+
+/// A serde `rename_all` rule, applied to a `snake_case` field name.
+#[derive(Clone, Copy)]
+pub(crate) enum SerdeRenameRule {
+    Lower,
+    Upper,
+    Pascal,
+    Camel,
+    ScreamingSnake,
+    Kebab,
+    ScreamingKebab,
+}
+
+impl SerdeRenameRule {
+    fn parse(s: &LitStr) -> syn::Result<Self> {
+        Ok(match s.value().as_str() {
+            "lowercase" | "snake_case" => Self::Lower,
+            "UPPERCASE" => Self::Upper,
+            "PascalCase" => Self::Pascal,
+            "camelCase" => Self::Camel,
+            "SCREAMING_SNAKE_CASE" => Self::ScreamingSnake,
+            "kebab-case" => Self::Kebab,
+            "SCREAMING-KEBAB-CASE" => Self::ScreamingKebab,
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    s,
+                    "unknown serde `rename_all` rule",
+                ));
+            }
+        })
+    }
+
+    /// Same output as serde's own field renaming.
+    fn apply(self, field: &str) -> String {
+        match self {
+            Self::Lower => field.to_owned(),
+            Self::Upper | Self::ScreamingSnake => field.to_ascii_uppercase(),
+            Self::Pascal | Self::Camel => {
+                let mut out = String::new();
+                let mut cap = matches!(self, Self::Pascal);
+                for ch in field.chars() {
+                    if ch == '_' {
+                        cap = !out.is_empty() || matches!(self, Self::Pascal);
+                    } else if cap {
+                        out.push(ch.to_ascii_uppercase());
+                        cap = false;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                out
+            }
+            Self::Kebab => field.replace('_', "-"),
+            Self::ScreamingKebab => field.to_ascii_uppercase().replace('_', "-"),
+        }
+    }
+}
+
+/// Consume the value of a `serde` key the derive does not act on.
+pub(crate) fn skip_serde_meta_value(meta: &syn::meta::ParseNestedMeta) -> syn::Result<()> {
+    if meta.input.peek(syn::Token![=]) {
+        let _: syn::Expr = meta.value()?.parse()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        let _: proc_macro2::Group = meta.input.parse()?;
+    }
+    Ok(())
+}
+
+/// `rename = "x"` or `rename(serialize = "a", deserialize = "b")`.
+pub(crate) fn parse_serde_rename(
+    meta: &syn::meta::ParseNestedMeta,
+    mut set: impl FnMut(bool, LitStr) -> syn::Result<()>,
+) -> syn::Result<()> {
+    if meta.input.peek(syn::Token![=]) {
+        let s: LitStr = meta.value()?.parse()?;
+        set(true, s.clone())?;
+        return set(false, s);
+    }
+    meta.parse_nested_meta(|inner| {
+        let is_ser = inner.path.is_ident("serialize");
+        if !is_ser && !inner.path.is_ident("deserialize") {
+            return Err(inner.error("expected `serialize` or `deserialize`"));
+        }
+        set(is_ser, inner.value()?.parse()?)
+    })
+}
+
+/// Container `rename_all` rules: (serialize, deserialize).
+pub(crate) fn parse_serde_container_rules(
+    input: &DeriveInput,
+) -> syn::Result<(Option<SerdeRenameRule>, Option<SerdeRenameRule>)> {
+    let (mut ser, mut de) = (None, None);
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename_all") {
+                return parse_serde_rename(&meta, |is_ser, s| {
+                    let rule = Some(SerdeRenameRule::parse(&s)?);
+                    if is_ser {
+                        ser = rule;
+                    } else {
+                        de = rule;
+                    }
+                    Ok(())
+                });
+            }
+            skip_serde_meta_value(&meta)
+        })?;
+    }
+    Ok((ser, de))
+}
+
+pub(crate) fn parse_serde_field_attrs(field: &syn::Field) -> syn::Result<SerdeWireAttrs> {
+    let mut out = SerdeWireAttrs::default();
+    for attr in field.attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename") {
+                return parse_serde_rename(&meta, |is_ser, s| {
+                    if is_ser {
+                        out.rename_ser = Some(s.value());
+                    } else {
+                        out.rename_de = Some(s.value());
+                    }
+                    Ok(())
+                });
+            }
+            if meta.path.is_ident("skip") {
+                out.skip_ser = true;
+                out.skip_de = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("skip_serializing") {
+                out.skip_ser = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("skip_deserializing") {
+                out.skip_de = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("skip_serializing_if") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.skip_ser_if = Some(s.parse()?);
+                return Ok(());
+            }
+            skip_serde_meta_value(&meta)
+        })?;
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_serializer_field_attrs(
+    field: &syn::Field,
+) -> syn::Result<SerializerFieldAttrs> {
+    let mut out = SerializerFieldAttrs::default();
+    for attr in &field.attrs {
+        if !attr.path().is_ident("serializer") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("read_only") {
+                out.read_only = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("write_only") {
+                out.write_only = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("skip") {
+                out.skip = true;
+                return Ok(());
+            }
+            if meta.path.is_ident("source") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.source = Some(s.value());
+                return Ok(());
+            }
+            if meta.path.is_ident("method") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.method = Some(s.value());
+                return Ok(());
+            }
+            if meta.path.is_ident("validate") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.validate = Some(s.value());
+                return Ok(());
+            }
+            if meta.path.is_ident("many") {
+                let _eq: syn::Token![=] = meta.input.parse()?;
+                out.many = Some(meta.input.parse()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("nested") {
+                out.nested = true;
+                // Optional strict flag inside parentheses:
+                //   #[serializer(nested(strict))]
+                if meta.input.peek(syn::token::Paren) {
+                    meta.parse_nested_meta(|inner| {
+                        if inner.path.is_ident("strict") {
+                            out.nested_strict = true;
+                            return Ok(());
+                        }
+                        Err(inner.error("unknown nested sub-attribute (supported: `strict`)"))
+                    })?;
+                }
+                return Ok(());
+            }
+            if meta.path.is_ident("slug") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.slug = Some(s.value());
+                return Ok(());
+            }
+            if meta.path.is_ident("max_length") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.max_length = Some(lit.base10_parse::<u64>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("min_length") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.min_length = Some(lit.base10_parse::<u64>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("min") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.min = Some(lit.base10_parse::<i64>()?);
+                return Ok(());
+            }
+            if meta.path.is_ident("max") {
+                let lit: syn::LitInt = meta.value()?.parse()?;
+                out.max = Some(lit.base10_parse::<i64>()?);
+                return Ok(());
+            }
+            Err(meta.error(
+                "unknown serializer field attribute (supported: \
+                 `read_only`, `write_only`, `source`, `skip`, `method`, \
+                 `validate`, `nested`, `many`, `slug`, `max_length`, \
+                 `min_length`, `min`, `max`)",
+            ))
+        })?;
+    }
+    // Validate: read_only + write_only is nonsensical
+    if out.read_only && out.write_only {
+        return Err(syn::Error::new_spanned(
+            field,
+            "a field cannot be both `read_only` and `write_only`",
+        ));
+    }
+    if out.method.is_some() && out.source.is_some() {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`method` and `source` are mutually exclusive — `method` computes \
+             the value from a method, `source` reads it from a different model field",
+        ));
+    }
+    if out.slug.is_some() && (out.method.is_some() || out.nested || out.many.is_some()) {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`slug` is mutually exclusive with `method`, `nested`, and `many` \
+             — pick one strategy for populating the field",
+        ));
+    }
+    Ok(out)
+}
+
+pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let root = rustango_root();
+    let struct_name = &input.ident;
+    let struct_name_lit = struct_name.to_string();
+
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            struct_name,
+            "Serializer can only be derived on structs",
+        ));
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Err(syn::Error::new_spanned(
+            struct_name,
+            "Serializer requires a struct with named fields",
+        ));
+    };
+
+    let container = parse_serializer_container_attrs(input)?;
+    let model_path = &container.model;
+
+    // Classify each field. `ty` is only consumed by the
+    // `#[cfg(feature = "openapi")]` block below, but we always
+    // capture it to keep the field-info build a single pass.
+    #[allow(dead_code)]
+    struct FieldInfo {
+        ident: syn::Ident,
+        ty: syn::Type,
+        attrs: SerializerFieldAttrs,
+        serde: SerdeWireAttrs,
+        /// JSON key in the output / in a request body.
+        ser_name: String,
+        de_name: String,
+    }
+    let (ser_rule, de_rule) = parse_serde_container_rules(input)?;
+    let mut fields_info: Vec<FieldInfo> = Vec::new();
+    for field in &named.named {
+        let ident = field.ident.clone().expect("named field has ident");
+        let attrs = parse_serializer_field_attrs(field)?;
+        let serde = parse_serde_field_attrs(field)?;
+        let name = ident_name(&ident);
+        let wire = |rename: &Option<String>, rule: Option<SerdeRenameRule>| {
+            rename
+                .clone()
+                .unwrap_or_else(|| rule.map_or_else(|| name.clone(), |r| r.apply(&name)))
+        };
+        fields_info.push(FieldInfo {
+            ser_name: wire(&serde.rename_ser, ser_rule),
+            de_name: wire(&serde.rename_de, de_rule),
+            ident,
+            ty: field.ty.clone(),
+            attrs,
+            serde,
+        });
+    }
+
+    // Generate from_model body: struct literal with each field assigned.
+    let from_model_fields = fields_info.iter().map(|fi| {
+        let ident = &fi.ident;
+        if let Some(_inner) = &fi.attrs.many {
+            // Many — collection field. Initialize empty; caller
+            // populates via the macro-emitted set_<field> helper
+            // after fetching the M2M children.
+            quote! { #ident: ::std::vec::Vec::new() }
+        } else if let Some(method) = &fi.attrs.method {
+            // SerializerMethodField: call Self::<method>(&model) to
+            // compute the value. Method signature must be
+            // `fn <method>(model: &T) -> <field type>`.
+            let method_ident = syn::Ident::new(method, ident.span());
+            quote! { #ident: Self::#method_ident(model) }
+        } else if let Some(slug_field) = &fi.attrs.slug {
+            // v0.44 — SlugRelatedField. Source defaults to the field
+            // name on this struct; override via `source = "..."`. The
+            // source field on the model is expected to be a
+            // `ForeignKey<T>`; the slug field on the parent is named
+            // by the attribute value. When the FK is unloaded the
+            // field falls back to `Default::default()` — same
+            // graceful-degrade contract as `nested`; a NULL
+            // `Option<ForeignKey>` renders `None`.
+            let src_name = fi
+                .attrs
+                .source
+                .as_deref()
+                .unwrap_or(&ident_name(&fi.ident))
+                .to_owned();
+            let src_ident = ident_from_name(&src_name, ident.span());
+            let slug_ident = syn::Ident::new(slug_field, ident.span());
+            quote! {
+                #ident: #root::__rt::serializer::LoadedRelation::render(
+                    &model.#src_ident,
+                    |__loaded| ::core::clone::Clone::clone(&__loaded.#slug_ident),
+                    ::core::default::Default::default,
+                )
+            }
+        } else if fi.attrs.nested {
+            // Nested serializer. Source defaults to the field name on
+            // this struct; override via `source = "..."`. The source
+            // field on the model is a `ForeignKey<T>` or
+            // `Option<ForeignKey<T>>`, read through `LoadedRelation`.
+            //
+            // Behavior matrix (tweakable per-field):
+            //   * FK loaded   → nested object materializes via
+            //                   ChildSerializer::from_model(parent).
+            //   * FK unloaded → fall back to ChildSerializer::default()
+            //                   (so prod doesn't crash on a missing
+            //                   prefetch — just renders a blank nested
+            //                   object). Add `#[serializer(nested(
+            //                   strict))]` to keep the v0.18.1
+            //                   panic-on-unloaded behavior for tests
+            //                   that want hard guardrails.
+            //   * NULL `Option<ForeignKey>` → `None` in an `Option<Child>`
+            //                   field (JSON null), strict or not.
+            let src_name = fi.attrs.source.as_deref().unwrap_or(&ident_name(&fi.ident)).to_owned();
+            let src_ident = ident_from_name(&src_name, ident.span());
+            let unloaded = if fi.attrs.nested_strict {
+                let panic_msg = format!(
+                    "nested(strict) serializer for `{ident}` requires `model.{src_name}` to be loaded — \
+                     call .get(&pool).await? or .select_related(\"{src_name}\") on the model first",
+                );
+                quote! { || ::core::panic!("{}", #panic_msg) }
+            } else {
+                quote! { ::core::default::Default::default }
+            };
+            quote! {
+                #ident: #root::__rt::serializer::LoadedRelation::render(
+                    &model.#src_ident,
+                    |__loaded| #root::__rt::serializer::ModelSerializer::from_model(__loaded),
+                    #unloaded,
+                )
+            }
+        } else if fi.attrs.write_only || fi.attrs.skip {
+            // Not read from model — use default
+            quote! { #ident: ::core::default::Default::default() }
+        } else if let Some(src) = &fi.attrs.source {
+            let src_ident = ident_from_name(src, ident.span());
+            quote! { #ident: ::core::clone::Clone::clone(&model.#src_ident) }
+        } else {
+            quote! { #ident: ::core::clone::Clone::clone(&model.#ident) }
+        }
+    });
+
+    // is_writable predicate (also used by writable_lits /
+    // writable_source_lits below).
+    let is_writable = |fi: &&FieldInfo| {
+        !fi.attrs.read_only
+            && !fi.attrs.skip
+            && !fi.serde.skip_de
+            && fi.attrs.method.is_none()
+            && !fi.attrs.nested
+            && fi.attrs.many.is_none()
+            && fi.attrs.slug.is_none()
+    };
+
+    // Declarative field constraints: one block
+    // per writable field, run inside `validate()`. Each resolves its
+    // bounds as the serializer attr when given (`#[serializer(max_length
+    // = N)]`), else the model's `FieldSchema` (`max_length` / `min` /
+    // `max` / `choices`), then dispatches on the field's JSON value via
+    // `forms::validators::check_value` (string → length/choices, integer
+    // → min/max).
+    let opt_usize = |v: Option<u64>| match v {
+        Some(n) => {
+            let n = n as usize;
+            quote!(::core::option::Option::Some(#n))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    #[cfg(feature = "openapi")]
+    let opt_u64 = |v: Option<u64>| match v {
+        Some(n) => quote!(::core::option::Option::Some(#n)),
+        None => quote!(::core::option::Option::None),
+    };
+    let opt_i64 = |v: Option<i64>| match v {
+        Some(n) => quote!(::core::option::Option::Some(#n)),
+        None => quote!(::core::option::Option::None),
+    };
+    let constraint_blocks: Vec<_> = fields_info
+        .iter()
+        .filter(is_writable)
+        .map(|fi| {
+            let ident = &fi.ident;
+            let fname = &fi.de_name;
+            let mname = fi
+                .attrs
+                .source
+                .clone()
+                .unwrap_or_else(|| ident_name(&fi.ident));
+            let attr_max_len = opt_usize(fi.attrs.max_length);
+            let attr_min_len = opt_usize(fi.attrs.min_length);
+            let attr_min = opt_i64(fi.attrs.min);
+            let attr_max = opt_i64(fi.attrs.max);
+            // A bound the field's type cannot take is a compile error, not a no-op.
+            let ty = &fi.ty;
+            let len_check = (fi.attrs.max_length.is_some() || fi.attrs.min_length.is_some())
+                .then(|| quote! { #root::__rt::forms::validators::assert_length_bounded::<#ty>(); });
+            let num_check = (fi.attrs.min.is_some() || fi.attrs.max.is_some())
+                .then(|| quote! { #root::__rt::forms::validators::assert_number_bounded::<#ty>(); });
+            quote! {
+                #len_check
+                #num_check
+                if __sent(#fname) {
+                    let __sf = <#model_path as #root::__rt::core::Model>::SCHEMA.field(#mname);
+                    let __max_length: ::core::option::Option<usize> = #attr_max_len
+                        .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+                    let __min_length: ::core::option::Option<usize> = #attr_min_len;
+                    let __min: ::core::option::Option<i64> =
+                        #attr_min.or_else(|| __sf.and_then(|__f| __f.min));
+                    let __max: ::core::option::Option<i64> =
+                        #attr_max.or_else(|| __sf.and_then(|__f| __f.max));
+                    let __choices = __sf.and_then(|__f| __f.choices);
+                    let __v = #root::__rt::serde_json::to_value(&self.#ident)
+                        .unwrap_or(#root::__rt::serde_json::Value::Null);
+                    #root::__rt::forms::validators::check_value(
+                        #fname, &__v, __max_length, __min_length, __min, __max, __choices,
+                        &mut __errors,
+                    );
+                    #root::__rt::forms::validators::check_model_rules(#fname, &__v, __sf, &mut __errors);
+                }
+            }
+        })
+        .collect();
+    let has_constraints = !constraint_blocks.is_empty();
+
+    // Per-field validators. Emit a
+    // `validate(&self)` method that runs each user-defined validator
+    // and aggregates errors into `FormErrors`.
+    let validator_calls: Vec<_> = fields_info
+        .iter()
+        .filter_map(|fi| {
+            let ident = &fi.ident;
+            let name_lit = &fi.de_name;
+            let method = fi.attrs.validate.as_ref()?;
+            let method_ident = syn::Ident::new(method, ident.span());
+            Some(quote! {
+                if __sent(#name_lit) {
+                    if let ::core::result::Result::Err(__e) = Self::#method_ident(&self.#ident) {
+                        __errors.add(#name_lit.to_owned(), __e);
+                    }
+                }
+            })
+        })
+        .collect();
+    // #436 — cross-field `validate(&self)`. If the
+    // container declared `#[serializer(validate = "fn_name")]`,
+    // the macro-generated `validate(&self)` runs every per-field
+    // validator first, then calls the user's cross-field method,
+    // merging its `FormErrors` into the per-field errors. Either
+    // alone is enough to emit the wrapper.
+    let cross_validate_call = container.cross_validate.as_ref().map(|method_ident| {
+        quote! {
+            // Merge cross-field errors into the per-field bucket so
+            // a single .validate() call surfaces both layers.
+            if let ::core::result::Result::Err(__cross) = self.#method_ident() {
+                __errors.merge(__cross);
+            }
+        }
+    });
+    let has_validators = !validator_calls.is_empty() || container.cross_validate.is_some();
+    // Anything to run? Declarative constraints (for any writable field) +
+    // per-field validators + cross-field hook.
+    let has_run_validations = has_validators || has_constraints;
+    // Shared body: declarative field constraints first (length / range /
+    // choices, serializer-attr-or-model), then per-field validators, then
+    // the cross-field hook. Field rules run only where `__sent(name)` (#1995).
+    let checks = quote! {
+        let mut __errors = #root::__rt::forms::FormErrors::default();
+        #( #constraint_blocks )*
+        #( #validator_calls )*
+        #cross_validate_call
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    };
+    let validate_body = quote! {
+        let __sent = |_: &str| true;
+        #checks
+    };
+    // PATCH: only the keys the body carries.
+    let validate_patch_body = quote! {
+        let __sent = |__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n));
+        #checks
+    };
+    // Inherent `validate(&self)` — kept for back-compat with direct
+    // `serializer.validate()` calls that don't import `ModelSerializer`.
+    // Emitted only when the serializer declares per-field/cross-field
+    // validators (unchanged rule) so it never collides with a
+    // hand-written inherent `validate`.
+    let validate_method = if has_validators {
+        quote! {
+            impl #struct_name {
+                /// Run the declarative field constraints, every
+                /// `#[serializer(validate = "...")]` per-field validator,
+                /// and (when declared) the container-level cross-field
+                /// validator. Aggregates errors into `FormErrors` keyed by
+                /// the field name. Returns `Ok(())` when all pass.
+                pub fn validate(&self) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                    #validate_body
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+    // Trait-method override so the type-erased ViewSet write path can
+    // dispatch `ModelSerializer::validate` generically. Emitted whenever
+    // there's anything to run (declarative constraints inherited from the
+    // model count); otherwise the trait's default no-op is used.
+    let trait_validate_override = if has_run_validations {
+        quote! {
+            fn validate(&self) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                #validate_body
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    // For every `#[serializer(many = S)]` field, emit a
+    // `pub fn set_<field>(&mut self, models: &[<S::Model>]) -> &mut Self`
+    // helper that maps the parents through `S::from_model`.
+    let many_setters: Vec<_> = fields_info
+        .iter()
+        .filter_map(|fi| {
+            let many_ty = fi.attrs.many.as_ref()?;
+            let ident = &fi.ident;
+            let setter = syn::Ident::new(&format!("set_{}", ident_name(ident)), ident.span());
+            Some(quote! {
+                /// Populate this `many` field by mapping each parent model
+                /// through the inner serializer's `from_model`. Call after
+                /// fetching the M2M / one-to-many children since
+                /// `from_model` itself can't await an SQL query.
+                pub fn #setter(
+                    &mut self,
+                    models: &[<#many_ty as #root::__rt::serializer::ModelSerializer>::Model],
+                ) -> &mut Self {
+                    self.#ident = models.iter()
+                        .map(<#many_ty as #root::__rt::serializer::ModelSerializer>::from_model)
+                        .collect();
+                    self
+                }
+            })
+        })
+        .collect();
+    let many_setters_impl = if many_setters.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            impl #struct_name {
+                #( #many_setters )*
+            }
+        }
+    };
+
+    // Generate custom Serialize: skip write_only and serde-skipped fields
+    let output_fields: Vec<_> = fields_info
+        .iter()
+        .filter(|fi| !fi.attrs.write_only && !fi.serde.skip_ser)
+        .collect();
+    // `skip_serializing_if` fields count only when rendered.
+    let output_field_count = output_fields.iter().map(|fi| {
+        let ident = &fi.ident;
+        if let Some(pred) = &fi.serde.skip_ser_if {
+            quote! { + if #pred(&self.#ident) { 0 } else { 1 } }
+        } else {
+            quote! { + 1 }
+        }
+    });
+    let output_field_count = quote! { 0usize #( #output_field_count )* };
+    let serialize_fields = output_fields.iter().map(|fi| {
+        let ident = &fi.ident;
+        let name_lit = &fi.ser_name;
+        if let Some(pred) = &fi.serde.skip_ser_if {
+            quote! {
+                if #pred(&self.#ident) {
+                    __state.skip_field(#name_lit)?;
+                } else {
+                    __state.serialize_field(#name_lit, &self.#ident)?;
+                }
+            }
+        } else {
+            quote! { __state.serialize_field(#name_lit, &self.#ident)?; }
+        }
+    });
+
+    // writable_fields: normal + write_only.
+    // Exclude:
+    //   - `read_only` — server-computed.
+    //   - `skip` — caller sets manually post-from_model.
+    //   - `method` — computed from a Self::fn(&model) call; accepting
+    //     it on write is meaningless.
+    //   - `nested` / `many` — populated from related-model data, not
+    //     from a field on the wire body.
+    // v0.44 fix: pre-v0.44 the macro included `method` / `nested` /
+    // `many` in `writable_fields()`, which made the ViewSet write
+    // path accept those fields from the JSON body and try to bind
+    // them to the SQL UPDATE — a silent no-op at best, a type
+    // mismatch at worst.
+    // (`is_writable` is defined above, near the constraint codegen.)
+    let writable_lits: Vec<_> = fields_info
+        .iter()
+        .filter(is_writable)
+        .map(|fi| fi.de_name.clone())
+        .collect();
+
+    // `writable_source_fields`: the MODEL field names of writable
+    // serializer fields (source-resolved). The ViewSet write path skips
+    // every model column NOT in this set, so `read_only` / `method` /
+    // computed fields a client posts are ignored instead of written.
+    let writable_source_lits: Vec<String> = fields_info
+        .iter()
+        .filter(is_writable)
+        .map(|fi| {
+            fi.attrs
+                .source
+                .clone()
+                .unwrap_or_else(|| ident_name(&fi.ident))
+        })
+        .collect();
+
+    // `readable_source_fields`: model columns the JSON output copies
+    // straight from the model, so `?ordering=` cannot sort on a column
+    // the API never shows (#1845).
+    let readable: Vec<&FieldInfo> = fields_info
+        .iter()
+        .filter(|fi| {
+            !fi.attrs.write_only
+                && !fi.serde.skip_ser
+                && !fi.attrs.skip
+                && fi.attrs.method.is_none()
+                && !fi.attrs.nested
+                && fi.attrs.many.is_none()
+                && fi.attrs.slug.is_none()
+        })
+        .collect();
+    let readable_source_lits: Vec<String> = readable
+        .iter()
+        .map(|fi| {
+            fi.attrs
+                .source
+                .clone()
+                .unwrap_or_else(|| ident_name(&fi.ident))
+        })
+        .collect();
+    // Their JSON keys, so the ViewSet finds a renamed cursor column.
+    let readable_lits: Vec<String> = readable.iter().map(|fi| fi.ser_name.clone()).collect();
+
+    // `from_writable_json`: build a partial instance for input
+    // validation. Writable fields are parsed from the JSON body (keyed
+    // by serializer field name); every other field defaults. Per-field
+    // type errors collect into `FormErrors` keyed by the field name.
+    // Construction is field-by-field (not `Self::default()`) so it works
+    // for serializers regardless of a struct-level `Default`.
+    let from_writable_json_inits: Vec<_> = fields_info
+        .iter()
+        .map(|fi| {
+            let ident = &fi.ident;
+            let fname = &fi.de_name;
+            let ty = &fi.ty;
+            if is_writable(&fi) {
+                quote! {
+                    #ident: match __obj.and_then(|__o| __o.get(#fname)) {
+                        ::core::option::Option::Some(__v) => {
+                            match #root::__rt::serde_json::from_value::<#ty>(
+                                ::core::clone::Clone::clone(__v),
+                            ) {
+                                ::core::result::Result::Ok(__x) => __x,
+                                ::core::result::Result::Err(__e) => {
+                                    __errors.add(#fname.to_owned(), __e.to_string());
+                                    ::core::default::Default::default()
+                                }
+                            }
+                        }
+                        ::core::option::Option::None => ::core::default::Default::default(),
+                    }
+                }
+            } else {
+                quote! { #ident: ::core::default::Default::default() }
+            }
+        })
+        .collect();
+    // `validate_patch`: overlay each sent writable field on the stored row.
+    let patch_overlays: Vec<_> = fields_info
+        .iter()
+        .filter(is_writable)
+        .map(|fi| {
+            let ident = &fi.ident;
+            let fname = &fi.de_name;
+            let ty = &fi.ty;
+            quote! {
+                if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get(#fname)) {
+                    match #root::__rt::serde_json::from_value::<#ty>(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __merged.#ident = __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add(#fname.to_owned(), __e.to_string());
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    let patch_validate_call = if has_run_validations {
+        quote! { __merged.__rustango_validate_patch(__obj) }
+    } else {
+        quote! { let _ = &__merged; ::core::result::Result::Ok(()) }
+    };
+    let patch_validate_helper = if has_run_validations {
+        quote! {
+            impl #struct_name {
+                #[doc(hidden)]
+                fn __rustango_validate_patch(
+                    &self,
+                    __obj: ::core::option::Option<&#root::__rt::serde_json::Map<::std::string::String, #root::__rt::serde_json::Value>>,
+                ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                    #validate_patch_body
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    // OpenAPI: emit `impl OpenApiSchema` when our `openapi` feature is on.
+    // Only includes fields shown in JSON output (skips write_only). For each
+    // `Option<T>` field, omit from `required` and add `.nullable()`.
+    let openapi_impl = {
+        #[cfg(feature = "openapi")]
+        {
+            let property_calls = output_fields.iter().map(|fi| {
+                let name_lit = &fi.ser_name;
+                let ty = &fi.ty;
+                let nullable_call = if is_option(ty) {
+                    quote! { .nullable() }
+                } else {
+                    quote! {}
+                };
+                // The bounds `validate()` enforces on a written field.
+                let limits_call = is_writable(fi).then(|| {
+                    let mname = fi
+                        .attrs
+                        .source
+                        .clone()
+                        .unwrap_or_else(|| ident_name(&fi.ident));
+                    let (a, b, c, d) = (
+                        opt_u64(fi.attrs.max_length),
+                        opt_u64(fi.attrs.min_length),
+                        opt_i64(fi.attrs.min),
+                        opt_i64(fi.attrs.max),
+                    );
+                    quote! {
+                        .field_limits(
+                            <#model_path as #root::__rt::core::Model>::SCHEMA.field(#mname),
+                            #a, #b, #c, #d,
+                        )
+                    }
+                });
+                quote! {
+                    .property(
+                        #name_lit,
+                        <#ty as #root::__rt::openapi::OpenApiSchema>::openapi_schema()
+                            #limits_call
+                            #nullable_call,
+                    )
+                }
+            });
+            let required_lits: Vec<_> = output_fields
+                .iter()
+                .filter(|fi| !is_option(&fi.ty) && fi.serde.skip_ser_if.is_none())
+                .map(|fi| fi.ser_name.clone())
+                .collect();
+            quote! {
+                impl #root::__rt::openapi::OpenApiSchema for #struct_name {
+                    fn openapi_schema() -> #root::__rt::openapi::Schema {
+                        #root::__rt::openapi::Schema::object()
+                            #( #property_calls )*
+                            .required([ #( #required_lits ),* ])
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "openapi"))]
+        {
+            quote! {}
+        }
+    };
+
+    // The other tables a `nested`, `many` or `slug` field renders rows of.
+    let related_tables = fields_info.iter().filter_map(|fi| {
+        let name = &fi.ser_name;
+        if let Some(inner) = &fi.attrs.many {
+            return Some(quote! {
+                (#name, <<#inner as #root::__rt::serializer::ModelSerializer>::Model
+                    as #root::__rt::core::Model>::SCHEMA.table)
+            });
+        }
+        if !(fi.attrs.nested || fi.attrs.slug.is_some()) {
+            return None;
+        }
+        let src_name = fi
+            .attrs
+            .source
+            .as_deref()
+            .unwrap_or(&ident_name(&fi.ident))
+            .to_owned();
+        let src_ident = ident_from_name(&src_name, fi.ident.span());
+        Some(quote! {
+            (#name, #root::__rt::serializer::relation_table(|__m: &#model_path| &__m.#src_ident))
+        })
+    });
+
+    Ok(quote! {
+        impl #root::__rt::serializer::ModelSerializer for #struct_name {
+            type Model = #model_path;
+
+            fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
+                ::std::vec![ #( #related_tables ),* ]
+            }
+
+            fn from_model(model: &Self::Model) -> Self {
+                Self {
+                    #( #from_model_fields ),*
+                }
+            }
+
+            fn writable_fields() -> &'static [&'static str] {
+                &[ #( #writable_lits ),* ]
+            }
+
+            fn writable_source_fields() -> &'static [&'static str] {
+                &[ #( #writable_source_lits ),* ]
+            }
+
+            fn readable_source_fields() -> &'static [&'static str] {
+                &[ #( #readable_source_lits ),* ]
+            }
+
+            fn readable_fields() -> &'static [&'static str] {
+                &[ #( #readable_lits ),* ]
+            }
+
+            fn from_writable_json(
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<Self, #root::__rt::forms::FormErrors> {
+                let mut __errors = #root::__rt::forms::FormErrors::default();
+                let __obj = __body.as_object();
+                let __out = Self {
+                    #( #from_writable_json_inits ),*
+                };
+                if __errors.is_empty() {
+                    ::core::result::Result::Ok(__out)
+                } else {
+                    ::core::result::Result::Err(__errors)
+                }
+            }
+
+            fn validate_patch(
+                __stored: &Self::Model,
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                let mut __errors = #root::__rt::forms::FormErrors::default();
+                let __obj = __body.as_object();
+                #[allow(unused_mut)]
+                let mut __merged = <Self as #root::__rt::serializer::ModelSerializer>::from_model(__stored);
+                #( #patch_overlays )*
+                if !__errors.is_empty() {
+                    return ::core::result::Result::Err(__errors);
+                }
+                #patch_validate_call
+            }
+
+            #trait_validate_override
+        }
+
+        #patch_validate_helper
+
+        impl #root::__rt::serde::Serialize for #struct_name {
+            fn serialize<S>(&self, serializer: S)
+                -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: #root::__rt::serde::Serializer,
+            {
+                use #root::__rt::serde::ser::SerializeStruct;
+                let mut __state = serializer.serialize_struct(
+                    #struct_name_lit,
+                    #output_field_count,
+                )?;
+                #( #serialize_fields )*
+                __state.end()
+            }
+        }
+
+        #openapi_impl
+
+        #validate_method
+
+        #many_setters_impl
+    })
+}
+
+/// Returns true if `ty` looks like `Option<T>` (any path ending in `Option`).
+/// Only used by the `openapi`-gated emission of `OpenApiSchema`; muted
+/// when the feature is off.
+#[cfg_attr(not(feature = "openapi"), allow(dead_code))]
+fn is_option(ty: &syn::Type) -> bool {
+    if let syn::Type::Path(p) = ty {
+        if let Some(last) = p.path.segments.last() {
+            return last.ident == "Option";
+        }
+    }
+    false
+}
