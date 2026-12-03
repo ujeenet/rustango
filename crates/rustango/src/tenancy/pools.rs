@@ -323,6 +323,12 @@ impl RegistryConnect for sqlx::MySql {
     }
 }
 
+/// The registry pool a schema-mode [`TenantPool`] rides on. Opaque: the
+/// framework builds and reads it, app code only sees the schema name.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone)]
+pub struct RegistryPool(PgPool);
+
 #[derive(Debug)]
 pub enum TenantPool<DB: Database = DefaultTenantDb> {
     /// Tenant data is in a schema in the (Postgres) registry DB. The
@@ -331,7 +337,10 @@ pub enum TenantPool<DB: Database = DefaultTenantDb> {
     /// by language — `SET search_path` doesn't exist on MySQL or
     /// SQLite. Constructed only by `impl TenantPools<sqlx::Postgres>`.
     #[cfg(feature = "postgres")]
-    Schema { schema: String, registry: PgPool },
+    Schema {
+        schema: String,
+        registry: RegistryPool,
+    },
     /// Tenant data is in a dedicated DB. Pool is owned by this variant
     /// and shared via `Arc` so callers can clone cheaply.
     Database { pool: Arc<sqlx::Pool<DB>> },
@@ -384,7 +393,7 @@ impl TenantPool<sqlx::Postgres> {
     #[must_use]
     pub fn pool(&self) -> &PgPool {
         match self {
-            Self::Schema { registry, .. } => registry,
+            Self::Schema { registry, .. } => &registry.0,
             Self::Database { pool } => pool,
         }
     }
@@ -1818,7 +1827,7 @@ impl TenantPools<sqlx::Postgres> {
                 let schema = org.effective_schema().to_owned();
                 Ok(TenantPool::Schema {
                     schema,
-                    registry: self.registry.clone(),
+                    registry: RegistryPool(self.registry.clone()),
                 })
             }
             StorageMode::Database => {
@@ -1846,9 +1855,10 @@ impl TenantPools<sqlx::Postgres> {
         match self.pool_for_org(org).await? {
             // No cache: a pool per call would connect per request.
             // A tenant role logs in on its own, so it cannot borrow a registry connection.
-            TenantPool::Schema { schema, registry }
-                if self.config.max_cached_scoped_pools == 0 && !self.config.schema_tenant_roles =>
-            {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } if self.config.max_cached_scoped_pools == 0 && !self.config.schema_tenant_roles => {
                 // Two registry round trips per acquire; caching scoped pools avoids them.
                 let timeout = self.config.database_pool_acquire_timeout;
                 let path = TenantSearchPath::open(&registry, &schema, FallThrough::Refuse, timeout)
@@ -1869,7 +1879,10 @@ impl TenantPools<sqlx::Postgres> {
                     .await?;
                 Ok(tc)
             }
-            TenantPool::Schema { schema, registry } => {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } => {
                 let pool = self
                     .schema_mode_pool(org, schema.clone(), registry, PoolUse::Held)
                     .await?;
@@ -1930,7 +1943,10 @@ impl TenantPools<sqlx::Postgres> {
     /// the schema-mode dedicated pool build.
     pub async fn scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
         match self.pool_for_org(org).await? {
-            TenantPool::Schema { schema, registry } => {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } => {
                 self.schema_mode_pool(org, schema, registry, PoolUse::Queries)
                     .await
             }
