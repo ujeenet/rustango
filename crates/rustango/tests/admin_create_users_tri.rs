@@ -5,11 +5,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::auth::User;
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user_pool;
-use rustango::tenancy::User;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -162,8 +162,8 @@ async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
     let before = chrono::Utc::now() - chrono::Duration::minutes(5);
     let (status, html) = send(pool, Method::POST, "/rustango_orgs", body).await;
     assert!(status.is_redirection(), "{status}: {html}");
-    let org = rustango::tenancy::Org::objects()
-        .where_(rustango::tenancy::Org::slug.eq(slug.to_owned()))
+    let org = rustango::core::tenant::Org::objects()
+        .where_(rustango::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(pool)
         .await
         .unwrap()

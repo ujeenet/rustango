@@ -139,7 +139,7 @@ pub enum KeyBy {
 /// A [`KeyBy::Tenant`] bucket.
 pub(crate) enum TenantBucket {
     #[cfg(feature = "tenancy")]
-    Tenant(crate::tenancy::TenantSlug),
+    Tenant(crate::core::tenant::TenantSlug),
     /// One shared bucket: `<global>`, `<no-tenant>` or `<unknown-tenant>`.
     Fixed(&'static str),
 }
@@ -159,7 +159,7 @@ impl TenantBucket {
 pub(crate) async fn tenant_bucket(req: Request<Body>) -> (Request<Body>, TenantBucket) {
     #[cfg(feature = "tenancy")]
     {
-        use crate::tenancy::RequestTenant;
+        use crate::core::tenant::RequestTenant;
         // Nothing to tell tenants apart by: never the `Global` bucket by mistake.
         if RequestTenant::unmounted(req.extensions()) {
             warn_unmounted_tenant_key();

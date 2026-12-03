@@ -20,7 +20,7 @@ const STRONG: &str = "brand-new-strong-password-7!";
 /// One tenant database holding user 1.
 async fn tenant_db() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     let sq = match &pool {

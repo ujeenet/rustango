@@ -19,8 +19,8 @@
 //! Run: `DATABASE_URL=... cargo test --test cookbook_chapter06b_user_extractors -- --test-threads=1 --nocapture`
 //!
 //! [`SessionUser`]: rustango::tenancy::extractors::SessionUser
-//! [`CurrentUser`]: rustango::tenancy::CurrentUser
-//! [`AuthenticatedUser`]: rustango::tenancy::AuthenticatedUser
+//! [`CurrentUser`]: rustango::auth::CurrentUser
+//! [`AuthenticatedUser`]: rustango::auth::AuthenticatedUser
 //! [`ApiKeyBackend`]: rustango::tenancy::auth_backends::ApiKeyBackend
 
 use std::process::{Child, Command, Stdio};
@@ -155,13 +155,13 @@ impl rustango::tenancy::OrgResolver for CookbookTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &rustango::sql::Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(rustango::testkit::org_with(|o| {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = TENANT.to_owned();
             o.display_name = TENANT.to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.database_url = None;
         })))
     }

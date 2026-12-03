@@ -96,7 +96,7 @@ async fn full_agent_loop() {
     // 3. Grant the skill to the agent.
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "e2e-bot",
         "greeter",
     )
@@ -133,7 +133,7 @@ async fn full_agent_loop() {
     let token = issue_agent_token(
         &jwt,
         agent_id,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -142,9 +142,13 @@ async fn full_agent_loop() {
     .expect("issue");
 
     // 6. Verify the token (what the guarded endpoint does each request).
-    let agent = verify_agent_token(&jwt, &token, &rustango::tenancy::TenantSlug::new(1, "acme"))
-        .await
-        .expect("verify");
+    let agent = verify_agent_token(
+        &jwt,
+        &token,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .await
+    .expect("verify");
     assert_eq!(agent.tools, vec!["echo"]);
 
     // 7. tools/list shows only the granted tool.

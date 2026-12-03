@@ -168,8 +168,8 @@ impl TestClient {
     pub fn force_login_tenant_user(
         &self,
         secret: &crate::tenancy::session::SessionSecret,
-        tenant: &crate::tenancy::TenantSlug,
-        user: &crate::tenancy::User,
+        tenant: &crate::core::tenant::TenantSlug,
+        user: &crate::auth::User,
         ttl_secs: i64,
     ) -> &Self {
         use crate::tenancy::tenant_console;
@@ -1769,13 +1769,13 @@ mod tests {
     // ---------------- force_login (tenancy) ----------------
 
     #[cfg(feature = "tenancy")]
-    fn acme() -> crate::tenancy::TenantSlug {
-        crate::tenancy::TenantSlug::new(1, "acme")
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     #[cfg(feature = "tenancy")]
-    fn user_with_id(id: i64) -> crate::tenancy::User {
-        crate::tenancy::User {
+    fn user_with_id(id: i64) -> crate::auth::User {
+        crate::auth::User {
             id: crate::sql::Auto::Set(id),
             ..crate::testkit::user()
         }
@@ -1812,10 +1812,10 @@ mod tests {
             .unwrap();
 
         // Cross-tenant replay fails — the slug binding holds.
-        let globex = crate::tenancy::TenantSlug::new(2, "globex");
+        let globex = crate::core::tenant::TenantSlug::new(2, "globex");
         assert!(decode(&secret, &globex, &cookie).is_err());
         // So does a tenant that reused the slug after a purge.
-        let heir = crate::tenancy::TenantSlug::new(2, "acme");
+        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
         assert!(decode(&secret, &heir, &cookie).is_err());
     }
 

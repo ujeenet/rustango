@@ -7,9 +7,9 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::viewset::{OwnedBy, ViewSet};
+use rustango::auth::Principal;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::tenancy::Principal;
 use rustango::{Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;

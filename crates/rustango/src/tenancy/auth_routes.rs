@@ -4,7 +4,7 @@
 //! verify JWTs against the per-tenant `rustango_users` table —
 //! [`crate::tenancy::jwt_lifecycle::JwtLifecycle`] for the token
 //! lifecycle, [`crate::tenancy::password::verify`] for the Argon2id
-//! check, [`crate::tenancy::auth::User`] for the user row. But every
+//! check, [`crate::auth::User`] for the user row. But every
 //! tenancy project re-implements the same `POST /api/auth/login`
 //! handler, ~50 lines of boilerplate. This module is that handler,
 //! plus the standard surface (refresh / logout / me).
@@ -45,11 +45,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::core::tenant::TenantSlug;
 use crate::sql::sqlx::Database;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
-use crate::tenancy::TenantSlug;
 
 // ---------------------------------------------------------------- Config
 
@@ -435,13 +435,13 @@ impl RefreshSession {
     const SAT: &'static str = "sat";
     const FAM: &'static str = "fam";
 
-    fn start(auth: &JwtAuth, user: &crate::tenancy::auth::User) -> Self {
+    fn start(auth: &JwtAuth, user: &crate::auth::User) -> Self {
         Self::for_user(&auth.0.pwf_secret, user)
     }
 
     pub(crate) fn for_user(
         pwf_secret: &crate::auth::signed_cookie::SessionSecret,
-        user: &crate::tenancy::auth::User,
+        user: &crate::auth::User,
     ) -> Self {
         Self {
             pwf: crate::auth::signed_cookie::PasswordFingerprint::of(
@@ -478,11 +478,7 @@ impl RefreshSession {
 
     /// The one session check every bearer path runs: family unrevoked,
     /// under the cap, and `user`'s row still admits it (#2119, #2247).
-    pub(crate) async fn admits(
-        &self,
-        check: &SessionCheck<'_>,
-        user: &crate::tenancy::auth::User,
-    ) -> bool {
+    pub(crate) async fn admits(&self, check: &SessionCheck<'_>, user: &crate::auth::User) -> bool {
         let now = chrono::Utc::now().timestamp();
         if check
             .cap_secs
@@ -524,7 +520,7 @@ impl JwtAuth {
 /// The login pair for `user` on `tenant`: hook claims, then the router's own.
 fn issue_login_pair(
     auth: &JwtAuth,
-    user: &crate::tenancy::auth::User,
+    user: &crate::auth::User,
     user_id: i64,
     tenant: &TenantSlug,
 ) -> Result<crate::tenancy::jwt_lifecycle::JwtTokenPair, crate::tenancy::jwt_lifecycle::JwtIssueError>
@@ -543,7 +539,7 @@ fn issue_login_pair(
 /// every refresh run the hook, so a demotion reaches the next refresh.
 fn session_claims(
     auth: &JwtAuth,
-    user: &crate::tenancy::auth::User,
+    user: &crate::auth::User,
     user_id: i64,
     tenant: &TenantSlug,
     session: &RefreshSession,
@@ -628,11 +624,11 @@ async fn login_in(
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
     use crate::auth::login_throttle::LoginRefused;
+    use crate::auth::User;
     use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
     };
-    use crate::tenancy::auth::User;
 
     let tenant = bound_tenant(&auth, &t)?;
     let meta = meta_from_parts(&extensions, &headers, Some("/auth/login"));
@@ -817,9 +813,9 @@ async fn refresh_in(
     // minting a fresh pair; #1854 — and that its session is still live.
     // Same uniform 401 as other refresh failures.
     let user = {
+        use crate::auth::User;
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
-        use crate::tenancy::auth::User;
         let users: Vec<User> = User::objects()
             .where_(User::id.eq(claims.sub))
             .fetch(t.pool())
@@ -1056,8 +1052,8 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 /// Mount it on the routes that need a user, not on `/auth/login` or
 /// `/auth/refresh` — those are how a client gets a token in the first place.
 ///
-/// [`AuthenticatedUser`]: crate::tenancy::AuthenticatedUser
-/// [`Principal`]: crate::tenancy::Principal
+/// [`AuthenticatedUser`]: crate::auth::AuthenticatedUser
+/// [`Principal`]: crate::auth::Principal
 /// [`OwnedBy`]: crate::api::viewset::OwnedBy
 ///
 /// It serves the tenant of whichever context is mounted, on any backend.
@@ -1103,13 +1099,12 @@ async fn bearer_in(
     let Some(id) = user.id.get().copied() else {
         return unauthorized("invalid or expired token");
     };
-    req.extensions_mut()
-        .insert(crate::tenancy::AuthenticatedUser {
-            id,
-            username: user.username.clone(),
-            is_superuser: user.is_superuser,
-        });
-    req.extensions_mut().insert(crate::tenancy::Principal::user(
+    req.extensions_mut().insert(crate::auth::AuthenticatedUser {
+        id,
+        username: user.username.clone(),
+        is_superuser: user.is_superuser,
+    });
+    req.extensions_mut().insert(crate::auth::Principal::user(
         id,
         user.is_superuser,
         Some(t.org.slug.clone()),
@@ -1123,7 +1118,7 @@ async fn session_user(
     auth: &JwtAuth,
     token: &str,
     t: &TenantScope,
-) -> Result<Option<crate::tenancy::auth::User>, Response> {
+) -> Result<Option<crate::auth::User>, Response> {
     // The reason is deliberately not echoed: "expired" vs "wrong tenant"
     // vs "revoked" tells a prober which of those they achieved.
     session_user_in(auth, token, &bound_tenant(auth, t)?, t.pool())
@@ -1145,7 +1140,7 @@ async fn session_user_in(
     token: &str,
     tenant: &TenantSlug,
     pool: &crate::sql::Pool,
-) -> Result<Option<crate::tenancy::auth::User>, SessionLookup> {
+) -> Result<Option<crate::auth::User>, SessionLookup> {
     let claims = auth
         .0
         .jwt
@@ -1159,7 +1154,7 @@ async fn session_user_in(
     let Some(session) = RefreshSession::read(&claims.custom) else {
         return Ok(None);
     };
-    let users: Vec<crate::tenancy::auth::User> = crate::tenancy::auth::User::objects()
+    let users: Vec<crate::auth::User> = crate::auth::User::objects()
         .filter("id", user_id)
         .fetch(pool)
         .await
@@ -1234,7 +1229,7 @@ mod tests {
     use super::*;
 
     /// `testkit::org()` with an id, as a registry row has.
-    fn org() -> crate::tenancy::Org {
+    fn org() -> crate::core::tenant::Org {
         crate::testkit::org_with(|o| {
             o.id = crate::sql::Auto::Set(1);
         })
@@ -1539,10 +1534,10 @@ mod tests {
 
     /// A shared in-memory SQLite, so the held `Tenant` conn and the pool agree.
     #[cfg(feature = "sqlite")]
-    async fn verify_env(name: &str) -> (JwtAuth, crate::sql::Pool, crate::tenancy::auth::User) {
+    async fn verify_env(name: &str) -> (JwtAuth, crate::sql::Pool, crate::auth::User) {
         let url = format!("sqlite:file:{name}?mode=memory&cache=shared");
         let pool = crate::sql::Pool::connect(&url).await.unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
@@ -1558,7 +1553,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    fn login_access(auth: &JwtAuth, user: &crate::tenancy::auth::User) -> String {
+    fn login_access(auth: &JwtAuth, user: &crate::auth::User) -> String {
         let id = user.id.get().copied().unwrap();
         issue_login_pair(auth, user, id, &tenant()).unwrap().access
     }
@@ -1617,11 +1612,9 @@ mod tests {
 
         let token = login_access(&auth, &user);
         assert_eq!(auth.verify_for_tenant(&token, &t).await, Ok(id));
-        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
-            &pool, id, None, 0,
-        )
-        .await
-        .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::auth::User>(&pool, id, None, 0)
+            .await
+            .unwrap();
         assert!(auth.verify_for_tenant(&token, &t).await.is_err(), "logout");
     }
 
@@ -1643,7 +1636,7 @@ mod tests {
 
     /// A tenant pool with one user, and a `JwtAuth` capped at `cap` seconds.
     #[cfg(feature = "sqlite")]
-    async fn refresh_env(cap: i64) -> (JwtAuth, crate::sql::Pool, crate::tenancy::auth::User) {
+    async fn refresh_env(cap: i64) -> (JwtAuth, crate::sql::Pool, crate::auth::User) {
         refresh_env_with(cap, 0).await
     }
 
@@ -1651,7 +1644,7 @@ mod tests {
     async fn refresh_env_with(
         cap: i64,
         grace: i64,
-    ) -> (JwtAuth, crate::sql::Pool, crate::tenancy::auth::User) {
+    ) -> (JwtAuth, crate::sql::Pool, crate::auth::User) {
         refresh_env_cfg(Config {
             refresh_absolute_ttl_secs: cap,
             refresh_reuse_grace_secs: grace,
@@ -1662,17 +1655,15 @@ mod tests {
 
     /// [`refresh_env`] with `cfg`; the signing key is set here.
     #[cfg(feature = "sqlite")]
-    async fn refresh_env_cfg(
-        cfg: Config,
-    ) -> (JwtAuth, crate::sql::Pool, crate::tenancy::auth::User) {
+    async fn refresh_env_cfg(cfg: Config) -> (JwtAuth, crate::sql::Pool, crate::auth::User) {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
             .await
             .unwrap();
-        let mut user = crate::tenancy::auth::User {
+        let mut user = crate::auth::User {
             password_hash: "$argon2id$old".into(),
             ..crate::testkit::user()
         };
@@ -1728,7 +1719,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    fn login(auth: &JwtAuth, user: &crate::tenancy::auth::User) -> String {
+    fn login(auth: &JwtAuth, user: &crate::auth::User) -> String {
         let id = user.id.get().copied().unwrap();
         issue_login_pair(auth, user, id, &tenant()).unwrap().refresh
     }
@@ -1756,15 +1747,13 @@ mod tests {
         let second = rotate(&auth, &pool, &first).await.expect("rotates before");
 
         let id = user.id.get().copied().unwrap();
-        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
-            &pool, id, None, 0,
-        )
-        .await
-        .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::auth::User>(&pool, id, None, 0)
+            .await
+            .unwrap();
         assert_eq!(rotate(&auth, &pool, &second).await, None, "chain ended");
 
         // A login right after the logout, even in its second, refreshes.
-        user = crate::tenancy::auth::User::objects()
+        user = crate::auth::User::objects()
             .filter("id", id)
             .fetch(&pool)
             .await
@@ -1850,7 +1839,7 @@ mod tests {
         let store: Arc<dyn crate::auth::jti_store::JtiStore> =
             Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
@@ -1881,9 +1870,7 @@ mod tests {
                     .map(|u| u.map(|u| u.id))
             }
         };
-        let pair = |user: &crate::tenancy::auth::User| {
-            issue_login_pair(&auth, user, id, &tenant()).unwrap()
-        };
+        let pair = |user: &crate::auth::User| issue_login_pair(&auth, user, id, &tenant()).unwrap();
 
         let p = pair(&user);
         assert_eq!(check(p.access.clone()).await.ok(), Some(Some(id)));
@@ -1904,11 +1891,9 @@ mod tests {
 
         let access = pair(&user).access;
         assert_eq!(check(access.clone()).await.ok(), Some(Some(id)));
-        crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::User>(
-            &pool, id, None, 0,
-        )
-        .await
-        .unwrap();
+        crate::auth::signed_cookie::revoke_sessions::<crate::auth::User>(&pool, id, None, 0)
+            .await
+            .unwrap();
         assert!(
             matches!(check(access).await, Err(AuthError::InvalidToken)),
             "logout-all"
@@ -1929,7 +1914,7 @@ mod tests {
             extra_claims: Some(hook),
             ..Config::default()
         });
-        let user = crate::tenancy::auth::User {
+        let user = crate::auth::User {
             id: crate::sql::Auto::Set(1),
             ..crate::testkit::user()
         };
@@ -1948,13 +1933,13 @@ mod tests {
             m
         });
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
             .await
             .unwrap();
-        let mut user = crate::tenancy::auth::User {
+        let mut user = crate::auth::User {
             is_superuser: true,
             ..crate::testkit::user()
         };
@@ -1998,13 +1983,13 @@ mod tests {
             m
         });
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
             .await
             .unwrap();
-        let mut user = crate::tenancy::auth::User {
+        let mut user = crate::auth::User {
             is_superuser: true,
             ..crate::testkit::user()
         };

@@ -346,7 +346,7 @@ async fn refusing_tenant_users(
         .into_iter()
         .filter(|r| r.signup == super::policy::SignupMode::Closed)
         .collect();
-    for row in unlinked::<crate::tenancy::User>(rows, tenant).await? {
+    for row in unlinked::<crate::auth::User>(rows, tenant).await? {
         let why = if row.allow_email_link {
             if linkable.is_none() {
                 linkable = Some(crate::tenancy::member_auth::any_email_linkable(tenant).await?);

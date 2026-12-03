@@ -55,11 +55,11 @@ use tracing::warn;
 
 use super::branding;
 use super::operator_console::flash;
-use super::org::Org;
 use super::pools::{DefaultTenantDb, TenantPools};
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
 use super::TenantSlug;
+use crate::core::tenant::Org;
 use crate::storage::BoxedStorage;
 
 /// Builder for the tenant-aware admin router.
@@ -427,7 +427,7 @@ where
         Ok(None) => return (StatusCode::NOT_FOUND, "tenant not found").into_response(),
         Err(e) => {
             // Logged, not sent: the resolver error can name the registry host.
-            let body = crate::error::server_error_body("tenancy::admin::resolve", &e);
+            let body = crate::error::body::server_error_body("tenancy::admin::resolve", &e);
             return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
         }
     };
@@ -452,20 +452,23 @@ where
     // clone of its cached pool. Schema mode on another backend errors.
     // The request's stored pool when the dispatcher resolved this org.
     let lookup = pools.scoped_pool_dyn(&org);
-    let pool =
-        match super::request_tenant::RequestPool::get_or_lookup(&parts.extensions, &org, lookup)
-            .await
-        {
-            Ok(p) => p,
-            Err(super::TenancyError::Maintenance { .. }) => {
-                return super::TenancyError::maintenance_response()
-            }
-            Err(e) => {
-                // Before the session check, and the text can name the tenant DB host.
-                let body = crate::error::server_error_body("tenancy::admin::pool", &e);
-                return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-            }
-        };
+    let pool = match crate::core::tenant::RequestPool::get_or_lookup(
+        &parts.extensions,
+        &org,
+        lookup,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(super::TenancyError::Maintenance { .. }) => {
+            return super::TenancyError::maintenance_response()
+        }
+        Err(e) => {
+            // Before the session check, and the text can name the tenant DB host.
+            let body = crate::error::body::server_error_body("tenancy::admin::pool", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    };
 
     // Per-tenant auth is opt-in. Without `with_session`, every request
     // goes straight to the inner admin.
@@ -704,8 +707,8 @@ where
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match super::permissions::user_permissions_pool(
-                        super::permissions::UserId::new(user_id),
+                    match crate::auth::permissions::user_permissions_pool(
+                        crate::auth::permissions::UserId::new(user_id),
                         &pool,
                     )
                     .await
@@ -2113,7 +2116,11 @@ pub(super) async fn rule_landing(
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match super::permissions::user_roles_pool(super::permissions::UserId::new(uid), pool).await
+        match crate::auth::permissions::user_roles_pool(
+            crate::auth::permissions::UserId::new(uid),
+            pool,
+        )
+        .await
         {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {

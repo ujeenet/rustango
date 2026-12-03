@@ -16,11 +16,11 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     auto_create_permissions_pool, has_perm_pool, seed_reserved_codename_pool, set_user_perm_pool,
     UserId, ACCESS_ADMIN_CODENAME,
 };
+use rustango::sql::{sqlx, Pool};
 
 async fn fresh_pool() -> Pool {
     let p = sqlx::SqlitePool::connect("sqlite::memory:")
@@ -29,7 +29,7 @@ async fn fresh_pool() -> Pool {
     let pool = Pool::Sqlite(p);
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift);
     // the permission tables come from `ensure_tables_pool` (under test).
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     rustango::testkit::migrate_framework(&pool)

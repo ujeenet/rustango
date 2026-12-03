@@ -135,7 +135,7 @@ async fn sse_in(
     // `auth::authenticate_bearer` for why this stream must not be
     // stricter than the endpoint next to it.
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&extensions, &headers);
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     jwt.bind_registry(t.registry());
@@ -246,7 +246,7 @@ impl StreamCaps {
 }
 
 /// Open streams by `(tenant, agent)` and by tenant, the tenant being its
-/// [`crate::tenancy::TenantSlug::namespace`], so one tenant's count, or a
+/// [`crate::core::tenant::TenantSlug::namespace`], so one tenant's count, or a
 /// purged tenant's with the same slug, never touches another's.
 #[derive(Default)]
 struct OpenStreams {
@@ -434,7 +434,7 @@ mod tests {
             let Ok(minted) = super::super::auth::mint_agent_jwt(
                 &jwt,
                 &pool,
-                &crate::tenancy::TenantSlug::new(1, "acme"),
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
                 "bot",
                 &bot.token,
                 &ip,
@@ -448,7 +448,7 @@ mod tests {
         let Ok((agent, exp)) = super::super::auth::authenticate_bearer_until(
             &jwt,
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &bearer,
             &ip,
         )
@@ -636,7 +636,7 @@ mod tests {
         use http_body_util::BodyExt as _;
         let (pool, agent, token, _) = world(jwt(), false).await;
         let own = agent.tenant_binding();
-        let heir = crate::tenancy::TenantSlug::new(own.org_id + 1, own.slug.clone());
+        let heir = crate::core::tenant::TenantSlug::new(own.org_id + 1, own.slug.clone());
         let agent_id = agent.agent_id;
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_tools_list_changed(&heir, Some(agent_id));
@@ -742,7 +742,7 @@ mod tests {
         let tenant = agent.tenant_binding();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_resources_list_changed(&tenant, None);
-        let other = crate::tenancy::TenantSlug::new(99, "other-tenant");
+        let other = crate::core::tenant::TenantSlug::new(99, "other-tenant");
         for _ in 0..1000 {
             super::super::notifications::notify_tools_list_changed(&other, None);
         }

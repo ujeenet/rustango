@@ -1,7 +1,7 @@
 //! Tenant-scoped **MCP agent** identity (epic #1013, Slice 2 / #1015).
 //!
 //! An `Agent` is a first-class machine identity that lives in a tenant's
-//! database (modeled like [`crate::tenancy::User`], not owned by one).
+//! database (modeled like [`crate::auth::User`], not owned by one).
 //! It authenticates with a `prefix.secret` credential — generated +
 //! verified by [`crate::auth::api_keys`] — and exchanges it for a short-lived
 //! scoped JWT (see [`crate::mcp::auth`]).
@@ -861,7 +861,7 @@ pub async fn unmap_skill_from_permission_pool(
 /// Propagates DB / permission-lookup errors.
 async fn user_entitled_skill_ids(
     pool: &Pool,
-    owner: &crate::tenancy::User,
+    owner: &crate::auth::User,
 ) -> Result<Option<Vec<i64>>, AgentError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -870,7 +870,7 @@ async fn user_entitled_skill_ids(
         return Ok(None);
     }
     let uid = owner.user_id()?;
-    let perms = super::permissions::permissions_of_active_user(uid, pool).await?;
+    let perms = crate::auth::permissions::permissions_of_active_user(uid, pool).await?;
     if perms.is_empty() {
         return Ok(Some(Vec::new()));
     }
@@ -923,7 +923,7 @@ pub async fn resolve_user_agent_grants_pool(
 async fn user_key_grants(
     pool: &Pool,
     agent: &Agent,
-    owner: &crate::tenancy::User,
+    owner: &crate::auth::User,
 ) -> Result<(Vec<String>, Vec<String>), AgentError> {
     if !owner.active {
         return Ok((Vec::new(), Vec::new()));
@@ -961,9 +961,9 @@ async fn fetch_agent(pool: &Pool, agent_id: i64) -> Result<Option<Agent>, AgentE
         .next())
 }
 
-async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<crate::tenancy::User>, AgentError> {
+async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<crate::auth::User>, AgentError> {
     use crate::sql::FetcherPool as _;
-    Ok(crate::tenancy::User::objects()
+    Ok(crate::auth::User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1241,7 +1241,7 @@ pub async fn agent_auth_state_pool(
 pub async fn agent_owner_is_active_pool(pool: &Pool, user_id: i64) -> Result<bool, AgentError> {
     use crate::sql::FetcherPool as _;
 
-    Ok(crate::tenancy::User::objects()
+    Ok(crate::auth::User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1282,7 +1282,7 @@ pub async fn agent_token_still_valid_pool(
 /// these rows, so a request reads each of them once. Never cache one.
 pub(crate) struct LiveAgent {
     pub(crate) agent: Agent,
-    owner: Option<crate::tenancy::User>,
+    owner: Option<crate::auth::User>,
 }
 
 impl LiveAgent {

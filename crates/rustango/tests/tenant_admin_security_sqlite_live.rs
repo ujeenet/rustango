@@ -7,14 +7,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
 };
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::permissions::{
-    auto_create_permissions_pool, set_user_perm_pool, Permission,
-};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -138,7 +136,7 @@ struct Env {
     secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::tenancy::TenantSlug,
+    bound: rustango::core::tenant::TenantSlug,
     host: String,
     _pools: Arc<TenantPools<sqlx::Sqlite>>,
     _dir: tempfile::TempDir,
@@ -171,13 +169,13 @@ async fn boot() -> Env {
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&registry).await.expect("seed org");
-    let bound = rustango::tenancy::TenantSlug::of(&org).expect("org id");
+    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
 
     let tenant = rustango::sql::Pool::connect(&tenant_url)
         .await
@@ -243,7 +241,7 @@ impl Env {
         let uid = user.id.get().copied().unwrap();
         for p in perms {
             set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(uid),
+                rustango::auth::permissions::UserId::new(uid),
                 p,
                 true,
                 &self.tenant,

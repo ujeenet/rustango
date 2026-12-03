@@ -66,10 +66,10 @@ use axum::Json;
 
 use crate::http::webhook::{verify_signature, SignatureFormat};
 
-use super::org::{BackendKind, StorageMode};
 use super::preflight::Preflight;
 use super::provision::{DatabaseSource, ProvisionRequest, TenantProvisioner, TenantStorage};
 use super::provision_store::{self as store, RunState};
+use crate::core::tenant::{BackendKind, StorageMode};
 
 /// Where a new tenant's database URL comes from.
 #[derive(Debug, Clone)]
@@ -232,7 +232,7 @@ impl std::fmt::Debug for ProvisionPayload {
             .field("host_pattern", &self.host_pattern)
             .field(
                 "database_url",
-                &super::org::redacted_url(self.database_url.as_deref()),
+                &crate::core::tenant::redacted_url(self.database_url.as_deref()),
             )
             .field("admin_email", &self.admin_email)
             .field("admin_username", &self.admin_username)

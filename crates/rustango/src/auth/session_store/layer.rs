@@ -218,7 +218,7 @@ where
         Box::pin(async move {
             let (mut parts, body) = req.into_parts();
             #[cfg(feature = "tenancy")]
-            if !allow_global && crate::tenancy::RequestTenant::unmounted(&parts.extensions) {
+            if !allow_global && crate::core::tenant::RequestTenant::unmounted(&parts.extensions) {
                 return Ok(status(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "SessionLayer has no tenant context: mount it inside the tenant router, \
@@ -866,7 +866,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn sessions_stay_with_their_tenant() {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         let app = app(store());
         let send_as = |uri: &'static str, tenant: RequestTenant, sid: Option<String>| {
             let app = app.clone();

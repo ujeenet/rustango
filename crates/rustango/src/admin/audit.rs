@@ -160,7 +160,7 @@ impl AppState {
 /// `true` when a hook narrows which of `table`'s rows a request may see.
 fn row_limited(table: &str) -> bool {
     !super::queryset_hooks::for_table(table).is_empty()
-        || super::object_permissions::has_hook(table, "view")
+        || crate::auth::object_permissions::has_hook(table, "view")
 }
 
 /// The feed's mounted path: `audit_url` is relative to the admin prefix.

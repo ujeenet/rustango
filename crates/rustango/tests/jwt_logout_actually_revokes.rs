@@ -27,10 +27,10 @@ use std::sync::Arc;
 
 use axum::http::Request;
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::core::tenant::TenantSlug;
 use rustango::sql::Pool;
 use rustango::tenancy::auth_backends::{AuthBackend, JwtBackend};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::TenantSlug;
 
 fn secret() -> Vec<u8> {
     vec![7u8; 32]
@@ -46,7 +46,7 @@ fn in_memory() -> JwtLifecycle {
 /// User 42 in an in-memory SQLite, from `User::SCHEMA` so the DDL can't drift.
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users");
     // Irrefutable in a sqlite-only build, refutable once another backend

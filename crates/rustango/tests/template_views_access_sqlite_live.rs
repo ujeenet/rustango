@@ -174,11 +174,11 @@ async fn list_view_refuses_a_page_past_the_offset_cap() {
 #[cfg(feature = "tenancy")]
 mod gated {
     use super::*;
-    use rustango::tenancy::middleware::AuthenticatedUser;
+    use rustango::auth::AuthenticatedUser;
 
     async fn framework_pool() -> Pool {
         let p = pool().await;
-        rustango::testkit::create_tables_for::<rustango::tenancy::User>(&p)
+        rustango::testkit::create_tables_for::<rustango::auth::User>(&p)
             .await
             .unwrap();
         rustango::testkit::migrate_framework(&p).await.unwrap();
@@ -210,15 +210,15 @@ mod gated {
     pub(super) fn of_acme(req: Request<Body>, id: i64, is_superuser: bool) -> Request<Body> {
         let mut req = signed_in(req, id, is_superuser);
         req.extensions_mut()
-            .insert(rustango::tenancy::TenantSlug::new(1, "acme"));
+            .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
         req
     }
 
     async fn grant(p: &Pool, actions: &[&str]) {
         for a in actions {
             let cn = format!("tv_access_post.{a}");
-            rustango::tenancy::permissions::set_user_perm_pool(
-                rustango::tenancy::permissions::UserId::new(5),
+            rustango::auth::permissions::set_user_perm_pool(
+                rustango::auth::permissions::UserId::new(5),
                 &cn,
                 true,
                 p,
@@ -258,8 +258,8 @@ mod gated {
             .router("/posts", tera(), p.clone());
         let mut req = signed_in(delete_post(), 5, true);
         req.extensions_mut()
-            .insert(rustango::tenancy::RequestTenant::Tenant(
-                rustango::tenancy::TenantSlug::new(1, "acme"),
+            .insert(rustango::core::tenant::RequestTenant::Tenant(
+                rustango::core::tenant::TenantSlug::new(1, "acme"),
             ));
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
@@ -325,8 +325,8 @@ mod gated {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(rows(&p).await, 1, "no denied request may delete");
 
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,
             &p,
@@ -361,8 +361,8 @@ mod gated {
     #[tokio::test]
     async fn bulk_actions_need_the_write_codenames() {
         let p = framework_pool().await;
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.view",
             true,
             &p,
@@ -474,7 +474,7 @@ mod tenant {
             sqlx::query(sql).execute(&sq).await.unwrap();
         }
         let pool = Pool::Sqlite(sq.clone());
-        rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+        rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
             .await
             .unwrap();
         rustango::testkit::migrate_framework(&pool).await.unwrap();
@@ -488,8 +488,8 @@ mod tenant {
         let org = rustango::testkit::org_with(|o| {
             o.id = Auto::Set(1);
             o.slug = "acme".into();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(url);
         });
         let ctx = context(org).await;
@@ -503,8 +503,8 @@ mod tenant {
     #[tokio::test]
     async fn the_tenant_gate_binds_the_credential_to_the_tenant() {
         let (app, pool) = app().await;
-        rustango::tenancy::permissions::set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(5),
+        rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,
             &pool,
@@ -516,7 +516,7 @@ mod tenant {
         let mut foreign = signed_in(delete_post(), 5, false);
         foreign
             .extensions_mut()
-            .insert(rustango::tenancy::TenantSlug::new(2, "globex"));
+            .insert(rustango::core::tenant::TenantSlug::new(2, "globex"));
         let res = app.clone().oneshot(foreign).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "foreign tenant");
         let res = app

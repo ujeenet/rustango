@@ -371,7 +371,7 @@ drops. An `Org` with no id (one not read from the registry) has no
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` only for an Org that was not read from the registry.

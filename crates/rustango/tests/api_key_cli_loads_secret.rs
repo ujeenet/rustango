@@ -109,7 +109,7 @@ async fn cli_minted_key_verifies_in_a_server_process() {
     let addr: std::net::SocketAddr = "10.64.0.1:1".parse().unwrap();
     let (parts, ()) = axum::http::Request::builder()
         .header("authorization", format!("Bearer {token}"))
-        .extension(rustango::tenancy::TenantSlug::new(1, "acme"))
+        .extension(rustango::core::tenant::TenantSlug::new(1, "acme"))
         .extension(axum::extract::ConnectInfo(addr))
         .body(())
         .unwrap()

@@ -203,7 +203,7 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema_tenant(
     pools: &crate::tenancy::TenantPools,
-    org: &crate::tenancy::Org,
+    org: &crate::core::tenant::Org,
     registry_url: &str,
 ) -> Result<(), crate::tenancy::TenancyError> {
     let dir = tempfile::tempdir().map_err(|e| {
@@ -225,7 +225,7 @@ pub async fn migrate_schema(
 ) -> Result<(), crate::tenancy::TenancyError> {
     let org = org_with(|o| {
         o.slug = schema.to_owned();
-        o.storage_mode = crate::tenancy::StorageMode::Schema;
+        o.storage_mode = crate::core::tenant::StorageMode::Schema;
         o.schema_name = Some(schema.to_owned());
     });
     migrate_schema_tenant(pools, &org, registry_url).await
@@ -316,12 +316,12 @@ pub fn routed_args<S: AsRef<str>>(args: &[S]) -> Vec<String> {
     out
 }
 
-/// A valid unsaved [`Org`](crate::tenancy::Org): [`Org::new`](crate::tenancy::Org::new)
+/// A valid unsaved [`Org`](crate::core::tenant::Org): [`Org::new`](crate::core::tenant::Org::new)
 /// for `acme`, shown as `Acme`. Tweak it with [`org_with`].
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn org() -> crate::tenancy::Org {
-    let mut org = crate::tenancy::Org::new("acme");
+pub fn org() -> crate::core::tenant::Org {
+    let mut org = crate::core::tenant::Org::new("acme");
     org.display_name = "Acme".into();
     org
 }
@@ -329,20 +329,20 @@ pub fn org() -> crate::tenancy::Org {
 /// [`org`] with `f` applied: `org_with(|o| o.slug = "x".into())`.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn org_with(f: impl FnOnce(&mut crate::tenancy::Org)) -> crate::tenancy::Org {
+pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::tenant::Org {
     let mut org = org();
     f(&mut org);
     org
 }
 
-/// A fully-populated tenant [`User`](crate::tenancy::User) with valid
+/// A fully-populated tenant [`User`](crate::auth::User) with valid
 /// defaults, for struct-update construction. `password_hash` is empty —
-/// set it (or use [`crate::tenancy::User`]'s own helpers) when the test
+/// set it (or use [`crate::auth::User`]'s own helpers) when the test
 /// authenticates.
 #[cfg(feature = "tenancy")]
 #[must_use]
-pub fn user() -> crate::tenancy::User {
-    crate::tenancy::User {
+pub fn user() -> crate::auth::User {
+    crate::auth::User {
         id: crate::sql::Auto::Unset,
         username: "alice".into(),
         password_hash: String::new(),
@@ -533,7 +533,7 @@ pub mod sso_admin {
 
 #[cfg(all(test, feature = "tenancy"))]
 mod org_tests {
-    use crate::tenancy::Org;
+    use crate::core::tenant::Org;
 
     /// `org` as JSON, without the clock.
     fn fields(org: &Org) -> serde_json::Value {
@@ -549,8 +549,8 @@ mod org_tests {
             id: crate::sql::Auto::Unset,
             slug: "acme".into(),
             display_name: "Acme".into(),
-            storage_mode: crate::tenancy::StorageMode::Database,
-            backend_kind: crate::tenancy::BackendKind::Postgres,
+            storage_mode: crate::core::tenant::StorageMode::Database,
+            backend_kind: crate::core::tenant::BackendKind::Postgres,
             database_url: None,
             schema_name: None,
             host_pattern: None,
@@ -593,10 +593,10 @@ mod tests {
         // create_framework_tables) because the lib-test build also
         // registers `#[cfg(test)]` fixture models that alias
         // `rustango_users`, which would race the real schema.
-        create_tables_for::<crate::tenancy::Org>(&pool)
+        create_tables_for::<crate::core::tenant::Org>(&pool)
             .await
             .expect("orgs");
-        create_tables_for::<crate::tenancy::User>(&pool)
+        create_tables_for::<crate::auth::User>(&pool)
             .await
             .expect("users");
         create_tables_for::<crate::admin::AdminUser>(&pool)
@@ -614,7 +614,7 @@ mod tests {
             ..admin_user()
         };
         admin.insert(&pool).await.expect("insert admin");
-        let mut user = crate::tenancy::User {
+        let mut user = crate::auth::User {
             username: "alice".into(),
             ..user()
         };

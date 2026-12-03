@@ -124,7 +124,7 @@ pub fn login_required(
 
 /// Predicate-based access gate.
 ///
-/// `predicate` runs against the [`crate::tenancy::auth::User`] row, so
+/// `predicate` runs against the [`crate::auth::User`] row, so
 /// it can read any field. On `true` the request continues. On `false`,
 /// or when the request is anonymous, it redirects to `login_url` with
 /// `?next=`, like [`login_required`].
@@ -157,7 +157,7 @@ pub fn user_passes_test<F>(
                   + 'static,
 > + Clone
 where
-    F: Fn(&crate::tenancy::auth::User) -> bool + Send + Sync + 'static,
+    F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
     let cfg = Arc::new(LoginRequiredConfig {
         login_url: login_url.into(),
@@ -179,7 +179,7 @@ async fn handle_user_passes_test<F>(
     next: Next,
 ) -> Response
 where
-    F: Fn(&crate::tenancy::auth::User) -> bool + Send + Sync + 'static,
+    F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
@@ -227,7 +227,7 @@ pub fn user_passes_test_or_403<F>(
                   + 'static,
 > + Clone
 where
-    F: Fn(&crate::tenancy::auth::User) -> bool + Send + Sync + 'static,
+    F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
     let pred = Arc::new(predicate);
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
@@ -239,7 +239,7 @@ where
 #[cfg(feature = "tenancy")]
 async fn handle_user_passes_test_or_403<F>(pred: Arc<F>, req: Request<Body>, next: Next) -> Response
 where
-    F: Fn(&crate::tenancy::auth::User) -> bool + Send + Sync + 'static,
+    F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
     use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
@@ -378,11 +378,11 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// Anonymous requests redirect to `login_url` with `?next=`. A signed-in
 /// user without the codename gets `403 Forbidden`. Superusers skip the
 /// codename check: the bypass lives in
-/// [`crate::tenancy::permissions::has_perm_pool`].
+/// [`crate::auth::permissions::has_perm_pool`].
 ///
 /// ```ignore
 /// use rustango::auth::decorators::permission_required;
-/// use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
+/// use rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
 ///
 /// // Gate the framework admin behind the reserved codename. Existing
 /// // superusers keep working (bypass is automatic); non-superusers
@@ -489,7 +489,7 @@ async fn handle_permission_required(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::tenancy::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
+    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
         Ok(has) => has,
         Err(e) => return perm_read_failed(&e),
     };
@@ -564,7 +564,7 @@ async fn handle_permission_required_or_403(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::tenancy::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
+    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
         Ok(has) => has,
         Err(e) => return perm_read_failed(&e),
     };
@@ -1009,9 +1009,8 @@ mod tests {
         // Compile-only: pin the signature so the predicate can be a
         // closure over locals. The body never runs.
         let _ = || {
-            let _layer = user_passes_test("/login", |u: &crate::tenancy::auth::User| {
-                u.is_superuser && u.active
-            });
+            let _layer =
+                user_passes_test("/login", |u: &crate::auth::User| u.is_superuser && u.active);
         };
     }
 

@@ -82,7 +82,7 @@ impl SessionUser {
             None => return Ok(None),
         };
 
-        let Some(tenant) = crate::tenancy::TenantSlug::of(&org) else {
+        let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
             return Ok(None);
         };
         let payload = match tenant_console::decode(keys.session, &tenant, &cookie_value) {

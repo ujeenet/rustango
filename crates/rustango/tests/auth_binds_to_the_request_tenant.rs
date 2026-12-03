@@ -50,8 +50,8 @@ impl OrgResolver for HostResolver {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -66,7 +66,7 @@ async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 
 /// The tenant `require_auth` resolved, as seen by `Principal`.
 async fn tenant_of(parts: axum::http::request::Parts) -> String {
-    rustango::tenancy::Principal::from_parts(&parts)
+    rustango::auth::Principal::from_parts(&parts)
         .and_then(|p| p.tenant)
         .unwrap_or_default()
 }
@@ -102,7 +102,7 @@ fn b64(input: &str) -> String {
 /// in-memory database alive for the duration of the test.
 async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool {
     let pool = rustango::sql::Pool::connect(url).await.expect("tenant db");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("users table");
     if let Some((username, password)) = user {
@@ -240,8 +240,8 @@ impl OrgResolver for PortSlugResolver {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = "alpha".to_owned();
             o.display_name = "alpha".to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = None;
         })))
     }
@@ -289,7 +289,7 @@ async fn a_port_resolved_tenant_authenticates() {
 #[tokio::test]
 async fn another_bound_tenant_is_refused() {
     let (app, template) = build_app("bound");
-    let app = app.layer(axum::Extension(rustango::tenancy::TenantSlug::new(
+    let app = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
         1, "beta",
     )));
     let _alpha = tenant_db(
@@ -375,7 +375,7 @@ async fn auth_layer_refusals_are_json() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "unauthorized");
 
-    let bound = app.layer(axum::Extension(rustango::tenancy::TenantSlug::new(
+    let bound = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
         1, "beta",
     )));
     let (status, body) = call_full(&bound, "alpha.localhost", Some("ann:s3cret")).await;
@@ -412,8 +412,8 @@ async fn a_viewset_permission_read_error_is_a_503() {
     });
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     use rustango::core::Model as _;
-    let app = rustango::api::viewset::ViewSet::for_model(rustango::tenancy::User::SCHEMA, &["id"])
-        .permissions_for_model::<rustango::tenancy::User>()
+    let app = rustango::api::viewset::ViewSet::for_model(rustango::auth::User::SCHEMA, &["id"])
+        .permissions_for_model::<rustango::auth::User>()
         .tenant_router("/users")
         .require_auth(backends)
         .layer(axum::Extension(ctx));
@@ -443,9 +443,9 @@ async fn a_decorator_permission_read_error_is_a_503() {
         encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
     };
     let (_, template, alpha) = alpha_without_perm_tables("decperm").await;
-    let ann: Vec<rustango::tenancy::User> = {
+    let ann: Vec<rustango::auth::User> = {
         use rustango::sql::FetcherPool as _;
-        rustango::tenancy::User::objects()
+        rustango::auth::User::objects()
             .filter("username", "ann")
             .fetch(&alpha)
             .await
@@ -454,7 +454,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
         *ann[0].id.get().expect("saved"),
-        &rustango::tenancy::TenantSlug::new(1, "alpha"),
+        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann[0].password_hash),
     );
@@ -498,7 +498,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
 #[tokio::test]
 async fn optional_auth_leaves_no_backend_scope_behind() {
     async fn scope(parts: axum::http::request::Parts) -> String {
-        let tenant = parts.extensions.get::<rustango::tenancy::TenantSlug>();
+        let tenant = parts.extensions.get::<rustango::core::tenant::TenantSlug>();
         let ip = parts
             .extensions
             .get::<rustango::auth::login_throttle::ClientIp>();

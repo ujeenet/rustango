@@ -179,7 +179,7 @@ impl PgFleet {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Schema;
-            o.backend_kind = crate::tenancy::BackendKind::Postgres;
+            o.backend_kind = crate::core::tenant::BackendKind::Postgres;
             o.database_url = None;
             o.schema_name = Some(format!("s_{slug}"));
             o.host_pattern = None;
@@ -605,7 +605,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
         o.slug = "m1".into();
         o.display_name = "m1".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = crate::tenancy::BackendKind::Postgres;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("s_m1".into());
         o.host_pattern = None;
@@ -631,7 +631,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
 async fn db_mode_tenants_stay_apart<DB: sqlx::Database>(
     registry_url: String,
     tenants: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -736,7 +736,7 @@ async fn db_mode_tenants_stay_apart_postgres() {
     db_mode_tenants_stay_apart::<sqlx::Postgres>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -756,7 +756,7 @@ async fn db_mode_tenants_stay_apart_mysql() {
     db_mode_tenants_stay_apart::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -770,7 +770,7 @@ async fn db_mode_tenants_stay_apart_sqlite() {
     db_mode_tenants_stay_apart::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -797,7 +797,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     for slug in ["ok", "bad"] {
         let mut o = Org::new(slug.to_owned());
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url(&format!("{slug}.db")));
         o.host_pattern = Some(format!("{slug}.localhost"));
         o.insert(&pools.registry_pool()).await.unwrap();
@@ -907,7 +907,7 @@ async fn boot_logs_what_the_fleet_applied() {
     let first = builder().migrate(&root).await.unwrap();
     let mut o = Org::new("acme".to_owned());
     o.storage_mode = StorageMode::Database;
-    o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+    o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(url("acme.db"));
     o.insert(&first.pools().registry_pool()).await.unwrap();
     put(
@@ -1408,7 +1408,7 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_schema_mode() {
 async fn fk_to_registry_refused_db_mode<DB: sqlx::Database>(
     registry_url: String,
     tenant_url: String,
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -1462,7 +1462,7 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_postgres() {
     fk_to_registry_refused_db_mode::<sqlx::Postgres>(
         r.url.clone(),
         a.url.clone(),
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -1481,7 +1481,7 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql() {
     fk_to_registry_refused_db_mode::<sqlx::MySql>(
         r.url.clone(),
         a.url.clone(),
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -1495,7 +1495,7 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_sqlite() {
     fk_to_registry_refused_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         url("a.db"),
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -1596,7 +1596,7 @@ async fn no_system_ddl(pool: &Pool) {
 async fn upgrade_from_0_69_db_mode<DB: sqlx::Database>(
     registry_url: String,
     tenants: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -1658,7 +1658,7 @@ async fn upgrade_from_0_69_db_mode_postgres() {
     upgrade_from_0_69_db_mode::<sqlx::Postgres>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -1678,7 +1678,7 @@ async fn upgrade_from_0_69_db_mode_mysql() {
     upgrade_from_0_69_db_mode::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -1692,7 +1692,7 @@ async fn upgrade_from_0_69_db_mode_sqlite() {
     upgrade_from_0_69_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -1909,7 +1909,7 @@ async fn registry_models_stay_in_the_registry_schema_mode() {
 async fn registry_models_stay_db_mode<DB: sqlx::Database>(
     registry_url: String,
     tenants: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -1962,7 +1962,7 @@ async fn registry_models_stay_in_the_registry_db_mode_postgres() {
     registry_models_stay_db_mode::<sqlx::Postgres>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -1982,7 +1982,7 @@ async fn registry_models_stay_in_the_registry_db_mode_mysql() {
     registry_models_stay_db_mode::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -1996,7 +1996,7 @@ async fn registry_models_stay_in_the_registry_db_mode_sqlite() {
     registry_models_stay_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -2269,7 +2269,7 @@ async fn mysql_revoke_case(wide_case: bool) {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::MySql;
+            o.backend_kind = crate::core::tenant::BackendKind::MySql;
             o.database_url = Some(url);
             o.schema_name = None;
             o.host_pattern = None;
@@ -2519,7 +2519,7 @@ async fn prune_waits_for_a_behind_database_tenant() {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(url(&format!("{slug}.db")));
             o.schema_name = None;
             o.host_pattern = None;
@@ -2555,7 +2555,7 @@ async fn ledger_ids(pool: &Pool) -> Vec<String> {
 async fn every_database_runs_on_each_database<DB: sqlx::Database>(
     registry_url: String,
     tenants: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -2606,7 +2606,7 @@ async fn every_database_runs_on_each_database<DB: sqlx::Database>(
         "{rep:?}"
     );
     assert_eq!(ledger_ids(&registry).await, ["0001_marks"]);
-    let pg = kind == crate::tenancy::BackendKind::Postgres;
+    let pg = kind == crate::core::tenant::BackendKind::Postgres;
     for url in &tenants {
         let c = Pool::connect(url).await.unwrap();
         assert!(crate::migrate::v2::catalog::read_table(&c, "marks")
@@ -2647,7 +2647,7 @@ async fn every_database_runs_on_each_database_postgres() {
     every_database_runs_on_each_database::<sqlx::Postgres>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -2667,7 +2667,7 @@ async fn every_database_runs_on_each_database_mysql() {
     every_database_runs_on_each_database::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -2681,7 +2681,7 @@ async fn every_database_runs_on_each_database_sqlite() {
     every_database_runs_on_each_database::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -2918,7 +2918,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         o.slug = "pm".into();
         o.display_name = "pm".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = crate::tenancy::BackendKind::Postgres;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
         o.database_url = Some(tenant_url.clone());
         o.schema_name = None;
         o.host_pattern = None;
@@ -3047,7 +3047,7 @@ async fn provisioning_runs_the_v2_chain_in_database_mode() {
         o.slug = "p1".into();
         o.display_name = "p1".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url("p1.db"));
         o.schema_name = None;
         o.host_pattern = None;
@@ -3085,7 +3085,7 @@ async fn a_tenant_schema_named_extensions_is_refused() {
         o.slug = "x1".into();
         o.display_name = "x1".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = crate::tenancy::BackendKind::Postgres;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("extensions".into());
         o.host_pattern = None;
@@ -3127,7 +3127,7 @@ async fn requires_tenants_waits_for_an_unreachable_tenant() {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(db.clone());
             o.schema_name = None;
             o.host_pattern = None;
@@ -3356,7 +3356,7 @@ async fn dbmigrate_routes_through_the_fleet_in_schema_mode() {
 async fn dbmigrate_routes_in_db_mode<DB: sqlx::Database>(
     registry_url: String,
     urls: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -3408,7 +3408,7 @@ async fn dbmigrate_routes_through_the_fleet_in_db_mode_postgres() {
     dbmigrate_routes_in_db_mode::<sqlx::Postgres>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
     )
     .await;
 }
@@ -3428,7 +3428,7 @@ async fn dbmigrate_routes_through_the_fleet_in_db_mode_mysql() {
     dbmigrate_routes_in_db_mode::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -3442,7 +3442,7 @@ async fn dbmigrate_routes_through_the_fleet_in_db_mode_sqlite() {
     dbmigrate_routes_in_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -3646,7 +3646,7 @@ async fn boot_fails_on_a_shutdown_during_the_fleet() {
     let first = builder().migrate(&root).await.unwrap();
     let mut o = Org::new("t1".to_owned());
     o.storage_mode = StorageMode::Database;
-    o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+    o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(url("t1.db"));
     o.insert(&first.pools().registry_pool()).await.unwrap();
     put(
@@ -3939,7 +3939,7 @@ async fn a_refused_fleet_run_writes_nothing() {
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn db_mode_connections_follow_parallel<DB: sqlx::Database>(
     admin: &str,
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
     tenants: usize,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
@@ -3980,7 +3980,7 @@ async fn db_mode_connections_follow_parallel<DB: sqlx::Database>(
     );
     let prefix = format!("rv5\\_dbct\\_{}\\_%", std::process::id());
     let sql = match kind {
-        crate::tenancy::BackendKind::MySql => {
+        crate::core::tenant::BackendKind::MySql => {
             format!("SELECT COUNT(*) FROM information_schema.processlist WHERE db LIKE '{prefix}'")
         }
         _ => format!("SELECT COUNT(*) FROM pg_stat_activity WHERE datname LIKE '{prefix}'"),
@@ -4014,7 +4014,7 @@ async fn db_mode_connections_follow_parallel_postgres() {
     };
     db_mode_connections_follow_parallel::<sqlx::Postgres>(
         &admin,
-        crate::tenancy::BackendKind::Postgres,
+        crate::core::tenant::BackendKind::Postgres,
         12,
     )
     .await;
@@ -4029,7 +4029,7 @@ async fn db_mode_connections_follow_parallel_mysql() {
     };
     db_mode_connections_follow_parallel::<sqlx::MySql>(
         &admin,
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
         12,
     )
     .await;
@@ -4079,7 +4079,7 @@ async fn apply_prints_why_a_tenant_failed() {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(db.clone());
             o.schema_name = None;
             o.host_pattern = None;
@@ -4160,7 +4160,7 @@ async fn a_migrator_refuses_a_database_its_tenant_login_owns() {
         o.slug = "own".into();
         o.display_name = "own".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = crate::tenancy::BackendKind::Postgres;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
         o.database_url = Some(format!("postgres://{login}:pw@{host}/{}", a.name));
         o.schema_name = None;
         o.host_pattern = None;
@@ -4423,7 +4423,7 @@ async fn squash_under_the_fleet_in_schema_mode() {
 async fn squash_under_the_fleet_db_mode<DB: sqlx::Database>(
     registry_url: String,
     urls: [String; 2],
-    kind: crate::tenancy::BackendKind,
+    kind: crate::core::tenant::BackendKind,
 ) where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
@@ -4470,7 +4470,7 @@ async fn squash_under_the_fleet_in_db_mode_mysql() {
     squash_under_the_fleet_db_mode::<sqlx::MySql>(
         r.url.clone(),
         [a.url.clone(), b.url.clone()],
-        crate::tenancy::BackendKind::MySql,
+        crate::core::tenant::BackendKind::MySql,
     )
     .await;
 }
@@ -4484,7 +4484,7 @@ async fn squash_under_the_fleet_in_db_mode_sqlite() {
     squash_under_the_fleet_db_mode::<sqlx::Sqlite>(
         url("registry.db"),
         [url("a.db"), url("b.db")],
-        crate::tenancy::BackendKind::Sqlite,
+        crate::core::tenant::BackendKind::Sqlite,
     )
     .await;
 }
@@ -4585,7 +4585,7 @@ async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(url(&format!("{slug}.db")));
             o.schema_name = None;
             o.host_pattern = None;
@@ -4643,7 +4643,7 @@ async fn a_config_canary_with_no_tenant_does_not_stop_boot() {
         o.slug = "d0".into();
         o.display_name = "d0".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url("d0.db"));
         o.schema_name = None;
         o.host_pattern = None;
@@ -4718,7 +4718,7 @@ impl LiteFleet {
             o.slug = slug.into();
             o.display_name = slug.into();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(url.to_owned());
             o.schema_name = None;
             o.host_pattern = None;

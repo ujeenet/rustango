@@ -185,7 +185,7 @@ impl Drop for RemoveOnDrop {
 
 /// Every request resolves to one tenant on `url`; no registry table needed.
 #[derive(Clone)]
-struct OneTenant(rustango::tenancy::Org);
+struct OneTenant(rustango::core::tenant::Org);
 
 #[async_trait::async_trait]
 impl rustango::tenancy::OrgResolver for OneTenant {
@@ -193,7 +193,7 @@ impl rustango::tenancy::OrgResolver for OneTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &rustango::sql::Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(self.0.clone()))
     }
 }
@@ -314,7 +314,7 @@ async fn order_writes_need_the_change_codename() {
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use rustango::core::Model as _;
-    use rustango::tenancy::permissions;
+    use rustango::auth::permissions;
     use tower::ServiceExt as _;
 
     let Some((url, backend)) = tenant_db("perm") else {
@@ -329,7 +329,7 @@ async fn order_writes_need_the_change_codename() {
             .into();
     let users = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
         pool.dialect(),
-        rustango::tenancy::User::SCHEMA,
+        rustango::auth::User::SCHEMA,
     );
     rustango::sql::raw_execute_pool(&pool, &users, Vec::new())
         .await
@@ -342,7 +342,7 @@ async fn order_writes_need_the_change_codename() {
         "perm-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
-    let mut user = rustango::tenancy::User {
+    let mut user = rustango::auth::User {
         id: rustango::sql::Auto::Unset,
         username: username.clone(),
         password_hash: rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),

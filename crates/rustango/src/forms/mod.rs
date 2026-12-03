@@ -858,7 +858,7 @@ pub struct ModelForm {
 /// The superuser-only fields a form locks until `acting_superuser(true)`.
 #[cfg(feature = "admin")]
 fn default_locks(schema: &'static ModelSchema, update: bool) -> Vec<&'static str> {
-    use crate::admin::object_permissions::{superuser_fields, AdminWrite};
+    use crate::auth::object_permissions::{superuser_fields, AdminWrite};
     let action = if update {
         AdminWrite::Change
     } else {
@@ -1082,7 +1082,7 @@ impl ModelForm {
         #[cfg(feature = "admin")]
         if self.pk_value.is_none() && !self.locked.is_empty() {
             let mut pairs: Vec<_> = columns.into_iter().zip(values).collect();
-            crate::admin::object_permissions::default_locked_flags(
+            crate::auth::object_permissions::default_locked_flags(
                 self.schema,
                 &self.locked,
                 &mut pairs,

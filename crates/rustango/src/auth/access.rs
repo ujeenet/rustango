@@ -124,10 +124,7 @@ impl Caller {
     /// The user an auth layer (`require_auth`, a Bearer or custom backend) proved.
     fn authenticated(parts: &Parts) -> Option<Self> {
         #[cfg(feature = "tenancy")]
-        if let Some(u) = parts
-            .extensions
-            .get::<crate::tenancy::middleware::AuthenticatedUser>()
-        {
+        if let Some(u) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
             return Some(Self {
                 id: u.id,
                 is_superuser: u.is_superuser,
@@ -149,7 +146,7 @@ impl Caller {
         let caller = Self::authenticated(parts);
         #[cfg(feature = "tenancy")]
         {
-            let principal = crate::tenancy::Principal::from_parts(parts);
+            let principal = crate::auth::Principal::from_parts(parts);
             let tenant_bound = principal.as_ref().is_some_and(|p| p.tenant.is_some())
                 || crate::auth::object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
@@ -168,7 +165,7 @@ impl Caller {
     #[cfg(feature = "tenancy")]
     pub(crate) fn on_tenant(
         parts: &Parts,
-        org: &crate::tenancy::Org,
+        org: &crate::core::tenant::Org,
     ) -> Result<Option<Self>, Outcome> {
         match Binding::of(parts, org) {
             Binding::Foreign | Binding::Untenanted => Err(Outcome::Forbidden),
@@ -183,9 +180,8 @@ impl Caller {
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub(crate) fn routed_to_tenant(ext: &axum::http::Extensions) -> bool {
-    use crate::tenancy::RequestTenant;
-    ext.get::<crate::tenancy::request_tenant::DispatchedOrg>()
-        .is_some()
+    use crate::core::tenant::RequestTenant;
+    ext.get::<crate::core::tenant::DispatchedOrg>().is_some()
         || crate::tenancy::extractors::MountedTenantContext::of(ext).is_some()
         || RequestTenant::get(ext).is_some_and(|t| *t != RequestTenant::Global)
 }
@@ -243,8 +239,8 @@ pub(crate) async fn check_codenames(
         }
         // All of them: a second codename narrows, never widens.
         for cn in codenames {
-            match crate::tenancy::permissions::has_perm_pool(
-                crate::tenancy::permissions::UserId::new(caller.id),
+            match crate::auth::permissions::has_perm_pool(
+                crate::auth::permissions::UserId::new(caller.id),
                 cn,
                 pool,
             )
@@ -339,12 +335,12 @@ pub(crate) enum Binding {
 #[cfg(feature = "tenancy")]
 impl Binding {
     #[must_use]
-    pub(crate) fn of(parts: &Parts, org: &crate::tenancy::Org) -> Self {
-        let routed = crate::tenancy::TenantSlug::of(org);
+    pub(crate) fn of(parts: &Parts, org: &crate::core::tenant::Org) -> Self {
+        let routed = crate::core::tenant::TenantSlug::of(org);
         // The org id too: a credential of a purged tenant is not the heir's.
         let other_org = crate::auth::object_permissions::credential_tenant(parts)
             .is_some_and(|c| Some(c) != routed);
-        match crate::tenancy::Principal::from_parts(parts).map(|p| p.tenant) {
+        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant) {
             Some(Some(t)) if t != org.slug || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,

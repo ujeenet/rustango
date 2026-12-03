@@ -179,3 +179,40 @@ mod folds {
         t
     }
 }
+
+#[cfg(feature = "tenancy")]
+mod tenant {
+    use rustango::tenancy::request_tenant::*;
+
+    fn item(t: rustango::tenancy::TenantSlug) -> rustango::core::tenant::TenantSlug {
+        t
+    }
+
+    fn glob(t: RequestTenant) -> rustango::core::tenant::RequestTenant {
+        t
+    }
+
+    fn sub_path(o: rustango::tenancy::Org) -> rustango::core::tenant::Org {
+        o
+    }
+}
+
+#[cfg(feature = "tenancy")]
+mod tenancy_auth {
+    use rustango::tenancy::permissions::*;
+
+    fn glob(r: RoleId) -> rustango::auth::permissions::RoleId {
+        r
+    }
+
+    fn item(u: rustango::tenancy::User) -> rustango::auth::User {
+        u
+    }
+
+    fn sub_path(
+        p: rustango::tenancy::principal::Principal,
+        u: rustango::tenancy::middleware::AuthenticatedUser,
+    ) -> (rustango::auth::Principal, rustango::auth::AuthenticatedUser) {
+        (p, u)
+    }
+}

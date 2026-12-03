@@ -113,7 +113,7 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
         o.slug = slug.clone();
         o.display_name = "Acme Inc".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(slug.clone());
         o.host_pattern = Some(format!("{slug}.app.test"));

@@ -568,7 +568,7 @@ fn key_digest(scope: &str, parts: &Parts, tenant: Option<&str>, key: &str) -> St
 /// Hash the resolved caller; `false` when the request has none.
 #[cfg(feature = "tenancy")]
 fn principal_fields(h: &mut KeyHasher, parts: &Parts) -> bool {
-    use crate::tenancy::{Principal, PrincipalKind};
+    use crate::auth::{Principal, PrincipalKind};
     let Some(p) = Principal::from_parts(parts) else {
         h.field(b"anonymous");
         return false;
@@ -1100,7 +1100,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn same_key_from_two_principals_does_not_replay() {
-        use crate::tenancy::Principal;
+        use crate::auth::Principal;
         let counter = StdArc::new(AtomicUsize::new(0));
         // Stands in for an auth layer mounted outside the idempotency layer.
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(
@@ -1647,7 +1647,7 @@ mod tests {
     /// standing in for an auth layer mounted outside the idempotency layer.
     #[cfg(feature = "tenancy")]
     fn with_test_identity(app: Router) -> Router {
-        use crate::tenancy::{Principal, TenantSlug};
+        use crate::{auth::Principal, core::tenant::TenantSlug};
         app.layer(axum::middleware::from_fn(
             |mut req: Request<Body>, next: Next| async move {
                 let h = req.headers();
@@ -1748,7 +1748,7 @@ mod tests {
             &self,
             parts: &Parts,
             _registry: &crate::sql::Pool,
-        ) -> Result<Option<crate::tenancy::Org>, crate::tenancy::TenancyError> {
+        ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
             Ok(parts
                 .headers
                 .get("x-org")
@@ -1798,7 +1798,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_marked_tenant_keys_the_replay_without_a_context() {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         let counter = StdArc::new(AtomicUsize::new(0));
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache())).layer(
             axum::middleware::from_fn(|mut req: Request<Body>, next: Next| async move {
@@ -1825,7 +1825,7 @@ mod tests {
     /// A counting app on `shared`, marked as tenant `#org:1:t`.
     #[cfg(feature = "tenancy")]
     fn tenant_app(counter: StdArc<AtomicUsize>, shared: BoxedCache) -> Router {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         counting_app(counter, IdempotencyLayer::new(shared)).layer(axum::middleware::from_fn(
             |mut req: Request<Body>, next: Next| async move {
                 req.extensions_mut()
@@ -1878,7 +1878,7 @@ mod tests {
             &self,
             parts: &Parts,
             registry: &crate::sql::Pool,
-        ) -> Result<Option<crate::tenancy::Org>, crate::tenancy::TenancyError> {
+        ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
             if parts.headers.get("x-org").is_some_and(|v| v == "fail") {
                 return Err(crate::tenancy::TenancyError::Validation("down".into()));
             }

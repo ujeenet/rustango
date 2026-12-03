@@ -108,7 +108,7 @@ fn acme_org(database_url: String) -> Org {
     // A registry row has an id; tokens and notifications bind to it.
     o.id = Auto::Set(1);
     o.display_name = "Acme Inc.".into();
-    o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(database_url);
     o.host_pattern = Some("acme.localhost".into());
     o
@@ -141,7 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &["add".into()],
     )
     .await?;
-    let tenant = rustango::tenancy::TenantSlug::of(&org).expect("the org has an id");
+    let tenant = rustango::core::tenant::TenantSlug::of(&org).expect("the org has an id");
     grant_skill_pool(&tenant_pool, &tenant, AGENT_NAME, SKILL_SLUG).await?;
 
     // ── Step 3: mount the agent-guarded MCP router ──────────────────────────

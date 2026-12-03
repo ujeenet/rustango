@@ -397,7 +397,7 @@ struct Tenancy {
     op_secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::tenancy::TenantSlug,
+    bound: rustango::core::tenant::TenantSlug,
     host: String,
     _dir: tempfile::TempDir,
 }
@@ -453,13 +453,13 @@ async fn tenancy(pool: &Pool) -> Tenancy {
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.backend_kind = kind.parse().unwrap();
         o.database_url = Some(url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&db).await.expect("seed org");
-    let bound = rustango::tenancy::TenantSlug::of(&org).expect("org id");
+    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
     let op_secret = SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec());
@@ -994,7 +994,7 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
             .to_owned();
         decode(
             &secret,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &value,
         )
         .unwrap()
@@ -1004,7 +1004,7 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
     let before = iat(mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     ));
     logout(pool, &user).await.expect("logout");
@@ -1015,7 +1015,7 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
     let next = iat(mint_cookie(
         &secret,
         &user,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
     ));
     assert!(next > cut, "the next login lands after the cut-off");

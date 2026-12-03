@@ -46,8 +46,8 @@ fn fake_sqlite_org() -> Org {
     o.id = rustango::sql::Auto::default();
     o.slug = "acme".into();
     o.display_name = "Acme".into();
-    o.storage_mode = rustango::tenancy::StorageMode::Database;
-    o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    o.storage_mode = rustango::core::tenant::StorageMode::Database;
+    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     o.database_url =
         Some("sqlite:file:tenant_extractor_sqlite_test?mode=memory&cache=shared".into());
     o

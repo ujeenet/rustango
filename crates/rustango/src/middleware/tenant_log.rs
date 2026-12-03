@@ -2,7 +2,7 @@
 //! this was.
 //!
 //! `Tenant` is an axum extractor, so the resolved
-//! [`Org`](crate::tenancy::Org) is moved into the handler and the
+//! [`Org`](crate::core::tenant::Org) is moved into the handler and the
 //! logging middleware outside it cannot see the tenant. This module is
 //! the missing slot. [`scope`] opens one per request, the resolver
 //! calls [`record`], and outer middleware reads it with [`current`].

@@ -57,9 +57,9 @@ struct BeginParams {
 }
 
 use super::member_auth;
-use super::org::Org;
 use super::routes::RouteConfig;
 use super::tenant_console::{self, SessionSecret, TenantSessionPayload};
+use crate::core::tenant::Org;
 
 /// A registry-wide SSO provider offered to **every** tenant — the shared
 /// counterpart of the per-tenant [`crate::admin::sso_provider::SsoProvider`].
@@ -824,7 +824,7 @@ mod tests {
     /// Only a superuser adds, changes, deletes or views a shared provider in the admin.
     #[test]
     fn shared_providers_are_superuser_only_in_the_admin() {
-        use crate::admin::object_permissions::is_allowed;
+        use crate::auth::object_permissions::is_allowed;
         let parts = |scoped: bool| {
             let mut p = axum::http::Request::builder()
                 .body(())

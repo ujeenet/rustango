@@ -58,7 +58,7 @@ enum Bucket {
     Shared(String),
     /// One tenant's [`KeyBy::Tenant`] bucket.
     #[cfg(feature = "tenancy")]
-    Tenant(crate::tenancy::TenantSlug),
+    Tenant(crate::core::tenant::TenantSlug),
 }
 
 /// Warn once per process that the limiter could not derive a
@@ -397,7 +397,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn key_by_tenant_counts_each_tenant_apart() {
-        use crate::tenancy::{RequestTenant, TenantSlug};
+        use crate::core::tenant::{RequestTenant, TenantSlug};
         use tower::ServiceExt as _;
         let marked = |key_by: KeyBy| {
             axum::Router::new()

@@ -341,7 +341,7 @@ que una purga borra. Una `Org` sin id (no leída del registry) no tiene
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` solo para una Org que no se leyó del registry.

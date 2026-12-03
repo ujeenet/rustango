@@ -21,11 +21,11 @@ use super::helpers::{
     render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
     url_filterable, FormLayout, ListQuery,
 };
-use super::object_permissions::AdminWrite;
 use super::queryset_hooks::{LinkedWrite, RowScope};
 use super::render;
 use super::templates::render_with_chrome;
 use super::urls::{ActionPerm, AppState, CREATE_SEGMENT};
+use crate::auth::object_permissions::AdminWrite;
 
 /// Render a `data.<key>` cell: read a JSON column at the given key
 /// path and emit an HTML-escaped scalar.
@@ -580,13 +580,13 @@ pub(crate) async fn table_view(
         )
         .await?;
         has_next_skipped = after.iter().any(|row| {
-            crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+            crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
         });
     }
     // The detail page's "view" hook hides a row here too (#2231); the
     // PK filter above already did, unless the table was too big to scan.
     rows.retain(|row| {
-        crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     });
 
     let fk_map = fk_map_for_rows(&state, &parts, model, &rows).await?;
@@ -950,7 +950,7 @@ pub(crate) async fn table_view(
         "plural": if total == 1 { "" } else { "s" },
         "read_only": read_only,
         "can_add": state.can_add(model.table)
-            && crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None),
+            && crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -1331,7 +1331,7 @@ async fn fk_map_for_rows(
     let mut map = fk_map_from_joined_rows_json(state, model, rows);
     for t in fk_display_targets(state, model) {
         // The join gives the name only; an FK on another column needs the pk too.
-        if !crate::admin::object_permissions::has_hook(t.target.table, "view")
+        if !crate::auth::object_permissions::has_hook(t.target.table, "view")
             && t.other_pk().is_none()
         {
             continue;
@@ -1374,7 +1374,7 @@ async fn fk_display_names(
     let scope = RowScope::of(target, parts);
     // A target row its "view" hook denies keeps its raw key (#2231);
     // the hook needs the whole row, not just the two columns.
-    let view_hooked = crate::admin::object_permissions::has_hook(target.table, "view");
+    let view_hooked = crate::auth::object_permissions::has_hook(target.table, "view");
     let pk_field = target.primary_key();
     let columns: Vec<&'static FieldSchema> = if view_hooked {
         target.scalar_fields().collect()
@@ -1392,7 +1392,7 @@ async fn fk_display_names(
         )
         .await?;
         names.extend(rows.iter().filter_map(|row| {
-            if !crate::admin::object_permissions::is_allowed(target.table, "view", parts, Some(row))
+            if !crate::auth::object_permissions::is_allowed(target.table, "view", parts, Some(row))
             {
                 return None;
             }
@@ -1835,7 +1835,7 @@ pub(crate) async fn autocomplete_view(
         results.extend(
             rows.into_iter()
                 .filter(|row| {
-                    crate::admin::object_permissions::is_allowed(
+                    crate::auth::object_permissions::is_allowed(
                         model.table,
                         "view",
                         &parts,
@@ -1895,7 +1895,7 @@ pub(crate) async fn detail_view(
     })?;
 
     // A row the `view` hook hides reads as absent: a 403 would confirm it exists.
-    if !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
 
@@ -2055,11 +2055,11 @@ pub(crate) async fn detail_view(
 /// then hides the section.
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
-    let user_id = crate::tenancy::permissions::UserId::new(pk_raw.parse().ok()?);
-    let roles = crate::tenancy::permissions::user_roles_qs_pool(user_id, &state.pool)
+    let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
+    let roles = crate::auth::permissions::user_roles_qs_pool(user_id, &state.pool)
         .await
         .ok()?;
-    let perms = crate::tenancy::permissions::user_permissions_pool(user_id, &state.pool)
+    let perms = crate::auth::permissions::user_permissions_pool(user_id, &state.pool)
         .await
         .ok()?;
     let roles_ctx = roles
@@ -2094,7 +2094,7 @@ pub(crate) async fn create_form(
     }
     // `has_add_permission(request)` hook. No row exists yet, so the
     // hook gets `None`.
-    if !crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "add",
@@ -2163,7 +2163,7 @@ pub(crate) async fn create_submit(
         });
     }
     // `has_add_permission(request)` hook.
-    if !crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "add",
@@ -2198,7 +2198,11 @@ pub(crate) async fn create_submit(
         }
     };
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
-    super::object_permissions::default_locked_flags(model, &locked.superuser_only, &mut collected);
+    crate::auth::object_permissions::default_locked_flags(
+        model,
+        &locked.superuser_only,
+        &mut collected,
+    );
     if let Err(e) = super::derived_fields::apply(model.table, &mut collected, None).await {
         return Ok(refused(e.as_str().to_owned()).await);
     }
@@ -2453,7 +2457,7 @@ fn deactivates_self(
     let user_tables = [
         super::user::AdminUser::SCHEMA.table,
         #[cfg(feature = "tenancy")]
-        crate::tenancy::auth::User::SCHEMA.table,
+        crate::auth::User::SCHEMA.table,
     ];
     let (Some(session), Some(row)) = (super::session::from_extensions(&parts.extensions), before)
     else {
@@ -2540,10 +2544,10 @@ pub(crate) async fn edit_form(
     })?;
 
     // Hidden is a 404, then the `change` hook a 403, before any inline panel loads.
-    if !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
-    if !crate::admin::object_permissions::is_allowed(model.table, "change", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "change", &parts, Some(&row)) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "change",
@@ -2682,12 +2686,12 @@ pub(crate) async fn update_submit(
     .await?;
     // Missing, outside the queryset hooks' scope, or hidden by the `view` hook.
     let hidden = |row: &serde_json::Value| {
-        !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     };
     if pre_update_row.as_ref().is_none_or(hidden) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
-    if !crate::admin::object_permissions::is_allowed(
+    if !crate::auth::object_permissions::is_allowed(
         model.table,
         "change",
         &parts,
@@ -3079,14 +3083,14 @@ pub(crate) async fn delete_submit(
     )
     .await?;
     let Some(before_row) = before_row.filter(|row| {
-        crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     }) else {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     };
 
     // `has_delete_permission(request, obj)` hook. It **must** run
     // before any soft-delete UPDATE or hard DELETE.
-    if !crate::admin::object_permissions::is_allowed(
+    if !crate::auth::object_permissions::is_allowed(
         model.table,
         "delete",
         &parts,

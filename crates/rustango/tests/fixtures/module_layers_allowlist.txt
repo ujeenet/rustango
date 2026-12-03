@@ -1,87 +1,46 @@
 # Upward edges between root modules, checked by every_module_respects_layers.
 # One line per edge: `from -> to: reason`. Delete a line when its edge is gone.
-auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
-auth::access -> tenancy: Principal/Org/RequestTenant live in tenancy (tenancy public-homes split)
 crypto::aead -> auth::signed_cookie: key file loader lives in session
-http::api_errors -> error: server_error_body lives in the root error aggregate
-middleware::atomic_request -> error: OPAQUE_SERVER_ERROR/disclose_server_errors live in error
-middleware::atomic_request -> tenancy::extractors: MountedTenantContext lives in the app layer
-middleware::atomic_request -> tenancy: RequestTenant lives in tenancy (public-homes split)
 auth::decorators -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
-auth::decorators -> tenancy: tenancy::auth::User and has_perm live in tenancy (public-homes split)
+auth::decorators -> tenancy: a failed permission read is a TenancyError
 auth::flows -> admin: AdminUser model lives in admin
-auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer
 auth::flows -> auth::sso: password-login policy lives in sso::lifecycle
-auth::flows -> tenancy: Org/User/TenantSlug live in tenancy (public-homes split)
 cache -> auth::session_store: cache scope builds a SessionStore
-cache -> tenancy: TenantSlug/RequestTenant key the cache (public-homes split)
-cache::page -> tenancy: TenantSlug/RequestTenant key the page cache (public-homes split)
-cli_args -> tenancy: TenancyError in a CLI parse result
-config -> auth::login_field: LoginField setting type lives in auth
-config -> server::shutdown: DEFAULT_DRAIN_TIMEOUT lives in server::shutdown
 config -> sql: PoolTuning and redact live in sql
 config -> testkit::settings: settings overlay lives in testkit
 text::dateformat -> i18n: timezone::localtime lives in i18n
 env -> sql: connect_diagnosis::redact lives in sql
-http::error_pages -> error: server_error_body/disclose_server_errors live in error
 http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTenantContext
 http::error_pages -> tenancy: error pages render tenant branding
-cache::feature_flags -> tenancy: TenantSlug keys flags (public-homes split)
-forms -> admin: object_permissions::default_locked_flags lives under admin
-auth::hmac_auth -> tenancy::extractors: MountedTenantContext lives in the app layer
-auth::hmac_auth -> tenancy: TenantSlug lives in tenancy (public-homes split)
 i18n -> admin: i18n admin editor uses admin session/CSRF
-i18n -> http::cookies: cookie_from_headers lives in http
-i18n -> error: i18n admin editor uses server_error_body
-i18n -> http::vary: i18n middleware adds Vary
 auth::login_throttle -> middleware::rate_limit_cache: CacheRateLimitLayer is app-layer middleware
-auth::login_throttle -> tenancy: TenantSlug keys throttles (public-homes split)
-email::mailable -> email::templates: mailables render email templates
-media -> http::api_errors: media router returns ApiError
-media -> forms: media router uses NulFreeJson/NulFreePath extractors
-media -> tenancy: media router checks AuthenticatedUser/has_perm (public-homes split)
 migrate -> auth::account_lockout: migrate/manage check (CLI, moves to manage::migrate in P7)
 migrate -> admin: migrate/manage admin user verbs (P7)
 migrate -> cache: migrate/manage cache verb (P7)
 migrate -> dbshell: migrate/manage dbshell verb (P7)
 migrate -> email: migrate/manage email verb (P7)
-migrate -> error: migrate/manage deploy audit (P7)
 migrate -> auth::login_throttle: migrate/manage deploy audit (P7)
 migrate -> manage_interactive: migrate/manage prompts (P7)
 migrate -> auth::signed_cookie: migrate/manage deploy audit (P7)
-migrate -> server::shutdown: migrate v2 CLI stops on signal
 migrate -> auth::sso: migrate/manage check (P7)
 migrate -> tenancy: migrate/manage deploy audit (P7)
-migrate -> http::urls: migrate/manage show_urls (P7)
-notifications -> http::outbound: Slack channel uses the outbound HTTP guard
-auth::oauth2 -> error: server_error_body lives in error
-auth::oauth2 -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
-auth::object_permissions -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
-panic_guard -> error: OPAQUE_SERVER_ERROR lives in error
 panic_guard -> middleware::request_id: panic log carries RequestId
-auth::permissions -> tenancy: permissions facade over tenancy::permissions
-middleware::rate_limit -> tenancy: TenantSlug keys rate limits (public-homes split)
-auth::session_store -> tenancy: TenantSlug/RequestTenant key sessions (public-homes split)
-http::shortcuts -> error: server_error_body lives in error
+auth::permissions -> tenancy: the engine returns TenancyError
 orm::signals -> middleware::real_ip: auth signals record client_ip
 orm::signals -> tenancy: admin signals note org_host routing writes
 sql -> api::openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
 core::task_context -> i18n: snapshots the i18n timezone task-local
-core::task_context -> middleware::tenant_log: snapshots the tenant log label task-local
-core::task_context -> testkit::settings: snapshots the settings overlay task-local
-templates::debug -> error: debug_details_enabled lives in error
-templates::views -> admin: object_permissions::default_locked_flags lives under admin
-templates::views -> error: error bodies live in error
 templates::views -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
 core::validators -> email: email validator uses email::parseaddr
-core::validators -> http::urls: url validator uses urls::split_host_port
-api::viewset -> admin: object_permissions::default_locked_flags lives under admin
-api::viewset -> error: client_error_body lives in error
 api::viewset -> tenancy::extractors: TenantRejection lives in the app layer
 api::viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
-jobs::webhook_delivery -> http::outbound: delivery uses the outbound HTTP guard
-jobs::webhook_delivery -> http::webhook: delivery signs with webhook
-http::ws -> server::shutdown: ws closes on server Shutdown
+core::tenant -> tenancy: RequestTenant::resolve falls back to the mounted tenant context's resolver
+core::tenant -> tenancy::extractors: RequestTenant::unmounted asks whether a tenant context is mounted
+middleware::atomic_request -> tenancy::extractors: MountedTenantContext lives in the app layer
+auth::hmac_auth -> tenancy::extractors: MountedTenantContext lives in the app layer
+auth::principal -> mcp: an agent principal reads McpAgent
+auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
+auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer

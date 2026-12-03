@@ -36,7 +36,7 @@ const GONE: Lifecycle = Lifecycle {
 pub async fn password_login_allowed(
     pool: &Pool,
     registry: Option<&Pool>,
-    user: &crate::tenancy::User,
+    user: &crate::auth::User,
 ) -> bool {
     let settings = match super::policy::TenantSettings::load(pool).await {
         Ok(s) => s,
@@ -237,8 +237,8 @@ fn idle_cutoff(
 /// The links or the tenant settings could not be read.
 #[cfg(feature = "tenancy")]
 pub async fn deactivate_idle(pool: &Pool, registry: Option<&Pool>) -> Result<IdleSweep, String> {
+    use crate::auth::User;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::User;
     let links = match SsoLink::objects().fetch(pool).await {
         Ok(l) => l,
         Err(e) => {
@@ -355,8 +355,8 @@ async fn deactivate(
     cutoff: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, String> {
+    use crate::auth::User;
     use crate::sql::UpdaterPool as _;
-    use crate::tenancy::User;
     let used_since = SsoLink::objects()
         .filter("user_id", user_id)
         .filter("last_used_at__gte", cutoff)

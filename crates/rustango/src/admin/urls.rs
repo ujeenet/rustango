@@ -197,7 +197,7 @@ pub(crate) struct Config {
     pub(crate) tenant: Option<String>,
     /// The tenant, for custom actions; `None` outside a tenant.
     #[cfg(feature = "tenancy")]
-    pub(crate) org: Option<crate::tenancy::Org>,
+    pub(crate) org: Option<crate::core::tenant::Org>,
     /// URL prefix the admin Router is mounted under, passed to every
     /// template as `{{ admin_prefix }}` so links and form actions
     /// resolve. Default `/__admin`; set another with
@@ -568,7 +568,7 @@ impl Builder {
     /// The tenant this admin serves, named in its signals and handed to actions.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn tenant(mut self, org: &crate::tenancy::Org) -> Self {
+    pub(crate) fn tenant(mut self, org: &crate::core::tenant::Org) -> Self {
         self.config.tenant = Some(org.slug.clone());
         self.config.org = Some(org.clone());
         self
@@ -665,7 +665,7 @@ impl Builder {
 
     /// Restrict visible and writable tables to the authenticated user's
     /// effective permission set. Pass the codenames returned by
-    /// `rustango::tenancy::permissions::user_permissions_pool(uid, pool)`.
+    /// `rustango::auth::permissions::user_permissions_pool(uid, pool)`.
     ///
     /// * Tables where the user lacks `{table}.view` are hidden from the
     ///   index and return 404 on direct hits.
@@ -947,7 +947,7 @@ async fn mark_global(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     req.extensions_mut()
-        .insert(crate::tenancy::RequestTenant::Global);
+        .insert(crate::core::tenant::RequestTenant::Global);
     next.run(req).await
 }
 
@@ -977,14 +977,14 @@ impl AppState {
     pub(crate) fn locked_fields(
         &self,
         model: &'static crate::core::ModelSchema,
-        action: super::object_permissions::AdminWrite,
-    ) -> super::object_permissions::LockedFields {
+        action: crate::auth::object_permissions::AdminWrite,
+    ) -> crate::auth::object_permissions::LockedFields {
         let superuser_only = if super::session::acting_superuser(self.config.user_perms.is_some()) {
             Vec::new()
         } else {
-            super::object_permissions::superuser_fields(model.table, action)
+            crate::auth::object_permissions::superuser_fields(model.table, action)
         };
-        super::object_permissions::LockedFields {
+        crate::auth::object_permissions::LockedFields {
             readonly: super::helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
         }

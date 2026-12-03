@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use sqlx::Database;
 
+use crate::core::tenant::BackendKind;
 use crate::sql::LoginPassword;
 use crate::tenancy::db_server::{self, DbServerSpec, PasswordChange, TlsMode};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
-use crate::tenancy::BackendKind;
 
 use super::args::{flag_error, parse, Parsed, Spec};
 

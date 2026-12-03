@@ -1245,7 +1245,7 @@ mod tests {
     async fn a_locked_basic_account_is_refused_before_the_lookup() {
         use crate::auth::login_throttle::LoginRefused;
         use base64::Engine as _;
-        let scope = LoginScope::TenantBasic(crate::tenancy::TenantSlug::new(1, "t-prelock"));
+        let scope = LoginScope::TenantBasic(crate::core::tenant::TenantSlug::new(1, "t-prelock"));
         for _ in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
             let a = crate::auth::login_throttle::shared()
                 .begin(&scope, &ClientIp::default(), "locked-user")
@@ -1493,11 +1493,11 @@ mod tests {
     }
 
     /// A user row in a fresh shared in-memory `SQLite`.
-    async fn jwt_user(name: &str) -> (Pool, crate::tenancy::auth::User) {
+    async fn jwt_user(name: &str) -> (Pool, crate::auth::User) {
         let pool = Pool::connect(&format!("sqlite:file:{name}?mode=memory&cache=shared"))
             .await
             .unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         let mut user = crate::testkit::user();

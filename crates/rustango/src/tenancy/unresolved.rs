@@ -3,7 +3,7 @@
 
 use crate::sql::{ExecError, ExistsPool as _, Pool};
 
-use super::org::Org;
+use crate::core::tenant::Org;
 
 /// The tenant registry (orgs, operators). Passed to
 /// [`OrgResolver::resolve_in`](super::OrgResolver::resolve_in), and to

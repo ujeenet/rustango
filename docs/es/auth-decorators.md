@@ -139,7 +139,7 @@ el contexto del inquilino:
 
 ```rust
 use rustango::auth::decorators::permission_required;
-use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
+use rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
 
 let admin = Router::new()
     .route("/admin", get(dashboard))

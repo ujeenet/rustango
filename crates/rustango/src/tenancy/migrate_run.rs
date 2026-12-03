@@ -16,9 +16,9 @@ use sqlx::Database;
 
 use super::error::TenancyError;
 use super::migrate::{self as tenant_migrate, TenantMigrationEvent};
-use super::org::Org;
 use super::pools::TenantPools;
 use super::provision_store::{self as store, RunState};
+use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
 

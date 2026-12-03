@@ -225,7 +225,7 @@ where
             "could not read tenant `{slug}`'s migration ledger: {e}"
         ))
     };
-    let orgs: Vec<crate::tenancy::org::Org> = crate::tenancy::org::Org::objects()
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await?;
     let mut out: [TenantLedger; N] = std::array::from_fn(|_| Vec::with_capacity(orgs.len()));
@@ -243,7 +243,7 @@ where
 /// `org`'s names in each of `ledgers`, through a pool closed or uncached after.
 async fn org_ledgers<DB: Database, const N: usize>(
     pools: &TenantPools<DB>,
-    org: &crate::tenancy::org::Org,
+    org: &crate::core::tenant::Org,
     ledgers: [&str; N],
 ) -> Result<[std::collections::HashSet<String>; N], String>
 where
@@ -288,9 +288,9 @@ pub(super) async fn active_tenant_ledgers<DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
     use futures_util::StreamExt as _;
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::active.eq(true))
@@ -646,10 +646,10 @@ pub(super) async fn downgrade_cmd<W: Write, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::migrate::Rollback;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
     use rustango::migrate::MigrationScope;
 
     let parsed = super::args::parse(
@@ -885,9 +885,9 @@ async fn fake_apply_across_tenants<W: Write, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
 
     let registry = pools.registry_pool();
     let orgs: Vec<Org> = Org::objects()

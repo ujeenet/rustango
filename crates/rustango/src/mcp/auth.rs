@@ -927,7 +927,7 @@ mod tests {
         let bot = create_agent_pool(&pool, "bot").await.unwrap();
         grant_skill_pool(
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             "bot",
             "editor",
         )
@@ -937,7 +937,7 @@ mod tests {
         let Ok(minted) = mint_agent_jwt(
             &jwt,
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             "bot",
             &bot.token,
             &ClientIp::default(),
@@ -950,7 +950,7 @@ mod tests {
             authenticate_bearer(
                 &jwt,
                 &pool,
-                &crate::tenancy::TenantSlug::new(1, "acme"),
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
                 &minted.token,
                 &ClientIp::default(),
             )
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(tools().await, Some(vec!["edit".to_owned()]));
         revoke_skill_pool(
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             "bot",
             "editor",
         )
@@ -993,8 +993,8 @@ mod tests {
         .await
         .unwrap();
         let uid = 1;
-        let user = crate::tenancy::permissions::UserId::new(uid);
-        crate::tenancy::permissions::set_user_perm_pool(user, "app.edit", true, &pool)
+        let user = crate::auth::permissions::UserId::new(uid);
+        crate::auth::permissions::set_user_perm_pool(user, "app.edit", true, &pool)
             .await
             .unwrap();
         create_skill_pool(&pool, "editor", "Editor", "", "", &["edit".into()])
@@ -1011,7 +1011,7 @@ mod tests {
         let minted = match mint_agent_jwt(
             &jwt,
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &key.agent.name,
             &key.token,
             &ip,
@@ -1029,7 +1029,7 @@ mod tests {
             authenticate_bearer(
                 &jwt,
                 &pool,
-                &crate::tenancy::TenantSlug::new(1, "acme"),
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
                 &minted.token,
                 &ip,
             ),
@@ -1171,16 +1171,20 @@ mod tests {
         let token = issue_agent_token(
             &jwt,
             5,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &["coach".into()],
             &["log".into()],
             Some(99),
             "abcd1234",
         )
         .expect("issue");
-        let agent = verify_agent_token(&jwt, &token, &crate::tenancy::TenantSlug::new(1, "acme"))
-            .await
-            .expect("verify");
+        let agent = verify_agent_token(
+            &jwt,
+            &token,
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
+        )
+        .await
+        .expect("verify");
         assert_eq!(agent.agent_id, 5);
         assert_eq!(agent.user_id, Some(99));
         assert_eq!(agent.tools, vec!["log"]);
@@ -1189,7 +1193,7 @@ mod tests {
         let token = issue_agent_token(
             &jwt,
             5,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &[],
             &[],
             None,
@@ -1197,10 +1201,14 @@ mod tests {
         )
         .expect("issue");
         assert_eq!(
-            verify_agent_token(&jwt, &token, &crate::tenancy::TenantSlug::new(1, "acme"))
-                .await
-                .expect("verify")
-                .user_id,
+            verify_agent_token(
+                &jwt,
+                &token,
+                &crate::core::tenant::TenantSlug::new(1, "acme")
+            )
+            .await
+            .expect("verify")
+            .user_id,
             None
         );
     }
@@ -1315,7 +1323,7 @@ mod tests {
         let Err(e) = authenticate_bearer(
             &jwt,
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             "abcdef12.0123456789abcdef",
             &ClientIp::default(),
         )

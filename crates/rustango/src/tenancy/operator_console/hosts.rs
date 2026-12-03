@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn a_driver_error_withholds_its_text() {
         let _g = test_env::lock();
-        test_env::with(crate::error::DISCLOSE_ENV, None, || {
+        test_env::with(crate::error::body::DISCLOSE_ENV, None, || {
             test_env::with("RUSTANGO_TEMPLATE_DEBUG", None, || {
                 test_env::with("RUSTANGO_ENV", None, || {
                     let e = HostError::Driver(crate::sql::ExecError::Driver(

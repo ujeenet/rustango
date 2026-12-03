@@ -445,7 +445,7 @@ impl PageKey {
     /// The tenant the page was resolved for.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn tenant(mut self, tenant: &crate::tenancy::TenantSlug) -> Self {
+    pub fn tenant(mut self, tenant: &crate::core::tenant::TenantSlug) -> Self {
         self.space = KeySpace::Tenant(tenant.clone());
         self
     }
@@ -781,12 +781,12 @@ fn replace_bytes(hay: &[u8], from: &[u8], to: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The keys of the request's [`RequestTenant`](crate::tenancy::RequestTenant):
+/// The keys of the request's [`RequestTenant`](crate::core::tenant::RequestTenant):
 /// a reused slug gets new keys. `None` (never share a page) when nothing is
 /// mounted or stored, no tenant matched, or resolution failed.
 #[cfg(feature = "tenancy")]
 async fn request_tenant(req: Request<Body>) -> (Request<Body>, Option<KeySpace>) {
-    use crate::tenancy::RequestTenant;
+    use crate::core::tenant::RequestTenant;
     if RequestTenant::unmounted(req.extensions()) {
         warn_no_tenant_context();
         return (req, None);
@@ -1407,7 +1407,7 @@ mod tests {
     async fn invalidate_bumps_only_the_tenant_counter() {
         let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
         let layer = CachePageLayer::new(cache.clone());
-        let acme = crate::tenancy::TenantSlug::new(1, "acme");
+        let acme = crate::core::tenant::TenantSlug::new(1, "acme");
         let page = PageKey::new("/p", "h").tenant(&acme);
         layer.invalidate([&page]).await.unwrap();
         let bare = "rustango.cache_page|#gen|2:/p|1:h|11:#org:1:acme|";

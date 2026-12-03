@@ -52,7 +52,7 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
             ApexDomain::SingleTenant
         },
         bind: std::env::var("RUSTANGO_BIND").ok(),
-        disclose_errors: crate::error::disclose_server_errors(),
+        disclose_errors: crate::error::body::disclose_server_errors(),
         template_debug: std::env::var("RUSTANGO_TEMPLATE_DEBUG")
             .is_ok_and(|raw| crate::env::parse_flag(&raw) == Some(true)),
         #[cfg(feature = "admin")]

@@ -66,12 +66,12 @@ use crate::sql::{Auto, FetcherPool};
 
 use super::error::TenancyError;
 use super::migrate as tenant_migrate;
-use super::org::{BackendKind, Org, StorageMode};
 use super::pools::TenantPools;
 use super::preflight;
 use super::provision_store::RunText;
 use super::secrets::{SecretsResolver, TenantSecrets};
 use super::SchemaName;
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// Everything needed to stand up one tenant.
 ///
@@ -2168,7 +2168,7 @@ const TLS_QUERY_KEYS: &[&str] = &[
 pub(crate) fn schema_name_for(request: &ProvisionRequest) -> Option<String> {
     match &request.storage {
         TenantStorage::Schema(name) => {
-            Some(super::org::effective_schema(name.as_deref(), &request.slug).to_owned())
+            Some(crate::core::tenant::effective_schema(name.as_deref(), &request.slug).to_owned())
         }
         TenantStorage::Database(_) => None,
     }

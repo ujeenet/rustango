@@ -56,7 +56,7 @@ struct Env {
     secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::tenancy::TenantSlug,
+    bound: rustango::core::tenant::TenantSlug,
     host: String,
     reg_url: String,
     _dir: tempfile::TempDir,
@@ -91,13 +91,13 @@ async fn boot() -> Env {
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&registry).await.expect("seed org");
-    let bound = rustango::tenancy::TenantSlug::of(&org).expect("org id");
+    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
 
     let tenant = rustango::sql::Pool::connect(&tenant_url)
         .await

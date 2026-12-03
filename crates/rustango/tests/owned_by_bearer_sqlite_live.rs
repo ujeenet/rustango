@@ -100,14 +100,14 @@ fn org(slug: &str, name: &str) -> Org {
         o.id = rustango::sql::Auto::Set(id);
         o.slug = slug.to_owned();
         o.display_name = "Acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(db_url(name));
     })
 }
 
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
-    let mut u = rustango::tenancy::User {
+    let mut u = rustango::auth::User {
         username: username.into(),
         password_hash: rustango::tenancy::password::hash("irrelevant").expect("hash"),
         active,
@@ -129,7 +129,7 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         .await
         .expect("tenant db");
     let pool = Pool::Sqlite(seeder);
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("users table");
     rustango::testkit::create_tables_for::<Note>(&pool)
@@ -355,7 +355,7 @@ async fn a_token_from_another_tenant_is_refused() {
     assert_eq!(alice, globex_alice);
     // Same id and same hash on both, so only the tenant check can refuse.
     let fetch = |pool: Pool, id: i64| async move {
-        rustango::tenancy::User::objects()
+        rustango::auth::User::objects()
             .filter("id", id)
             .fetch(&pool)
             .await
@@ -394,7 +394,7 @@ async fn a_deactivated_account_stops_working_immediately() {
     let (app, _, _, ghost) = app("acme", "deactivated").await;
     let token = login(&app, "ghost").await;
     let pool = tenant_pool("deactivated").await;
-    let mut user = rustango::tenancy::User::objects()
+    let mut user = rustango::auth::User::objects()
         .filter("id", ghost)
         .fetch(&pool)
         .await

@@ -45,11 +45,17 @@
 
 mod actor;
 pub(crate) mod cascade;
+mod fields;
 mod scope;
 
 #[cfg(feature = "tenancy")]
 pub(crate) use actor::credential_tenant;
 pub use actor::{is_superuser, Actor};
+pub(crate) use fields::lock_user_credentials;
+#[cfg(feature = "template_views")]
+pub(crate) use fields::locked_for;
+pub(crate) use fields::{superuser_fields, LockedFields};
+pub use fields::{AdminSuperuserFields, AdminWrite};
 pub use scope::{for_table as queryset_scopes_for, QuerySetScope, QuerySetScopeFn};
 pub(crate) use scope::{row_pk, view_hook_rows, warn_scan_cap, ViewHookRows};
 
@@ -385,6 +391,25 @@ pub(crate) fn superuser_row_needs_superuser(parts: &Parts, row: Option<&Value>) 
             .unwrap_or_else(|| v.as_i64().is_some_and(|n| n != 0))
     });
     !row_is_superuser || is_superuser(parts)
+}
+
+/// A locked NOT NULL flag with no column default stores `false`, as an
+/// unticked box would; anything else is left to the column default.
+pub(crate) fn default_locked_flags(
+    model: &'static crate::core::ModelSchema,
+    locked: &[&'static str],
+    values: &mut Vec<(&'static str, crate::core::SqlValue)>,
+) {
+    for f in model.scalar_fields() {
+        if f.ty == crate::core::FieldType::Bool
+            && !f.nullable
+            && f.default.is_none()
+            && locked.contains(&f.name)
+            && !values.iter().any(|(c, _)| *c == f.column)
+        {
+            values.push((f.column, crate::core::SqlValue::Bool(false)));
+        }
+    }
 }
 
 #[cfg(test)]

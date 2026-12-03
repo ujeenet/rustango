@@ -119,7 +119,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     .unwrap();
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "calc-bot",
         "calculator",
     )
@@ -151,7 +151,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     let token = issue_agent_token(
         &jwt,
         agent_id,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -160,9 +160,13 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     .unwrap();
 
     // The guarded endpoint verifies the token on every request (tenant-pinned).
-    let agent = verify_agent_token(&jwt, &token, &rustango::tenancy::TenantSlug::new(1, "acme"))
-        .await
-        .expect("valid agent token");
+    let agent = verify_agent_token(
+        &jwt,
+        &token,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .await
+    .expect("valid agent token");
 
     // tools/list shows ONLY the granted tool, with its JSON Schema.
     let listed = list_tools(&agent);

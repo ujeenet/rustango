@@ -149,8 +149,8 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
@@ -589,7 +589,7 @@ async fn change_password_misses_lock_the_account() {
         .password_hash;
     let payload = TenantSessionPayload::new(
         uid,
-        &rustango::tenancy::TenantSlug::new(env.org_id, env.slug.clone()),
+        &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),
     );
@@ -1336,7 +1336,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
         .password_hash;
     let payload = TenantSessionPayload::new(
         uid,
-        &rustango::tenancy::TenantSlug::new(env.org_id, env.slug.clone()),
+        &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),
     );
@@ -1406,7 +1406,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     #[cfg(feature = "mcp")]
     let raw_auth = rustango::mcp::verify_raw_agent_credential(
         &env.tenant,
-        &rustango::tenancy::TenantSlug::new(env.org_id, env.slug.clone()),
+        &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         &agent.token,
     )
     .await;
@@ -1464,7 +1464,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::tenancy::permissions::ensure_tables_pool(&env.tenant)
+    rustango::auth::permissions::ensure_tables_pool(&env.tenant)
         .await
         .unwrap();
     let boss = unique("boss");

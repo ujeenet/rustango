@@ -74,7 +74,7 @@ pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
 /// `"Rustango Admin"`. Same chain for `brand_tagline` → `admin_subtitle`.
 /// Logos / theme mode / per-tenant CSS overrides come straight off
 /// the config — they're set per-request by the tenancy admin from
-/// the resolved [`crate::tenancy::Org`].
+/// the resolved [`crate::core::tenant::Org`].
 pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> serde_json::Value {
     // #253 slice B — pick up the request-scoped AdminSession via
     // the task-local installed by `require_session`. Falling back
@@ -555,7 +555,7 @@ pub(crate) fn build_fk_joins(
 ) -> Vec<Join> {
     fk_display_targets(state, model)
         .into_iter()
-        .filter(|t| !super::object_permissions::has_hook(t.target.table, "view"))
+        .filter(|t| !crate::auth::object_permissions::has_hook(t.target.table, "view"))
         .map(|t| {
             // `field.name` is a valid SQL identifier and unique within
             // the model (it's a Rust struct field), so it makes a
@@ -772,9 +772,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
     let locked = state.locked_fields(
         model,
         if pk_locked {
-            super::object_permissions::AdminWrite::Change
+            crate::auth::object_permissions::AdminWrite::Change
         } else {
-            super::object_permissions::AdminWrite::Add
+            crate::auth::object_permissions::AdminWrite::Add
         },
     );
 

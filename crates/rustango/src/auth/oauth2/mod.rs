@@ -933,7 +933,7 @@ impl<'a> FlowScope<'a> {
     #[must_use]
     pub fn for_tenant(
         purpose: FlowPurpose,
-        tenant: &'a crate::tenancy::TenantSlug,
+        tenant: &'a crate::core::tenant::TenantSlug,
         provider: &'a str,
     ) -> Self {
         Self {
@@ -1809,7 +1809,7 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn open_flow_rejects_a_purged_tenants_flow() {
-        use crate::tenancy::TenantSlug;
+        use crate::core::tenant::TenantSlug;
         let flow = OAuth2Flow {
             state: "s".into(),
             pkce_verifier: "v".into(),

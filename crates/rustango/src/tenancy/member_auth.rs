@@ -63,10 +63,10 @@ use crate::auth::sso::policy::{
 };
 use crate::auth::sso::provider::resolve_by_slug;
 use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
+use crate::auth::User;
 use crate::sql::sqlx::Database;
 use crate::sql::Pool;
 use crate::tenancy::extractors::{Tenant, TenantScope};
-use crate::tenancy::User;
 
 // ===================================================================
 // A. Member session codec — SECURITY-CRITICAL, domain-separated.
@@ -126,7 +126,7 @@ impl MemberSessionPayload {
     #[must_use]
     pub fn new(
         uid: i64,
-        tenant: &crate::tenancy::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
         ttl_secs: i64,
         pwf: PasswordFingerprint,
     ) -> Self {
@@ -202,7 +202,7 @@ pub fn encode(secret: &SessionSecret, payload: &MemberSessionPayload) -> String 
 /// * [`MemberSessionError::WrongTenant`] — another slug or org id.
 pub fn decode(
     secret: &SessionSecret,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     value: &str,
 ) -> Result<MemberSessionPayload, MemberSessionError> {
     let payload: MemberSessionPayload =
@@ -238,7 +238,7 @@ fn secure_suffix() -> &'static str {
 pub fn mint_cookie(
     secret: &SessionSecret,
     user: &User,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     ttl: i64,
 ) -> String {
     mint_cookie_at(secret, user, tenant, ttl, "/")
@@ -248,7 +248,7 @@ pub fn mint_cookie(
 fn mint_cookie_at(
     secret: &SessionSecret,
     user: &User,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     ttl: i64,
     path: &str,
 ) -> String {
@@ -299,7 +299,7 @@ pub async fn logout(pool: &crate::sql::Pool, user: &User) -> Result<String, crat
 pub async fn logout_at(
     pool: &crate::sql::Pool,
     user: &User,
-    org: &crate::tenancy::Org,
+    org: &crate::core::tenant::Org,
     request_path: &str,
 ) -> Result<String, crate::sql::ExecError> {
     revoke_member_sessions(pool, user).await?;
@@ -353,7 +353,7 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentMember {
             None => return Ok(CurrentMember(None)),
         };
 
-        let Some(tenant) = crate::tenancy::TenantSlug::of(&org) else {
+        let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
             return Ok(CurrentMember(None));
         };
         let payload = match decode(keys.session, &tenant, &cookie_value) {
@@ -513,7 +513,7 @@ impl Mount {
     }
 
     /// The mount `org` is served under at `request_path` (#2098).
-    fn at(org: &crate::tenancy::Org, request_path: &str, login_base: &str) -> Self {
+    fn at(org: &crate::core::tenant::Org, request_path: &str, login_base: &str) -> Self {
         Self {
             path: super::routes::cookie_path(org, request_path).to_owned(),
             login: login_base.trim_end_matches('/').to_owned(),
@@ -525,7 +525,7 @@ impl Mount {
         &self,
         secret: &SessionSecret,
         user: &User,
-        tenant: &crate::tenancy::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
         ttl: i64,
     ) -> String {
         mint_cookie_at(secret, user, tenant, ttl, &self.path)
@@ -690,7 +690,7 @@ async fn sso_begin_in(
     let begin: BeginParams =
         serde_urlencoded::from_str(parts.uri.query().unwrap_or("")).unwrap_or_default();
     flow.next = begin.next.as_deref().and_then(|n| mount.next(n));
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, &mount);
     };
     let sealed = seal_flow(
@@ -742,7 +742,7 @@ async fn sso_callback_in(
     let Some(sealed) = flow_cookie(&mount.path).read(&parts.headers) else {
         return sso_error(SsoFailure::Expired, &mount);
     };
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return sso_error(SsoFailure::Incomplete, &mount);
     };
     let flow = match open_flow(
@@ -923,15 +923,15 @@ impl TenantAccounts<'_> {
 /// permission; a read error counts as yes.
 async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
     use crate::sql::ExistsPool as _;
-    let has_role = crate::tenancy::permissions::UserRole::objects()
+    let has_role = crate::auth::permissions::UserRole::objects()
         .filter("user_id", user_id)
         .exists(pool)
         .await;
     if !matches!(has_role, Ok(false)) {
         return true;
     }
-    crate::tenancy::permissions::user_permissions_pool(
-        crate::tenancy::permissions::UserId::new(user_id),
+    crate::auth::permissions::user_permissions_pool(
+        crate::auth::permissions::UserId::new(user_id),
         pool,
     )
     .await
@@ -1204,7 +1204,7 @@ mod tests {
         let member_value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
         let err = tenant_console::decode(
             &s,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &member_value,
         )
         .unwrap_err();
@@ -1221,7 +1221,7 @@ mod tests {
             &s,
             &tenant_console::TenantSessionPayload::new(
                 7,
-                &crate::tenancy::TenantSlug::new(1, "acme"),
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
                 3600,
                 fp(),
             ),
@@ -1238,7 +1238,12 @@ mod tests {
         let s = secret();
         let value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
         assert_eq!(
-            decode(&s, &crate::tenancy::TenantSlug::new(2, "globex"), &value).unwrap_err(),
+            decode(
+                &s,
+                &crate::core::tenant::TenantSlug::new(2, "globex"),
+                &value
+            )
+            .unwrap_err(),
             MemberSessionError::WrongTenant
         );
     }
@@ -1267,8 +1272,8 @@ mod tests {
         );
     }
 
-    fn acme() -> crate::tenancy::TenantSlug {
-        crate::tenancy::TenantSlug::new(1, "acme")
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     /// A tenant that reuses a purged tenant's slug refuses its member cookies,
@@ -1277,7 +1282,7 @@ mod tests {
     fn member_decode_rejects_a_purged_tenants_cookie() {
         let s = secret();
         let value = encode(&s, &MemberSessionPayload::new(7, &acme(), 3600, fp()));
-        let heir = crate::tenancy::TenantSlug::new(2, "acme");
+        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
         assert_eq!(
             decode(&s, &heir, &value).unwrap_err(),
             MemberSessionError::WrongTenant
@@ -1289,7 +1294,7 @@ mod tests {
             .encode(serde_json::to_vec(&json).unwrap());
         let sig = crate::auth::signed_cookie::sign_tagged(&s, MEMBER_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
-        let zero = crate::tenancy::TenantSlug::new(0, "acme");
+        let zero = crate::core::tenant::TenantSlug::new(0, "acme");
         assert_eq!(
             decode(&s, &zero, &format!("{b64}.{sig_b64}")).unwrap_err(),
             MemberSessionError::Malformed
@@ -1448,7 +1453,7 @@ mod tests {
         let minted = Mount::at(&org, "/acme/auth/sso/corp/callback", "/auth").mint_cookie(
             &secret(),
             &user,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             60,
         );
         let cleared = logout_at(&pool, &user, &org, "/acme/logout").await.unwrap();

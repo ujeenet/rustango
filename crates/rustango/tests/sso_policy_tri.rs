@@ -12,11 +12,11 @@ use rustango::auth::sso::policy::{
     SignupMode, SsoInvite, SsoSharedOverride, SsoTenantPolicy, Surface, TenantSettings,
 };
 use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoProvider};
+use rustango::auth::User;
 use rustango::core::SqlValue;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
-use rustango::tenancy::User;
 use rustango::{tri_dialect_test, Model};
 
 /// `rustango_sso_providers` before the policy columns.
@@ -692,15 +692,15 @@ async fn relink_invite(pool: &Pool, slug: &str, email: &str, user_id: i64) -> Ss
     inv
 }
 
-async fn role(pool: &Pool, name: &str) -> rustango::tenancy::permissions::RoleId {
-    rustango::tenancy::permissions::get_or_create_role_pool(name, "", pool)
+async fn role(pool: &Pool, name: &str) -> rustango::auth::permissions::RoleId {
+    rustango::auth::permissions::get_or_create_role_pool(name, "", pool)
         .await
         .unwrap()
 }
 
 async fn roles_of(pool: &Pool, user_id: i64) -> Vec<String> {
-    let mut names: Vec<String> = rustango::tenancy::permissions::user_roles_pool(
-        rustango::tenancy::permissions::UserId::new(user_id),
+    let mut names: Vec<String> = rustango::auth::permissions::user_roles_pool(
+        rustango::auth::permissions::UserId::new(user_id),
         pool,
     )
     .await
@@ -1052,7 +1052,7 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
     let t = tok();
     let editor = format!("Editor-{t}");
     let editor_id = role(pool, &editor).await;
-    rustango::tenancy::permissions::grant_role_perm_pool(editor_id, "post.change", pool)
+    rustango::auth::permissions::grant_role_perm_pool(editor_id, "post.change", pool)
         .await
         .unwrap();
     provider(pool, "staff", true).await;
@@ -1091,8 +1091,8 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
 
     let ed_email = format!("ed-{t}@client.org");
     let ed = plain_user(pool, &format!("ed-{t}"), &ed_email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(ed),
+    rustango::auth::permissions::assign_role_pool(
+        rustango::auth::permissions::UserId::new(ed),
         editor_id,
         pool,
     )
@@ -1168,13 +1168,13 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
 
     // A role holder needs the staff opt-in, as for an email link.
     let editor = role(pool, &format!("RE-{t}")).await;
-    rustango::tenancy::permissions::grant_role_perm_pool(editor, "post.change", pool)
+    rustango::auth::permissions::grant_role_perm_pool(editor, "post.change", pool)
         .await
         .unwrap();
     let staff_email = format!("st-{t}@client.org");
     let staff = plain_user(pool, &format!("st-{t}"), &staff_email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(staff),
+    rustango::auth::permissions::assign_role_pool(
+        rustango::auth::permissions::UserId::new(staff),
         editor,
         pool,
     )
@@ -1233,8 +1233,8 @@ async fn the_relink_action_checks_every_link_first(pool: &Pool) {
     )
     .await;
     let editor = role(pool, &format!("RA-{t}")).await;
-    rustango::tenancy::permissions::assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(bob),
+    rustango::auth::permissions::assign_role_pool(
+        rustango::auth::permissions::UserId::new(bob),
         editor,
         pool,
     )
@@ -1342,8 +1342,8 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
     let mut want = vec![editor.clone(), viewer.clone()];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want);
-    rustango::tenancy::permissions::assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+    rustango::auth::permissions::assign_role_pool(
+        rustango::auth::permissions::UserId::new(uid),
         hand_id,
         pool,
     )
@@ -2110,8 +2110,8 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
     provider(pool, "rl", true).await;
     let email = format!("rho-{t}@client.org");
     let id = plain_user(pool, &format!("rho-{t}"), &email, false).await;
-    rustango::tenancy::permissions::assign_role_pool(
-        rustango::tenancy::permissions::UserId::new(id),
+    rustango::auth::permissions::assign_role_pool(
+        rustango::auth::permissions::UserId::new(id),
         empty,
         pool,
     )

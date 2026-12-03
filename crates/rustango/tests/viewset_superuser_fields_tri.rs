@@ -5,11 +5,11 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
+use rustango::auth::User;
 use rustango::core::Column as _;
 use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::middleware::AuthenticatedUser;
-use rustango::tenancy::User;
 use rustango::tri_dialect_test;
 use tower::ServiceExt as _;
 
@@ -283,11 +283,11 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
 /// else gets the new pk, and a create its `Location`.
 async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     use rustango::api::viewset::ViewSetPerms;
-    use rustango::tenancy::permissions::set_user_perm_pool;
+    use rustango::auth::permissions::set_user_perm_pool;
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
         set_user_perm_pool(
-            rustango::tenancy::permissions::UserId::new(uid),
+            rustango::auth::permissions::UserId::new(uid),
             cn,
             true,
             pool,
@@ -355,7 +355,7 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     assert_eq!(keys, ["id"], "{body}");
 
     set_user_perm_pool(
-        rustango::tenancy::permissions::UserId::new(uid),
+        rustango::auth::permissions::UserId::new(uid),
         "vsf_hooked.view",
         true,
         pool,

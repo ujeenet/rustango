@@ -489,14 +489,14 @@ pub(crate) use store::*;
 #[cfg(feature = "tenancy")]
 mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
+    use crate::auth::permissions::{Role, UserRole};
     use crate::auth::sso::link::{self, ProviderKey};
     use crate::auth::sso::policy::SsoInvite;
     use crate::auth::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
+    use crate::auth::User;
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
     use crate::sql::{ExecError, FetcherPool as _, FetcherTx as _, Pool, PoolTx};
-    use crate::tenancy::permissions::{Role, UserRole};
-    use crate::tenancy::User;
 
     /// Longest username (`User::username`).
     const MAX_USERNAME: usize = 64;
@@ -1006,9 +1006,9 @@ mod store {
         names: &[String],
     ) -> Result<Vec<String>, ExecError> {
         let found = roles_named_tx(tx, names).await?;
-        let user = crate::tenancy::permissions::UserId::new(user_id);
+        let user = crate::auth::permissions::UserId::new(user_id);
         for r in &found {
-            crate::tenancy::permissions::assign_role_tx(tx, user, r.role_id()?).await?;
+            crate::auth::permissions::assign_role_tx(tx, user, r.role_id()?).await?;
         }
         Ok(names
             .iter()
@@ -1057,18 +1057,18 @@ mod store {
                 .map(|ur| ur.role_id)
                 .collect()
         };
-        let user = crate::tenancy::permissions::UserId::new(user_id);
+        let user = crate::auth::permissions::UserId::new(user_id);
         for r in &roles {
             let id = r.role_id()?;
             match (wanted.contains(&r.name), held.contains(&id.get())) {
                 (true, false) => {
-                    crate::tenancy::permissions::assign_role_tx(&mut tx, user, id)
+                    crate::auth::permissions::assign_role_tx(&mut tx, user, id)
                         .await
                         .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
-                    crate::tenancy::permissions::remove_role_tx(&mut tx, user, id)
+                    crate::auth::permissions::remove_role_tx(&mut tx, user, id)
                         .await
                         .map_err(storage)?;
                     out.removed.push(r.name.clone());

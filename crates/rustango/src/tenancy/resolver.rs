@@ -35,9 +35,9 @@ use http::request::Parts;
 use http::HeaderName;
 
 use super::error::TenancyError;
-use super::org::Org;
 use super::resolver_cache::{Breaker, Cached, GenerationPoll, HostTtlCache};
 use super::unresolved::TenantRegistry;
+use crate::core::tenant::Org;
 use crate::sql::PoolId;
 use std::sync::{Arc, PoisonError};
 
@@ -255,7 +255,7 @@ struct RegistryState {
     id_cache: HostTtlCache<Arc<Org>>,
     /// Last `rustango_orgs` fingerprint seen, so this pod notices another
     /// pod's writes without a shared cache. See [`sync_org_generation`].
-    org_gen: GenerationPoll<super::org::OrgGeneration>,
+    org_gen: GenerationPoll<crate::core::tenant::OrgGeneration>,
     /// Same as `org_gen`, for `rustango_org_hosts`.
     host_gen: GenerationPoll<super::org_host::Generation>,
     /// Fails fast while the registry is unreachable. Tenant resolution runs
@@ -392,7 +392,9 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
                 if registry_is_down(st) {
                     return Ok(None);
                 }
-                super::org::generation(registry).await.map(Some)
+                crate::core::tenant::org_generation(registry)
+                    .await
+                    .map(Some)
             },
             |e| {
                 st.registry_down.open();

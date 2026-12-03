@@ -434,7 +434,7 @@ impl RunLog {
             run_id = self.run_id,
             reference = %reference
         )
-        .in_scope(|| crate::error::server_error_body("tenancy::provisioning_run", cause));
+        .in_scope(|| crate::error::body::server_error_body("tenancy::provisioning_run", cause));
         refs.insert(slug.to_owned(), reference.clone());
         RunText(format!("{what} ({body}; ref {reference})"))
     }

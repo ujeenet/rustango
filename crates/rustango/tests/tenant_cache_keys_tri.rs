@@ -20,11 +20,11 @@ use axum::routing::{get, post};
 use axum::Router;
 use rustango::cache::page::{CachePageLayer, PageKey};
 use rustango::cache::{BoxedCache, Cache, CacheError, CacheScope, DatabaseCache};
+use rustango::core::tenant::{RequestTenant, TenantSlug};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 use rustango::sql::Pool;
-use rustango::tenancy::{RequestTenant, TenantSlug};
 use rustango::tri_dialect_test;
 use tower::ServiceExt as _;
 

@@ -101,11 +101,14 @@ pub mod operator_console;
 #[cfg(feature = "totp")]
 pub mod operator_totp;
 pub mod operators;
-mod org;
 pub mod org_edit;
 pub mod org_host;
 pub mod password;
-pub mod permissions;
+/// Moved to [`crate::auth::permissions`] in 0.80.0.
+#[doc(hidden)]
+pub mod permissions {
+    pub use crate::auth::permissions::*;
+}
 mod pools;
 #[cfg(feature = "postgres")]
 pub(crate) mod schema_role;
@@ -114,9 +117,11 @@ pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
 pub mod preflight;
-/// Who a request is acting as, whatever authenticated it (session cookie,
-/// Bearer access token, MCP agent token).
-pub mod principal;
+/// Moved to [`crate::auth::principal`] in 0.80.0.
+#[doc(hidden)]
+pub mod principal {
+    pub use crate::auth::principal::*;
+}
 /// Standing up a tenant — the steps the `create-tenant` verb runs,
 /// callable from anything that is not a terminal.
 pub mod provision;
@@ -130,7 +135,11 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
-pub mod request_tenant;
+/// Moved to [`crate::core::tenant`] in 0.80.0.
+#[doc(hidden)]
+pub mod request_tenant {
+    pub use crate::core::tenant::{RequestTenant, TenantPathPrefix};
+}
 mod resolver;
 mod resolver_cache;
 #[cfg(feature = "mcp")]
@@ -180,14 +189,14 @@ pub use auth_backends::{
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use middleware::{AuthenticatedUser, CurrentUser, RouterAuthExt};
-pub use permissions::{
+pub use crate::auth::permissions::{
     auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
     get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
     user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
 };
-pub use principal::{OptionalPrincipal, Principal, PrincipalKind, TenantSlug};
-pub use request_tenant::{RequestTenant, TenantPathPrefix};
+pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
+pub use crate::auth::principal::{OptionalPrincipal, Principal, PrincipalKind};
 
 pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
@@ -213,8 +222,8 @@ pub use operator_totp::OperatorTotp;
 /// Fingerprint of `rustango_orgs`, used by the base-host cache to notice
 /// writes made by another process. Public so a deployment can poll it
 /// itself (e.g. to drive a custom cache) and so tests can assert on it.
-pub use org::generation as org_generation;
-pub use org::{BackendKind, Org, OrgGeneration, StorageMode};
+pub use crate::core::tenant::org_generation;
+pub use crate::core::tenant::{BackendKind, Org, OrgGeneration, StorageMode};
 pub use org_host::{
     add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
     TenantHost,

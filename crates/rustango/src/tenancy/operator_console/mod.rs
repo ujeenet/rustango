@@ -569,7 +569,7 @@ fn unsaved_response(e: crate::sql::UnsavedRow) -> Response<Body> {
 
 /// A logged `500` whose body withholds the cause.
 fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
-    let body = crate::error::server_error_body(context, e);
+    let body = crate::error::body::server_error_body(context, e);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -591,7 +591,7 @@ pub(crate) fn withheld_in(
     what: &str,
     e: &dyn std::fmt::Display,
 ) -> String {
-    let body = span.in_scope(|| crate::error::server_error_body(context, e));
+    let body = span.in_scope(|| crate::error::body::server_error_body(context, e));
     format!("{what} ({body})")
 }
 
@@ -2658,7 +2658,7 @@ async fn org_impersonate(
     // Mint the short-lived URL handoff token. Includes a random
     // single-use `jti` and the slug, both checked at redemption.
     use super::impersonation_handoff as handoff;
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
         return redirect_with_error(&slug, "the tenant row has no id");
     };
     let mut payload = handoff::HandoffPayload::new(
@@ -2826,7 +2826,7 @@ mod field_text_tests {
         super::insert_field_text_as(
             &mut ctx,
             "user",
-            <crate::tenancy::User as crate::core::Model>::SCHEMA,
+            <crate::auth::User as crate::core::Model>::SCHEMA,
         );
         let line = r#"{{ user_label.email | default(value="Email") }}"#;
         let out = tera::Tera::one_off(line, &ctx, false).expect("renders");

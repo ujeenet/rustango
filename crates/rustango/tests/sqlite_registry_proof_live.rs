@@ -23,9 +23,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
-use rustango::tenancy::Org;
 
 /// Bootstrap a sqlite pool with `rustango_orgs` built from `Org::SCHEMA`
 /// via the same DDL emitter the migration runner uses — no hand-written
@@ -47,7 +47,7 @@ fn fake_sqlite_org(slug: &str) -> Org {
     let mut o = rustango::testkit::org();
     o.slug = slug.to_owned();
     o.display_name = slug.to_owned();
-    o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(format!(
         "sqlite:file:tenant_{slug}?mode=memory&cache=shared"
     ));
@@ -87,11 +87,11 @@ async fn org_insert_and_fetch_against_sqlite_registry() {
     let acme_row = just_acme.pop().unwrap();
     assert_eq!(
         acme_row.backend_kind,
-        rustango::tenancy::BackendKind::Sqlite
+        rustango::core::tenant::BackendKind::Sqlite
     );
     assert_eq!(
         acme_row.storage_mode,
-        rustango::tenancy::StorageMode::Database
+        rustango::core::tenant::StorageMode::Database
     );
 }
 

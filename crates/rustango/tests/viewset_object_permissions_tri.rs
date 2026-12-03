@@ -6,9 +6,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::tenancy::middleware::AuthenticatedUser;
 use rustango::tenancy::{Principal, PrincipalKind, User};
 use rustango::tri_dialect_test;
 use serde_json::{json, Value};

@@ -93,3 +93,8 @@ pub mod task_context;
 
 /// The wall clock in unix seconds; a broken clock fails expiry checks closed.
 pub mod clock;
+
+/// The tenant a request or query belongs to: [`tenant::Org`],
+/// [`tenant::TenantSlug`], [`tenant::RequestTenant`].
+#[cfg(feature = "tenancy")]
+pub mod tenant;

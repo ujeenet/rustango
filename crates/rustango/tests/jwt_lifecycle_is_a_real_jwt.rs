@@ -266,7 +266,7 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(5),
@@ -283,7 +283,7 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
     let agent = verify_agent_token(
         &life,
         &token,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
     )
     .await
     .expect("agent token must still verify");
@@ -307,7 +307,7 @@ fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(5),
@@ -335,7 +335,7 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -347,7 +347,7 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
         verify_agent_token(
             &life,
             &token,
-            &rustango::tenancy::TenantSlug::new(2, "globex")
+            &rustango::core::tenant::TenantSlug::new(2, "globex")
         )
         .await
         .is_none(),
@@ -369,7 +369,7 @@ async fn a_non_agent_token_is_refused_by_the_mcp_path() {
         verify_agent_token(
             &life,
             &pair.access,
-            &rustango::tenancy::TenantSlug::new(1, "acme")
+            &rustango::core::tenant::TenantSlug::new(1, "acme")
         )
         .await
         .is_none(),

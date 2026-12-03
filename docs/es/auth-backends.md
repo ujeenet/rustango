@@ -186,7 +186,7 @@ infalible — `Some(user)` cuando un backend resolvió uno, `None` en caso
 contrario:
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

@@ -7,8 +7,8 @@ use std::path::Path;
 use sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
+use crate::core::tenant::{Org, StorageMode};
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::LockScope;
 

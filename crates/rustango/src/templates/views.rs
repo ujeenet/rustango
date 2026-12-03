@@ -3127,7 +3127,7 @@ fn canonical_form(
 fn locked_fields(table: &str, kind: crate::core::WriteKind, parts: &Parts) -> Vec<&'static str> {
     #[cfg(feature = "admin")]
     {
-        use crate::admin::object_permissions::{locked_for, AdminWrite};
+        use crate::auth::object_permissions::{locked_for, AdminWrite};
         let action = match kind {
             crate::core::WriteKind::Insert => AdminWrite::Add,
             crate::core::WriteKind::Update => AdminWrite::Change,
@@ -3173,7 +3173,7 @@ fn parse_request_form(
     #[cfg(feature = "admin")]
     if kind == crate::core::WriteKind::Insert {
         let mut pairs: Vec<(&'static str, SqlValue)> = columns.into_iter().zip(values).collect();
-        crate::admin::object_permissions::default_locked_flags(schema, &locked, &mut pairs);
+        crate::auth::object_permissions::default_locked_flags(schema, &locked, &mut pairs);
         (columns, values) = pairs.into_iter().unzip();
     }
     (columns, values, errors)
@@ -4505,7 +4505,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // this is a *dev* build; `disclose_server_errors` governs
             // whether a response body may carry a cause. An overlay is
             // a response body, so it needs both.
-            if crate::templates::debug::enabled() && crate::error::disclose_server_errors() {
+            if crate::templates::debug::enabled() && crate::error::body::disclose_server_errors() {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     crate::http::error_pages::KeepBody,
@@ -4529,7 +4529,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
 
 /// A logged `500`; the body withholds `msg`, which may carry driver text (#1955).
 fn template_error(msg: &str) -> Response {
-    let body = crate::error::server_error_body("rustango::template_views", &msg);
+    let body = crate::error::body::server_error_body("rustango::template_views", &msg);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -5055,7 +5055,7 @@ mod tenant {
                     Ok(pks) => Ok(if let Some(pg) = pool.as_postgres() {
                         match pg.acquire().await {
                             Ok(mut conn) => f(&mut *conn, &pks).await,
-                            Err(e) => Err(crate::error::client_error_body(
+                            Err(e) => Err(crate::error::body::client_error_body(
                                 "template_views::bulk_action",
                                 &e,
                                 false,

@@ -136,7 +136,7 @@ async fn seed_org(pool: &sqlx::PgPool, slug: &str, mode: StorageMode, db_url: Op
         o.slug = slug.to_owned();
         o.display_name = format!("display for {slug}");
         o.storage_mode = mode;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = db_url.map(str::to_owned);
         o.schema_name = None;
         o.host_pattern = Some(format!("{slug}.example.com"));
@@ -182,7 +182,7 @@ async fn get_edit_form_renders_with_prefill_and_no_creds() {
     );
     assert!(html.contains("host_pattern"), "host_pattern field missing");
     assert!(html.contains("active"), "active field missing");
-    let org = <rustango::tenancy::Org as rustango::core::Model>::SCHEMA;
+    let org = <rustango::core::tenant::Org as rustango::core::Model>::SCHEMA;
     for field in ["display_name", "primary_color", "theme_mode"] {
         field_text::assert_shows(&html, org, field, field);
     }

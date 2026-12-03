@@ -56,8 +56,8 @@ use crate::sql::sqlx::PgPool;
 use sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
+use crate::core::tenant::{Org, StorageMode};
 
 /// Outcome of [`migrate_tenants`].
 #[derive(Debug, Default)]
@@ -69,7 +69,7 @@ pub struct TenantMigrationReport {
 
 impl TenantMigrationReport {
     /// A report that starts with one failed outcome per row the sweep could not read.
-    fn unreadable(rows: Vec<super::org::BadOrgRow>) -> Self {
+    fn unreadable(rows: Vec<crate::core::tenant::BadOrgRow>) -> Self {
         let tenants = rows
             .into_iter()
             .map(|row| TenantMigrationOutcome {
@@ -856,7 +856,7 @@ where
     crate::migrate::manage::ensure_tenant_bootstrap_tables(&inner_pool).await?;
     // Data seeders (rows, not DDL — kept): the CRUD permission codenames
     // for every registered model (#61) + the content-type catalog (#89).
-    if let Err(e) = super::permissions::auto_create_permissions_pool(&inner_pool).await {
+    if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&inner_pool).await {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
     }
     if let Err(e) = crate::orm::contenttypes::ensure_seeded(&inner_pool).await {
@@ -1074,7 +1074,7 @@ async fn run_for_one_tenant(
             // Data seeders (rows, not DDL — kept): CRUD permission
             // codenames for every registered model (#61) + the
             // content-type catalog (#89). Idempotent.
-            if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
+            if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for schema-mode tenant");
             }
             if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
@@ -1115,7 +1115,7 @@ async fn run_for_one_tenant(
             .await?;
             crate::migrate::manage::ensure_tenant_bootstrap_tables(&dbpool).await?;
             // Data seeders (rows, not DDL — kept): #61 + #89.
-            if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
+            if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
             }
             if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {

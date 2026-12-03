@@ -149,8 +149,8 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
 
     let org = rustango::testkit::org_with(|o| {
         o.slug = "acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url);
     });
     let registry = sqlx::SqlitePool::connect("sqlite::memory:")

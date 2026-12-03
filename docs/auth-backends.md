@@ -186,7 +186,7 @@ Handlers read the authenticated user with the `CurrentUser` extractor. It's
 infallible — `Some(user)` when a backend resolved one, `None` otherwise:
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

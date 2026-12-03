@@ -70,12 +70,26 @@ pub mod decorators;
 #[cfg(feature = "auth_flows")]
 pub mod flows;
 
-/// Typed front end for the `tenancy::permissions` engine —
-/// `has_perm_for_model_pool::<T>` / `grant_role_perm_for_model_pool::<T>` /
-/// `model_codenames_for::<T>`. Ask for a permission by model type instead
-/// of typing the codename string. Needs `tenancy`, which owns the tables.
+/// Role-based permissions (`Role`, `has_perm_pool`, `grant_role_perm_pool`)
+/// and typed helpers such as `has_perm_for_model_pool::<T>`. Needs
+/// `tenancy`, which owns the tables.
 #[cfg(feature = "tenancy")]
 pub mod permissions;
+
+/// Who a request acts as: [`Principal`], [`AuthenticatedUser`], [`CurrentUser`].
+#[cfg(feature = "tenancy")]
+pub mod principal;
+
+/// The per-tenant [`User`] model.
+#[cfg(feature = "tenancy")]
+pub mod user;
+
+#[cfg(feature = "tenancy")]
+pub use principal::{
+    AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind, Unauthenticated,
+};
+#[cfg(feature = "tenancy")]
+pub use user::User;
 
 /// Per-row permission hooks and queryset scopes, run by the admin and ViewSets.
 #[cfg(feature = "admin")]

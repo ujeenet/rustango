@@ -407,8 +407,8 @@ async fn schema_mode_tenant_admin() {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
@@ -462,8 +462,8 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         let mut org = rustango::testkit::org_with(|o| {
             o.slug = slug.into();
             o.display_name = slug.into();
-            o.storage_mode = rustango::tenancy::StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.schema_name = Some(slug.into());
             o.database_url = None;
         });

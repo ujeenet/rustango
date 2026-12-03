@@ -63,7 +63,7 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
                         "handler panicked"
                     );
                     let mut resp = axum::response::Response::new(axum::body::Body::from(
-                        crate::error::OPAQUE_SERVER_ERROR,
+                        crate::error::body::OPAQUE_SERVER_ERROR,
                     ));
                     *resp.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
                     resp.headers_mut().insert(
