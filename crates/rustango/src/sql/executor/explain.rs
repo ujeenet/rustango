@@ -35,6 +35,7 @@ pub struct ExplainOptions {
 
 /// Output format selector for [`ExplainOptions::format`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExplainFormat {
     #[default]
     Text,

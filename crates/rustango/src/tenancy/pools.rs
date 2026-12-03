@@ -222,6 +222,7 @@ impl Default for TenantPoolsConfig {
 /// pre-warm; consumers needing them should subscribe to the
 /// `crate::tenancy::pools` target.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct PrewarmReport {
     /// Number of active database-mode tenants the registry returned.
     pub total_active: usize,
@@ -324,6 +325,7 @@ impl RegistryConnect for sqlx::MySql {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TenantPool<DB: Database = DefaultTenantDb> {
     /// Tenant data is in a schema in the (Postgres) registry DB. The
     /// pool is the registry pool; the schema name is set on each

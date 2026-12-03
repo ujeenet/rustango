@@ -502,6 +502,7 @@ pub async fn hold_all_hash_slots() -> tokio::sync::OwnedSemaphorePermit {
 
 /// One thing wrong with a candidate password.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StrengthIssue {
     /// Shorter than the recommended 12 characters.
     TooShort,

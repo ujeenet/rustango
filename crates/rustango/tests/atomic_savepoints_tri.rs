@@ -69,6 +69,7 @@ async fn one_conn(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -607,6 +608,7 @@ async fn nesting_survives_set_connect_options(pool: &Pool) {
             Pool::Mysql(s) => s.set_connect_options((*s.connect_options()).clone()),
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(s) => s.set_connect_options((*s.connect_options()).clone()),
+            _ => unreachable!("unhandled variant"),
         }
         rustango::atomic!(&q, |sp| { put(sp, 2).await }).await
     }))

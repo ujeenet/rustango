@@ -95,6 +95,7 @@ pub enum BrandError {
 /// Which brand asset is being saved. Used to pick the stable on-disk
 /// filename so a re-upload overwrites the previous one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BrandAssetKind {
     Logo,
     Favicon,

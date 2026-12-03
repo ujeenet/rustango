@@ -53,6 +53,7 @@ use crate::sql::Pool;
 
 /// A backend a tri-dialect test can run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Backend {
     /// Reads `DATABASE_URL`. Needs a server.
     Postgres,
@@ -721,6 +722,10 @@ macro_rules! by_dialect {
                 value: $sq,
                 why: $sqw,
             },
+            // `DialectKind` is `#[non_exhaustive]`; the three arms above are
+            // the ones the macro makes the caller spell out.
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("by_dialect!: no arm for this dialect"),
         }
     }};
 }

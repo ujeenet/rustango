@@ -36,6 +36,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -72,6 +73,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         Self {
@@ -89,6 +91,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => BackendKind::MySql,
             Pool::Sqlite(_) => BackendKind::Sqlite,
+            _ => unreachable!("unhandled variant"),
         }
     }
 
@@ -227,6 +230,7 @@ impl Env {
                 "sqlite://{}?mode=rwc",
                 self.tmp.path().join("no/such/dir/x.db").display()
             ),
+            _ => unreachable!("unhandled variant"),
         }
     }
 
@@ -1533,6 +1537,7 @@ async fn reseal_leaves_a_sealed_url_without_a_password(pool: &Pool) {
         BackendKind::Sqlite => env.tenant_db_url("nopw").await,
         BackendKind::Postgres => "postgres://u@127.0.0.1:1/x".into(),
         BackendKind::MySql => "mysql://u@127.0.0.1:1/x".into(),
+        _ => unreachable!("unhandled variant"),
     };
     let sealed = rustango::tenancy::seal(&plain).expect("seal");
     let mut org = rustango::testkit::org_with(|o| {
@@ -1626,6 +1631,7 @@ async fn check_bounds_an_unreachable_tenant(pool: &Pool) {
         BackendKind::Postgres => format!("postgres://u:pw@127.0.0.1:{port}/x"),
         BackendKind::MySql => format!("mysql://u:pw@127.0.0.1:{port}/x"),
         BackendKind::Sqlite => return,
+        _ => unreachable!("unhandled variant"),
     };
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "blackhole".into();
@@ -2288,6 +2294,7 @@ async fn org_path_prefix_is_indexed(pool: &Pool) {
         BackendKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name = ?"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let binds = ["rustango_orgs", "rustango_orgs_path_prefix_idx"]
         .map(|v| rustango::core::SqlValue::String(v.to_owned()))

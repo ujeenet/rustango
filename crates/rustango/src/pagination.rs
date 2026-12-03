@@ -84,6 +84,7 @@ use std::collections::BTreeMap;
 
 /// Page metadata for `LinkHeaderBuilder::with_page_info`.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct PageInfo {
     /// 1-based current page number.
     pub current_page: i64,
@@ -191,6 +192,7 @@ const MAX_PAGE_SIZE: usize = 1000;
 /// Pagination links for a JSON body, usually under `_links`.
 /// [`LinkHeaderBuilder`] is the header form of the same thing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PageLinks {
     pub current: Option<String>,
     pub first: Option<String>,
@@ -674,6 +676,7 @@ mod tests {
 /// One element of [`Paginator::get_elided_page_range`]: a page number
 /// or an ellipsis marker. Templates usually render the marker as "…".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PageMark {
     Number(usize),
     Ellipsis,

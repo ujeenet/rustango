@@ -48,6 +48,7 @@ use crate::jti_store::{JtiFuture, JtiStore};
 
 /// One issued access+refresh pair. `Debug` hides both.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct JwtTokenPair {
     pub access: String,
     pub refresh: String,

@@ -70,6 +70,7 @@ pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
 /// callers use [`run_settings_audit`] / `check_cmd` directly.
 #[doc(hidden)]
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct DeployAuditFindings {
     pub info: Vec<String>,
     pub warnings: Vec<String>,

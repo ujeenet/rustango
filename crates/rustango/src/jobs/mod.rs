@@ -908,6 +908,7 @@ pub type DeadLetterFn =
     Arc<dyn Fn(JobDeadLetter) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct JobDeadLetter {
     pub name: &'static str,
     pub payload: serde_json::Value,

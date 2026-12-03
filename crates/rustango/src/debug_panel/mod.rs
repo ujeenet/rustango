@@ -66,6 +66,7 @@ const DEFAULT_BUFFER_SIZE: usize = 100;
 
 /// Per-request telemetry record.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RequestRecord {
     pub request_id: String,
     pub method: String,

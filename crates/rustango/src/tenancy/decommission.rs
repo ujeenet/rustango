@@ -88,6 +88,7 @@ async fn forget_in(
 
 /// What to do to the tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     /// `active = false`. Reversible; nothing is destroyed.
     Deactivate,

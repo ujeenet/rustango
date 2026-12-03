@@ -41,6 +41,7 @@ use super::error::TenancyError;
 /// be added without a migration, and so a human reading the table with
 /// `psql` can see what it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RunState {
     /// Accepted, not started. The state a webhook returns on.
     Pending,

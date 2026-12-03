@@ -127,6 +127,7 @@ fn body_kind(req: &Request) -> Result<BodyKind, ParamsRejection> {
 }
 
 /// Why a [`Params`] extraction failed. Renders to a JSON [`ApiError`].
+#[non_exhaustive]
 pub enum ParamsRejection {
     /// The querystring didn't deserialize into `T` (`400`, matching axum's
     /// [`Query`](axum::extract::Query)).

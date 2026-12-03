@@ -584,6 +584,7 @@ fn forward_to(all: &[Migration], applied: &HashSet<String>, target: &str) -> Vec
 /// FK targets render unqualified here; on PostgreSQL the applied DDL
 /// pins them to the session's schema (#1718).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MigrationPreview {
     pub name: String,
     /// `true` if the migration would run inside a transaction (the

@@ -55,6 +55,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -106,6 +107,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite:{}", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         Self {
@@ -204,6 +206,7 @@ impl Env {
                 "sqlite://{}?mode=rwc",
                 self.tmp.path().join(format!("{slug}.db")).display()
             ),
+            _ => unreachable!("unhandled variant"),
         }
     }
 }
@@ -555,6 +558,7 @@ async fn clearsessions_on_a_schema_qualified_table(pool: &Pool) {
                     .unwrap();
             rows[0].0.clone()
         }
+        _ => unreachable!("unhandled variant"),
     };
     let table = cache_table("cc_qualified");
     let name = format!("{schema}.{table}");

@@ -166,6 +166,7 @@ impl PruneOptions {
 
 /// One line of a prune report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PruneReport {
     /// The model's table name.
     pub table: String,

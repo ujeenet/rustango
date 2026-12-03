@@ -134,6 +134,7 @@ impl UploadConfig {
 
 /// Result of saving one uploaded file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SavedUpload {
     /// Storage key. Pass to `storage.url(&saved.key)` for a public URL.
     pub key: String,

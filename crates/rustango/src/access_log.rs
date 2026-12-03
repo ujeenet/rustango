@@ -82,6 +82,7 @@ pub struct AccessLogLayer {
 /// customer's own name. [`TenantField::Id`] keeps tenant attribution
 /// without shipping that name to an aggregator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TenantField {
     /// `tenant=acme`, the `Org.slug`. The default.
     #[default]

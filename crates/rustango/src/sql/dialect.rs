@@ -150,6 +150,7 @@ pub(crate) mod sealed {
 /// [`Dialect::name`]) where no trait method covers a fork, so the compiler
 /// checks every backend. MariaDB shares the `Mysql` dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DialectKind {
     Postgres,
     Mysql,

@@ -18,6 +18,7 @@ use std::process::Command;
 /// password in `argv` is visible to anyone who runs `ps aux`, so it
 /// goes to the child through `PGPASSWORD` or `MYSQL_PWD` instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DbTarget {
     /// PostgreSQL. The password goes out through `PGPASSWORD`.
     Postgres {

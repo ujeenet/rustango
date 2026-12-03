@@ -49,6 +49,7 @@ async fn one_conn(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -117,6 +118,7 @@ async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
                 .await
                 .unwrap();
         }
+        _ => unreachable!("unhandled variant"),
     }
 }
 

@@ -101,6 +101,7 @@ impl OrgPatch {
 
 /// What [`apply`] changed, so the caller can word its own message.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Applied {
     pub touched: Vec<&'static str>,
     /// True only when the URL is genuinely different from the stored one.

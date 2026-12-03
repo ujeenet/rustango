@@ -4583,6 +4583,7 @@ impl<T: Model> ValuesFlatQuerySet<T> {
 /// Truncation granularity for [`QuerySet::dates`] / [`QuerySet::datetimes`].
 /// One of year, month or day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DateKind {
     Year,
     Month,
@@ -4682,6 +4683,7 @@ impl<T: Model> QuerySet<T> {
 /// Truncation granularity for [`QuerySet::datetimes`]: year, month,
 /// day, hour, minute or second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DateTimeKind {
     Year,
     Month,

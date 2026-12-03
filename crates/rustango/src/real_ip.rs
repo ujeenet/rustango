@@ -45,6 +45,7 @@ use axum::Router;
 pub struct RealIp(pub IpAddr);
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum HeaderStrategy {
     /// Standard `Forwarded: for=<ip>` (RFC 7239). Leftmost `for=` for
     /// the claim; walked from the right behind a trusted proxy.

@@ -61,6 +61,7 @@ use super::pools::TenantPools;
 
 /// Outcome of [`migrate_tenants`].
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct TenantMigrationReport {
     /// One entry per tenant, in the order they were processed.
     pub tenants: Vec<TenantMigrationOutcome>,
@@ -103,6 +104,7 @@ impl TenantMigrationReport {
 /// twice in one tenant's run**. Without this a watcher sees the same
 /// name land twice and concludes something re-ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Chain {
     /// The framework's own tables, applied first — the project's
     /// migrations may FK into them (#1171).
@@ -113,6 +115,7 @@ pub enum Chain {
 
 /// Something that happened while migrating a set of tenants.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TenantMigrationEvent {
     /// The active-tenant set has been read. Emitted once, up front.
     Planned {
@@ -186,6 +189,7 @@ fn chain_observer<'a>(
 
 /// Per-tenant migration outcome.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TenantMigrationOutcome {
     pub slug: String,
     /// Migrations newly applied to this tenant.

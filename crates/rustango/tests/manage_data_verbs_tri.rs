@@ -388,6 +388,7 @@ async fn dumpdata_refuses_a_non_finite_float(pool: &Pool) {
         rustango::sql::DialectKind::Postgres => f64::NAN,
         rustango::sql::DialectKind::Sqlite => f64::INFINITY,
         rustango::sql::DialectKind::Mysql => return,
+        _ => unreachable!("unhandled variant"),
     };
     rustango::testkit::matrix::fresh_table::<Measure>(pool).await;
     let mut m = Measure {
@@ -1032,6 +1033,7 @@ async fn loaddata_keeps_an_orderable_fixture_inline(pool: &Pool) {
         rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Mysql => {
             format!("ALTER TABLE {table} ADD CONSTRAINT mdv_ck_left_set CHECK ({col} IS NOT NULL)")
         }
+        _ => unreachable!("unhandled variant"),
     };
     raw_execute_pool(pool, &rule, vec![]).await.expect("rule");
     let rows = serde_json::json!([

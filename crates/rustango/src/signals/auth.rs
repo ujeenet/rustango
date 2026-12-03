@@ -169,6 +169,7 @@ impl UserLoggedOutContext {
 /// ([`AuthFailureReason::InvalidCredentials`]) from an ordinary
 /// rejection ([`AuthFailureReason::Inactive`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AuthFailureReason {
     /// No such username, or the password did not verify.
     InvalidCredentials,

@@ -86,6 +86,7 @@ async fn has_column(pool: &Pool, table: &str, column: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n == 1
 }
@@ -117,6 +118,7 @@ async fn has_index(pool: &Pool, name: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n == 1
 }
@@ -1156,6 +1158,7 @@ async fn has_fk(pool: &Pool, table: &str, to: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n > 0
 }
@@ -1547,6 +1550,7 @@ async fn tenant_project_table_converges(backend: Backend) {
             let pools = rustango::tenancy::TenantPools::new(sq.clone());
             rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await
         }
+        _ => unreachable!("unhandled variant"),
     }
     .expect("tenants");
     assert!(report.all_ok(), "{report:?}");

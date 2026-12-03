@@ -39,6 +39,7 @@ use crate::sql::sqlx;
 /// session at request entry. `Custom` holds a project label such as
 /// `"webhook:stripe"` or `"cli:backfill"`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum AuditSource {
     System,
     User { id: String },
@@ -295,6 +296,7 @@ impl PendingEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuditOp {
     Create,
     Update,

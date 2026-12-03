@@ -31,6 +31,7 @@ use axum::Router;
 
 /// Where to look for the API version.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum VersionStrategy {
     /// A request header, such as `"X-API-Version"`.
     Header(&'static str),

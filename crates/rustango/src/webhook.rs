@@ -37,6 +37,7 @@ use subtle::ConstantTimeEq;
 
 /// How the provider encodes the signature.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub enum SignatureFormat {
     /// `sha256=<hex>` (GitHub `X-Hub-Signature-256`)
     HexSha256WithPrefix,

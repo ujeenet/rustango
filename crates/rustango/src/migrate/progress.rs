@@ -36,6 +36,7 @@ use std::time::Duration;
 /// Fields are owned, not borrowed, so an observer can forward the event
 /// to a channel or a log without tying it to the runner's stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MigrationEvent {
     /// The pending set is known. Emitted once, before any migration
     /// runs, so a watcher can size a progress bar. Also emitted when
@@ -84,6 +85,7 @@ pub enum MigrationEvent {
 /// Three different things are all loosely called "applied". They are
 /// kept apart so a watcher does not assume DDL ran when it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// Ran its `forward` operations, then recorded it.
     Ran,

@@ -477,6 +477,7 @@ pub(crate) fn effective_schema<'a>(schema_name: Option<&'a str>, slug: &'a str) 
 /// ```
 #[derive(crate::TextEnum, Debug, Clone, Copy, PartialEq, Eq)]
 #[text_enum(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum StorageMode {
     /// Tenant data lives in a dedicated schema in the **registry**
     /// Postgres database. Cheap (one connection pool for all
@@ -508,6 +509,7 @@ pub enum StorageMode {
 /// ```
 #[derive(crate::TextEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[text_enum(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BackendKind {
     /// Postgres — the v0.5+ default. Supports schema-mode + database-mode.
     #[default]

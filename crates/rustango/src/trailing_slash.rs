@@ -38,6 +38,7 @@ use axum::middleware::Next;
 use axum::Router;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SlashStyle {
     /// Add `/` to paths that lack one (common for HTML pages).
     Append,

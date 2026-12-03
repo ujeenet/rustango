@@ -254,6 +254,7 @@ pub enum ProvisionStep {
 
 /// How a step went.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StepStatus {
     Started,
     Ok,
@@ -266,6 +267,7 @@ pub enum StepStatus {
 
 /// Something that happened while provisioning.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProvisionEvent {
     Step {
         step: ProvisionStep,
@@ -301,6 +303,7 @@ where
 
 /// What the tenant's migration step did.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum MigrationsOutcome {
     /// The caller asked for no migrations.
     Skipped,
@@ -315,6 +318,7 @@ pub enum MigrationsOutcome {
 
 /// The result of a completed provisioning run.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProvisionOutcome {
     pub org_id: i64,
     pub slug: String,

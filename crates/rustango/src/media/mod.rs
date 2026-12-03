@@ -137,6 +137,7 @@ const DEFAULT_LIST_CAP: i64 = 100;
 /// Stored as a single TEXT column so callers can filter and order on
 /// it with no special type handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MediaStatus {
     Pending,
     Ready,
@@ -345,6 +346,7 @@ impl UploadIntent {
 /// the browser will reference, the URL it should PUT to, and an
 /// expiry hint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UploadTicket {
     pub media_id: i64,
     pub upload_url: String,

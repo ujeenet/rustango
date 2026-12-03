@@ -90,6 +90,7 @@ async fn tables(pool: &Pool) -> Vec<String> {
         .fetch_all(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     rows.into_iter().map(|(t,)| t).collect()
 }
@@ -280,6 +281,7 @@ macro_rules! with_pools {
                 let $pools = rustango::tenancy::TenantPools::new(p.clone());
                 $body.await.map(drop).map_err(|e| e.to_string())
             }
+            _ => unreachable!("unsupported backend"),
         }
     };
 }
@@ -613,6 +615,7 @@ async fn builder_migrate(pool: &Pool, url: &str, root: &Path) -> Result<(), Stri
         Pool::Mysql(p) => run!(p),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => run!(p),
+        _ => unreachable!("unhandled variant"),
     }
 }
 

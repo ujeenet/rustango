@@ -836,6 +836,7 @@ pub async fn generation(registry: &Pool) -> Result<Generation, HostError> {
 /// The fingerprint [`generation`] returns. A named struct, not a tuple,
 /// because four `i64`s in a row are easy to transpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Generation {
     /// Total rows. Moves on add and remove.
     pub count: i64,

@@ -46,6 +46,7 @@ pub fn setup() {
 /// direct dependency on `tracing-appender`.
 #[cfg(feature = "runtime")]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum Rotation {
     /// Roll the file at midnight UTC.
     Daily,

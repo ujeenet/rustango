@@ -426,6 +426,7 @@ async fn json_text_search_agrees_inside_a_value(pool: &Pool) {
             assert_eq!(spaced, 0, "documented spacing difference")
         }
         rustango::sql::DialectKind::Mysql => {}
+        _ => unreachable!("unhandled variant"),
     }
 }
 

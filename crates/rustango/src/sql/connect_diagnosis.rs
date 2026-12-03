@@ -41,6 +41,7 @@ use std::fmt;
 
 /// What went wrong, in terms of what the operator has to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConnectFault {
     /// Nothing answered: connection refused, host not found, network
     /// unreachable, or the attempt timed out.
@@ -103,6 +104,7 @@ impl ConnectFault {
 
 /// A classified connect failure, ready to show someone.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConnectDiagnosis {
     pub fault: ConnectFault,
     /// Where we tried, with any password removed.

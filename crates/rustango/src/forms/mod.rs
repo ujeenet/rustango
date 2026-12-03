@@ -1248,6 +1248,7 @@ impl PreparedSave {
 /// Field types supported in a [`DynamicForm`] schema.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DynamicFieldType {
     Text,
     Textarea,

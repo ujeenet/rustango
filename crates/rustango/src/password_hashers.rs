@@ -81,6 +81,7 @@ impl std::error::Error for HasherError {}
 /// matched came from an older hasher, `needs_rehash` holds a fresh
 /// hash in the preferred format for the caller to store.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerifyOutcome {
     Match { needs_rehash: Option<String> },
     Mismatch,
