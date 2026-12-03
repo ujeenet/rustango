@@ -66,6 +66,9 @@ const LAYERS: &[(&str, Layer)] = &[
     ("panic_guard", L0),
     ("cidr", L0),
     ("boot_slot", L0),
+    // leaf seams the ORM and auth use; they stay put until P3
+    ("url_codec", L0),
+    ("clock", L0),
     // ORM heart
     ("core", L1),
     ("sql", L1),
@@ -86,6 +89,10 @@ const LAYERS: &[(&str, Layer)] = &[
     ("databases", L1),
     ("signals", L1),
     ("validators", L1),
+    // macros emit `list_params`
+    ("list_params", L1),
+    // snapshots audit/signals task-locals for spawned work; not a leaf
+    ("task_context", L1),
     // services
     ("cache", L2),
     ("cache_fragment", L2),
@@ -111,7 +118,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("jsonapi", L3),
     ("api_version", L3),
     ("pagination", L3),
-    ("list_params", L3),
     ("access", L3),
     ("viewset", L3),
     ("fk_target", L3),
@@ -148,7 +154,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("shortcuts", L3),
     ("redirects", L3),
     ("urls", L3),
-    ("url_codec", L3),
     ("csv_response", L3),
     ("messages", L3),
     ("sse", L3),
@@ -203,8 +208,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("server", L4),
     ("shutdown", L4),
     ("welcome", L4),
-    ("task_context", L4),
-    ("clock", L4),
     ("manage", L4),
     ("manage_interactive", L4),
     ("dbshell", L4),

@@ -28,22 +28,18 @@ errors -> extractors: error pages read SessionUser/MountedTenantContext
 errors -> tenancy: error pages render tenant branding
 feature_flags -> tenancy: TenantSlug keys flags (public-homes split)
 forms -> admin: object_permissions::default_locked_flags lives under admin
-hmac_auth -> clock: clock lives in server
 hmac_auth -> extractors: MountedTenantContext lives in the app layer
 hmac_auth -> tenancy: TenantSlug lives in tenancy (public-homes split)
 i18n -> admin: i18n admin editor uses admin session/CSRF
 i18n -> cookies: cookie_from_headers lives in http
 i18n -> error: i18n admin editor uses server_error_body
 i18n -> vary: i18n middleware adds Vary
-jobs -> task_context: TaskContext lives in server
-jwt -> clock: clock lives in server
 login_throttle -> rate_limit_cache: CacheRateLimitLayer is app-layer middleware
 login_throttle -> tenancy: TenantSlug keys throttles (public-homes split)
 mailable -> email_templates: mailables render email templates
 media -> api_errors: media router returns ApiError
 media -> forms: media router uses NulFreeJson/NulFreePath extractors
 media -> tenancy: media router checks AuthenticatedUser/has_perm (public-homes split)
-media -> url_codec: url_codec lives in http
 migrate -> account_lockout: migrate/manage check (CLI, moves to manage::migrate in P7)
 migrate -> admin: migrate/manage admin user verbs (P7)
 migrate -> cache: migrate/manage cache verb (P7)
@@ -58,7 +54,6 @@ migrate -> sso: migrate/manage check (P7)
 migrate -> tenancy: migrate/manage deploy audit (P7)
 migrate -> urls: migrate/manage show_urls (P7)
 notifications -> outbound: Slack channel uses the outbound HTTP guard
-oauth2 -> clock: clock lives in server
 oauth2 -> error: server_error_body lives in error
 oauth2 -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
 object_permissions -> admin: actor reads AdminSession
@@ -66,37 +61,27 @@ object_permissions -> mcp: actor reads McpAgent
 object_permissions -> tenancy: TenantSlug/RequestTenant live in tenancy (public-homes split)
 panic_guard -> error: OPAQUE_SERVER_ERROR lives in error
 panic_guard -> request_id: panic log carries RequestId
-passkey -> clock: clock lives in server
 permissions -> tenancy: permissions facade over tenancy::permissions
 rate_limit -> tenancy: TenantSlug keys rate limits (public-homes split)
-scheduler -> task_context: TaskContext lives in server
-sealed -> clock: clock lives in server
 sessions -> tenancy: TenantSlug/RequestTenant key sessions (public-homes split)
 shortcuts -> error: server_error_body lives in error
 signals -> real_ip: auth signals record client_ip
 signals -> tenancy: admin signals note org_host routing writes
-signed_url -> clock: clock lives in server
-signed_url -> url_codec: url_codec lives in http
-signing -> clock: clock lives in server
-signing -> url_codec: url_codec lives in http
-sql -> list_params: page_offset lives in api::list_params
 sql -> openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
-sql -> task_context: atomic blocks carry task-locals
 sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
-sql -> test_assertions: query_counter::bump on every query
-sql -> url_codec: url_decode in connect diagnosis
+task_context -> i18n: snapshots the i18n timezone task-local
+task_context -> tenant_log: snapshots the tenant log label task-local
+task_context -> test_settings: snapshots the settings overlay task-local
 template_debug -> error: debug_details_enabled lives in error
 template_views -> admin: object_permissions::default_locked_flags lives under admin
 template_views -> error: error bodies live in error
 template_views -> extractors: SessionUser/TenantScope extractors live in the app layer
-totp -> clock: clock lives in server
 validators -> email: email validator uses email::parseaddr
 validators -> urls: url validator uses urls::split_host_port
 viewset -> admin: object_permissions::default_locked_flags lives under admin
 viewset -> error: client_error_body lives in error
 viewset -> extractors: TenantRejection lives in the app layer
 viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
-webhook -> clock: clock lives in server
 webhook_delivery -> outbound: delivery uses the outbound HTTP guard
 webhook_delivery -> webhook: delivery signs with webhook
 ws -> shutdown: ws closes on server Shutdown

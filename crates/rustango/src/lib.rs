@@ -1358,9 +1358,8 @@ pub mod flatpages;
 
 /// Test assertion helpers — `assert_contains` /
 /// `assert_redirects` / `assert_status` / `assert_messages` over axum
-/// responses. The `query_counter` submodule is ORM instrumentation that
-/// `sql::executor` bumps on every query, so the module is always compiled
-/// and the response assertions carry their own `_axum` gate.
+/// responses, plus `query_counter` (re-exported from `sql`). The response
+/// assertions carry their own `_axum` gate.
 pub mod test_assertions;
 
 /// Tag-based test filtering — label a test and run a subset with

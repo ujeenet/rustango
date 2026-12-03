@@ -20,6 +20,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
 - JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
 - The permission API takes typed ids: `UserId` and `RoleId` (in `tenancy::permissions`) instead of `i64`, so swapped user and role arguments no longer compile. `create_role_pool`, `get_or_create_role_pool` and `user_roles_pool` return `RoleId`.
+- `query_counter` lives in `sql` (`rustango::sql::query_counter`), since every query bumps it; `test_assertions::query_counter` re-exports it.
 
 ### Removed
 

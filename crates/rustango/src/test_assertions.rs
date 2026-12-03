@@ -63,8 +63,8 @@
 //! [`query_counter`]: crate::test_assertions::query_counter
 
 // Every assertion below takes an `axum::Response`, so the HTTP half of this
-// module gates on `_axum`. `query_counter` does not: `sql::executor` bumps it
-// on every query, so it must work in a bare-ORM build with no axum.
+// module gates on `_axum`. `query_counter` lives in `sql` (the executor bumps
+// it on every query) and is re-exported here at its old path.
 #[cfg(feature = "_axum")]
 use axum::body::to_bytes;
 #[cfg(feature = "_axum")]
@@ -72,7 +72,7 @@ use axum::http::header;
 #[cfg(feature = "_axum")]
 use axum::response::Response;
 
-pub mod query_counter;
+pub use crate::sql::query_counter;
 pub use query_counter::{assert_num_queries, QueryCounter};
 
 /// Most bytes read from a response body. 1 MiB is far above any test
