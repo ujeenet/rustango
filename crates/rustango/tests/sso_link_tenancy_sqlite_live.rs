@@ -754,7 +754,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
         Some(Arc::new(move |b: reqwest::ClientBuilder| {
             c.fetch_add(1, Ordering::SeqCst);
             b
-        }) as rustango::auth::oauth2::ClientConfig)
+        }) as rustango::http::reqwest::ClientConfig)
     });
 
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
@@ -1409,8 +1409,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
     let html = env.shared_list().await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     env.shared_provider("corp", false).await;
-    // Tera escapes `/` as `&#x2F;`.
-    let html = env.shared_list().await.replace("&#x2F;", "/");
+    let html = env.shared_list().await;
     assert!(
         html.contains("https://&lt;tenant host&gt;/login/sso/corp/callback"),
         "{html}"
@@ -1420,7 +1419,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
         "{html}"
     );
     let edit = env.email_link_path().await.replace("/email-link", "/edit");
-    let html = env.console_page(&edit).await.replace("&#x2F;", "/");
+    let html = env.console_page(&edit).await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     assert!(
         html.contains("acme.app.test/login/sso/corp/callback"),
@@ -1760,11 +1759,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
         .unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
     assert!(body.contains("Ask your administrator for access"), "{body}");
-    assert!(
-        body.contains("&lt;b&gt;Ask IT&lt;&#x2F;b&gt;")
-            || body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"),
-        "{body}"
-    );
+    assert!(body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"), "{body}");
     assert!(!body.contains("domain_not_allowed") && !body.contains("client.org"));
 }
 
@@ -2309,11 +2304,11 @@ async fn a_bare_admin_password_login_lands_back_on_the_deep_link() {
     )
     .await;
     let to = location(&gate);
-    assert_eq!(to, "/__admin/login?next=%2F__admin%2F%3Ftab%3D1");
+    assert_eq!(to, "/__admin/login?next=%2F__admin%3Ftab%3D1");
     let next = to.split_once("next=").unwrap().1;
     let done = bare_password_login(&app, &format!("&next={next}")).await;
     assert!(signed_in(&done), "{}", location(&done));
-    assert_eq!(location(&done), "/__admin/?tab=1");
+    assert_eq!(location(&done), "/__admin?tab=1");
     for hostile in [
         "%2F%2Fevil.example",
         "%2F%5Cevil.example",
@@ -2343,10 +2338,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     let prompt = bare_password_login(&app, "&next=%2Fcms-admin").await;
     assert!(!signed_in(&prompt));
     let html = body_of(prompt).await;
-    assert!(
-        html.contains(r#"name="next" value="&#x2F;cms-admin""#),
-        "{html}"
-    );
+    assert!(html.contains(r#"name="next" value="/cms-admin""#), "{html}");
     let code = rustango::auth::totp::generate(&device, 30, 6);
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));

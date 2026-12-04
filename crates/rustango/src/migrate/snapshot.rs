@@ -38,6 +38,7 @@ pub(crate) fn in_system_chain(schema: &ModelSchema, scope: crate::core::ModelSco
 }
 
 /// A snapshot of every registered model, ordered by table name.
+/// Stored format: frozen engine v1, with every `*Snapshot` type it holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SchemaSnapshot {
     pub tables: Vec<TableSnapshot>,

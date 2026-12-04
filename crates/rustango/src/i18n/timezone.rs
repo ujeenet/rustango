@@ -204,24 +204,27 @@ pub fn from_request_headers(
 /// passes through unchanged.
 #[cfg(feature = "template_views")]
 pub fn register_filters(tera: &mut tera::Tera) {
-    tera.register_filter("localtime", localtime_filter);
+    tera.register_filter(
+        "localtime",
+        crate::text::tera_adapter::adapt_filter(localtime_filter),
+    );
 }
 
 #[cfg(feature = "template_views")]
 fn localtime_filter(
-    value: &tera::Value,
-    args: &std::collections::HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
+    value: &serde_json::Value,
+    args: &std::collections::HashMap<String, serde_json::Value>,
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let format = args
         .get("format")
-        .and_then(tera::Value::as_str)
+        .and_then(serde_json::Value::as_str)
         .unwrap_or("%Y-%m-%d %H:%M:%S %z");
     // Try string (RFC 3339) first, then numeric Unix-seconds.
     let utc_dt: Option<DateTime<Utc>> = match value {
-        tera::Value::String(s) => DateTime::parse_from_rfc3339(s)
+        serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s)
             .ok()
             .map(|d| d.with_timezone(&Utc)),
-        tera::Value::Number(n) => n
+        serde_json::Value::Number(n) => n
             .as_i64()
             .and_then(|secs| Utc.timestamp_opt(secs, 0).single()),
         _ => None,
@@ -232,9 +235,10 @@ fn localtime_filter(
     let local = utc_dt.with_timezone(&current_offset());
     // `to_string()` panics on a bad specifier like `%Q`; `write!` reports it (#1924).
     let mut out = String::new();
-    std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format)))
-        .map_err(|_| tera::Error::msg(format!("localtime: invalid format {format:?}")))?;
-    Ok(tera::Value::String(out))
+    std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format))).map_err(
+        |_| crate::text::tera_adapter::Error::msg(format!("localtime: invalid format {format:?}")),
+    )?;
+    Ok(serde_json::Value::String(out))
 }
 
 #[cfg(test)]

@@ -98,6 +98,7 @@ const FLOW_TTL_SECS: i64 = 600;
 /// names keep the cookie short. `aud` pins the audience to `"member"`
 /// so a payload minted for another surface (were the signature ever to
 /// collide) is still refused.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemberSessionPayload {
     /// `rustango_users.id` in the tenant's storage.

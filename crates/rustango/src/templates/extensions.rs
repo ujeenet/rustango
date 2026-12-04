@@ -13,14 +13,14 @@
 //! use std::collections::HashMap;
 //! use serde_json::Value;
 //!
-//! fn shout(value: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+//! fn shout(value: &Value, _args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
 //!     Ok(Value::String(
 //!         value.as_str().unwrap_or("").to_uppercase() + "!"
 //!     ))
 //! }
 //! rustango::register_template_filter!("shout", shout);
 //!
-//! fn build_version(_args: &HashMap<String, Value>) -> tera::Result<Value> {
+//! fn build_version(_args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
 //!     Ok(Value::String(env!("CARGO_PKG_VERSION").to_string()))
 //! }
 //! rustango::register_template_function!("build_version", build_version);
@@ -35,13 +35,15 @@
 //!
 //! ## Your own Tera instances
 //!
-//! If you build a `Tera` yourself, call [`apply_to_tera`] on it. It
-//! does nothing when no extensions are registered, so call it always:
+//! [`html_tera`] and [`html_tera_from_glob`] already hold every
+//! registered extension. Tera checks filter and function names when
+//! templates load, so on a Tera you build yourself call
+//! [`apply_to_tera`] before adding templates:
 //!
 //! ```ignore
-//! let mut tera = rustango::templates::extensions::html_tera_from_glob("templates/**/*")?;
-//! rustango::templates::default_filters::register_filters(&mut tera);
-//! rustango::templates::extensions::apply_to_tera(&mut tera);
+//! let mut tera = rustango::templates::extensions::html_tera();
+//! rustango::i18n::tera_tags::register(&mut tera, translator);
+//! rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")?;
 //! ```
 //!
 //! Registrations must be plain `fn` pointers, not `Arc<dyn Fn>`,
@@ -50,16 +52,11 @@
 //!
 //! [`apply_to_tera`]: crate::templates::extensions::apply_to_tera
 
-use std::collections::HashMap;
-
-use serde_json::Value;
 use tera::Tera;
 
-/// Signature Tera's `register_filter` expects from a plain fn.
-pub type TeraFilterFn = fn(&Value, &HashMap<String, Value>) -> tera::Result<Value>;
-
-/// Signature Tera's `register_function` expects from a plain fn.
-pub type TeraFunctionFn = fn(&HashMap<String, Value>) -> tera::Result<Value>;
+pub use crate::text::tera_adapter::{
+    adapt_filter, adapt_function, Error, Result, TeraFilterFn, TeraFunctionFn,
+};
 
 /// One filter registration. Build it with
 /// [`crate::register_template_filter!`].
@@ -87,13 +84,56 @@ inventory::collect!(TemplateFunction);
 /// Tera's default `.html`/`.htm`/`.xml` (#1721).
 const ESCAPE_EVERY_TEMPLATE: &str = "";
 
-/// An empty Tera that HTML-escapes every template, whatever its name.
-/// Use `{{ value | safe }}` for markup you trust.
+/// A Tera that HTML-escapes every template, whatever its name, with
+/// every framework filter and function that needs no runtime input and
+/// every [`register_template_filter!`](crate::register_template_filter)
+/// one already in. Use `{{ value | safe }}` for markup you trust.
+///
+/// Tera checks filter and function names when templates load, so
+/// register anything else (`i18n::tera_tags::register`, an asset
+/// manifest) on this Tera before [`load_glob`].
 #[must_use]
 pub fn html_tera() -> Tera {
+    let mut tera = base_html_tera();
+    register_framework(&mut tera);
+    apply_to_tera(&mut tera);
+    tera
+}
+
+/// Escape-everything Tera with only what the built-in templates use.
+fn base_html_tera() -> Tera {
     let mut tera = Tera::default();
     tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+    register_json_encode(&mut tera);
+    register_help_filter(&mut tera);
     tera
+}
+
+/// The framework's filters and functions that need no runtime input.
+/// Ours replace Tera's built-ins of the same name (`pluralize`, `wordcount`).
+#[allow(unused_variables)]
+fn register_framework(tera: &mut Tera) {
+    #[cfg(feature = "template_views")]
+    {
+        crate::templates::default_filters::register_filters(tera);
+        crate::templates::humanize::register_filters(tera);
+        crate::text::dateformat::register_filters(tera);
+        crate::i18n::timezone::register_filters(tera);
+        crate::text::lorem::register_functions(tera);
+        crate::forms::csrf::register_csrf_filter(tera);
+        crate::http::urls::register_url_tag(tera);
+        crate::http::urls::register_querystring_filter(tera);
+    }
+}
+
+/// Tera 1's built-in `json_encode`; Tera 2 dropped it.
+fn register_json_encode(tera: &mut Tera) {
+    tera.register_filter(
+        "json_encode",
+        |v: &tera::Value, _: tera::Kwargs, _: &tera::State| {
+            serde_json::to_string(v).map_err(tera::Error::message)
+        },
+    );
 }
 
 /// Field help text as HTML: escaped, with each `` `…` `` span as `<code>`.
@@ -103,7 +143,9 @@ pub fn help_html(text: &str) -> String {
     let parts: Vec<&str> = text.split('`').collect();
     let mut out = String::with_capacity(text.len() + 16);
     for (i, part) in parts.iter().enumerate() {
-        let escaped = tera::escape_html(part);
+        let mut buf = Vec::with_capacity(part.len());
+        tera::escape_html(part, &mut buf).expect("Vec write");
+        let escaped = String::from_utf8(buf).expect("escaped utf-8");
         if i % 2 == 1 && i + 1 < parts.len() {
             out.push_str("<code>");
             out.push_str(&escaped);
@@ -118,61 +160,79 @@ pub fn help_html(text: &str) -> String {
     out
 }
 
-/// The built-in templates' Tera: [`html_tera`] with every filter they use
-/// registered, then `templates` loaded. Registration comes first because
-/// Tera 2 checks filter names while loading; Tera 1 does not care, so a
-/// wrong order would only show after the upgrade.
+/// The built-in templates' Tera: escape-everything, `json_encode` and
+/// `help_html`, then `templates` loaded. Names are checked at load, so
+/// filters are registered first.
 ///
 /// # Errors
-/// The Tera error when a template does not parse.
+/// The Tera error when a template does not parse or names an unknown filter.
 pub(crate) fn builtin_html_tera<'a>(
     templates: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> tera::Result<Tera> {
-    let mut tera = html_tera();
-    // Keep this before the load: Tera 2 rejects an unknown filter at load.
-    register_help_filter(&mut tera);
+) -> tera::TeraResult<Tera> {
+    let mut tera = base_html_tera();
     tera.add_raw_templates(templates)?;
     Ok(tera)
 }
 
-/// Register [`help_html`] as the `help_html` filter; its output is safe markup.
+/// Register [`help_html`] as the `help_html` filter. Its output is not
+/// marked safe; templates add `| safe`.
 pub fn register_help_filter(tera: &mut Tera) {
-    tera.register_filter(
-        "help_html",
-        |v: &serde_json::Value, _: &std::collections::HashMap<String, serde_json::Value>| {
-            Ok(serde_json::Value::String(help_html(
-                v.as_str().unwrap_or_default(),
-            )))
-        },
-    );
+    tera.register_filter("help_html", |v: &str, _: tera::Kwargs, _: &tera::State| {
+        help_html(v)
+    });
 }
 
-/// [`html_tera`] loaded from `glob`, e.g. `"templates/**/*"`. A template
-/// saved with a UTF-8 BOM is re-read without it, so the BOM is not rendered.
-///
-/// Tera 1 loads the glob before any filter can be registered, so call
-/// [`apply_to_tera`] on the result. The Tera 2 loader registers first.
+/// [`html_tera`] loaded from `glob`, e.g. `"templates/**/*"`, by [`load_glob`].
 ///
 /// # Errors
-/// The Tera error when a template does not parse or the glob is bad.
-pub fn html_tera_from_glob(glob: &str) -> tera::Result<Tera> {
-    let mut tera = Tera::new(glob)?;
-    let with_bom: Vec<(String, String)> = tera
-        .templates
-        .values()
-        .filter_map(|t| {
-            let path = t.path.as_deref()?;
-            let bytes = std::fs::read(path).ok()?;
-            bytes.starts_with(&[0xEF, 0xBB, 0xBF]).then_some(())?;
-            let text = crate::text_file::read(std::path::Path::new(path)).ok()?;
-            Some((t.name.clone(), text))
-        })
-        .collect();
-    if !with_bom.is_empty() {
-        tera.add_raw_templates(with_bom)?;
-    }
-    tera.autoescape_on(vec![ESCAPE_EVERY_TEMPLATE]);
+/// As [`load_glob`].
+pub fn html_tera_from_glob(glob: &str) -> tera::TeraResult<Tera> {
+    let mut tera = html_tera();
+    load_glob(&mut tera, glob)?;
     Ok(tera)
+}
+
+/// Load every file `glob` matches into `tera`, named by its path below
+/// the glob's fixed part. A UTF-8 BOM (or UTF-16 BOM) is not rendered.
+/// Register filters and functions first: Tera checks names at load.
+///
+/// # Errors
+/// A bad glob, an unreadable file, every template that does not parse,
+/// or every unknown filter, function, test or template name, each with
+/// its template and line.
+pub fn load_glob(tera: &mut Tera, glob: &str) -> tera::TeraResult<()> {
+    let mut sources = Vec::new();
+    for (path, name) in tera::load_from_glob(glob)? {
+        let text = crate::text_file::read(&path).map_err(|e| {
+            tera::Error::chain(format!("cannot read template {}", path.display()), e)
+        })?;
+        sources.push((name, text));
+    }
+    add_sources(tera, &sources)
+}
+
+/// Add `sources` in one batch. On failure, each one is parsed alone so
+/// every syntax error is reported, not only the first.
+fn add_sources(tera: &mut Tera, sources: &[(String, String)]) -> tera::TeraResult<()> {
+    let Err(batch) = tera.add_raw_templates(sources.iter().map(|(n, s)| (n, s))) else {
+        return Ok(());
+    };
+    let syntax: Vec<String> = sources
+        .iter()
+        .filter_map(
+            |(name, src)| match Tera::default().add_raw_template(name, src) {
+                Err(e) if matches!(e.kind(), tera::ErrorKind::SyntaxError(_)) => {
+                    Some(e.to_string())
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    if syntax.is_empty() {
+        Err(batch)
+    } else {
+        Err(tera::Error::message(syntax.join("\n\n")))
+    }
 }
 
 /// Add every registered filter and function to `tera`. Safe to call
@@ -182,10 +242,10 @@ pub fn html_tera_from_glob(glob: &str) -> tera::Result<Tera> {
 /// `upper`, replaces that built-in.
 pub fn apply_to_tera(tera: &mut Tera) {
     for entry in inventory::iter::<TemplateFilter> {
-        tera.register_filter(entry.name, entry.filter);
+        tera.register_filter(entry.name, adapt_filter(entry.filter));
     }
     for entry in inventory::iter::<TemplateFunction> {
-        tera.register_function(entry.name, entry.function);
+        tera.register_function(entry.name, adapt_function(entry.function));
     }
 }
 
@@ -195,7 +255,7 @@ pub fn apply_to_tera(tera: &mut Tera) {
 /// use std::collections::HashMap;
 /// use serde_json::Value;
 ///
-/// fn shout(v: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+/// fn shout(v: &Value, _args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
 ///     Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
 /// }
 /// rustango::register_template_filter!("shout", shout);
@@ -221,7 +281,7 @@ macro_rules! register_template_filter {
 /// use std::collections::HashMap;
 /// use serde_json::Value;
 ///
-/// fn version(_args: &HashMap<String, Value>) -> tera::Result<Value> {
+/// fn version(_args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
 ///     Ok(Value::String(env!("CARGO_PKG_VERSION").to_string()))
 /// }
 /// rustango::register_template_function!("version", version);
@@ -243,6 +303,10 @@ macro_rules! register_template_function {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use serde_json::Value;
+
     use super::*;
 
     /// A template an editor saved with a UTF-8 BOM renders without it.
@@ -256,6 +320,100 @@ mod tests {
         let mut ctx = tera::Context::new();
         ctx.insert("x", "hi");
         assert_eq!(tera.render("page.html", &ctx).unwrap(), "<p>hi</p>");
+    }
+
+    /// The adapter never marks output safe: raw markup a JSON filter
+    /// or function returns is escaped in an autoescaped template.
+    #[test]
+    fn adapted_filter_and_function_output_is_escaped() {
+        fn raw(_: &Value, _: &HashMap<String, Value>) -> Result<Value> {
+            Ok(Value::String("<script>x</script>".into()))
+        }
+        fn raw_fn(_: &HashMap<String, Value>) -> Result<Value> {
+            Ok(Value::String("<script>y</script>".into()))
+        }
+        let mut tera = html_tera();
+        tera.register_filter("raw", adapt_filter(raw));
+        tera.register_function("raw_fn", adapt_function(raw_fn));
+        tera.add_raw_template("t", "{{ 1 | raw }}{{ raw_fn() }}")
+            .unwrap();
+        let out = tera.render("t", &tera::Context::new()).unwrap();
+        assert_eq!(
+            out,
+            "&lt;script&gt;x&lt;/script&gt;&lt;script&gt;y&lt;/script&gt;"
+        );
+    }
+
+    /// An undefined input is an error, not an empty string: a typo in a
+    /// variable name shows up.
+    #[test]
+    fn adapted_filter_refuses_an_undefined_value() {
+        fn echo(v: &Value, _: &HashMap<String, Value>) -> Result<Value> {
+            Ok(v.clone())
+        }
+        let mut tera = html_tera();
+        tera.register_filter("echo", adapt_filter(echo));
+        tera.add_raw_template("t", "{{ missing | echo }}").unwrap();
+        let err = tera.render("t", &tera::Context::new()).unwrap_err();
+        assert!(err.to_string().contains("undefined"), "{err}");
+        tera.add_raw_template("n", "{{ none | echo }}").unwrap();
+        let mut ctx = tera::Context::new();
+        ctx.insert("none", &Value::Null);
+        assert_eq!(tera.render("n", &ctx).unwrap(), "");
+    }
+
+    /// Tera's `preserve_order`: a struct loops in field order.
+    #[test]
+    fn a_struct_loops_in_field_order() {
+        #[derive(serde::Serialize)]
+        struct S {
+            zeta: u8,
+            alpha: u8,
+        }
+        let mut ctx = tera::Context::new();
+        ctx.insert("s", &S { zeta: 1, alpha: 2 });
+        let out = Tera::one_off("{% for k, v in s %}{{ k }}{% endfor %}", &ctx, false).unwrap();
+        assert_eq!(out, "zetaalpha");
+    }
+
+    /// `json_encode` and `help_html` output is escaped unless `| safe`.
+    #[test]
+    fn native_filters_do_not_mark_output_safe() {
+        let mut ctx = tera::Context::new();
+        ctx.insert("x", "<script>`<b>`");
+        let mut tera = html_tera();
+        tera.add_raw_template("j", "{{ x | json_encode }}").unwrap();
+        tera.add_raw_template("h", "{{ x | help_html }}").unwrap();
+        assert_eq!(
+            tera.render("j", &ctx).unwrap(),
+            "&quot;&lt;script&gt;`&lt;b&gt;`&quot;"
+        );
+        assert_eq!(
+            tera.render("h", &ctx).unwrap(),
+            "&amp;lt;script&amp;gt;&lt;code&gt;&amp;lt;b&amp;gt;&lt;/code&gt;"
+        );
+    }
+
+    /// Every built-in JSON filter, fed markup, renders it escaped.
+    #[cfg(feature = "template_views")]
+    #[test]
+    fn no_default_filter_output_is_marked_safe() {
+        let mut ctx = tera::Context::new();
+        ctx.insert("x", "<script>alert(1)</script> https://e.com/<i>");
+        let mut tera = html_tera();
+        for &(name, _) in crate::templates::default_filters::FILTERS {
+            tera.add_raw_template(name, &format!("{{{{ x | {name} }}}}"))
+                .unwrap();
+        }
+        for &(name, _) in crate::templates::default_filters::FILTERS {
+            let Ok(out) = tera.render(name, &ctx) else {
+                continue;
+            };
+            assert!(
+                !out.contains("<script") && !out.contains("<i>"),
+                "{name}: {out}"
+            );
+        }
     }
 
     #[test]
@@ -319,12 +477,18 @@ mod tests {
     /// in a function body, so the real wiring is tested elsewhere.
     #[test]
     fn fn_pointer_coercion_smoke_test() {
-        fn upper(v: &Value, _args: &HashMap<String, Value>) -> tera::Result<Value> {
+        fn upper(
+            v: &Value,
+            _args: &HashMap<String, Value>,
+        ) -> crate::templates::extensions::Result<Value> {
             Ok(Value::String(v.as_str().unwrap_or("").to_uppercase()))
         }
         let f: TeraFilterFn = upper;
         let mut tera = Tera::default();
-        tera.register_filter("upper_custom", f);
+        tera.register_filter(
+            "upper_custom",
+            crate::templates::extensions::adapt_filter(f),
+        );
         tera.add_raw_template("t.html", r#"{{ "hi" | upper_custom }}"#)
             .unwrap();
         let r = tera.render("t.html", &tera::Context::new()).unwrap();

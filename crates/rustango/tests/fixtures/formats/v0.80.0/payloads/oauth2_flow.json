@@ -1,0 +1,7 @@
+{
+  "state": "st",
+  "pkce_verifier": "pv",
+  "created_at": 1800000000,
+  "nonce": "n",
+  "next": "/after"
+}

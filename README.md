@@ -306,8 +306,9 @@ A `TestClient` drives the router as a tower service (no socket), a `RequestFacto
 Always on: the ORM, the query builder, the SQL layer and migrations.
 Everything else is a cargo feature.
 
-`default = ["postgres", "batteries"]` turns on most of the list below.
-The ones it does not, opt in by name: `mysql`, `sqlite`, `tenancy`,
+`default` is `postgres` plus the ORM, admin, config, serializers, `manage`,
+`runserver`, template views and email. `features = ["batteries"]` turns on
+the rest of the list below except the ones you opt into by name: `mysql`, `sqlite`, `tenancy`,
 `csrf`, `sso`, `admin-sso`, `passkey`, `cache-redis`, `cache-page`,
 `email-smtp`, `mcp`, `testkit` and `test_utils`.
 

@@ -88,7 +88,7 @@ fn spawn_server(db: &str) -> Child {
 async fn wait_ready() {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if reqwest::Client::new()
+        if rustango::http::reqwest::client()
             .get(format!("http://{BIND}/login"))
             .send()
             .await
@@ -162,7 +162,7 @@ async fn admin_form_creates_then_viewset_isolates_per_tenant() {
     let mut server = spawn_server(&db);
     wait_ready().await;
 
-    let client = reqwest::Client::builder()
+    let client = rustango::http::reqwest::client_builder()
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()

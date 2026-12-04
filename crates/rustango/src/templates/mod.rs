@@ -21,6 +21,11 @@ pub mod context_processors;
 #[cfg(feature = "_tera")]
 pub mod extensions;
 
+/// The Tera engine the framework renders with, so your code names the
+/// same version (`rustango::templates::tera::Context`).
+#[cfg(feature = "_tera")]
+pub use tera;
+
 /// Everyday template filters — `pluralize`,
 /// `truncatewords`, `linebreaks`, `default_if_none`. See
 /// [`default_filters`].

@@ -2208,10 +2208,7 @@ pub(crate) mod resolver_tests {
 
         let (status, body) = send(&app, html("GET", "localhost", "/nowhere")).await;
         assert_eq!(status, 404);
-        assert!(
-            page(&body) && body.contains("&#x2F;nowhere"),
-            "apex: {body}"
-        );
+        assert!(page(&body) && body.contains("/nowhere"), "apex: {body}");
 
         let (status, body) = send(&app, html("GET", "ghost.localhost", "/nowhere")).await;
         assert_eq!(status, 404);
@@ -2562,7 +2559,7 @@ mod prefix_tests {
         let html = axum::body::to_bytes(resp.into_body(), 1 << 20)
             .await
             .unwrap();
-        let html = String::from_utf8_lossy(&html).replace("&#x2F;", "/");
+        let html = String::from_utf8_lossy(&html);
         let src = html
             .split('"')
             .find(|s| s.contains("/_brand/"))

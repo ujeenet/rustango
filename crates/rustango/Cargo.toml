@@ -36,13 +36,17 @@ rustdoc-args = ["--cfg", "docsrs"]
 workspace = true
 
 [features]
-# Out of the box: ORM + auto-admin + Postgres + layered config +
-# public forms framework. Opt in to multi-tenancy with
-# `features = ["tenancy"]`. Drop `default-features` for the bare
-# ORM (core + query + sql + migrate).
-default = ["postgres", "batteries"]
+# Out of the box: Postgres, the ORM, auto-admin (with forms, passwords, cache,
+# signals, csrf), layered config, serializers, `manage`/`runserver`, template
+# views and email. 275 unique crates (`cargo tree -e normal --prefix none`).
+# Left out: HTTP client, OAuth2, S3/Azure, websocket/SSE, jobs, media/uploads,
+# openapi, TOTP/JWT/HMAC, API keys, scheduler, secrets. Add
+# `features = ["batteries"]` for them. `tenancy` stays opt-in.
+# `default-features = false, features = ["postgres","admin"]` is 259 crates.
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "template_views", "email"]
 
-# Everything `default` gives you **except** the database backend (#1211).
+# Every optional battery (the pre-0.90 `default` set) **except** the database
+# backend (#1211): 329 crates with `postgres`, against 275 for `default`.
 #
 # A downstream project cannot use `default` and still choose its backend:
 # `#[derive(Model)]` gates its `FromRow` / `LoadRelated` emissions on the
@@ -129,6 +133,8 @@ _tera         = ["dep:tera"]
 _tower        = ["dep:tower"]
 _axum         = ["dep:axum", "dep:hyper", "dep:hyper-util", "_tower"]
 _async_trait  = ["dep:async-trait"]
+# reqwest with rustls on ring and the webpki roots, never aws-lc.
+_reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
 _base64       = ["dep:base64"]
 # The three that always travel together for cookie/token signing.
 _signing      = ["_base64", "dep:hmac"]
@@ -248,13 +254,13 @@ mcp = ["tenancy", "sse", "serializer", "openapi", "jwt", "_axum", "dep:async-str
 # providers (GitHub, Discord) AND OIDC providers (Google, Microsoft,
 # Apple, Keycloak) via the `/userinfo` endpoint as identity source.
 # Per-tenant via `OAuth2Registry`. Pulls reqwest (rustls — no openssl).
-oauth2 = ["_signing", "dep:reqwest", "_rand", "_async_trait"]
+oauth2 = ["_signing", "_reqwest", "_rand", "_async_trait"]
 
 # Opinionated HTTP client (`rustango::http::http_client`) — reqwest wrapper
 # with sane timeouts, exponential-backoff retry on idempotent verbs +
 # 5xx/timeout/connect failures, and a default User-Agent. Standalone
 # wrapper that any rustango app can use directly.
-http-client = ["dep:reqwest"]
+http-client = ["_reqwest"]
 
 # Response compression middleware (`rustango::middleware::compression`) — gzip +
 # deflate via flate2 (miniz_oxide by default, no C deps). Honors the
@@ -310,12 +316,12 @@ media = ["storage"]
 # Hand-rolled SigV4 over reqwest — works for AWS S3, Cloudflare R2,
 # Backblaze B2, MinIO, and any other S3-compatible API. No
 # `aws-sdk-s3` dependency.
-storage-s3 = ["storage", "dep:reqwest", "dep:http-body", "dep:hmac"]
+storage-s3 = ["storage", "_reqwest", "dep:http-body", "dep:hmac"]
 
 # Azure Blob Storage backend (`rustango::storage::azure::AzureBlobStorage`).
 # Shared Key for server calls, service SAS for presigned URLs; hand-rolled
 # over reqwest like `storage-s3`. No Azure SDK dependency.
-storage-azure = ["storage", "_signing", "dep:reqwest", "dep:http-body"]
+storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body"]
 
 # OpenAPI 3.1 spec builder + Swagger UI router (`rustango::api::openapi`).
 # Pure-Rust types you assemble into a spec, serialized to JSON via serde.
@@ -359,7 +365,7 @@ webhook = ["_signing"]
 # HMAC-signed JSON payload to a subscriber URL via the background job
 # queue (so retries with exponential backoff are free). Implies
 # `webhook` (signing format) + `jobs` (retry machinery) + reqwest.
-webhook-delivery = ["webhook", "jobs", "dep:reqwest"]
+webhook-delivery = ["webhook", "jobs", "_reqwest"]
 
 # API keys (`rustango::auth::api_keys`) — standalone generate/hash/verify
 # helpers for `{prefix}.{secret}` keys; hashing is `passwords`' (#1729).
@@ -619,6 +625,8 @@ bytes            = { version = "1", optional = true }
 
 # `oauth2` feature deps — optional.
 reqwest     = { workspace = true, optional = true }
+rustls      = { workspace = true, optional = true }
+webpki-root-certs = { workspace = true, optional = true }
 ring        = { workspace = true, optional = true }
 
 # `compression` feature dep — optional.
@@ -681,6 +689,8 @@ dotenvy        = { workspace = true }
 # Signs id_tokens for the fake IdP in the SSO tests.
 ring           = { workspace = true }
 tempfile       = "3"
+# Local TLS fake server for the reqwest tests; ring only, never aws-lc.
+tokio-rustls   = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The row-copy bench (`benches/row_copies.rs`).
 criterion      = { version = "0.5", default-features = false }
 stats_alloc    = "0.1"
@@ -744,6 +754,11 @@ required-features = ["sqlite", "postgres", "runserver"]
 name              = "atomic_route"
 harness           = false
 required-features = ["sqlite"]
+
+[[bench]]
+name              = "template_adapter"
+harness           = false
+required-features = ["sqlite", "template_views"]
 
 [[bench]]
 name              = "row_copies"

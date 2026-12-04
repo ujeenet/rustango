@@ -1100,6 +1100,13 @@ mod tests {
     #[tokio::test]
     async fn server_errors_withhold_their_cause() {
         let mut tera = tera::Tera::default();
+        // Fails at render: Tera checks the name at load, so it must exist.
+        tera.register_filter(
+            "nofilter",
+            |_: &tera::Value, _: tera::Kwargs, _: &tera::State| -> tera::TeraResult<tera::Value> {
+                Err(tera::Error::message("nofilter failed"))
+            },
+        );
         tera.add_raw_template("t.html", "{{ secret_var_xyz | nofilter }}")
             .unwrap();
         let (db, tpl) = {

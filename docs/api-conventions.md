@@ -261,11 +261,13 @@ Use when:
 
 ## Feature flags
 
-A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off — the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is "you almost certainly want these":
+A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off — the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is the slim one — ORM, admin, config, serializers, dev server, template views and email; `batteries` adds everything else:
 
 ```toml
-default = ["postgres", "batteries"]
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
+           "template_views", "email"]
 
+# every optional battery, without the backend; the old `default`
 batteries = [
     "manage", "admin", "config", "forms", "serializer", "cache", "signals",
     "email", "storage", "scheduler", "secrets", "totp", "webhook",
@@ -281,7 +283,7 @@ The indirection is deliberate: `batteries` is a single name a downstream
 crate can switch off — `default-features = false, features = ["postgres"]` —
 without having to restate the list. It also lets a project keep everything and
 pick another backend: `default-features = false, features = ["batteries", "sqlite"]`. The alternative, spelling all thirty-eight
-into `default`, means anyone opting out has to know all thirty-eight.
+into one list, means anyone opting in has to know all thirty-eight.
 
 **Off by default:** features that pull in heavy dependencies or external services:
 - `tenancy` — adds `argon2`, `hmac`, `sha2`, `cookie`, `tower` (most apps don't need it)

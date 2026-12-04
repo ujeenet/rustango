@@ -61,8 +61,8 @@ http = "1"
 futures = "0.3"
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
-tera = { version = "1.20", default-features = false }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies"] }
+tera = { version = "2.4", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider", "cookies"] }
 base64 = "0.22"
 # Chapter 6b implements `OrgResolver`, which is an `#[async_trait]` trait.
 async-trait = "0.1"

@@ -113,7 +113,7 @@ fn spawn_server(db: &str) -> Child {
 async fn wait_ready() {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if reqwest::Client::new()
+        if rustango::http::reqwest::client()
             .get(format!("http://{BIND}/login"))
             .header("Host", format!("{TENANT}.{APEX}"))
             .send()
@@ -237,7 +237,7 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     let mut server = spawn_server(&db);
     wait_ready().await;
 
-    let client = reqwest::Client::builder()
+    let client = rustango::http::reqwest::client_builder()
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()

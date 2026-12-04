@@ -240,7 +240,7 @@ pub(crate) fn squash(
     let idx = crate::migrate::file::extract_index(to).unwrap_or(0);
     let id = format!("{idx:04}_squash");
     let mut body = json!({
-        "engine": 2, "format": 1, "kind": "checkpoint", "id": id, "app": app,
+        "engine": 2, "format": super::format::FORMAT, "kind": "checkpoint", "id": id, "app": app,
         "target": target.as_str(), "parents": [], "replaces": replaces, "state": doc,
         "operations": kept,
         "description": format!("Squashed `{from}`..`{to}`. Rollback stops here."),

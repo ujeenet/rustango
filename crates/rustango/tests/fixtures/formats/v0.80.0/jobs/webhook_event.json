@@ -1,0 +1,15 @@
+{
+  "id": "evt_1",
+  "event": "order.created",
+  "target_url": "https://hooks.example.com/in",
+  "body": "{\"order_id\":42}",
+  "signature": "sha256=00",
+  "headers": {
+    "X-Env": "prod"
+  },
+  "timeout_secs": 10,
+  "retry_status_codes": [
+    409
+  ],
+  "allow_private_targets": false
+}

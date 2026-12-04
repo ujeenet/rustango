@@ -68,6 +68,7 @@ impl EmailJobConfig {
 }
 
 /// The job payload: a copy of the [`Email`].
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailJob {
     pub email: Email,

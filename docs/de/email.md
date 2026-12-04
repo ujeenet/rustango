@@ -313,7 +313,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 Der Betreff und die `.txt`-Datei sind Pflicht; die `.html`-Datei ist optional. Lade
 den Ordner dann einmal und rendere nach Namen. Die Werte kommen aus einem
-Tera-`Context`, also füge `tera = "1"` zu `[dependencies]` in deiner `Cargo.toml`
+Tera-`Context`, also füge `tera = "2.4"` zu `[dependencies]` in deiner `Cargo.toml`
 hinzu:
 
 ```rust

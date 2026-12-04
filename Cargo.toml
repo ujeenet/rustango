@@ -123,13 +123,16 @@ base64 = "0.22"
 # `ciborium` parses CBOR (attestationObject / COSE keys); `ring` verifies
 # ES256 assertion signatures, as it does JWKS tokens.
 ciborium = "0.2"
-tera = { version = "1.20", default-features = false }
+tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
 
 # Caching
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 
 # OAuth2 / OIDC HTTP client (rustls — no openssl footprint)
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls-no-provider"] }
+# reqwest 0.13 has no ring feature: `rustls-no-provider` plus our own provider and roots.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-root-certs = "1"
 # id_token signatures (RS256 / ES256); already built for rustls.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 

@@ -436,7 +436,7 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     let html = String::from_utf8_lossy(&html);
     // The sidebar link is the full route, not `{admin_prefix}{route}` (#2102).
     assert!(
-        html.contains(r#"href="&#x2F;acme&#x2F;__change-password""#),
+        html.contains(r#"href="/acme/__change-password""#),
         "sidebar change-password link: {html}"
     );
 

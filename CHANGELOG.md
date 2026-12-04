@@ -16,8 +16,22 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A PostgreSQL URL's `hostaddr` counts before `host` when pools, tenant databases and servers are matched, as under sqlx 0.8.
 - Schema-scoped pools leave escaping the startup `search_path` to sqlx, and refuse a schema name holding a tab or line break.
 - The `ensure_table*` helpers, the `orm::audit` pool functions, `PgJobQueue::reclaim_stuck_jobs*`, `run_ddl_idempotent`, `user_roles_qs_pool` and `PoolTx::commit` / `rollback` return `ExecError` instead of `sqlx::Error`; refusals keep their variant instead of becoming `Protocol` text.
+- Templates render with Tera 2.4 (was 1.20); `rustango::templates::tera` re-exports it. User filters keep their signature through a JSON adapter. See UPGRADING.md for the template syntax changes.
+- `html_tera()` registers every rustango filter and function and the `register_template_filter!` extensions, since Tera 2 checks names when templates load.
+- The `default` feature set is slimmer: `postgres` plus `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email`. `batteries` keeps the full old set, and the Cargo.toml comments give the measured crate counts.
 - The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
 - The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.
+
+- Queued email jobs and webhook deliveries decode with their optional fields left out, so a later release can skip empty values in the row.
+- reqwest is 0.13. TLS stays rustls on ring with pinned webpki roots (no aws-lc, no OS trust store); `deny.toml` bans `aws-lc-sys` and `aws-lc-rs`, and a guard test reads the lockfile.
+- The reqwest hooks live in the semver-exempt `rustango::http::reqwest` (also `http_client::reqwest`): `client_builder()`, `client()`, `ClientConfig` and the `FromReqwest`, `WithHttp` and `WithClientConfig` traits.
+- No public error type converts from `reqwest::Error` any more; `Egress::public()` and `public_or_allowed()` return `TargetError` (new `Client` variant) and `CheckedTarget::url()` returns `&str`.
+
+### Added
+
+- `manage check --templates [--dir <path>]...` loads the built-in templates and the app's template dirs and reports each syntax error and unknown name with its file and line; no database needed, non-zero exit on error.
+- RELEASING.md states the stored-format policy for migration files, job rows, sessions and cookies; tests load files written by 0.69.0, 0.71.0 and 0.80.0.
+- `templates::extensions::load_glob` loads templates into a Tera you set up first (a UTF-8 or UTF-16 BOM is not rendered), `EmailRenderer::from_tera` builds a renderer from it, and `default_filters::FILTERS` lists the built-in filters.
 
 ### Fixed
 
@@ -31,6 +45,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Deprecated
 
+- `oauth2::ClientConfig`: use `rustango::http::reqwest::ClientConfig`.
 - `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.
 
 ## [0.80.0] — 2026-12-04

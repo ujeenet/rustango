@@ -413,7 +413,7 @@ impl Template {
         match self {
             // Bare ORM + axum + manage dispatcher; no auto-admin UI.
             Self::Api => &["manage"],
-            // `batteries` is rustango's default set minus the backend.
+            // `batteries` is every optional battery, minus the backend (not `default`).
             Self::Fullstack => &["batteries"],
             Self::Tenant => &["batteries", "tenancy"],
         }

@@ -10,6 +10,7 @@ use crate::sql::{PoolConn, PooledConn};
 
 /// The server session an autocommit unit ran on; stored in the ledger's
 /// `session` column while the unit runs. SQLite has none.
+/// Stored format: additive; a new backend fails older readers.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "backend", rename_all = "snake_case")]
 pub(crate) enum Session {
