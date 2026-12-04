@@ -396,10 +396,10 @@ mod tera_fn {
     /// {{ lorem(count=20, method="w") }}
     /// ```
     pub fn register_functions(tera: &mut Tera) {
-        tera.register_function("lorem", crate::templates::extensions::adapt_function(lorem));
+        tera.register_function("lorem", crate::text::tera_adapter::adapt_function(lorem));
     }
 
-    fn lorem(args: &HashMap<String, Value>) -> crate::templates::extensions::Result<Value> {
+    fn lorem(args: &HashMap<String, Value>) -> crate::text::tera_adapter::Result<Value> {
         let count = args
             .get("count")
             .and_then(|v| v.as_u64())

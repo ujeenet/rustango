@@ -238,6 +238,7 @@ impl Inherited {
 
 /// `rustango_jobs.context`. A fixed shape of its own, so changing
 /// `AuditSource` cannot silently change what old rows decode to.
+/// Stored format: additive; an unreadable value runs the job as `system`.
 #[cfg(feature = "jobs-postgres")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Stored {
@@ -246,6 +247,7 @@ struct Stored {
     offset: Option<i32>,
 }
 
+/// Stored format: additive; an unknown kind runs the job as `system`.
 #[cfg(feature = "jobs-postgres")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]

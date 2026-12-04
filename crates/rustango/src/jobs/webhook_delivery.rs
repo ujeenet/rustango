@@ -113,6 +113,7 @@ pub static USER_AGENT: &str = concat!("rustango-webhook/", env!("CARGO_PKG_VERSI
 /// retries and finally delivers or dead-letters.
 ///
 /// [`WebhookSubscription::dispatch`] builds these for you.
+/// Stored format: additive; reads the pre-signing shape too.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "QueuedEvent")]
 #[non_exhaustive]
@@ -187,13 +188,16 @@ struct SignedEvent {
     target_url: String,
     body: String,
     signature: String,
+    #[serde(default)]
     headers: HashMap<String, String>,
     timeout_secs: u64,
+    #[serde(default)]
     retry_status_codes: Vec<u16>,
     #[serde(default)]
     allow_private_targets: bool,
 }
 
+/// Stored format: frozen: rows queued before signing at dispatch.
 #[derive(Deserialize)]
 struct LegacyEvent {
     id: String,
@@ -292,6 +296,7 @@ impl Job for WebhookEvent {
 
 /// The job [`WebhookSubscription::register`] runs: the event plus the
 /// subscription's retry settings, left out of the row when unset.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Serialize, Deserialize)]
 struct Delivery {
     #[serde(flatten)]

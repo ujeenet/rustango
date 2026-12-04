@@ -206,7 +206,7 @@ pub fn from_request_headers(
 pub fn register_filters(tera: &mut tera::Tera) {
     tera.register_filter(
         "localtime",
-        crate::templates::extensions::adapt_filter(localtime_filter),
+        crate::text::tera_adapter::adapt_filter(localtime_filter),
     );
 }
 
@@ -214,7 +214,7 @@ pub fn register_filters(tera: &mut tera::Tera) {
 fn localtime_filter(
     value: &serde_json::Value,
     args: &std::collections::HashMap<String, serde_json::Value>,
-) -> crate::templates::extensions::Result<serde_json::Value> {
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let format = args
         .get("format")
         .and_then(serde_json::Value::as_str)
@@ -236,11 +236,7 @@ fn localtime_filter(
     // `to_string()` panics on a bad specifier like `%Q`; `write!` reports it (#1924).
     let mut out = String::new();
     std::fmt::Write::write_fmt(&mut out, format_args!("{}", local.format(format))).map_err(
-        |_| {
-            crate::templates::extensions::Error::msg(format!(
-                "localtime: invalid format {format:?}"
-            ))
-        },
+        |_| crate::text::tera_adapter::Error::msg(format!("localtime: invalid format {format:?}")),
     )?;
     Ok(serde_json::Value::String(out))
 }

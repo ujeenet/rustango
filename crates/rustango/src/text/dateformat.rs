@@ -213,11 +213,11 @@ mod tera_filters {
     pub fn register_filters(tera: &mut Tera) {
         tera.register_filter(
             "dateformat",
-            crate::templates::extensions::adapt_filter(dateformat),
+            crate::text::tera_adapter::adapt_filter(dateformat),
         );
         tera.register_filter(
             "timeformat",
-            crate::templates::extensions::adapt_filter(timeformat),
+            crate::text::tera_adapter::adapt_filter(timeformat),
         );
     }
 
@@ -232,7 +232,7 @@ mod tera_filters {
     fn dateformat(
         value: &Value,
         args: &HashMap<String, Value>,
-    ) -> crate::templates::extensions::Result<Value> {
+    ) -> crate::text::tera_adapter::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),
@@ -250,7 +250,7 @@ mod tera_filters {
     fn timeformat(
         value: &Value,
         args: &HashMap<String, Value>,
-    ) -> crate::templates::extensions::Result<Value> {
+    ) -> crate::text::tera_adapter::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),

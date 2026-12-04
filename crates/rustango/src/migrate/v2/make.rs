@@ -327,7 +327,7 @@ fn make_target(
     let path = folder.join(format!("{id}.json"));
     let file = |id: &str, parents: Vec<String>, ops: &[Value], contract: bool| {
         let mut body = json!({
-            "engine": 2, "format": 1, "id": id, "app": app, "target": target.as_str(),
+            "engine": 2, "format": super::format::FORMAT, "id": id, "app": app, "target": target.as_str(),
             "parents": parents,
             "operations": ops,
         });
@@ -491,9 +491,9 @@ pub(crate) fn make_data_rust(
     let step = format!("{name}_v1");
     let path = folder.join(format!("{id}.json"));
     let body = json!({
-        "engine": 2, "format": 1, "id": id, "app": app, "target": "tenant",
+        "engine": 2, "format": super::format::FORMAT, "id": id, "app": app, "target": "tenant",
         "parents": mine.last().map(|f| vec![f.file.id.clone()]).unwrap_or_default(),
-        "operations": [{"op": "data_rust", "v": 1, "id": step,
+        "operations": [{"op": "data_rust", "v": super::format::OP_VERSION, "id": step,
             "tables": {"read": read, "write": write}, "down": "rust"}],
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&body).expect("json"));
@@ -1381,7 +1381,7 @@ struct Plan {
 fn op(kind: &str, mut payload: Value) -> Value {
     let obj = payload.as_object_mut().expect("object");
     obj.insert("op".into(), json!(kind));
-    obj.insert("v".into(), json!(1));
+    obj.insert("v".into(), json!(super::format::OP_VERSION));
     payload
 }
 

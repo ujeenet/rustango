@@ -811,25 +811,22 @@ mod tests {
 /// template views turn into a 500.
 #[cfg(feature = "template_views")]
 pub fn register_url_tag(tera: &mut tera::Tera) {
-    tera.register_function(
-        "url",
-        crate::templates::extensions::adapt_function(url_tag_fn),
-    );
+    tera.register_function("url", crate::text::tera_adapter::adapt_function(url_tag_fn));
 }
 
 #[cfg(feature = "template_views")]
 fn url_tag_fn(
     args: &std::collections::HashMap<String, serde_json::Value>,
-) -> crate::templates::extensions::Result<serde_json::Value> {
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let name = match args.get("name") {
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(other) => {
-            return Err(crate::templates::extensions::Error::msg(format!(
+            return Err(crate::text::tera_adapter::Error::msg(format!(
                 "url(): `name` must be a string, got: {other:?}"
             )));
         }
         None => {
-            return Err(crate::templates::extensions::Error::msg(
+            return Err(crate::text::tera_adapter::Error::msg(
                 "url(): missing required `name` argument",
             ))
         }
@@ -848,12 +845,12 @@ fn url_tag_fn(
             serde_json::Value::Null => {
                 // Null nearly always means an undefined template
                 // variable. Emitting `/posts/` would hide the bug.
-                return Err(crate::templates::extensions::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` is null — likely an undefined template variable"
                 )));
             }
             other => {
-                return Err(crate::templates::extensions::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` must be a scalar (string / number / bool), got: {other:?}"
                 )));
             }
@@ -862,7 +859,7 @@ fn url_tag_fn(
     }
     reverse_owned(&name, &params)
         .map(serde_json::Value::String)
-        .map_err(|e| crate::templates::extensions::Error::msg(e.to_string()))
+        .map_err(|e| crate::text::tera_adapter::Error::msg(e.to_string()))
 }
 
 #[cfg(all(test, feature = "template_views"))]
@@ -1031,7 +1028,7 @@ mod tera_tests {
 pub fn register_querystring_filter(tera: &mut tera::Tera) {
     tera.register_filter(
         "querystring",
-        crate::templates::extensions::adapt_filter(querystring_filter),
+        crate::text::tera_adapter::adapt_filter(querystring_filter),
     );
 }
 
@@ -1039,7 +1036,7 @@ pub fn register_querystring_filter(tera: &mut tera::Tera) {
 fn querystring_filter(
     value: &serde_json::Value,
     args: &HashMap<String, serde_json::Value>,
-) -> crate::templates::extensions::Result<serde_json::Value> {
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let current = value.as_str().unwrap_or("");
     let mut pairs = parse_query_pairs(current);
 
@@ -1054,7 +1051,7 @@ fn querystring_filter(
             serde_json::Value::Number(n) => n.to_string(),
             serde_json::Value::Bool(b) => b.to_string(),
             other => {
-                return Err(crate::templates::extensions::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "querystring(): argument `{k}` must be a scalar (string / number / bool / null), got: {other:?}"
                 )));
             }

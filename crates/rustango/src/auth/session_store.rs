@@ -66,6 +66,7 @@ const AUTH_KEY: &str = "_auth";
 pub const MAX_SESSIONS_PER_USER: usize = 100;
 
 /// Who a session belongs to and the user's revocation generation at login.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuthMark {
     user: String,
@@ -75,6 +76,7 @@ struct AuthMark {
 
 /// A user's revocation state. Sessions of an older generation are dead,
 /// except `keep`, the one the last `revoke_all` spared.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Generation {
     gen: i64,
@@ -107,6 +109,7 @@ pub struct SessionInfo {
 }
 
 /// A user's index entry: the id and when it was issued.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
@@ -115,6 +118,7 @@ struct IndexEntry {
 
 /// Per-request session bag: typed values under string keys, plus a
 /// dirty flag so the store can skip a write when nothing changed.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Session {
     data: HashMap<String, Value>,

@@ -176,6 +176,7 @@ pub(crate) const MAX_FLOW_AGE_SECS: u64 = 600;
 
 /// Per-flow secret state — must be persisted between `begin()` and
 /// `complete()`. Round-trip via signed cookie, server-side cache, or DB.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OAuth2Flow {

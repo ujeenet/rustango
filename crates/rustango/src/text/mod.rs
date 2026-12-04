@@ -48,6 +48,11 @@ pub mod base62;
 #[cfg(feature = "_rand")]
 pub mod lorem;
 
+/// The JSON adapter that runs Tera 1-shaped filters on Tera 2; public as
+/// [`crate::templates::extensions`].
+#[cfg(feature = "_tera")]
+pub(crate) mod tera_adapter;
+
 /// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
 pub mod csv;
 
