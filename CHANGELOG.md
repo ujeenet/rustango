@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- User-built config, options and settings structs are `#[non_exhaustive]` with `Default`/`new` and `with_*` setters from one internal macro; a guard test fails for a new one without the attribute.
 - Templates render with Tera 2.4 (was 1.20); `rustango::templates::tera` re-exports it. User filters keep their signature through a JSON adapter. See UPGRADING.md for the template syntax changes.
 - `html_tera()` registers every rustango filter and function and the `register_template_filter!` extensions, since Tera 2 checks names when templates load.
 - The `default` feature set is slimmer: `postgres` plus `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email`. `batteries` keeps the full old set, and the Cargo.toml comments give the measured crate counts.

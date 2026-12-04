@@ -81,6 +81,7 @@ use crate::core::tenant::{BackendKind, Org, StorageMode};
 ///
 /// `Debug` is safe: [`DatabaseSource`] masks the URL's password.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProvisionRequest {
     /// Globally unique. Also the default schema name, display name, and
     /// subdomain label.
@@ -105,6 +106,19 @@ pub struct ProvisionRequest {
     /// A superuser to create after the migrations, before the tenant goes live.
     pub first_admin: Option<super::first_admin::FirstAdmin>,
 }
+
+with_setters!(ProvisionRequest {
+    with_slug => slug: String,
+    with_storage => storage: TenantStorage,
+    with_backend => backend: Option<BackendKind>,
+    with_display_name => display_name: Option<String>,
+    with_host_pattern => host_pattern: Option<String>,
+    with_port => port: Option<i32>,
+    with_path_prefix => path_prefix: Option<String>,
+    with_run_migrations => run_migrations: bool,
+    with_preflight => preflight: preflight::Preflight,
+    with_first_admin => first_admin: Option<super::first_admin::FirstAdmin>,
+});
 
 /// Where a tenant's tables live.
 #[derive(Debug, Clone, PartialEq, Eq)]

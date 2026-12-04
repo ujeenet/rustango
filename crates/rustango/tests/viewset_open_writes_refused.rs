@@ -58,16 +58,14 @@ async fn open_writes_refuse_unless_acknowledged() {
 
 #[cfg(feature = "tenancy")]
 fn write_perms(destroy: bool) -> ViewSetPerms {
-    ViewSetPerms {
-        create: vec!["vs_open_note.add".into()],
-        update: vec!["vs_open_note.change".into()],
-        destroy: if destroy {
+    ViewSetPerms::default()
+        .with_create(vec!["vs_open_note.add".into()])
+        .with_update(vec!["vs_open_note.change".into()])
+        .with_destroy(if destroy {
             vec!["vs_open_note.delete".into()]
         } else {
             Vec::new()
-        },
-        ..ViewSetPerms::default()
-    }
+        })
 }
 
 /// With tenancy, codenames close the write actions they name.

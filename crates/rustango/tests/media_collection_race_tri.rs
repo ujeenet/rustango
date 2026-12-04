@@ -97,16 +97,13 @@ async fn dead_parent_is_refused(pool: &Pool) {
 }
 
 async fn save_into(mgr: &MediaManager, collection_id: Option<i64>) -> Result<Media, MediaError> {
-    mgr.save_bytes(rustango::media::SaveOpts {
-        disk: "default".into(),
-        key_prefix: "t/".into(),
-        bytes: b"x".to_vec(),
-        mime: "text/plain".into(),
-        original_filename: "x.txt".into(),
-        uploaded_by_id: None,
-        collection_id,
-        metadata: serde_json::json!({}),
-    })
+    mgr.save_bytes(
+        rustango::media::SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+            .with_key_prefix("t/".into())
+            .with_uploaded_by_id(None)
+            .with_collection_id(collection_id)
+            .with_metadata(serde_json::json!({})),
+    )
     .await
 }
 

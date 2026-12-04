@@ -55,10 +55,15 @@ fn mailer_registry() -> &'static RwLock<std::collections::HashMap<&'static str, 
 
 /// Config registered together with the job.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailJobConfig {
     /// The mailer the worker sends with.
     pub mailer: BoxedMailer,
 }
+
+with_setters!(EmailJobConfig {
+    with_mailer => mailer: BoxedMailer,
+});
 
 impl EmailJobConfig {
     #[must_use]

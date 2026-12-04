@@ -284,6 +284,7 @@ impl From<crate::sql::UnsavedRow> for MediaError {
 
 /// Arguments to [`MediaManager::save_bytes`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SaveOpts {
     /// Disk name to write to. Must be registered in the
     /// [`StorageRegistry`].
@@ -307,8 +308,42 @@ pub struct SaveOpts {
     pub metadata: Value,
 }
 
+impl SaveOpts {
+    /// The required parts; the rest start empty (`metadata` is `{}`).
+    #[must_use]
+    pub fn new(
+        disk: impl Into<String>,
+        bytes: Vec<u8>,
+        mime: impl Into<String>,
+        original_filename: impl Into<String>,
+    ) -> Self {
+        Self {
+            disk: disk.into(),
+            key_prefix: String::new(),
+            bytes,
+            mime: mime.into(),
+            original_filename: original_filename.into(),
+            uploaded_by_id: None,
+            collection_id: None,
+            metadata: serde_json::json!({}),
+        }
+    }
+}
+
+with_setters!(SaveOpts {
+    with_disk => disk: String,
+    with_key_prefix => key_prefix: String,
+    with_bytes => bytes: Vec<u8>,
+    with_mime => mime: String,
+    with_original_filename => original_filename: String,
+    with_uploaded_by_id => uploaded_by_id: Option<i64>,
+    with_collection_id => collection_id: Option<i64>,
+    with_metadata => metadata: Value,
+});
+
 /// Arguments to [`MediaManager::begin_upload`] (direct browser flow).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UploadIntent {
     pub disk: String,
     pub key_prefix: String,
@@ -321,6 +356,17 @@ pub struct UploadIntent {
     /// `purge_pending` may delete the row before the URL expires.
     pub ttl: Duration,
 }
+
+with_setters!(UploadIntent {
+    with_disk => disk: String,
+    with_key_prefix => key_prefix: String,
+    with_mime => mime: String,
+    with_original_filename => original_filename: String,
+    with_size_bytes => size_bytes: i64,
+    with_uploaded_by_id => uploaded_by_id: Option<i64>,
+    with_collection_id => collection_id: Option<i64>,
+    with_ttl => ttl: Duration,
+});
 
 impl UploadIntent {
     pub fn new(

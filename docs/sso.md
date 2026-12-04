@@ -374,13 +374,7 @@ reads the resolved `Arc<TenantContext>` the builder injects):
 ```rust
 use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig};
 
-let members = member_sso_router(MemberAuthConfig {
-    login_base:     "/auth".into(),   // buttons link to /auth/sso/<slug>
-    landing_url:    "/".into(),       // post-login destination (a same-origin ?next on the begin URL wins)
-    auto_provision: true,             // create a user from a verified email on first sign-in
-    session_ttl:    7 * 24 * 60 * 60, // 7 days
-    ..Default::default()
-});
+let members = member_sso_router(MemberAuthConfig::default().with_login_base("/auth".into()));
 ```
 
 With several backends compiled in, `member_sso_router` is for the default

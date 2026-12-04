@@ -118,10 +118,7 @@ async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
     let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_database_pools: 2,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry).config(cfg);
 
     let org = |n: usize| {

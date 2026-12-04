@@ -43,10 +43,7 @@ async fn pool() -> Pool {
 fn gated(pool: Pool) -> axum::Router {
     ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .read_only()
-        .permissions(ViewSetPerms {
-            list: vec!["vs_401_app.view_note".to_owned()],
-            ..ViewSetPerms::default()
-        })
+        .permissions(ViewSetPerms::default().with_list(vec!["vs_401_app.view_note".to_owned()]))
         .router("/notes", pool)
 }
 
@@ -184,13 +181,10 @@ async fn every_codename_is_required() {
     let app = |pool: Pool| {
         ViewSet::for_model(Note::SCHEMA, &["id", "title"])
             .read_only()
-            .permissions(ViewSetPerms {
-                list: vec![
-                    "vs_401_app.view_note".to_owned(),
-                    "vs_401_app.audit_note".to_owned(),
-                ],
-                ..ViewSetPerms::default()
-            })
+            .permissions(ViewSetPerms::default().with_list(vec![
+                "vs_401_app.view_note".to_owned(),
+                "vs_401_app.audit_note".to_owned(),
+            ]))
             .router("/notes", pool)
     };
     let list = || {

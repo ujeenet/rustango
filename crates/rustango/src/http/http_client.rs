@@ -77,6 +77,7 @@ impl reqwest::FromReqwest for HttpClient {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RetryPolicy {
     pub max_retries: u32,
     pub initial_backoff: Duration,
@@ -84,6 +85,13 @@ pub struct RetryPolicy {
     /// Whether to honor a `Retry-After` response header.
     pub honor_retry_after: bool,
 }
+
+with_setters!(RetryPolicy {
+    with_max_retries => max_retries: u32,
+    with_initial_backoff => initial_backoff: Duration,
+    with_max_backoff => max_backoff: Duration,
+    with_honor_retry_after => honor_retry_after: bool,
+});
 
 impl Default for RetryPolicy {
     fn default() -> Self {

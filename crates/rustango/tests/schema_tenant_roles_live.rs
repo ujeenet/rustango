@@ -33,10 +33,7 @@ impl Env {
 
     fn pools(&self, roles: bool) -> TenantPools<sqlx::Postgres> {
         TenantPools::new(self.raw.clone())
-            .config(TenantPoolsConfig {
-                schema_tenant_roles: roles,
-                ..TenantPoolsConfig::default()
-            })
+            .config(TenantPoolsConfig::default().with_schema_tenant_roles(roles))
             .tenant_role_secret(SessionSecret::from_bytes(vec![42; 32]))
     }
 
@@ -180,10 +177,7 @@ async fn tenant_sql_cannot_read_another_tenants_schema() {
 
     // Uncached, every request would open a new login: boot refuses it.
     let uncached = TenantPools::new(env.raw.clone())
-        .config(TenantPoolsConfig {
-            max_cached_scoped_pools: 0,
-            ..TenantPoolsConfig::default()
-        })
+        .config(TenantPoolsConfig::default().with_max_cached_scoped_pools(0))
         .tenant_role_secret(SessionSecret::from_bytes(vec![42; 32]));
     let err = env
         .run(&uncached, &["list-tenants"])
@@ -349,10 +343,8 @@ async fn a_registry_login_without_createrole_is_refused() {
         .await
         .expect_err("no CREATEROLE");
     assert!(err.contains("CREATEROLE"), "{err}");
-    let off_weak = TenantPools::new(weak.clone()).config(TenantPoolsConfig {
-        schema_tenant_roles: false,
-        ..TenantPoolsConfig::default()
-    });
+    let off_weak = TenantPools::new(weak.clone())
+        .config(TenantPoolsConfig::default().with_schema_tenant_roles(false));
     env.run(&off_weak, &["list-tenants"])
         .await
         .expect("roles off");

@@ -173,18 +173,14 @@ impl Env {
     /// registry does not have.
     async fn tenant(&mut self, slug: &str, mode: StorageMode) -> Org {
         let opts = match mode {
-            StorageMode::Schema => CreateTenantOpts {
-                mode,
-                schema_name: Some(slug.replace('-', "_")),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
-            _ => CreateTenantOpts {
-                mode,
-                database_url: Some(self.tenant_db_url(slug).await),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
+            StorageMode::Schema => CreateTenantOpts::default()
+                .with_mode(mode)
+                .with_schema_name(Some(slug.replace('-', "_")))
+                .with_no_migrate(true),
+            _ => CreateTenantOpts::default()
+                .with_mode(mode)
+                .with_database_url(Some(self.tenant_db_url(slug).await))
+                .with_no_migrate(true),
         };
         let dir = self.dir();
         let org = typed!(self.registry, p => create_tenant(&p, &self.url, &dir, slug, rustango::testkit::routed_opts(slug, opts)).await)

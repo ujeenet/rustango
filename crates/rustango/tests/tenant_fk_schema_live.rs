@@ -32,10 +32,8 @@ async fn cross_schema_fks(pool: &sqlx::PgPool, schema: &str) -> Vec<String> {
 
 /// Pools on the registry login, for DDL a tenant role may not run.
 fn shared_login(registry: &sqlx::PgPool) -> TenantPools {
-    TenantPools::new(registry.clone()).config(rustango::tenancy::TenantPoolsConfig {
-        schema_tenant_roles: false,
-        ..Default::default()
-    })
+    TenantPools::new(registry.clone())
+        .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false))
 }
 
 async fn run(pools: &TenantPools, url: &str, parts: &[&str]) -> Result<(), String> {
@@ -667,10 +665,8 @@ async fn uncached_acquire_refuses_a_role_named_schema() {
         .await
         .unwrap();
     org.schema_name = Some(role);
-    let pools = TenantPools::new(registry.clone()).config(rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 0,
-        ..Default::default()
-    });
+    let pools = TenantPools::new(registry.clone())
+        .config(rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(0));
     let err = pools.acquire(&org).await.err().expect("refused");
     assert!(err.to_string().contains("database role"), "{err}");
     drop(pools);

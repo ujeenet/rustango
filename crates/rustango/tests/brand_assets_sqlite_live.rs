@@ -293,10 +293,7 @@ async fn tenant_admin_pages_use_the_tenant_favicon() {
 async fn brand_url_with_a_trailing_slash_still_serves() {
     let _g = SUITE.lock().await;
     let t = tenant().await;
-    let routes = rustango::tenancy::RouteConfig {
-        brand_url: "/_brand/".to_owned(),
-        ..Default::default()
-    };
+    let routes = rustango::tenancy::RouteConfig::default().with_brand_url("/_brand/".to_owned());
     let app = TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default())
         .routes(routes)
         .build();

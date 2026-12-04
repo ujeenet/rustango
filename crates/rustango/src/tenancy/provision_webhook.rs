@@ -135,6 +135,7 @@ impl AsRef<[u8]> for WebhookSecret {
 
 /// How the endpoint authenticates and what it is allowed to create.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WebhookConfig {
     /// HMAC key. Shared with the caller out of band.
     pub secret: WebhookSecret,
@@ -159,6 +160,17 @@ pub struct WebhookConfig {
     /// a retry of its event starts over (#1883).
     pub stale_run_after: Duration,
 }
+
+with_setters!(WebhookConfig {
+    with_secret => secret: WebhookSecret,
+    with_format => format: SignatureFormat,
+    with_signature_header => signature_header: String,
+    with_url_policy => url_policy: UrlPolicy,
+    with_timestamp_tolerance => timestamp_tolerance: Duration,
+    with_storage_mode => storage_mode: StorageMode,
+    with_backend => backend: Option<BackendKind>,
+    with_stale_run_after => stale_run_after: Duration,
+});
 
 impl WebhookConfig {
     /// The safe shape: derive URLs from `template`, reject anything the

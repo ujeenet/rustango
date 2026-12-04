@@ -41,10 +41,7 @@ const SECRET: &[u8] = b"owned_by_bearer_test_secret_32byte!!";
 
 /// The auth the middleware and the login router share.
 fn auth() -> JwtAuth {
-    JwtAuth::new(Config {
-        session_secret: Some(SECRET.to_vec()),
-        ..Config::default()
-    })
+    JwtAuth::new(Config::default().with_session_secret(Some(SECRET.to_vec())))
 }
 
 #[derive(Model, Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -83,10 +83,7 @@ async fn seed_audit(pool: &Pool) {
 }
 
 fn table_filter(t: &str) -> AuditFilter {
-    AuditFilter {
-        entity_table: Some(t.to_owned()),
-        ..AuditFilter::default()
-    }
+    AuditFilter::default().with_entity_table(Some(t.to_owned()))
 }
 
 /// Newest first, with a page and an offset, filtered by table and operation.
@@ -101,11 +98,9 @@ async fn audit_list_orders_pages_and_filters(pool: &Pool) {
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0].operation, "create");
 
-    let both = AuditFilter {
-        entity_table: Some(T_A.to_owned()),
-        operation: Some("create".to_owned()),
-        ..AuditFilter::default()
-    };
+    let both = AuditFilter::default()
+        .with_entity_table(Some(T_A.to_owned()))
+        .with_operation(Some("create".to_owned()));
     assert_eq!(audit::list(pool, &both, 10, 0).await.unwrap().len(), 1);
     assert_eq!(audit::count(pool, &both).await.unwrap(), 1);
     assert_eq!(audit::count(pool, &table_filter(T_A)).await.unwrap(), 2);
@@ -200,16 +195,13 @@ async fn media_tags_round_trip(pool: &Pool) {
         .is_none());
 
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: None,
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("save");
     let id = *m.id.get().expect("pk");

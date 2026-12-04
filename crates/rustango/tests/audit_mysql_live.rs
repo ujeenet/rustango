@@ -168,10 +168,7 @@ async fn list_pool_filters_and_paginates_on_mysql() {
             .await
             .unwrap();
     }
-    let filter = audit::AuditFilter {
-        entity_table: Some("post".into()),
-        ..Default::default()
-    };
+    let filter = audit::AuditFilter::default().with_entity_table(Some("post".into()));
     let rows = audit::list(&pool, &filter, 50, 0).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.entity_table == "post"));

@@ -133,12 +133,10 @@ async fn owner(pool: &Pool) -> (String, String, i32) {
     let host = format!("{slug}.example.test");
     let prefix = format!("/{slug}");
     let port = port(pool, 0).await;
-    let patch = OrgPatch {
-        host_pattern: Some(host.clone()),
-        path_prefix: Some(prefix.clone()),
-        port: Some(port.to_string()),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default()
+        .with_host_pattern(Some(host.clone()))
+        .with_path_prefix(Some(prefix.clone()))
+        .with_port(Some(port.to_string()));
     apply(pool, &slug, &patch).await.expect("owner routing");
     (host, prefix, port)
 }
@@ -252,21 +250,16 @@ async fn admin_org_edit_keeps_a_legacy_console_prefix(pool: &Pool) {
 /// The console's edit path keeps an unchanged legacy prefix too.
 async fn console_edit_keeps_a_legacy_console_prefix(pool: &Pool) {
     let (_, slug) = legacy_prefix_org(pool, "legacy-console", "/account").await;
-    let patch = OrgPatch {
-        display_name: Some("renamed".into()),
-        path_prefix: Some("/account".into()),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default()
+        .with_display_name(Some("renamed".into()))
+        .with_path_prefix(Some("/account".into()));
     apply(pool, &slug, &patch)
         .await
         .expect("edit keeps the prefix");
     let row = org_named(pool, &slug).await.unwrap();
     assert_eq!(row.display_name, "renamed");
     assert_eq!(row.path_prefix.as_deref(), Some("/account"));
-    let patch = OrgPatch {
-        path_prefix: Some("/operators".into()),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default().with_path_prefix(Some("/operators".into()));
     let err = apply(pool, &slug, &patch)
         .await
         .expect_err("a new console prefix");
@@ -292,10 +285,7 @@ async fn admin_and_cli_racing_for_a_prefix_one_wins(pool: &Pool) {
         };
         let cli = {
             let (pool, barrier, b) = (pool.clone(), barrier.clone(), b.clone());
-            let patch = OrgPatch {
-                path_prefix: Some(prefix.clone()),
-                ..OrgPatch::default()
-            };
+            let patch = OrgPatch::default().with_path_prefix(Some(prefix.clone()));
             tokio::spawn(async move {
                 barrier.wait().await;
                 apply(&pool, &b, &patch).await

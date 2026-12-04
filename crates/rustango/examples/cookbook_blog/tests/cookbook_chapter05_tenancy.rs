@@ -68,10 +68,8 @@ async fn provision_two_tenants_then_resolve_and_lazy_pool() {
     // tell apart cookbook-acme.cookbook-test.local vs
     // cookbook-globex.cookbook-test.local.
     for slug in ["cookbook-acme", "cookbook-globex"] {
-        let opts = tenancy::manage::api::CreateTenantOpts {
-            host_pattern: Some(format!("{slug}.cookbook-test.local")),
-            ..Default::default()
-        };
+        let opts = tenancy::manage::api::CreateTenantOpts::default()
+            .with_host_pattern(Some(format!("{slug}.cookbook-test.local")));
         tenancy::manage::api::create_tenant_if_missing(&pools, &registry_url, &dir, slug, opts)
             .await
             .expect("create_tenant_if_missing");

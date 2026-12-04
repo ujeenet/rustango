@@ -84,10 +84,7 @@ async fn returns_plan_json(pool: &Pool) {
     let plan = explain_pool(
         pool,
         &select_query(),
-        ExplainOptions {
-            format: ExplainFormat::Json,
-            ..Default::default()
-        },
+        ExplainOptions::default().with_format(ExplainFormat::Json),
     )
     .await
     .expect("explain json");
@@ -140,12 +137,11 @@ async fn analyze_flag_is_accepted(pool: &Pool) {
     let plan = explain_pool(
         pool,
         &select_query(),
-        ExplainOptions {
-            analyze: true,
-            buffers: true,
-            verbose: true,
-            format: ExplainFormat::Text,
-        },
+        ExplainOptions::default()
+            .with_analyze(true)
+            .with_buffers(true)
+            .with_verbose(true)
+            .with_format(ExplainFormat::Text),
     )
     .await
     .expect("analyze + buffers must be accepted on every backend");

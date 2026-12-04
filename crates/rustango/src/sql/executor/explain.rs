@@ -16,6 +16,7 @@ use crate::sql::{DialectKind, Pool};
 /// for richer output; `ANALYZE` actually runs the query so it
 /// reflects real I/O + timing.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ExplainOptions {
     /// `EXPLAIN (ANALYZE)` — actually runs the query and reports
     /// real timings + row counts. Off by default; turning it on for
@@ -32,6 +33,13 @@ pub struct ExplainOptions {
     /// are also Postgres-supported but rarely useful here.
     pub format: ExplainFormat,
 }
+
+with_setters!(ExplainOptions {
+    with_analyze => analyze: bool,
+    with_buffers => buffers: bool,
+    with_verbose => verbose: bool,
+    with_format => format: ExplainFormat,
+});
 
 /// Output format selector for [`ExplainOptions::format`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

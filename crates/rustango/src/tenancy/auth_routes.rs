@@ -57,6 +57,7 @@ use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
 /// when integrating with non-default URL prefixes (#74), shorter
 /// access TTLs, custom signing keys, etc.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// URL prefix every endpoint mounts under. Default `/api/auth`.
     pub prefix: String,
@@ -92,6 +93,18 @@ pub struct Config {
     /// `kind`; `tenant`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
 }
+
+with_setters!(Config {
+    with_prefix => prefix: String,
+    with_access_ttl_secs => access_ttl_secs: i64,
+    with_refresh_ttl_secs => refresh_ttl_secs: i64,
+    with_refresh_absolute_ttl_secs => refresh_absolute_ttl_secs: i64,
+    with_refresh_reuse_grace_secs => refresh_reuse_grace_secs: i64,
+    with_refresh_per_minute => refresh_per_minute: u32,
+    with_session_secret => session_secret: Option<Vec<u8>>,
+    with_jti_store => jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
+    with_extra_claims => extra_claims: Option<ClaimsHook>,
+});
 
 /// Builds the per-login custom claims for [`Config::extra_claims`].
 pub type ClaimsHook =

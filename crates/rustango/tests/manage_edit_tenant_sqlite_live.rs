@@ -502,13 +502,11 @@ async fn no_path_points_a_tenant_at_the_registry_database() {
         "globex",
         rustango::testkit::routed_opts(
             "globex",
-            CreateTenantOpts {
-                mode: StorageMode::Database,
-                backend: Some(BackendKind::Sqlite),
-                database_url: Some(registry.clone()),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
+            CreateTenantOpts::default()
+                .with_mode(StorageMode::Database)
+                .with_backend(Some(BackendKind::Sqlite))
+                .with_database_url(Some(registry.clone()))
+                .with_no_migrate(true),
         ),
     )
     .await

@@ -38,12 +38,11 @@ fn from_settings_loads_catalogs_from_locale_paths() {
     write_catalog(&dir, "en.json", r#"{"welcome": "Welcome, {name}!"}"#);
     write_catalog(&dir, "fr.json", r#"{"welcome": "Bienvenue, {name} !"}"#);
 
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec![],
-        locale_paths: vec![dir.to_string_lossy().to_string()],
-        fallback_chain: vec![],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec![])
+        .with_locale_paths(vec![dir.to_string_lossy().to_string()])
+        .with_fallback_chain(vec![]);
     let t = Translator::from_settings(&settings).expect("load ok");
     assert_eq!(
         t.translate("en", "welcome", &[("name", "Alice")]),
@@ -64,12 +63,11 @@ fn from_settings_narrows_to_languages_allowlist() {
     write_catalog(&dir, "ja.json", r#"{"hi": "konnichiwa"}"#);
 
     // `languages = ["en", "fr"]` should NOT load ja.json.
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec!["en".into(), "fr".into()],
-        locale_paths: vec![dir.to_string_lossy().to_string()],
-        fallback_chain: vec![],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec!["en".into(), "fr".into()])
+        .with_locale_paths(vec![dir.to_string_lossy().to_string()])
+        .with_fallback_chain(vec![]);
     let t = Translator::from_settings(&settings).expect("load ok");
     assert!(t.has_locale("en"));
     assert!(t.has_locale("fr"));
@@ -86,12 +84,11 @@ fn from_settings_threads_fallback_chain() {
     write_catalog(&dir, "en.json", r#"{"key": "EN"}"#);
     write_catalog(&dir, "pt.json", r#"{"key": "PT"}"#);
     // Note: no `fr.json` — the chain should fall through `fr → pt → en`.
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec![],
-        locale_paths: vec![dir.to_string_lossy().to_string()],
-        fallback_chain: vec!["pt".into()],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec![])
+        .with_locale_paths(vec![dir.to_string_lossy().to_string()])
+        .with_fallback_chain(vec!["pt".into()]);
     let t = Translator::from_settings(&settings).expect("load ok");
     // fr isn't a registered locale; pt is the explicit fallback.
     assert_eq!(t.translate("fr", "key", &[]), "PT");
@@ -112,12 +109,11 @@ fn from_settings_default_locale_falls_back_to_en_when_unset() {
 
 #[test]
 fn from_settings_io_error_on_missing_directory() {
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec![],
-        locale_paths: vec!["/this/path/does/not/exist/and/never/will".into()],
-        fallback_chain: vec![],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec![])
+        .with_locale_paths(vec!["/this/path/does/not/exist/and/never/will".into()])
+        .with_fallback_chain(vec![]);
     // `Translator` doesn't implement Debug, so `.expect_err()`
     // doesn't apply; match on Err directly.
     match Translator::from_settings(&settings) {
@@ -135,12 +131,11 @@ fn from_settings_allowlist_matches_normalised_locales() {
     write_catalog(&dir, "en-gb.json", r#"{"hi": "Hello"}"#);
     write_catalog(&dir, "ja.json", r#"{"hi": "konnichiwa"}"#);
 
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec!["pt-BR".into(), "en_GB".into()],
-        locale_paths: vec![dir.to_string_lossy().to_string()],
-        fallback_chain: vec![],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec!["pt-BR".into(), "en_GB".into()])
+        .with_locale_paths(vec![dir.to_string_lossy().to_string()])
+        .with_fallback_chain(vec![]);
     let t = Translator::from_settings(&settings).expect("load ok");
     assert_eq!(t.translate("pt-BR", "hi", &[]), "Olá");
     assert_eq!(t.translate("en-GB", "hi", &[]), "Hello");
@@ -176,12 +171,11 @@ fn write_spelling_pairs(dir: &std::path::Path) -> Vec<&'static str> {
 fn from_settings_keeps_the_first_of_two_spellings() {
     let dir = tempdir();
     let tags = write_spelling_pairs(&dir);
-    let settings = I18nSettings {
-        default_locale: Some("en".into()),
-        languages: vec![],
-        locale_paths: vec![dir.to_string_lossy().to_string()],
-        fallback_chain: vec![],
-    };
+    let settings = I18nSettings::default()
+        .with_default_locale(Some("en".into()))
+        .with_languages(vec![])
+        .with_locale_paths(vec![dir.to_string_lossy().to_string()])
+        .with_fallback_chain(vec![]);
     let t = Translator::from_settings(&settings).expect("load ok");
     for tag in tags {
         assert_eq!(t.translate(tag, "hi", &[]), "hyphen", "{tag}");

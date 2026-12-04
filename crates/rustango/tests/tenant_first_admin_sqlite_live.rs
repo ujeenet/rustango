@@ -553,13 +553,12 @@ async fn the_cli_creates_a_first_admin_and_prints_the_link() {
 /// A tenant with a first admin `ann`, and a link for her from `handover`.
 async fn tenant_with_admin(env: &Env, handover: &FirstAdminHandover) -> (String, String) {
     let slug = unique("http");
-    let request = rustango::tenancy::provision::ProvisionRequest {
-        host_pattern: Some(format!("{slug}.app.test")),
-        first_admin: Some(
-            rustango::tenancy::FirstAdmin::new("ann@acme.test", Some("ann")).unwrap(),
-        ),
-        ..rustango::tenancy::provision::ProvisionRequest::database(&slug, env.tenant_url(&slug))
-    };
+    let request =
+        rustango::tenancy::provision::ProvisionRequest::database(&slug, env.tenant_url(&slug))
+            .with_host_pattern(Some(format!("{slug}.app.test")))
+            .with_first_admin(Some(
+                rustango::tenancy::FirstAdmin::new("ann@acme.test", Some("ann")).unwrap(),
+            ));
     let outcome = rustango::tenancy::provision::provision_tenant(
         env.pools.as_ref(),
         &env.url,
@@ -817,10 +816,11 @@ async fn a_resumed_run_never_adds_a_second_superuser() {
     let env = Env::new().await;
     let slug = unique("resume");
     let request = |email: &str, username: &str| {
-        rustango::testkit::routed(ProvisionRequest {
-            first_admin: Some(rustango::tenancy::FirstAdmin::new(email, Some(username)).unwrap()),
-            ..ProvisionRequest::database(&slug, env.tenant_url(&slug))
-        })
+        rustango::testkit::routed(
+            ProvisionRequest::database(&slug, env.tenant_url(&slug)).with_first_admin(Some(
+                rustango::tenancy::FirstAdmin::new(email, Some(username)).unwrap(),
+            )),
+        )
     };
     let run = |request: ProvisionRequest| {
         let env = &env;
@@ -926,10 +926,8 @@ mod webhook {
         router(
             "/hooks/provision",
             WebhookState {
-                config: WebhookConfig {
-                    url_policy: UrlPolicy::Template(template),
-                    ..WebhookConfig::new(HOOK_SECRET.to_vec(), "")
-                },
+                config: WebhookConfig::new(HOOK_SECRET.to_vec(), "")
+                    .with_url_policy(UrlPolicy::Template(template)),
                 provisioner: provisioner.erased(),
             },
         )

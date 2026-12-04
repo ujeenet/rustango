@@ -402,6 +402,7 @@ fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
 
 /// Configuration for the member SSO router.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct MemberAuthConfig {
     /// Path the SSO routes hang off — buttons link to
     /// `{login_base}/sso/{slug}`. Default `"/auth"`.
@@ -418,6 +419,13 @@ pub struct MemberAuthConfig {
     /// Member session lifetime in seconds. Default `604800` (7 days).
     pub session_ttl: i64,
 }
+
+with_setters!(MemberAuthConfig {
+    with_login_base => login_base: String,
+    with_landing_url => landing_url: String,
+    with_auto_provision => auto_provision: bool,
+    with_session_ttl => session_ttl: i64,
+});
 
 impl Default for MemberAuthConfig {
     fn default() -> Self {

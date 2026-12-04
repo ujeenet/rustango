@@ -49,6 +49,7 @@ pub(crate) const IMPERSONATION_TTL_ENV: &str = "RUSTANGO_OPERATOR_IMPERSONATION_
 /// derived from this struct (login, logout, admin, audit, static
 /// and brand asset paths), plus the session lifetimes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RouteConfig {
     /// URL of the login form / submit endpoint, on both the
     /// tenant admin and the operator console. Default
@@ -115,6 +116,20 @@ pub struct RouteConfig {
     /// overrides it when `server::Builder` assembles the server.
     pub impersonation_ttl: Duration,
 }
+
+with_setters!(RouteConfig {
+    with_login_url => login_url: String,
+    with_logout_url => logout_url: String,
+    with_admin_url => admin_url: String,
+    with_audit_url => audit_url: String,
+    with_static_url => static_url: String,
+    with_brand_url => brand_url: String,
+    with_change_password_url => change_password_url: String,
+    with_impersonation_handoff_url => impersonation_handoff_url: String,
+    with_tenant_session_ttl => tenant_session_ttl: Duration,
+    with_operator_session_ttl => operator_session_ttl: Duration,
+    with_impersonation_ttl => impersonation_ttl: Duration,
+});
 
 /// `Default` returns the friendly preset — plain paths such as
 /// `/login` and `/admin`. Projects that need the `__`-prefixed

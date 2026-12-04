@@ -52,11 +52,11 @@ async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
 // --- "Pools" example.
 
 fn sized<DB: Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
-    b.tenant_pools(TenantPoolsConfig {
-        max_cached_database_pools: 200,
-        database_pool_max_connections: 4,
-        ..Default::default()
-    })
+    b.tenant_pools(
+        TenantPoolsConfig::default()
+            .with_max_cached_database_pools(200)
+            .with_database_pool_max_connections(4),
+    )
 }
 
 // --- "Credentials and caches bind to the org id" example.

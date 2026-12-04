@@ -9,13 +9,11 @@ use rustango::config::MailSettings;
 use rustango::email::{mail_admins, mail_managers, InMemoryMailer};
 
 fn settings_with(admins: &[&str], managers: &[&str]) -> MailSettings {
-    MailSettings {
-        backend: Some("memory".into()),
-        from_address: Some("noreply@example.com".into()),
-        admins: admins.iter().map(|s| (*s).to_string()).collect(),
-        managers: managers.iter().map(|s| (*s).to_string()).collect(),
-        ..Default::default()
-    }
+    MailSettings::default()
+        .with_backend(Some("memory".into()))
+        .with_from_address(Some("noreply@example.com".into()))
+        .with_admins(admins.iter().map(|s| (*s).to_string()).collect())
+        .with_managers(managers.iter().map(|s| (*s).to_string()).collect())
 }
 
 #[tokio::test]

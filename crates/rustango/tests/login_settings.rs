@@ -37,12 +37,11 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
     });
     assert_eq!(
         login_throttle::shared().limits(),
-        LoginLimits {
-            ip_limit: 2,
-            ip_window: Duration::from_secs(11),
-            global_limit: 13,
-            global_window: Duration::from_secs(17),
-        }
+        LoginLimits::default()
+            .with_ip_limit(2)
+            .with_ip_window(Duration::from_secs(11))
+            .with_global_limit(13)
+            .with_global_window(Duration::from_secs(17))
     );
     assert_eq!(
         rustango::auth::passwords::hash_wait(),
@@ -69,10 +68,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
 
     // Code set after the settings wins.
     assert!(login_throttle::configure_shared(LoginThrottle::new(
-        LoginLimits {
-            ip_limit: 29,
-            ..LoginLimits::default()
-        }
+        LoginLimits::default().with_ip_limit(29)
     )));
     assert!(account_lockout::configure_shared(
         Lockout::new(Arc::new(rustango::cache::InMemoryCache::new()))

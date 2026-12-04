@@ -296,10 +296,7 @@ async fn list_pool_filters_by_entity_table() {
         .await
         .unwrap();
     }
-    let filter = audit::AuditFilter {
-        entity_table: Some("post".into()),
-        ..Default::default()
-    };
+    let filter = audit::AuditFilter::default().with_entity_table(Some("post".into()));
     let rows = audit::list(&pool, &filter, 50, 0).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.entity_table == "post"));
@@ -330,12 +327,11 @@ async fn list_pool_combines_multiple_filters() {
     .await
     .unwrap();
     // post + update + pk=1 → exactly one row.
-    let filter = audit::AuditFilter {
-        entity_table: Some("post".into()),
-        entity_pk: Some("1".into()),
-        operation: Some("update".into()),
-        source: None,
-    };
+    let filter = audit::AuditFilter::default()
+        .with_entity_table(Some("post".into()))
+        .with_entity_pk(Some("1".into()))
+        .with_operation(Some("update".into()))
+        .with_source(None);
     let rows = audit::list(&pool, &filter, 50, 0).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].entity_pk, "1");
