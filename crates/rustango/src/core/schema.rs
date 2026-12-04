@@ -1837,6 +1837,103 @@ impl ModelSchema {
 ///
 /// Carries the static `SCHEMA` so the registry and the query layer can
 /// reach the model's metadata without an instance.
+///
+/// # Derive examples
+///
+/// A `reverse_has` / `generic_has` `self_pk_column` names a column of the model:
+///
+/// ```
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
+///     child_fk_column = "post_slug", self_pk_column = "slug"))]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50, unique)]
+///     pub slug: String,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post_note")]
+/// pub struct PostNote {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50)]
+///     pub post_slug: String,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
+///     child_fk_column = "post_slug", self_pk_column = "slgu"))]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50, unique)]
+///     pub slug: String,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post_note")]
+/// pub struct PostNote {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50)]
+///     pub post_slug: String,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// `save_if` takes one of the model's own typed columns and a value of its type:
+///
+/// ```no_run
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_tag")]
+/// pub struct Tag {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, "3").await;
+/// }
+/// # fn main() {}
+/// ```
 pub trait Model: Sized + Send + Sync + 'static {
     const SCHEMA: &'static ModelSchema;
 

@@ -70,9 +70,6 @@ pub mod decorators;
 #[cfg(feature = "auth_flows")]
 pub mod flows;
 
-/// Role-based permissions (`Role`, `has_perm_pool`, `grant_role_perm_pool`)
-/// and typed helpers such as `has_perm_for_model_pool::<T>`. Needs
-/// `tenancy`, which owns the tables.
 #[cfg(feature = "tenancy")]
 pub mod permissions;
 

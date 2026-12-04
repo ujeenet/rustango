@@ -28,6 +28,32 @@
 //! [`Cli::tenancy`]: crate::manage::Cli::tenancy
 //!
 //! [`migrate`] is the migration CLI and needs no `manage` feature.
+//!
+//! The `manage` feature is on by default and pulls in a small axum + tokio
+//! surface, so bare-API projects can use the dispatcher without `admin`.
+//!
+//! Common verbs (each supports `--help`):
+//!
+//! | Group | Verbs |
+//! |---|---|
+//! | Migrations | `makemigrations`, `migrate [target]`, `downgrade [N]`, `showmigrations` |
+//! | Scaffolders | `startapp`, `make:viewset`, `make:serializer`, `make:form`, `make:job`, `make:middleware`, `make:test` |
+//! | System | `about`, `check`, `check --deploy`, `version` |
+//! | Tenancy | `create-tenant`, `create-operator`, `create-user`, `list-tenants`, `create-api-key`, `grant-perm`, `audit-cleanup` |
+//!
+//! # Quick start (scaffolder)
+//!
+//! ```bash
+//! cargo install cargo-rustango
+//! cargo rustango new myblog                 # default: ORM + admin
+//! cargo rustango new myapi --template api   # JSON-only, no admin
+//! cargo rustango new shop --template tenant # multi-tenancy + operator console
+//!
+//! cd myblog
+//! cp .env.example .env                      # set DATABASE_URL
+//! cargo run -- migrate                      # apply bootstrap migrations
+//! cargo run                                 # http://localhost:8080
+//! ```
 
 #[cfg(feature = "manage")]
 pub(crate) mod boot_gate;

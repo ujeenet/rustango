@@ -18,7 +18,7 @@
 //! ```toml
 //! [dependencies]
 //! rustango = "0.73"                                        # Postgres (the default backend)
-//! # or pick another backend — see "Choosing a backend" below:
+//! # or pick another backend — see [`sql`] for choosing one:
 //! rustango = { version = "0.73", default-features = false, features = ["sqlite", "batteries"] }
 //! rustango = { version = "0.73", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
@@ -62,24 +62,6 @@
 //! # }
 //! ```
 //!
-//! # Choosing a backend
-//!
-//! The same models and queries emit Postgres, MySQL or SQLite SQL. You pick
-//! the backend with a Cargo feature and the `DATABASE_URL` scheme.
-//!
-//! - **Connect with [`sql::Pool::connect`].** It reads the URL scheme and
-//!   builds the right pool. Prefer it over `sqlx::PgPool::connect(...)`, which
-//!   only exists when the `postgres` feature is on.
-//! - **[`sql::Pool`]** is the enum every rustango API takes (`&Pool`). A
-//!   concrete `sqlx::PgPool` / `SqlitePool` / `MySqlPool` converts into it
-//!   with `From`, so you can pass either.
-//! - **Enable one backend feature** (`postgres`, `mysql`, or `sqlite`) for a
-//!   single-database app. Enable several to build one binary that serves any
-//!   of them.
-//! - Multi-tenancy works on all three: [`tenancy::TenantPools`] is generic
-//!   over the backend. Schema-mode tenancy is Postgres-only, because it uses
-//!   `SET search_path`.
-//!
 //! # Feature flags
 //!
 //! | Feature | Gives you |
@@ -98,65 +80,24 @@
 //!
 //! Every feature is listed in the crate's `Cargo.toml` with a one-line note.
 //!
-//! # Quick start (scaffolder)
-//!
-//! ```bash
-//! cargo install cargo-rustango
-//! cargo rustango new myblog                 # default: ORM + admin
-//! cargo rustango new myapi --template api   # JSON-only, no admin
-//! cargo rustango new shop --template tenant # multi-tenancy + operator console
-//!
-//! cd myblog
-//! cp .env.example .env                      # set DATABASE_URL
-//! cargo run -- migrate                      # apply bootstrap migrations
-//! cargo run                                 # http://localhost:8080
-//! ```
-//!
-//! # The manage runner
-//!
-//! One binary serves HTTP and dispatches CLI commands: `cargo run` starts the
-//! server, `cargo run -- <verb>` runs a command. A scaffolded `main.rs`:
-//!
-//! ```ignore
-//! #[rustango::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let _ = dotenvy::dotenv();
-//!     rustango::manage::Cli::new()
-//!         .api(myblog::urls::api())
-//!         .tenancy()                         // optional, with the `tenancy` feature
-//!         .run()
-//!         .await
-//! }
-//! ```
-//!
-//! Common verbs (each supports `--help`):
-//!
-//! | Group | Verbs |
-//! |---|---|
-//! | Migrations | `makemigrations`, `migrate [target]`, `downgrade [N]`, `showmigrations` |
-//! | Scaffolders | `startapp`, `make:viewset`, `make:serializer`, `make:form`, `make:job`, `make:middleware`, `make:test` |
-//! | System | `about`, `check`, `check --deploy`, `version` |
-//! | Tenancy | `create-tenant`, `create-operator`, `create-user`, `list-tenants`, `create-api-key`, `grant-perm`, `audit-cleanup` |
-//!
 //! # Where to look
 //!
-//! - Models & queries — [`core`], [`sql`]
-//! - Admin — [`admin`]
-//! - REST — [`viewset`], [`serializer`]
-//! - Multi-tenancy — [`tenancy`]
-//! - Auth — [`tenancy::auth_backends`], [`jwt`], [`sso`]
-//! - Background work — [`jobs`], [`scheduler`]
-//! - Caching — [`cache`]
+//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`]
+//! - Web — [`http`], [`middleware`], [`api`], [`templates`], [`forms`]
+//! - Auth and tenants — [`auth`], [`tenancy`], [`admin`]
+//! - Background work — [`jobs`], [`scheduler`], [`email`], [`notifications`], [`cache`]
+//! - Running an app — [`manage`] (CLI verbs, quick start), [`server`], [`config`]
+//! - Tests — [`testkit`]
 //!
 //! The workspace [README](https://github.com/ujeenet/rustango) has the full
 //! feature matrix and guides.
 //! [`examples/cookbook_blog`](https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples/cookbook_blog)
 //! is a runnable multi-tenant blog with one chapter per feature.
 
-// Sync argon2 calls in `clippy.toml` must go through the `*_async` variants (#1709).
+// Sync argon2 calls in `clippy.toml` must go through the `*_async` variants.
 #![deny(clippy::disallowed_methods)]
 
-// Name the real problem first; the empty `match pool` errors still follow (#1509).
+// Name the real problem first; the empty `match pool` errors still follow.
 #[cfg(not(any(feature = "postgres", feature = "mysql", feature = "sqlite")))]
 compile_error!(
     "rustango needs a database backend: enable one of the `postgres`, `mysql` or `sqlite` features"
@@ -182,331 +123,15 @@ macro_rules! redacted_debug {
     };
 }
 
-// ---------------------------------------------------------------- per-backend macro support
-//
-// `#[derive(Model)]` always emits a call to `__impl_my_from_row!`. The two
-// definitions below are gated on rustango's own `mysql` feature: with the
-// feature on it expands to a real `sqlx::FromRow<MySqlRow>` impl, with the
-// feature off it expands to nothing.
-//
-// The proc macro cannot see the user's feature set at expansion time, but
-// macro_rules expand after it is resolved, so the right arm fires on its own.
-// Users need no `mysql = ["rustango/mysql"]` shim feature of their own.
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __impl_my_from_row {
-    // The caller passes its own `row` identifier so the function parameter
-    // and the body's `row.try_get(...)` share one hygiene context. Without
-    // it the body cannot see `$row` and name resolution fails.
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
-        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::mysql::MySqlRow>
-            for $struct
-        {
-            fn from_row(
-                $row: &'r $crate::sql::sqlx::mysql::MySqlRow,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
-}
-
-// ---- select_related's aliased-row decoder for MySQL ----
-//
-// `Model::__rustango_from_aliased_row(row, prefix)` is the per-model helper
-// the executor calls when decoding LEFT-JOINed columns into an FK target.
-// This is its MySQL-typed twin, using the same hygiene pattern as above.
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __impl_my_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
-        impl $struct {
-            #[doc(hidden)]
-            pub fn __rustango_from_aliased_my_row(
-                $row: &$crate::sql::sqlx::mysql::MySqlRow,
-                $prefix: &str,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
-}
-
-// ---- LoadRelated dual (PgRow + MySqlRow) impl ----
-//
-// The MySQL counterpart of the PG `LoadRelated` impl. Same shape, but it
-// implements `sql::LoadRelatedMy` over `MySqlRow`.
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __impl_my_load_related {
-    // The arms mutate `self.<field>`, and `self` is hygiene-tracked like any
-    // other identifier. So the caller passes `$self` explicitly; dropping it
-    // gives "expected value, found module `self`" on the first FK arm.
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {
-        impl $crate::__rt::sql::LoadRelatedMy for $struct {
-            #[allow(unused_variables)]
-            fn __rustango_load_related_my(
-                &mut self,
-                $row: &$crate::sql::sqlx::mysql::MySqlRow,
-                $field: &str,
-                $alias: &str,
-            ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
-                let $self_ = self;
-                // Split the multi-hop path: the arms match the base FK on
-                // this model and recurse on `$rest` at the `$next` alias.
-                let (__base, $rest): (&str, ::core::option::Option<&str>) =
-                    match $field.split_once("__") {
-                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-                        ::core::option::Option::None => ($field, ::core::option::Option::None),
-                    };
-                let $next: ::std::string::String = match $rest {
-                    ::core::option::Option::Some(__r) => {
-                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                        ::std::format!("{}__{}", $alias, __rb)
-                    }
-                    ::core::option::Option::None => ::std::string::String::new(),
-                };
-                match __base {
-                    $($arms)*
-                    _ => ::core::result::Result::Ok(false),
-                }
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {};
-}
-
-// ---- SQLite counterparts to the three MySQL macros above ----
-//
-// Same pattern, gated on `sqlite` instead of `mysql`. The proc-macro always
-// emits a call to each; these collapse to nothing when the feature is off.
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __impl_sqlite_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
-        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::sqlite::SqliteRow>
-            for $struct
-        {
-            fn from_row(
-                $row: &'r $crate::sql::sqlx::sqlite::SqliteRow,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __impl_sqlite_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
-        impl $struct {
-            #[doc(hidden)]
-            pub fn __rustango_from_aliased_sqlite_row(
-                $row: &$crate::sql::sqlx::sqlite::SqliteRow,
-                $prefix: &str,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __impl_sqlite_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {
-        impl $crate::__rt::sql::LoadRelatedSqlite for $struct {
-            #[allow(unused_variables)]
-            fn __rustango_load_related_sqlite(
-                &mut self,
-                $row: &$crate::sql::sqlx::sqlite::SqliteRow,
-                $field: &str,
-                $alias: &str,
-            ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
-                let $self_ = self;
-                // Split the multi-hop path (see the PG twin).
-                let (__base, $rest): (&str, ::core::option::Option<&str>) =
-                    match $field.split_once("__") {
-                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-                        ::core::option::Option::None => ($field, ::core::option::Option::None),
-                    };
-                let $next: ::std::string::String = match $rest {
-                    ::core::option::Option::Some(__r) => {
-                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                        ::std::format!("{}__{}", $alias, __rb)
-                    }
-                    ::core::option::Option::None => ::std::string::String::new(),
-                };
-                match __base {
-                    $($arms)*
-                    _ => ::core::result::Result::Ok(false),
-                }
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {};
-}
-
-// ---- sqlx Type + Decode for a type stored as text ----
-//
-// One body for `Cast<C>` and every `TextEnum`: decode the cell as `&str`,
-// then convert. `Type` defers to `String`, so VARCHAR and TEXT both read.
-// Each backend arm collapses to nothing when its feature is off.
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __text_column_impls {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_pg!([$($g)*] $ty, |$s| $conv);
-        $crate::__text_column_impls_my!([$($g)*] $ty, |$s| $conv);
-        $crate::__text_column_impls_sqlite!([$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __text_column_impls_for {
-    ($db:ty; [$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        impl<'r, $($g)*> $crate::sql::sqlx::Decode<'r, $db> for $ty {
-            fn decode(
-                value: <$db as $crate::sql::sqlx::Database>::ValueRef<'r>,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::error::BoxDynError> {
-                let $s: &str = <&'r str as $crate::sql::sqlx::Decode<'r, $db>>::decode(value)?;
-                $conv.map_err(|e| ::std::boxed::Box::new(e) as $crate::sql::sqlx::error::BoxDynError)
-            }
-        }
-
-        impl<$($g)*> $crate::sql::sqlx::Type<$db> for $ty {
-            fn type_info() -> <$db as $crate::sql::sqlx::Database>::TypeInfo {
-                <::std::string::String as $crate::sql::sqlx::Type<$db>>::type_info()
-            }
-
-            fn compatible(ty: &<$db as $crate::sql::sqlx::Database>::TypeInfo) -> bool {
-                <::std::string::String as $crate::sql::sqlx::Type<$db>>::compatible(ty)
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(feature = "postgres")]
-#[macro_export]
-macro_rules! __text_column_impls_pg {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::Postgres; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "postgres"))]
-#[macro_export]
-macro_rules! __text_column_impls_pg {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __text_column_impls_my {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::MySql; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __text_column_impls_my {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __text_column_impls_sqlite {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::Sqlite; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __text_column_impls_sqlite {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
-}
-
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
 pub(crate) mod cli_verbs;
 pub mod core;
 pub mod migrate;
-/// ORM extras — audit, content types, soft delete, casts, fixtures, signals.
 pub mod orm;
 pub mod query;
 pub mod sql;
 
-/// Test support: schema builders and factories (`testkit` feature), the
-/// test client and server, assertions, tags, fixtures and DB isolation.
 pub mod testkit;
 
 #[cfg(feature = "admin")]
@@ -522,38 +147,20 @@ pub mod config;
 #[cfg(feature = "forms")]
 pub mod forms;
 
-/// Pluggable caching layer — [`cache::Cache`] trait + [`cache::NullCache`] +
-/// [`cache::InMemoryCache`]. Redis backend behind the `cache-redis` feature.
 #[cfg(feature = "cache")]
 pub mod cache;
 
-/// Domain event bus — typed pub-sub for application events, separate from
-/// the ORM. Use it for cross-component fan-out (`OrderPlaced` → mail +
-/// billing + audit). For per-model lifecycle hooks use [`signals`] instead.
-/// See [`events::EventBus`].
 pub mod events;
 
-/// Email backends — [`email::Mailer`] trait + console/in-memory/null backends.
 #[cfg(feature = "email")]
 pub mod email;
 
-/// REST APIs — viewsets, serializers, OpenAPI, JSON:API, versioning, pagination.
 pub mod api;
-
-/// Server-rendered HTML — template views, filters, sitemaps, feeds, flat pages.
-pub mod templates;
-
-/// Authentication — passwords, tokens, sessions, permissions, OAuth2, SSO.
 pub mod auth;
-
-/// HTTP building blocks — error pages, cookies, URLs, SSE, webhooks, static files.
-pub mod http;
-
-/// HTTP middleware — CORS, rate limits, security headers, logging, timeouts.
-pub mod middleware;
-
-/// Cryptography helpers — signing, signed URLs, secrets, sealed tokens, random strings.
 pub mod crypto;
+pub mod http;
+pub mod middleware;
+pub mod templates;
 
 /// Lowercase-hex codec, no external deps. It sits outside
 /// [`crate::crypto::internal`] so always-on callers (pagination cursors,
@@ -570,20 +177,12 @@ pub(crate) mod secret_keys;
 #[cfg(any(feature = "uploads", feature = "media"))]
 mod file_name;
 
-/// First-class `Media` model — database-backed file references with
-/// direct-browser upload, CDN-aware URLs, soft delete and orphan purge.
-/// See [`media::Media`] + [`media::MediaManager`].
 #[cfg(feature = "media")]
 pub mod media;
 
-/// Multi-channel notifications — fan one notification out to mail / database /
-/// log / broadcast channels. See [`notifications::notify`].
 #[cfg(feature = "notifications")]
 pub mod notifications;
 
-/// Background job queue with a worker pool — async work outside the request
-/// lifecycle. In-memory by default; `jobs-postgres` adds the database-backed
-/// queue. See [`jobs::JobQueue`]; [`jobs::Job::run`] says which context each carries.
 #[cfg(feature = "jobs")]
 pub mod jobs;
 
@@ -591,36 +190,23 @@ pub mod jobs;
 /// subscribers and HTTP handlers must not unwind into their caller.
 pub(crate) mod panic_guard;
 
-/// Unified `RustangoError` enum + `From` impls for every framework error type.
-/// Use in handlers: `async fn handler() -> RustangoResult<Json<X>> { ... }`.
 mod error;
 #[cfg(feature = "_axum")]
 pub use error::server_error;
 pub use error::{RustangoError, RustangoResult};
 
-/// File storage backends — [`storage::Storage`] trait + LocalStorage + InMemoryStorage.
 #[cfg(feature = "storage")]
 pub mod storage;
 
-/// Typed environment variable readers — `required` / `with_default` /
-/// `optional` / `list` / `duration_secs` / `duration_millis`.
 pub mod env;
 
-/// Internationalization (i18n) — translation lookups + Accept-Language negotiation.
-/// See [`i18n::Translator`] and [`i18n::negotiate_language`].
 pub mod i18n;
 
-/// In-process scheduled task runner — fire async jobs at fixed intervals.
-/// See [`scheduler::Scheduler`].
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-/// Text utilities — slugify, html_escape, truncate; number, date and encoding helpers.
 pub mod text;
 
-/// Prometheus-format metrics — counters + histograms exposed at
-/// `/metrics`. Pure-Rust, no Prometheus client crate.
-/// See [`metrics::MetricsRegistry`] + [`metrics::metrics_router`].
 pub mod metrics;
 
 #[cfg(any(
@@ -631,61 +217,25 @@ pub mod metrics;
 ))]
 mod cidr;
 
-/// One-call tracing-subscriber setup. See [`logging::setup`] / [`logging::Setup`].
 pub mod logging;
 
 #[cfg(any(feature = "cache", feature = "passwords"))]
 pub(crate) mod boot_slot;
 
-/// Model Context Protocol (MCP) server — expose tools, prompts and
-/// resources to external agents over JSON-RPC 2.0 and Streamable HTTP.
-/// Mount with [`mcp::router`] (single tenant) or [`mcp::tenant_router`].
 #[cfg(feature = "mcp")]
 pub mod mcp;
 
 #[cfg(feature = "tenancy")]
 pub mod tenancy;
 
-/// Sitewide template context processors — see
-/// [`template_context_processors`].
-// Its hooks read request `Parts`, which come from axum.
-
-/// Flash messages — `messages.success/info/warning/error/debug`
-/// stored in a signed cookie until the next page renders them.
-// Reads and writes cookies through axum, so `_signing` alone (webhook, oauth2) is not enough.
-
-/// Interactive prompts for `manage` verbs — `ask(prompt)` reads a line and
-/// `ask_password(prompt)` reads one without echoing. On non-TTY stdin both
-/// return `Ok(None)`, so scripted callers still get the "missing required
-/// flag" error.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub mod manage_interactive;
 
-/// `manage dbshell` — spawn `psql` / `mysql` / `sqlite3` for the current
-/// `DATABASE_URL`.
 pub mod dbshell;
 
-/// The development server. [`server::Builder`] owns the boilerplate a
-/// tenancy app would otherwise rewrite: DB pool, resolver chain, host
-/// dispatch, operator console, bind and serve.
-///
-/// The single-pool [`server::AppBuilder`] is available without `tenancy`;
-/// the multi-tenant [`server::Builder`] is gated on it inside the module.
 pub mod server;
 
-/// Unified manage runner — one [`manage::Cli`] builder in place of
-/// `src/main.rs` + `src/bin/manage.rs` boilerplate. The tenancy variant
-/// appears with the `tenancy` feature. The `manage` feature is on by
-/// default and pulls in a small axum + tokio surface, so bare-API projects
-/// can use the dispatcher without `admin`. [`manage::migrate`], the
-/// migration CLI, is there without the feature.
 pub mod manage;
-
-/// `#[rustango::main]` — the application entrypoint. Wraps
-/// `#[tokio::main]` and boots `tracing-subscriber` from `RUST_LOG`,
-/// falling back to `info,sqlx=warn`. `RUSTANGO__LOGGING__FORMAT=json` logs JSON.
-#[cfg(feature = "runtime")]
-pub use rustango_macros::main;
 
 include!("moved_modules.rs");
 
@@ -739,124 +289,20 @@ pub mod __rt {
     pub use ::serde_json;
     pub use ::tracing;
     pub use ::uuid;
-
-    /// Runtime glue for `#[rustango::main]`.
     #[cfg(feature = "runtime")]
-    pub mod runtime {
-        /// Lets `#[rustango::main]` resolve `tokio::main` through the rustango
-        /// facade, so apps need no direct `tokio` dependency.
-        pub use tokio;
-
-        /// Stack of the thread `#[rustango::main]` runs on: Windows gives the
-        /// real main thread only 1 MiB, too little for a debug build.
-        pub const MAIN_STACK_SIZE: usize = 8 * 1024 * 1024;
-
-        /// Run `body` on a thread named `main` with `stack_size` bytes of
-        /// stack, and pass its exit code through; a panic in it resumes here.
-        pub fn run_on_main_thread<F>(stack_size: usize, body: F) -> std::process::ExitCode
-        where
-            F: FnOnce() -> std::process::ExitCode + Send + 'static,
-        {
-            let thread = std::thread::Builder::new()
-                .name("main".to_owned())
-                .stack_size(stack_size)
-                .spawn(body)
-                .expect("failed to spawn the main thread");
-            match thread.join() {
-                Ok(code) => code,
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        }
-
-        /// `#[rustango::main]`'s default filter: `RUST_LOG` from `./.env`, else
-        /// `info,sqlx=warn` (#2204). Sets no env vars, searches no parent dirs.
-        pub fn main_default_filter() -> String {
-            dotenv_value("RUST_LOG")
-                .filter(|v| tracing_subscriber::EnvFilter::try_new(v).is_ok())
-                .unwrap_or_else(|| crate::logging::DEFAULT_FILTER.to_owned())
-        }
-
-        /// `#[rustango::main]`'s format: `RUSTANGO__LOGGING__FORMAT` from the
-        /// env, else from `./.env`; `full` when unset or unknown (#2258).
-        pub fn main_format() -> crate::logging::Format {
-            const KEY: &str = "RUSTANGO__LOGGING__FORMAT";
-            let Some(name) = std::env::var(KEY).ok().or_else(|| dotenv_value(KEY)) else {
-                return crate::logging::Format::Full;
-            };
-            crate::logging::Format::from_name(&name).unwrap_or_else(|| {
-                eprintln!("rustango: unknown {KEY}={name:?}; using full");
-                crate::logging::Format::Full
-            })
-        }
-
-        /// First `key` in `./.env`; none if the file is missing or has a
-        /// bad line, so a broken `.env` never stops startup.
-        fn dotenv_value(key: &str) -> Option<String> {
-            // Through the shared reader: dotenvy drops a UTF-8 BOM but not UTF-16.
-            let text = match crate::text_file::read(std::path::Path::new(".env")) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-                Err(e) => {
-                    eprintln!("rustango: ignoring {key} in .env: {e}");
-                    return None;
-                }
-            };
-            match lookup_in(&text, key) {
-                Ok(found) => found,
-                Err(note) => {
-                    eprintln!("rustango: ignoring {key} in .env: {note}");
-                    None
-                }
-            }
-        }
-
-        /// First `key` in `text`. The error names the bad line by number: dotenvy's own
-        /// message quotes the line, which may hold a password.
-        fn lookup_in(text: &str, key: &str) -> Result<Option<String>, String> {
-            let mut found = None;
-            for item in dotenvy::from_read_iter(std::io::Cursor::new(text)) {
-                match item {
-                    Ok((k, value)) if k == key && found.is_none() => found = Some(value),
-                    Ok(_) => {}
-                    Err(dotenvy::Error::LineParse(line, _)) => {
-                        let at = text
-                            .find(&line)
-                            .map_or(0, |i| text[..i].matches('\n').count());
-                        return Err(format!("cannot parse line {}", at + 1));
-                    }
-                    Err(_) => return Err("cannot read the file".to_owned()),
-                }
-            }
-            Ok(found)
-        }
-
-        #[cfg(test)]
-        mod tests {
-            /// A bad line is reported by number, never quoted.
-            #[test]
-            fn a_bad_env_line_is_named_by_number_not_quoted() {
-                let text =
-                    "A=1\nSMTP_PASSWORD=two words\nDATABASE_URL='postgres://u:hunter2@h/db\nB=2\n";
-                let note = super::lookup_in(text, "B").unwrap_err();
-                assert_eq!(note, "cannot parse line 2");
-                let note = super::lookup_in("A=1\nTOKEN='hunter2\nB=2\n", "B").unwrap_err();
-                assert!(
-                    !note.contains("hunter2") && note.contains("line 2"),
-                    "{note}"
-                );
-                assert_eq!(
-                    super::lookup_in("A=1\nB=2\n", "B"),
-                    Ok(Some("2".to_owned()))
-                );
-            }
-        }
-    }
+    pub mod runtime;
 }
 
 /// Proc-macros crate, re-exported. End users normally reach
 /// [`Model`] and [`embed_migrations`] directly via the facade rather
 /// than naming `macros`.
 pub use rustango_macros as macros;
+
+/// `#[rustango::main]` — the application entrypoint. Wraps
+/// `#[tokio::main]` and boots `tracing-subscriber` from `RUST_LOG`,
+/// falling back to `info,sqlx=warn`. `RUSTANGO__LOGGING__FORMAT=json` logs JSON.
+#[cfg(feature = "runtime")]
+pub use rustango_macros::main;
 
 /// `#[derive(Model)]` — populates the `inventory` registry the admin
 /// walks, generates `objects()` / typed columns / `insert` / `delete`
@@ -887,100 +333,7 @@ pub use rustango_macros as macros;
 /// # fn main() {}
 /// ```
 ///
-/// A `reverse_has` / `generic_has` `self_pk_column` names a column of the model:
-///
-/// ```
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
-///     child_fk_column = "post_slug", self_pk_column = "slug"))]
-/// pub struct Post {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     #[rustango(max_length = 50, unique)]
-///     pub slug: String,
-/// }
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_post_note")]
-/// pub struct PostNote {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     #[rustango(max_length = 50)]
-///     pub post_slug: String,
-/// }
-/// # fn main() {}
-/// ```
-///
-/// ```compile_fail
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
-///     child_fk_column = "post_slug", self_pk_column = "slgu"))]
-/// pub struct Post {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     #[rustango(max_length = 50, unique)]
-///     pub slug: String,
-/// }
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_post_note")]
-/// pub struct PostNote {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     #[rustango(max_length = 50)]
-///     pub post_slug: String,
-/// }
-/// # fn main() {}
-/// ```
-///
-/// `save_if` takes one of the model's own typed columns and a value of its type:
-///
-/// ```no_run
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_sif_post")]
-/// pub struct Post {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     pub version: i64,
-/// }
-/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, 3_i64).await;
-/// }
-/// # fn main() {}
-/// ```
-///
-/// ```compile_fail
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_sif_post")]
-/// pub struct Post {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     pub version: i64,
-/// }
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_sif_tag")]
-/// pub struct Tag {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     pub version: i64,
-/// }
-/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
-/// }
-/// # fn main() {}
-/// ```
-///
-/// ```compile_fail
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_sif_post")]
-/// pub struct Post {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-///     pub version: i64,
-/// }
-/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, "3").await;
-/// }
-/// # fn main() {}
-/// ```
+/// More derive examples are on [`core::Model`].
 pub use rustango_macros::Model;
 
 /// `#[derive(TextEnum)]` — an enum field stored as text. See
@@ -1052,7 +405,7 @@ pub use rustango_macros::embed_migrations;
 pub use rustango_macros::data_step;
 
 /// Compile a static directory into the binary; serve it with
-/// [`static_files::StaticFiles::embedded`].
+/// [`http::static_files::StaticFiles::embedded`].
 #[cfg(feature = "_http_layers")]
 pub use rustango_macros::embed_static;
 
@@ -1087,7 +440,7 @@ pub use rustango_macros::Form;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use rustango_macros::ViewSet;
 
-/// `#[derive(Serializer)]` — implements [`serializer::ModelSerializer`] on a
+/// `#[derive(Serializer)]` — implements [`api::serializer::ModelSerializer`] on a
 /// struct, generating `from_model`, a custom `serde::Serialize` (respecting
 /// `write_only`), and `writable_fields`. Re-exported when the `serializer`
 /// feature is on.
