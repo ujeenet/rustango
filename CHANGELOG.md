@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.80.0] — 2026-12-04
+
 ### Added
 
 - `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection). Registry changes, the MySQL cache counter, test resets and `flush` use it.
