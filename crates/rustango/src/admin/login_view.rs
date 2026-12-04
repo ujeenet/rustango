@@ -1251,15 +1251,23 @@ pub(crate) async fn require_session(
     gate.login_redirect(&request)
 }
 
+/// The browser-facing URL of an inner `uri` under `prefix`. The inner root
+/// `/` maps to the bare prefix: the router has no `{prefix}/` route.
+fn nested_target(prefix: &str, uri: &axum::http::Uri) -> String {
+    let tail = uri.path_and_query().map_or(uri.path(), |pq| pq.as_str());
+    match tail.strip_prefix('/') {
+        Some(rest) if !prefix.is_empty() && (rest.is_empty() || rest.starts_with('?')) => {
+            format!("{prefix}{rest}")
+        }
+        _ => format!("{prefix}{tail}"),
+    }
+}
+
 impl SessionGate {
     /// The login page, with the requested GET as `?next` when a sign-in may land there.
     fn login_redirect(&self, request: &Request<Body>) -> Response {
         let prefix = self.login_path.strip_suffix("/login").unwrap_or_default();
-        let uri = request.uri();
-        let wanted = format!(
-            "{prefix}{}",
-            uri.path_and_query().map_or(uri.path(), |pq| pq.as_str())
-        );
+        let wanted = nested_target(prefix, request.uri());
         let next = (request.method() == axum::http::Method::GET)
             .then(|| {
                 crate::auth::decorators::login_next(
@@ -1413,6 +1421,16 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt as _;
+
+    #[test]
+    fn nested_root_target_has_no_trailing_slash() {
+        let t = |p: &str, u: &str| nested_target(p, &u.parse().unwrap());
+        assert_eq!(t("/admin", "/"), "/admin");
+        assert_eq!(t("/admin", "/?page=2"), "/admin?page=2");
+        assert_eq!(t("/admin", "/posts/"), "/admin/posts/");
+        assert_eq!(t("/admin", "/posts?x=1"), "/admin/posts?x=1");
+        assert_eq!(t("", "/"), "/");
+    }
 
     // A lazily-connected pool. These tests exercise the CSRF gate,
     // which runs before any DB access, so the pool is never queried.

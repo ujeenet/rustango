@@ -466,6 +466,22 @@ impl Refusal {
 pub(crate) const STILL_REFERENCED: &str =
     "This row is still referenced by other rows; delete or change those first.";
 
+/// The column in a SQLite (`NOT NULL constraint failed: t.col`) or MySQL
+/// (`Field 'x' doesn't have a default value`, `Column 'x' cannot be null`) message.
+#[cfg(feature = "admin")]
+fn not_null_column_in(msg: &str) -> Option<&str> {
+    if let Some(rest) = msg.strip_prefix("NOT NULL constraint failed: ") {
+        let name = rest.rsplit('.').next()?;
+        return Some(name).filter(|n| !n.is_empty());
+    }
+    let rest = msg
+        .strip_prefix("Field '")
+        .or_else(|| msg.strip_prefix("Column '"))?;
+    rest.split_once('\'')
+        .map(|(c, _)| c)
+        .filter(|c| !c.is_empty())
+}
+
 impl ExecError {
     /// A delete refused because other rows still point at the row.
     #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
@@ -489,6 +505,23 @@ impl ExecError {
             ErrorKind::CheckViolation => Some(Refusal::Check),
             _ => None,
         }
+    }
+
+    /// The column a NOT NULL refusal names: PG reports it, SQLite and MySQL
+    /// only in the message.
+    #[cfg(feature = "admin")]
+    pub(crate) fn not_null_column(&self) -> Option<String> {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        if db.kind() != sqlx::error::ErrorKind::NotNullViolation {
+            return None;
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+            return pg.column().map(str::to_owned);
+        }
+        not_null_column_in(db.message()).map(str::to_owned)
     }
 
     /// A UNIQUE or primary-key violation, on any backend: answer 409
@@ -824,5 +857,42 @@ mod refusal_tests {
             .await
             .unwrap_err();
         assert_eq!(ExecError::Driver(err).refusal(), Some(Refusal::ForeignKey));
+    }
+}
+
+#[cfg(all(test, feature = "admin"))]
+mod not_null_column_tests {
+    use super::not_null_column_in as col;
+
+    #[test]
+    fn names_the_column_from_sqlite_and_mysql_messages() {
+        assert_eq!(col("NOT NULL constraint failed: posts.slug"), Some("slug"));
+        assert_eq!(
+            col("Field 'slug' doesn't have a default value"),
+            Some("slug")
+        );
+        assert_eq!(col("Column 'slug' cannot be null"), Some("slug"));
+        assert_eq!(col("UNIQUE constraint failed: posts.slug"), None);
+        assert_eq!(col("NOT NULL constraint failed: "), None);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_sqlite_not_null_refusal_names_its_column() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let err = sqlx::query("INSERT INTO posts (id) VALUES (1)")
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        let e = super::ExecError::Driver(err);
+        assert_eq!(e.not_null_column().as_deref(), Some("slug"));
     }
 }
