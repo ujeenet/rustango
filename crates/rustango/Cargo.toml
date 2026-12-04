@@ -742,3 +742,9 @@ required-features = ["sqlite"]
 name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]
+
+# SQL text handed to the driver per statement; in-memory SQLite.
+[[bench]]
+name              = "sql_text"
+harness           = false
+required-features = ["sqlite"]
