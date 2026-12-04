@@ -13,9 +13,9 @@ d'intégration complet sans quitter le processus.
 > **Un terme nouveau ici ?** *router*, *handler*, *fixture*, *rollback* — voir le
 > [glossaire](glossary.md).
 
-> **Source :** `rustango::test_client` (`TestClient`, `TestResponse`) — demande
-> la feature `admin`, car il enveloppe un `axum::Router`. `rustango::test_db`
-> (`with_rollback`) n'est derrière aucune feature. `rustango::test_assertions`
+> **Source :** `rustango::testkit::client` (`TestClient`, `TestResponse`) — demande
+> la feature `admin`, car il enveloppe un `axum::Router`. `rustango::testkit::db`
+> (`with_rollback`) n'est derrière aucune feature. `rustango::testkit::assertions`
 > est toujours compilé, mais ses helpers de réponse (`assert_status_2xx`,
 > `assert_redirects`, `assert_cookie_set`, …) demandent une feature HTTP comme
 > `admin` ou `manage`.
@@ -45,7 +45,7 @@ aucune tâche serveur n'est lancée. La requête traverse votre vrai middleware 
 handlers :
 
 ```rust
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 let client = TestClient::new(app());          // app() returns your Router
 
@@ -163,11 +163,11 @@ C'est le test [ViewSets](viewsets.md) de ce guide — le même `TestClient`.
 ## Tests de base de données avec rollback
 
 Les tests qui écrivent dans une base de données ne doivent pas laisser fuir leur état les uns dans les autres.
-`test_db::with_rollback` exécute votre test à l'intérieur d'une transaction et **la rollback**
+`testkit::db::with_rollback` exécute votre test à l'intérieur d'une transaction et **la rollback**
 à la fin, de sorte que chaque test démarre depuis le même état propre et que rien ne persiste :
 
 ```rust
-use rustango::test_db::with_rollback;
+use rustango::testkit::db::with_rollback;
 
 #[tokio::test]
 async fn creating_a_post_persists_it() {
@@ -201,11 +201,11 @@ Lancez ces tests un par un derrière un `tokio::sync::Mutex` partagé.
 
 | Module | Ce qu'il vous donne |
 |---|---|
-| `test_server::LiveServer` (`admin`) | Un vrai socket : `LiveServer::spawn(router)`, puis `url(path)` |
-| `test_factory` | `Sequence` (un compteur qui construit des valeurs) et le trait `Factory` avec `build_batch(n)` |
-| `test_data` | `setup_test_data!` / `setup_test_data_async!` : une fixture construite une fois par processus |
-| `test_settings` (`config`) | `with_overridden(settings, future)` : `Settings::load` renvoie `settings` dans la future |
-| `test_filter` | `tags!("slow")` en tête d'un test ; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` choisissent ce qui tourne |
+| `testkit::server::LiveServer` (`admin`) | Un vrai socket : `LiveServer::spawn(router)`, puis `url(path)` |
+| `testkit::factory` | `Sequence` (un compteur qui construit des valeurs) et le trait `Factory` avec `build_batch(n)` |
+| `testkit::data` | `setup_test_data!` / `setup_test_data_async!` : une fixture construite une fois par processus |
+| `testkit::settings` (`config`) | `with_overridden(settings, future)` : `Settings::load` renvoie `settings` dans la future |
+| `testkit::filter` | `tags!("slow")` en tête d'un test ; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` choisissent ce qui tourne |
 
 ---
 
@@ -225,8 +225,8 @@ couverture.
 
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
-| *(aucune)* | 234 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
-| `DATABASE_URL` | 215 | Un serveur PostgreSQL joignable. |
+| *(aucune)* | 235 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
+| `DATABASE_URL` | 216 | Un serveur PostgreSQL joignable. |
 | `MYSQL_TEST_URL` | 145 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis joignable. |
 
@@ -288,12 +288,12 @@ la connexion, ce qui est un signal plus bruyant et plus honnête qu'un saut.
 
 ## Helpers d'assertion de réponse
 
-Pour les valeurs `axum::Response` brutes (par exemple issues de `tower::oneshot`), `test_assertions`
+Pour les valeurs `axum::Response` brutes (par exemple issues de `tower::oneshot`), `testkit::assertions`
 fournit des vérifications lisibles en une ligne pour le statut, le contenu, les
 redirections et les cookies :
 
 ```rust
-use rustango::test_assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
+use rustango::testkit::assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
 
 assert_status_2xx(&res);
 assert_redirects(&res, "/login?next=/dashboard");

@@ -55,11 +55,11 @@ use tracing::warn;
 
 use super::branding;
 use super::operator_console::flash;
-use super::org::Org;
 use super::pools::{DefaultTenantDb, TenantPools};
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
 use super::TenantSlug;
+use crate::core::tenant::Org;
 use crate::storage::BoxedStorage;
 
 /// Builder for the tenant-aware admin router.
@@ -78,7 +78,7 @@ pub struct TenantAdminBuilder<DB: Database = DefaultTenantDb> {
     show_only: Option<Vec<String>>,
     read_only: Vec<String>,
     session: Option<TenantSessionConfig>,
-    jti_store: Option<Arc<dyn crate::jti_store::JtiStore>>,
+    jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
     actions: Vec<RegisteredAction>,
     title: Option<String>,
     subtitle: Option<String>,
@@ -106,6 +106,27 @@ struct TenantSessionConfig {
     jti: super::impersonation_handoff::JtiBlacklist,
     /// Where an ended impersonation goes back to.
     link_apex: super::server::LinkApex,
+}
+
+/// The tenant admin's login and change-password pages.
+pub(crate) fn tenant_tera() -> Tera {
+    // `tenant_login.html` includes `_theme_tokens.html`, so the partial
+    // must be in the same registry or the login page comes out blank.
+    crate::templates::extensions::builtin_html_tera([
+        (
+            "_theme_tokens.html",
+            include_str!("../styles/theme_tokens.html"),
+        ),
+        (
+            "tenant_login.html",
+            include_str!("templates/tenant_login.html"),
+        ),
+        (
+            "tenant_change_password.html",
+            include_str!("templates/tenant_change_password.html"),
+        ),
+    ])
+    .expect("tenant admin templates parse")
 }
 
 impl<DB: Database> TenantAdminBuilder<DB> {
@@ -187,7 +208,10 @@ impl<DB: Database> TenantAdminBuilder<DB> {
     /// registry; pass another shared store such as Redis to replace it.
     /// Call it before or after [`Self::with_session`]; without a session it has no use.
     #[must_use]
-    pub fn impersonation_jti_store(mut self, store: Arc<dyn crate::jti_store::JtiStore>) -> Self {
+    pub fn impersonation_jti_store(
+        mut self,
+        store: Arc<dyn crate::auth::jti_store::JtiStore>,
+    ) -> Self {
         self.jti_store = Some(store);
         self
     }
@@ -260,34 +284,15 @@ where
     /// demos and trusted intranets only.
     #[must_use]
     pub fn with_session(mut self, secret: tenant_console::SessionSecret) -> Self {
-        let mut tera = crate::template_extensions::html_tera();
-        // `tenant_login.html` includes `_theme_tokens.html`, so the
-        // partial must be in the same Tera registry or the render
-        // fails and the login page comes out blank.
-        tera.add_raw_template(
-            "_theme_tokens.html",
-            include_str!("../styles/theme_tokens.html"),
-        )
-        .expect("_theme_tokens.html parses");
-        tera.add_raw_template(
-            "tenant_login.html",
-            include_str!("templates/tenant_login.html"),
-        )
-        .expect("tenant_login.html parses");
-        // v0.28.2 (#77) — self-serve change-password page.
-        tera.add_raw_template(
-            "tenant_change_password.html",
-            include_str!("templates/tenant_change_password.html"),
-        )
-        .expect("tenant_change_password.html parses");
+        let tera = tenant_tera();
         self.session = Some(TenantSessionConfig {
             secret,
             tera,
             // Shared and durable by default: an ended impersonation stays
             // ended on every replica and after a restart.
-            jti: super::impersonation_handoff::JtiBlacklist::with_store(Arc::new(
-                super::used_jti::DbJtiStore::new(self.pools.registry_pool()),
-            )),
+            jti: super::impersonation_handoff::JtiBlacklist::with_store(
+                super::used_jti::default_store(self.pools.registry_pool()),
+            ),
             link_apex: super::server::LinkApex::default(),
         });
         self
@@ -377,7 +382,7 @@ where
                 .await
             }
         });
-        crate::errors::own_pages(
+        crate::http::error_pages::own_pages(
             router
                 .layer(axum::middleware::from_fn(
                     crate::admin::csrf_context::csrf_context,
@@ -424,7 +429,7 @@ where
         Ok(None) => return (StatusCode::NOT_FOUND, "tenant not found").into_response(),
         Err(e) => {
             // Logged, not sent: the resolver error can name the registry host.
-            let body = crate::error::server_error_body("tenancy::admin::resolve", &e);
+            let body = crate::error::body::server_error_body("tenancy::admin::resolve", &e);
             return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
         }
     };
@@ -449,20 +454,23 @@ where
     // clone of its cached pool. Schema mode on another backend errors.
     // The request's stored pool when the dispatcher resolved this org.
     let lookup = pools.scoped_pool_dyn(&org);
-    let pool =
-        match super::request_tenant::RequestPool::get_or_lookup(&parts.extensions, &org, lookup)
-            .await
-        {
-            Ok(p) => p,
-            Err(super::TenancyError::Maintenance { .. }) => {
-                return super::TenancyError::maintenance_response()
-            }
-            Err(e) => {
-                // Before the session check, and the text can name the tenant DB host.
-                let body = crate::error::server_error_body("tenancy::admin::pool", &e);
-                return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-            }
-        };
+    let pool = match crate::core::tenant::RequestPool::get_or_lookup(
+        &parts.extensions,
+        &org,
+        lookup,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(super::TenancyError::Maintenance { .. }) => {
+            return super::TenancyError::maintenance_response()
+        }
+        Err(e) => {
+            // Before the session check, and the text can name the tenant DB host.
+            let body = crate::error::body::server_error_body("tenancy::admin::pool", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    };
 
     // Per-tenant auth is opt-in. Without `with_session`, every request
     // goes straight to the inner admin.
@@ -484,7 +492,7 @@ where
         // wraps a non-square image and renders poorly.
         let static_icon_png_url = format!("{}/icon.png", routes.static_url);
         if path == static_icon_png_url {
-            return crate::welcome::icon_png_response();
+            return crate::server::welcome::icon_png_response();
         }
         // Impersonation handoff. Redeem the console's signed token,
         // set a host-scoped cookie, and redirect to the admin index.
@@ -619,7 +627,7 @@ where
             };
         }
         if path == routes.logout_url && method == axum::http::Method::POST {
-            use crate::signals::auth::{
+            use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
             };
             // Best-effort: decode the session cookie so the signal
@@ -645,7 +653,7 @@ where
                                 ..
                             },
                         iat,
-                    } => crate::session::revoke_sessions::<super::auth::User>(
+                    } => crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
                         &pool,
                         id,
                         sessions_revoked_at,
@@ -701,7 +709,12 @@ where
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match super::permissions::user_permissions_pool(user_id, &pool).await {
+                    match crate::auth::permissions::user_permissions_pool(
+                        crate::auth::permissions::UserId::new(user_id),
+                        &pool,
+                    )
+                    .await
+                    {
                         Ok(codenames) => {
                             user_perms = Some(codenames.into_iter().collect());
                         }
@@ -748,7 +761,7 @@ where
                         .into_response()
                 }
                 axum::http::Method::POST => {
-                    let ip = crate::login_throttle::ClientIp::from_parts(
+                    let ip = crate::auth::login_throttle::ClientIp::from_parts(
                         &parts.extensions,
                         &parts.headers,
                     );
@@ -826,7 +839,8 @@ where
         if let Some(who) = &actor {
             // Bound to this tenant, so work this request hands off does
             // not stamp it on other tenants' rows.
-            crate::audit::with_tenant_source(who.audit_source(), org.slug.clone(), dispatch).await
+            crate::orm::audit::with_tenant_source(who.audit_source(), org.slug.clone(), dispatch)
+                .await
         } else {
             dispatch.await
         }
@@ -886,7 +900,7 @@ impl SessionActor {
     }
 
     /// The `source` audited writes record; the same as `updated_by`.
-    fn audit_source(&self) -> crate::audit::AuditSource {
+    fn audit_source(&self) -> crate::orm::audit::AuditSource {
         self.admin_session().actor()
     }
 
@@ -1120,21 +1134,21 @@ async fn login_form(
     {
         // Unreadable: the server lets only superusers use a password, so
         // show the form as for `superusers_only`, and never auto-redirect.
-        let settings = crate::sso::policy::TenantSettings::load(tenant_pool)
+        let settings = crate::auth::sso::policy::TenantSettings::load(tenant_pool)
             .await
-            .unwrap_or_else(|_| crate::sso::policy::TenantSettings::break_glass());
+            .unwrap_or_else(|_| crate::auth::sso::policy::TenantSettings::break_glass());
         let local = query.is_some_and(|q| q.split('&').any(|p| p == "local=1"));
         ctx.insert("password_form", &settings.shows_password_form(local));
         let mut providers = super::sso::list_enabled(tenant_pool, registry_pool, routes).await;
         // The SSO start seals the landing; pass on only one this tenant accepts.
         if let Some(n) = &next {
-            let q = format!("?next={}", crate::url_codec::url_encode(n));
+            let q = format!("?next={}", crate::http::url_codec::url_encode(n));
             for b in &mut providers {
                 b.login_url.push_str(&q);
             }
         }
         let marked =
-            crate::cookies::cookie_from_headers(headers, super::sso::AUTO_COOKIE).is_some();
+            crate::http::cookies::cookie_from_headers(headers, super::sso::AUTO_COOKIE).is_some();
         if let Some(to) =
             super::sso::auto_redirect(&settings, &providers, query, error.is_some() || marked)
         {
@@ -1174,7 +1188,7 @@ async fn login_form(
     // template-include resolution bug from the operator.
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     let html = axum::response::Html(match cfg.tera.render("tenant_login.html", &ctx) {
         Ok(html) => html,
@@ -1224,13 +1238,13 @@ async fn login_submit(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    use crate::login_throttle::LoginRefused;
-    use crate::signals::auth::{
+    use crate::auth::login_throttle::LoginRefused;
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
         UserLoggedInContext, UserLoginFailedContext,
     };
 
-    let ip = crate::login_throttle::ClientIp::from_parts(extensions, &headers);
+    let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, &headers);
     let meta = meta_from_parts(extensions, &headers, Some(routes.login_url.as_str()));
 
     let bytes = match http_body_util::BodyExt::collect(body).await {
@@ -1262,9 +1276,9 @@ async fn login_submit(
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup (#1609).
-    let mut attempt = match crate::login_throttle::shared()
+    let mut attempt = match crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Tenant(tenant),
+            &crate::auth::login_throttle::LoginScope::Tenant(tenant),
             &ip,
             &form.username,
         )
@@ -1349,7 +1363,7 @@ async fn login_submit(
     }
 
     attempt.succeeded().await;
-    user.password_hash = crate::passwords::upgrade_stored_hash(
+    user.password_hash = crate::auth::passwords::upgrade_stored_hash(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
         uid,
@@ -1406,14 +1420,14 @@ fn user_session_cookie(
         ttl_secs,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
     );
-    payload.iat = crate::session::issued_at(user.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
     let cookie_value = tenant_console::encode(secret, &payload);
     let cookie = Cookie::build((tenant_console::COOKIE_NAME, cookie_value))
         .path(cookie_path.to_owned())
         .http_only(true)
         .same_site(SameSite::Lax)
         // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(ttl_secs))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -1431,7 +1445,7 @@ fn logout_response(routes: &super::routes::RouteConfig, cookie_path: &str) -> Re
         .same_site(SameSite::Lax)
         // Match the Secure flag used when setting it, or the browser
         // may not clear it.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(0))
         .build();
     // `?local=1`: a live IdP session must not sign the user straight back in.
@@ -1535,7 +1549,7 @@ async fn redeem_impersonation_handoff(
         .http_only(true)
         .same_site(SameSite::Lax)
         // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(ttl_secs))
         .build();
 
@@ -1625,7 +1639,7 @@ fn end_impersonation_response(cookie_path: &str, apex: &super::server::LinkApex)
                 .same_site(SameSite::Lax)
                 // Match the Secure flag used when setting it, or the browser
                 // may not clear it.
-                .secure(crate::session::secure_cookies())
+                .secure(crate::auth::signed_cookie::secure_cookies())
                 .max_age(CookieDuration::seconds(0))
                 .build()
                 .to_string()
@@ -1709,11 +1723,11 @@ fn password_page_ctx(
     ctx.insert("static_url", &routes.static_url);
     ctx.insert(
         "password_min_length",
-        &crate::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     ctx
 }
@@ -1749,7 +1763,7 @@ async fn change_password_submit(
     cookie_path: &str,
     user_id: i64,
     session_exp: i64,
-    ip: &crate::login_throttle::ClientIp,
+    ip: &crate::auth::login_throttle::ClientIp,
     body: Body,
 ) -> Response {
     use crate::core::Column as _;
@@ -1782,7 +1796,9 @@ async fn change_password_submit(
     if form.new_password == form.current_password {
         return redir_err("New password must differ from the current password.");
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&form.new_password) {
+    if let Err(e) =
+        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
+    {
         return redir_err(&e.message);
     }
     if user_id <= 0 {
@@ -1806,16 +1822,16 @@ async fn change_password_submit(
     let verify = async {
         match super::password::verify_async(&form.current_password, &user.password_hash).await {
             Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::login_throttle::LoginRefused::Busy),
+            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
             Err(_) => Ok(false),
         }
     };
     let Some(tenant) = super::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
-    let ok = match crate::login_throttle::shared()
+    let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
-            &crate::login_throttle::LoginScope::Tenant(tenant),
+            &crate::auth::login_throttle::LoginScope::Tenant(tenant),
             ip,
             super::login_key(super::login_field(), &user),
             verify,
@@ -1831,7 +1847,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
         }
         Err(e) => {
             // The hasher's text stays in the log, not the redirect URL (#2021).
@@ -1839,7 +1855,7 @@ async fn change_password_submit(
             return redir_err("Could not update the password; please try again.");
         }
     };
-    match crate::passwords::store_password_change(
+    match crate::auth::passwords::store_password_change(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
         &user.id,
@@ -1908,7 +1924,7 @@ async fn set_password(
     extensions: &axum::http::Extensions,
     body: Body,
 ) -> Response {
-    use crate::auth_flows::{AuthFlowError, LinkScope, LinkTarget, PasswordReset};
+    use crate::auth::flows::{AuthFlowError, LinkScope, LinkTarget, PasswordReset};
 
     const DEAD: &str = "This link is invalid, used or expired. Ask for a new one.";
     let key = super::first_admin::link_key(&cfg.secret);
@@ -1935,10 +1951,12 @@ async fn set_password(
                     Err("The password and its confirmation did not match.".to_owned())
                 }
                 Some(f) => {
-                    match crate::password_validators::check_builtin_form_password(&f.new_password) {
+                    match crate::auth::password_validators::check_builtin_form_password(
+                        &f.new_password,
+                    ) {
                         // The same rule as the change-password form.
                         Err(e) => Err(e.message),
-                        Ok(()) => match crate::auth_flows::confirm_password_reset_pool(
+                        Ok(()) => match crate::auth::flows::confirm_password_reset_pool(
                             LinkTarget::tenant(tenant_pool, org).with_registry(registry_pool),
                             link,
                             &f.new_password,
@@ -2023,15 +2041,15 @@ fn rustango_png_response() -> Response {
 }
 
 fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
 // The crate's one query-value encoder (#1663); it also escapes `/`.
-use crate::url_codec::url_encode as urlencoding_lite;
+use crate::http::url_codec::url_encode as urlencoding_lite;
 
-// Percent-decoder consolidated into [`crate::url_codec`] — same
+// Percent-decoder consolidated into [`crate::http::url_codec`] — same
 // behavior the local `url_decode_lite` had (lossy UTF-8 conversion).
-use crate::url_codec::url_decode as url_decode_lite;
+use crate::http::url_codec::url_decode as url_decode_lite;
 
 /// Where a login lands by default: a path-prefix tenant's root, else `/`.
 fn tenant_home(cookie_path: &str) -> String {
@@ -2050,7 +2068,7 @@ pub(super) fn tenant_next(
 ) -> Option<String> {
     // `auth_decorators::login_next` owns the shape check (`safe_next`)
     // and the login/logout loop guard. Do not hand-roll them here.
-    let s = crate::auth_decorators::login_next(next, &routes.login_url, &routes.logout_url)?;
+    let s = crate::auth::decorators::login_next(next, &routes.login_url, &routes.logout_url)?;
     // A prefix tenant shares its host: `/` is the console, `/t2/` another tenant.
     if cookie_path != "/" && !stays_under(&s, cookie_path) {
         return None;
@@ -2060,7 +2078,7 @@ pub(super) fn tenant_next(
 
 /// Is `next` under `prefix` once the browser resolves `\`, `%2e` and dot segments?
 fn stays_under(next: &str, prefix: &str) -> bool {
-    use crate::auth_decorators::{has_dot_segment, resolved_path};
+    use crate::auth::decorators::{has_dot_segment, resolved_path};
     let raw = next.split(['?', '#']).next().unwrap_or_default();
     let path = resolved_path(next);
     super::routes::path_is_under(raw, prefix)
@@ -2090,17 +2108,22 @@ pub(super) async fn rule_landing(
     pool: &crate::sql::Pool,
     org: &Org,
     uid: i64,
-    identity: Option<&crate::sso::policy::Identity>,
+    identity: Option<&crate::auth::sso::policy::Identity>,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
 ) -> Option<String> {
-    use crate::sso::policy::landing::{LandingRules, Signer};
+    use crate::auth::sso::policy::landing::{LandingRules, Signer};
     let rules = LandingRules::load(pool, Some(&org.slug)).await;
     if rules.is_empty() {
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match super::permissions::user_roles_pool(uid, pool).await {
+        match crate::auth::permissions::user_roles_pool(
+            crate::auth::permissions::UserId::new(uid),
+            pool,
+        )
+        .await
+        {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {
                 warn!(target: "rustango::sso::landing", tenant = %org.slug, "roles unreadable: {e}");

@@ -62,11 +62,13 @@ impl Recorder {
                         StepStatus::Ok => "ok",
                         StepStatus::Skipped(_) => "skipped",
                         StepStatus::Failed(_) => "failed",
+                        _ => unreachable!("unhandled variant"),
                     };
                     Some(format!("{step:?}:{s}"))
                 }
                 ProvisionEvent::Registered { .. } => Some("registered".to_owned()),
                 ProvisionEvent::Migration(_) => None,
+                _ => unreachable!("unhandled variant"),
             })
             .collect()
     }
@@ -122,7 +124,7 @@ async fn the_engine_provisions_without_argv_or_a_writer() {
     );
 
     // The tenant actually resolves now.
-    let orgs = rustango::tenancy::Org::objects()
+    let orgs = rustango::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -221,7 +223,7 @@ async fn a_duplicate_slug_fails_at_validate_and_says_so() {
     );
 
     // And nothing was written: still exactly one org.
-    let orgs = rustango::tenancy::Org::objects()
+    let orgs = rustango::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -241,7 +243,7 @@ async fn another_backend_is_rejected_before_any_write() {
         "pgkind",
         format!("sqlite://{}?mode=rwc", tenant_db.display()),
     );
-    request.backend = Some(rustango::tenancy::BackendKind::Postgres);
+    request.backend = Some(rustango::core::tenant::BackendKind::Postgres);
 
     let rec = Recorder::default();
     let err = provision::provision_tenant(
@@ -266,7 +268,7 @@ async fn another_backend_is_rejected_before_any_write() {
     );
     assert_eq!(rec.steps(), vec!["Validate:started", "Validate:failed"]);
 
-    let orgs = rustango::tenancy::Org::objects()
+    let orgs = rustango::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");
@@ -401,7 +403,7 @@ async fn an_unreachable_database_is_caught_before_the_org_row_is_written() {
     );
 
     // The whole point: nothing was registered.
-    let orgs = rustango::tenancy::Org::objects()
+    let orgs = rustango::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await
         .expect("fetch orgs");

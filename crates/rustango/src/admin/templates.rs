@@ -7,12 +7,10 @@
 use std::sync::OnceLock;
 
 /// The bundled templates, built on first use.
-fn templates() -> &'static tera::Tera {
+pub(crate) fn templates() -> &'static tera::Tera {
     static T: OnceLock<tera::Tera> = OnceLock::new();
     T.get_or_init(|| {
-        let mut tera = crate::template_extensions::html_tera();
-        crate::template_extensions::register_help_filter(&mut tera);
-        tera.add_raw_templates([
+        crate::templates::extensions::builtin_html_tera([
             (
                 "_theme_tokens.html",
                 include_str!("../styles/theme_tokens.html"),
@@ -51,8 +49,7 @@ fn templates() -> &'static tera::Tera {
                 include_str!("templates/totp_enroll.html"),
             ),
         ])
-        .expect("admin templates compile");
-        tera
+        .expect("admin templates compile")
     })
 }
 
@@ -66,7 +63,7 @@ pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String 
     // Inline tags carry it so a strict `[security] csp` runs them (#1703).
     tera_ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     templates()
         .render(template, &tera_ctx)

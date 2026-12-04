@@ -10,6 +10,8 @@ homepage.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# Golden expansion snapshots are a dev-only check.
+exclude = ["tests/snapshots"]
 
 [lints]
 workspace = true
@@ -18,7 +20,7 @@ workspace = true
 proc-macro = true
 
 [features]
-# Emit `impl ::rustango::openapi::OpenApiSchema` from `#[derive(Serializer)]`.
+# Emit `impl ::rustango::api::openapi::OpenApiSchema` from `#[derive(Serializer)]`.
 # Forwarded from `rustango/openapi` so the macro and the trait turn on
 # together.
 openapi = []
@@ -29,3 +31,6 @@ quote             = { workspace = true }
 proc-macro2       = { workspace = true }
 serde_json        = { workspace = true }
 proc-macro-crate  = "3"
+
+[dev-dependencies]
+prettyplease      = "0.2"

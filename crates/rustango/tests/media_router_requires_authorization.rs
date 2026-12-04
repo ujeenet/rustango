@@ -1772,7 +1772,7 @@ async fn no_other_route_has_its_body_buffered() {
 // Both are kept — they check real things — and these two count queries
 // instead, which is the property neither could express. This release
 // extended `assert_num_queries` to count `raw_query_pool` for exactly
-// this, and `test_assertions` is ungated, so it works in this file's
+// this, and `testkit::assertions` is ungated, so it works in this file's
 // feature set today.
 
 /// The batched call must be **one** query, not one per row.
@@ -1789,7 +1789,7 @@ async fn tags_for_many_is_one_query_not_one_per_row() {
             .expect("tag");
     }
 
-    rustango::test_assertions::assert_num_queries(1, async {
+    rustango::testkit::assertions::assert_num_queries(1, async {
         let got = mgr.tags_for_many(&ids).await.expect("batched");
         assert_eq!(got.len(), 4, "control: every tagged id came back");
     })
@@ -1812,7 +1812,7 @@ async fn the_tag_listing_route_does_not_query_per_row() {
     }
     let app = media_router_with(mgr, AllowAll);
 
-    rustango::test_assertions::assert_num_queries(2, async {
+    rustango::testkit::assertions::assert_num_queries(2, async {
         let resp = app
             .oneshot(
                 Request::builder()

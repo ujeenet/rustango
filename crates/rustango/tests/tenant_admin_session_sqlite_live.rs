@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::AdminSession;
-use rustango::object_permissions::Actor;
+use rustango::auth::object_permissions::Actor;
 use rustango::sql::{sqlx, Auto, FetcherPool as _};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
@@ -31,7 +31,7 @@ type Seen = (String, Option<AdminSession>, Actor);
 static SEEN: std::sync::Mutex<Vec<Seen>> = std::sync::Mutex::new(Vec::new());
 
 fn record_actor(parts: &axum::http::request::Parts, _: Option<&serde_json::Value>) -> bool {
-    let source = rustango::audit::current_source().as_token();
+    let source = rustango::orm::audit::current_source().as_token();
     let session = parts.extensions.get::<AdminSession>().cloned();
     SEEN.lock()
         .unwrap()
@@ -56,7 +56,7 @@ struct Env {
     secret: SessionSecret,
     slug: String,
     /// Slug and org id, as tenant cookies bind them.
-    bound: rustango::tenancy::TenantSlug,
+    bound: rustango::core::tenant::TenantSlug,
     host: String,
     reg_url: String,
     _dir: tempfile::TempDir,
@@ -91,13 +91,13 @@ async fn boot() -> Env {
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.clone();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some(host.clone());
     });
     org.insert(&registry).await.expect("seed org");
-    let bound = rustango::tenancy::TenantSlug::of(&org).expect("org id");
+    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
 
     let tenant = rustango::sql::Pool::connect(&tenant_url)
         .await
@@ -336,8 +336,8 @@ async fn impersonating_a_port_routed_org_lands_on_its_port() {
 async fn the_handoff_uses_https_when_cookies_are_secure() {
     let env = boot().await;
     // Process-wide and set once; skip if an earlier test fixed it off.
-    let ours = rustango::session::set_secure_cookies(true);
-    if (!ours && !rustango::session::secure_cookies())
+    let ours = rustango::auth::signed_cookie::set_secure_cookies(true);
+    if (!ours && !rustango::auth::signed_cookie::secure_cookies())
         || std::env::var("RUSTANGO_TENANT_SCHEME").is_ok_and(|s| !s.is_empty())
     {
         return;
@@ -856,13 +856,13 @@ async fn apex_requests_do_not_query_the_registry_each_time() {
     for path in paths {
         apex_request(&app, "GET", path, "", String::new()).await;
     }
-    let queries = rustango::test_assertions::QueryCounter::scope(async {
+    let queries = rustango::testkit::assertions::QueryCounter::scope(async {
         for _ in 0..5 {
             for path in paths {
                 apex_request(&app, "GET", path, "", String::new()).await;
             }
         }
-        rustango::test_assertions::QueryCounter::current()
+        rustango::testkit::assertions::QueryCounter::current()
     })
     .await;
     assert_eq!(queries, 0, "registry queries for 15 cached apex requests");
@@ -1018,7 +1018,7 @@ async fn an_ended_impersonation_stays_ended_on_another_replica() {
 /// after `with_session`.
 fn admin_with_jti(
     env: &Env,
-    store: Arc<dyn rustango::jti_store::JtiStore>,
+    store: Arc<dyn rustango::auth::jti_store::JtiStore>,
     store_first: bool,
 ) -> axum::Router {
     let reg_url = format!(
@@ -1045,7 +1045,7 @@ fn admin_with_jti(
 /// whatever the builder call order, and only that store is read (#2176).
 #[tokio::test]
 async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
-    use rustango::jti_store::{InMemoryJtiStore, JtiStore as _};
+    use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore as _};
     let mut env = boot().await;
     for store_first in [false, true] {
         let store = Arc::new(InMemoryJtiStore::new());
@@ -1365,7 +1365,7 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
         async move {
             let body = format!(
                 "username=alice&password=first-password&_csrf=t&next={}",
-                rustango::url_codec::url_encode(next)
+                rustango::http::url_codec::url_encode(next)
             );
             let resp = env.post("/t1/__login", "", &body).await;
             assert_eq!(resp.status(), StatusCode::SEE_OTHER, "next={next}");

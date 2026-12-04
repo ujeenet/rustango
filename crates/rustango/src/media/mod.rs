@@ -137,6 +137,7 @@ const DEFAULT_LIST_CAP: i64 = 100;
 /// Stored as a single TEXT column so callers can filter and order on
 /// it with no special type handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MediaStatus {
     Pending,
     Ready,
@@ -176,6 +177,7 @@ impl MediaStatus {
 // `router::MediaPerms` checks. Not a column, so no migration.
 #[rustango(
     table = "rustango_media",
+    app = "media",
     access = "open",
     index("disk, storage_key"),
     permissions
@@ -344,6 +346,7 @@ impl UploadIntent {
 /// the browser will reference, the URL it should PUT to, and an
 /// expiry hint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UploadTicket {
     pub media_id: i64,
     pub upload_url: String,
@@ -395,13 +398,6 @@ impl MediaManager {
         }
     }
 
-    /// Old name of [`Self::new`].
-    #[deprecated(since = "0.62.0", note = "use `MediaManager::new`")]
-    #[must_use]
-    pub fn new_pool(pool: impl Into<crate::sql::Pool>, registry: StorageRegistry) -> Self {
-        Self::new(pool, registry)
-    }
-
     /// Refuse a [`Self::begin_upload`] that declares more than `bytes`.
     /// Default [`DEFAULT_MAX_UPLOAD_BYTES`].
     #[must_use]
@@ -426,13 +422,6 @@ impl MediaManager {
     /// The pool, on any backend; `.as_postgres()` for the PG one (#2070).
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
-        &self.pool
-    }
-
-    /// Same as [`Self::pool`].
-    #[deprecated(since = "0.60.1", note = "use `pool()`")]
-    #[must_use]
-    pub fn pool_dyn(&self) -> &crate::sql::Pool {
         &self.pool
     }
 
@@ -514,7 +503,7 @@ impl MediaManager {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
-                    ttl_secs = ttl.as_secs(),
+                    target: "rustango::media", ttl_secs = ttl.as_secs(),
                     max_secs = UPLOAD_URL_MAX_TTL.as_secs(),
                     "upload URL TTL is over the 1 h purge_pending waits out; its pending row \
                      may be purged while the URL still works, leaving an untracked object"
@@ -824,7 +813,7 @@ impl MediaManager {
                     Ok(()) => purged += 1,
                     Err(e) => {
                         tracing::warn!(
-                            disk = %m.disk,
+                            target: "rustango::media", disk = %m.disk,
                             storage_key = %m.storage_key,
                             error = %e,
                             "media purge_orphans: row left in place, will retry next sweep"
@@ -840,7 +829,7 @@ impl MediaManager {
         if let Some(e) = first_err {
             let failed = total - purged as usize;
             tracing::error!(
-                purged,
+                target: "rustango::media", purged,
                 failed,
                 total,
                 "media purge_orphans: finished with failures"
@@ -937,7 +926,7 @@ impl MediaManager {
                     Ok(false) => {}
                     Err(e) => {
                         tracing::warn!(
-                            disk = %m.disk,
+                            target: "rustango::media", disk = %m.disk,
                             storage_key = %m.storage_key,
                             error = %e,
                             "media purge_pending: row left in place, will retry next sweep"
@@ -1122,20 +1111,8 @@ impl MediaManager {
         Ok(rows.into_iter().next())
     }
 
-    /// List every non-deleted collection, roots first, then by
-    /// `(parent_id, name)` so siblings group together — handy for tree-renderers.
-    ///
-    /// Unbounded: one row per collection.
-    #[deprecated(note = "use list_collections_paged")]
-    pub async fn list_collections(&self) -> Result<Vec<MediaCollection>, MediaError> {
-        use crate::sql::FetcherPool as _;
-        live_collections()
-            .fetch(&self.pool)
-            .await
-            .map_err(media_err_from_exec)
-    }
-
-    /// One page of [`Self::list_collections`]; `limit` is clamped to
+    /// List non-deleted collections, roots first, then by
+    /// `(parent_id, name)` so siblings group together. `limit` is clamped to
     /// `1..=MAX_LIST_LIMIT`.
     pub async fn list_collections_paged(
         &self,
@@ -1182,7 +1159,7 @@ impl MediaManager {
     ///
     /// The subtree goes too. Leaving it would leave children pointing
     /// at a parent that no longer resolves: still listed by
-    /// [`Self::list_collections`], and [`Self::collection_path`] on
+    /// [`Self::list_collections_paged`], and [`Self::collection_path`] on
     /// any of them a permanent error.
     pub async fn delete_collection(&self, id: i64) -> Result<(), MediaError> {
         // Both statements in one transaction. Run separately, a

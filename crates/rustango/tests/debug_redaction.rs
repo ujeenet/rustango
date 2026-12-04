@@ -19,7 +19,7 @@ fn database_url_builder_hides_the_password() {
 #[cfg(feature = "casts")]
 #[test]
 fn an_encrypted_cast_hides_its_plaintext() {
-    use rustango::casts::{Cast, EncryptedString};
+    use rustango::orm::casts::{Cast, EncryptedString};
     let c: Cast<EncryptedString> = Cast::new(SECRET.to_owned());
     assert_hidden("Cast<EncryptedString>", &format!("{c:?}"));
 }

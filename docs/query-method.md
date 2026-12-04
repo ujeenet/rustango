@@ -9,11 +9,11 @@ alongside `GET` across the whole framework: routing, a method-adaptive
 extractor, CSRF/CORS/retry policy, per-view caching, ViewSets, the test client,
 and OpenAPI.
 
-> **Source:** `rustango::http_query` (`query`, `QueryRouterExt`, `QUERY`) and
-> `rustango::params` (`Params`) — behind the `admin` feature. Related surface:
+> **Source:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) and
+> `rustango::http::params` (`Params`) — behind the `admin` feature. Related surface:
 > `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `test_client` / `http_client`.
+> `testkit::client` / `http_client`.
 
 ## When to reach for it
 
@@ -37,7 +37,7 @@ provides `query()` and a `.query()` chain that mirror axum's own `get()` /
 `post()`:
 
 ```rust
-use rustango::http_query::{query, QueryRouterExt};
+use rustango::http::query_string::{query, QueryRouterExt};
 use axum::routing::get;
 
 let app = axum::Router::new()
@@ -56,8 +56,8 @@ A `405` on a mixed route reports the full method set, e.g.
 body on `QUERY`, so a single handler serves both with no branching:
 
 ```rust
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 use serde::Deserialize;
 
@@ -155,7 +155,7 @@ when you attach one, and bumps the spec to `openapi: 3.2.0` only for specs that
 use it (specs without `QUERY` stay `3.1.0` for maximum tooling compatibility):
 
 ```rust
-use rustango::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
+use rustango::api::openapi::{OpenApiSpec, PathItem, Operation, RequestBody, Response, Schema};
 
 let spec = OpenApiSpec::new("API", "1.0").add_path(
     "/posts",

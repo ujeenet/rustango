@@ -225,7 +225,7 @@ where
             "could not read tenant `{slug}`'s migration ledger: {e}"
         ))
     };
-    let orgs: Vec<crate::tenancy::org::Org> = crate::tenancy::org::Org::objects()
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await?;
     let mut out: [TenantLedger; N] = std::array::from_fn(|_| Vec::with_capacity(orgs.len()));
@@ -243,7 +243,7 @@ where
 /// `org`'s names in each of `ledgers`, through a pool closed or uncached after.
 async fn org_ledgers<DB: Database, const N: usize>(
     pools: &TenantPools<DB>,
-    org: &crate::tenancy::org::Org,
+    org: &crate::core::tenant::Org,
     ledgers: [&str; N],
 ) -> Result<[std::collections::HashSet<String>; N], String>
 where
@@ -284,20 +284,20 @@ const CHECK_TENANT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// read: what `check` compares the tenant-scoped files with. One bad tenant spoils no other.
 pub(super) async fn active_tenant_ledgers<DB: Database>(
     pools: &TenantPools<DB>,
-) -> Result<rustango::migrate::manage::TenantApplied, String>
+) -> Result<rustango::manage::migrate::TenantApplied, String>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
     use futures_util::StreamExt as _;
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::active.eq(true))
         .fetch(&pools.registry_pool())
         .await
         .map_err(|e| e.to_string())?;
-    let mut out: rustango::migrate::manage::TenantApplied = futures_util::stream::iter(orgs)
+    let mut out: rustango::manage::migrate::TenantApplied = futures_util::stream::iter(orgs)
         .map(|org| async move {
             use rustango::migrate::{LEDGER_TABLE, SYSTEM_LEDGER_TABLE};
             let read = org_ledgers(pools, &org, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE]);
@@ -309,7 +309,7 @@ where
                         CHECK_TENANT_TIMEOUT.as_secs()
                     ))
                 });
-            let read = read.map(|[project, system]| rustango::migrate::manage::TenantNames {
+            let read = read.map(|[project, system]| rustango::manage::migrate::TenantNames {
                 project,
                 system,
             });
@@ -339,11 +339,11 @@ where
     let [project, system] = tenant_ledgers(pools, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE])
         .await
         .map_err(TenancyError::Migrate)?;
-    rustango::migrate::manage::showmigrations_with(
+    rustango::manage::migrate::showmigrations_with(
         &pools.registry_pool(),
         dir,
-        &rustango::migrate::manage::SystemView::registry(dir),
-        Some(&rustango::migrate::manage::TenantChains {
+        &rustango::manage::migrate::SystemView::registry(dir),
+        Some(&rustango::manage::migrate::TenantChains {
             project: &project,
             system: &system,
         }),
@@ -533,8 +533,8 @@ where
         // The registry's system chain is registry-scoped; the app folders
         // are previewed as `migrate` applies them.
         let project = tenant_migrate::ScopedProject::of(dir, MigrationScope::Registry).await?;
-        let system = rustango::migrate::manage::SystemView::registry(dir);
-        return rustango::migrate::manage::migrate_dry_run_cmd(
+        let system = rustango::manage::migrate::SystemView::registry(dir);
+        return rustango::manage::migrate::migrate_dry_run_cmd(
             &pools.registry_pool(),
             project.dirs(),
             &system,
@@ -592,7 +592,7 @@ where
     };
     let mut forwarded = vec!["migrate".to_owned()];
     forwarded.extend(args.iter().cloned());
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pools.registry_pool(),
         scoped.path(&source),
         forwarded,
@@ -646,10 +646,10 @@ pub(super) async fn downgrade_cmd<W: Write, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::migrate::Rollback;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
     use rustango::migrate::MigrationScope;
 
     let parsed = super::args::parse(
@@ -885,9 +885,9 @@ async fn fake_apply_across_tenants<W: Write, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
+    use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    use crate::tenancy::org::Org;
 
     let registry = pools.registry_pool();
     let orgs: Vec<Org> = Org::objects()

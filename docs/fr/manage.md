@@ -69,7 +69,7 @@ retour non nul en cas d'erreur de validation ou d'E/S. Exécutez
 ## Tous les verbes
 
 Les sections ci-dessous détaillent les verbes courants. Ce tableau est la liste
-**complète**, tirée des deux dispatchers (`migrate/manage/mod.rs` et
+**complète**, tirée des deux dispatchers (`manage/migrate/mod.rs` et
 `tenancy/manage/mod.rs`) plutôt que de la prose — un verbe absent du guide
 reste donc trouvable ici. Lancez `<verb> --help` pour ses drapeaux ; le texte
 d'aide fait foi, pas cette page.
@@ -869,7 +869,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.73.0
+rustango 0.80.0
 ```
 
 ### `about`
@@ -882,7 +882,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.73.0
+  version:        0.80.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

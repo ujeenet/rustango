@@ -8,7 +8,7 @@ first choice. You never store, log, or compare the plaintext.
 
 [![Passwords in Rustango: hash() produces a salted argon2id PHC string, verify() checks an attempt against it, and verify_dummy() equalizes login timing](img/auth-passwords.png)](img/auth-passwords.png)
 
-> **Source:** `rustango::passwords` (`hash`, `verify`, `verify_dummy`, their
+> **Source:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, their
 > `_async` forms, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — behind the `passwords` feature (on by
 > default). For the tenancy-integrated user-password helpers see
@@ -38,7 +38,7 @@ first choice. You never store, log, or compare the plaintext.
 ## Quick start
 
 ```rust
-use rustango::passwords::{hash, verify};
+use rustango::auth::passwords::{hash, verify};
 
 // Signup — store the returned PHC string, never the plaintext.
 let stored: String = hash("CorrectHorseBatteryStaple!42")?;
@@ -90,7 +90,7 @@ brute-forceable. Two properties matter for correctness:
 ## Hashing on signup
 
 ```rust
-use rustango::passwords::{hash, strength_score};
+use rustango::auth::passwords::{hash, strength_score};
 
 fn create_user(username: &str, plaintext: &str) -> Result<String, String> {
     // Optional: nudge users away from weak choices (see below).
@@ -108,7 +108,7 @@ fn create_user(username: &str, plaintext: &str) -> Result<String, String> {
 ## Verifying on login
 
 ```rust
-use rustango::passwords::verify;
+use rustango::auth::passwords::verify;
 
 // `stored` is the PHC string you saved at signup.
 let ok = verify(attempt, &stored)?;
@@ -128,9 +128,9 @@ This is the `login` handler from [Getting started, Step 14](getting-started.md#s
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::Pool;
 
@@ -201,7 +201,7 @@ on the user-not-found (and inactive-account) branch so every login spends one
 argon2 verify's worth of work regardless.
 
 ```rust
-use rustango::passwords::{verify, verify_dummy};
+use rustango::auth::passwords::{verify, verify_dummy};
 
 let row = users::find_by_username(username).await?;
 let authenticated = match row {
@@ -222,7 +222,7 @@ an intentionally light heuristic to *encourage* users, not a hard policy gate;
 pair it with a breach-list check (HIBP / pwned-passwords) for serious deployments.
 
 ```rust
-use rustango::passwords::{strength_score, StrengthIssue};
+use rustango::auth::passwords::{strength_score, StrengthIssue};
 
 assert!(strength_score("Tr0ub4dor&3-CorrectBattery").is_empty());
 assert!(strength_score("password123").contains(&StrengthIssue::KnownWeak));

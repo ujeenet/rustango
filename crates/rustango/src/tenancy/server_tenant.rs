@@ -19,10 +19,10 @@ use sqlx::Database;
 use super::db_server::{self, DbServer, DbServerError, TenantDatabase};
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
 use super::provision_store::{self as store, RunKind, RunText};
 use super::server_admin::ServerAdmin;
+use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::{DatabaseName, Login, LoginName, LoginPassword, UpdaterPool as _};
 
@@ -468,7 +468,7 @@ async fn revert(registry: &crate::sql::Pool, org: &Org, r: &Rotation, rep: &OpRe
 fn old_password(url: &str) -> Option<LoginPassword> {
     let (_, userinfo, _) = crate::sql::connect_diagnosis::split_userinfo_exact(url).ok()??;
     let (_, pw) = userinfo.split_once(':')?;
-    LoginPassword::new(crate::url_codec::percent_decode_path(pw)).ok()
+    LoginPassword::new(crate::http::url_codec::percent_decode_path(pw)).ok()
 }
 
 /// `url` with its password replaced; user, host, database and TLS kept.
@@ -484,7 +484,7 @@ fn with_password(url: &str, password: &LoginPassword) -> Result<String, TenancyE
         .ok_or_else(none)?;
     Ok(format!(
         "{scheme}://{user}:{}@{rest}",
-        crate::url_codec::url_encode(password.expose())
+        crate::http::url_codec::url_encode(password.expose())
     ))
 }
 

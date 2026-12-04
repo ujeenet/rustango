@@ -182,7 +182,7 @@ wiederholt werden, um eine Reihe von Zeilen in einem Befehl zu reparieren.
 
 ## Migrate-Signale
 
-Receiver von `rustango::signals::migrate::connect_pre_migrate` und
+Receiver von `rustango::orm::signals::migrate::connect_pre_migrate` und
 `connect_post_migrate` laufen vor und nach einem Migrate-Lauf. Ihr Kontext
 enthält den `pool` des Laufs und seinen `tenant`-Slug
 (`None` für die Registry oder einen Lauf mit einer einzigen Datenbank). Ein

@@ -2029,7 +2029,7 @@ mod tests {
             e.contains("--empty rename_rg_plans --scope registry"),
             "{e}"
         );
-        let mut mig = crate::migrate::manage::make_empty_in_scope(
+        let mut mig = crate::migrate::handwritten::make_empty_in_scope(
             &dir,
             "rename_rg_plans",
             MigrationScope::Registry,

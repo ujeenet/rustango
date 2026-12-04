@@ -73,7 +73,7 @@ for inline usage.
 
 The sections below explain the commonly used verbs in depth. This table is
 the **complete** list, taken from the two dispatchers
-(`migrate/manage/mod.rs` and `tenancy/manage/mod.rs`) rather than from the
+(`manage/migrate/mod.rs` and `tenancy/manage/mod.rs`) rather than from the
 prose — so a verb missing from the guide is still findable here. Run
 `<verb> --help` for its flags; the help text is authoritative and this
 page is not.
@@ -837,7 +837,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.73.0
+rustango 0.80.0
 ```
 
 ### `about`
@@ -849,7 +849,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.73.0
+  version:        0.80.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1632,8 +1632,9 @@ replicas, each pod keeps its own copy:
   `login_throttle::configure_shared` and `account_lockout::configure_shared`
   ([security](security.md)).
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
-- **JWT revocation.** The default `InMemoryJtiStore` does not tell other
-  replicas about a revoked token. Install a shared store with `with_jti_store`.
+- **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
+  revoked tokens in the registry. An `InMemoryJtiStore` you install does not
+  tell other replicas.
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
   edit after they call `refresh_overrides_pool` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.

@@ -74,7 +74,7 @@ pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
 /// `"Rustango Admin"`. Same chain for `brand_tagline` → `admin_subtitle`.
 /// Logos / theme mode / per-tenant CSS overrides come straight off
 /// the config — they're set per-request by the tenancy admin from
-/// the resolved [`crate::tenancy::Org`].
+/// the resolved [`crate::core::tenant::Org`].
 pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> serde_json::Value {
     // #253 slice B — pick up the request-scoped AdminSession via
     // the task-local installed by `require_session`. Falling back
@@ -555,7 +555,7 @@ pub(crate) fn build_fk_joins(
 ) -> Vec<Join> {
     fk_display_targets(state, model)
         .into_iter()
-        .filter(|t| !super::object_permissions::has_hook(t.target.table, "view"))
+        .filter(|t| !crate::auth::object_permissions::has_hook(t.target.table, "view"))
         .map(|t| {
             // `field.name` is a valid SQL identifier and unique within
             // the model (it's a Rust struct field), so it makes a
@@ -652,9 +652,9 @@ impl ListQuery {
     }
 }
 
-// #806 — was a byte-identical copy of `crate::url_codec::url_encode`;
+// #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
-use crate::url_codec::url_encode;
+use crate::http::url_codec::url_encode;
 
 /// Walk a row set produced with `joins` set, and for each row build the
 /// `(target_table, source_value_string) → display_html` map entry. Tri-
@@ -741,7 +741,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     pk_locked: bool,
     error_msg: Option<&str>,
     inline_panels: Vec<super::inlines::InlineFormPanel>,
-    gfk_picker_cts: &[crate::contenttypes::ContentType],
+    gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
 ) -> String {
     // v0.31.1 (#5): respect `state.config.admin_prefix` instead of
     // hardcoding `/__admin`. Apps on the v0.29+ friendly default
@@ -772,9 +772,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
     let locked = state.locked_fields(
         model,
         if pk_locked {
-            super::object_permissions::AdminWrite::Change
+            crate::auth::object_permissions::AdminWrite::Change
         } else {
-            super::object_permissions::AdminWrite::Add
+            crate::auth::object_permissions::AdminWrite::Add
         },
     );
 
@@ -912,7 +912,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
                         r#"}})();</script>"#,
                     ),
                     datalist = datalist_id,
-                    nonce = crate::csp_nonce::nonce_attr(),
+                    nonce = crate::middleware::csp_nonce::nonce_attr(),
                     name = escaped_name,
                     prefix = render::escape(admin_prefix),
                     target = escaped_target,

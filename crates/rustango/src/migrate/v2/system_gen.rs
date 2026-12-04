@@ -8,6 +8,69 @@ use serde_json::{json, Value};
 use super::super::state::{Backend, Target};
 use super::super::LoadError;
 
+/// Framework table → its system app id. Frozen: deployed ledgers store
+/// the id, so it must not follow the model's module path.
+pub(super) const APP_IDS: &[(&str, &str)] = &[
+    ("rustango_admin_users", "rustango_admin_user"),
+    ("rustango_agent_grants", "rustango_tenancy_agents"),
+    (
+        "rustango_agent_skill_permissions",
+        "rustango_tenancy_agents",
+    ),
+    ("rustango_agent_skill_resources", "rustango_tenancy_agents"),
+    ("rustango_agent_skill_tools", "rustango_tenancy_agents"),
+    ("rustango_agent_skills", "rustango_tenancy_agents"),
+    ("rustango_agents", "rustango_tenancy_agents"),
+    ("rustango_api_keys", "rustango_tenancy_auth_backends"),
+    ("rustango_audit_log", "rustango_audit"),
+    ("rustango_content_types", "rustango_contenttypes"),
+    ("rustango_db_servers", "rustango_tenancy_db_server_registry"),
+    ("rustango_media", "rustango_media"),
+    ("rustango_media_collections", "rustango_media_collection"),
+    ("rustango_media_tag_links", "rustango_media_tag"),
+    ("rustango_media_tags", "rustango_media_tag"),
+    ("rustango_operators", "rustango_tenancy_auth_registry"),
+    ("rustango_org_hosts", "rustango_tenancy_org_host_registry"),
+    ("rustango_orgs", "rustango_tenancy_org_registry"),
+    ("rustango_permissions", "rustango_tenancy_permissions"),
+    (
+        "rustango_provisioning_events",
+        "rustango_tenancy_provision_store_registry",
+    ),
+    (
+        "rustango_provisioning_runs",
+        "rustango_tenancy_provision_store_registry",
+    ),
+    ("rustango_role_permissions", "rustango_tenancy_permissions"),
+    ("rustango_roles", "rustango_tenancy_permissions"),
+    (
+        "rustango_shared_sso_providers",
+        "rustango_tenancy_sso_registry",
+    ),
+    ("rustango_sso_invites", "rustango_sso_policy_models"),
+    ("rustango_sso_landing_rules", "rustango_sso_policy_models"),
+    ("rustango_sso_links", "rustango_sso_link"),
+    ("rustango_sso_providers", "rustango_sso_provider"),
+    (
+        "rustango_sso_shared_overrides",
+        "rustango_sso_policy_models",
+    ),
+    ("rustango_sso_tenant_policy", "rustango_sso_policy_models"),
+    (
+        "rustango_tenant_databases",
+        "rustango_tenancy_db_server_registry",
+    ),
+    ("rustango_used_jti", "rustango_tenancy_used_jti_registry"),
+    ("rustango_user_permissions", "rustango_tenancy_permissions"),
+    ("rustango_user_roles", "rustango_tenancy_permissions"),
+    ("rustango_users", "rustango_tenancy_auth"),
+];
+
+/// The system app id of framework `table`.
+pub(super) fn app_id(table: &str) -> Option<&'static str> {
+    APP_IDS.iter().find(|(t, _)| *t == table).map(|(_, a)| *a)
+}
+
 /// Columns a feature adds to a framework table: `(table, column, app)`.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
@@ -31,7 +94,7 @@ const SIDE_INDEXES: &[(&str, &str)] = &[(
 pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
     let snap = crate::migrate::snapshot::SchemaSnapshot::from_registry();
     let backends = [Backend::Postgres, Backend::Mysql, Backend::Sqlite];
-    // Table → (app, target), from the model's module and scope.
+    // Table → (app, target), from `APP_IDS` and the model's scope.
     let mut owner: BTreeMap<String, (String, Target)> = BTreeMap::new();
     for e in inventory::iter::<crate::core::ModelEntry> {
         let t = e.schema.table;
@@ -42,11 +105,9 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
             continue;
         }
         let target = Target::from(e.schema.scope);
-        let mut app = e.module_path.replace("::", "_");
-        if target == Target::Registry {
-            app.push_str("_registry");
-        }
-        owner.insert(t.to_owned(), (app, target));
+        let app =
+            app_id(t).unwrap_or_else(|| panic!("framework table `{t}` has no entry in APP_IDS"));
+        owner.insert(t.to_owned(), (app.to_owned(), target));
     }
     let mut ops: BTreeMap<String, (Target, Vec<Value>, BTreeSet<String>)> = BTreeMap::new();
     for t in snap.tables.iter().filter(|t| owner.contains_key(&t.name)) {

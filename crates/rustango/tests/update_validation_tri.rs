@@ -62,7 +62,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<LegacyContact>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
 }

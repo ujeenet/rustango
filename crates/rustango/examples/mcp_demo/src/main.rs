@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::{middleware, Router};
-use rustango::extractors::TenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::mcp::{McpContext, McpError};
 use rustango::sql::sqlx::{self, SqlitePool};
 use rustango::sql::{Auto, Pool};
@@ -64,11 +64,11 @@ struct AddInput {
     b: i64,
 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -108,7 +108,7 @@ fn acme_org(database_url: String) -> Org {
     // A registry row has an id; tokens and notifications bind to it.
     o.id = Auto::Set(1);
     o.display_name = "Acme Inc.".into();
-    o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(database_url);
     o.host_pattern = Some("acme.localhost".into());
     o
@@ -141,7 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &["add".into()],
     )
     .await?;
-    let tenant = rustango::tenancy::TenantSlug::of(&org).expect("the org has an id");
+    let tenant = rustango::core::tenant::TenantSlug::of(&org).expect("the org has an id");
     grant_skill_pool(&tenant_pool, &tenant, AGENT_NAME, SKILL_SLUG).await?;
 
     // ── Step 3: mount the agent-guarded MCP router ──────────────────────────
@@ -154,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_secret: SessionSecret::from_env_or_random(),
         // The demo never signs operator sessions; a throwaway key.
         operator_secret: SessionSecret::from_bytes(
-            rustango::random::get_random_token_urlsafe(48).into_bytes(),
+            rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
     });
 
@@ -196,6 +196,6 @@ fn jwt_secret() -> Vec<u8> {
     match std::env::var("MCP_DEMO_JWT_SECRET") {
         Ok(s) if s.len() >= 32 => s.into_bytes(),
         Ok(_) => panic!("MCP_DEMO_JWT_SECRET must be at least 32 bytes"),
-        Err(_) => rustango::random::get_random_token_urlsafe(64).into_bytes(),
+        Err(_) => rustango::crypto::random::get_random_token_urlsafe(64).into_bytes(),
     }
 }

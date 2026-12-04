@@ -13,7 +13,7 @@ einmal gegen das Trait; wechsle von lokaler Festplatte zu S3 mit einer einzeilig
 > *vorsignierte URL* — siehe das [Glossar](glossary.md).
 
 > **Quelle:** `rustango::storage` (`Storage`, `LocalStorage`, `InMemoryStorage`,
-> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::uploads` (`save_uploads`,
+> `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`) und `rustango::media`
 > (`Media`, `MediaManager`) — hinter den Features `storage` / `uploads` / `storage-s3` /
 > `storage-azure` / `media` (alle standardmäßig aktiviert).
@@ -22,7 +22,7 @@ einmal gegen das Trait; wechsle von lokaler Festplatte zu S3 mit einer einzeilig
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
 > (`cargo test -p rustango --test files_doc`); der End-to-End-Multipart-`save_uploads`-Ablauf
 > wird von den In-File-Tests in
-> `crates/rustango/src/uploads.rs` selbst erprobt, und die Mediathek von
+> `crates/rustango/src/storage/uploads.rs` selbst erprobt, und die Mediathek von
 > [`media_sqlite_live.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/media_sqlite_live.rs).
 
 ## Inhaltsverzeichnis
@@ -109,7 +109,7 @@ use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 async fn upload(
     State(storage): State<BoxedStorage>,             // router state, see below
@@ -208,7 +208,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rustango::sql::Pool;
 use rustango::storage::BoxedStorage;
-use rustango::uploads::{save_uploads, UploadConfig};
+use rustango::storage::uploads::{save_uploads, UploadConfig};
 
 use crate::blog::models::Profile;
 
@@ -368,7 +368,7 @@ max_body_bytes = 5242880   # 5 MiB: room for a 2 MiB file and the form
 ```
 
 oder mit der Umgebungsvariable `RUSTANGO__SERVER__MAX_BODY_BYTES=5242880`. Der
-`Cli` macht daraus einen `BodyLimitLayer` (`rustango::body_limit`) auf der API
+`Cli` macht daraus einen `BodyLimitLayer` (`rustango::middleware::body_limit`) auf der API
 und auf jedem mit `nest_with` hinzugefügten Router, und er ersetzt die 2-MiB-Grenze
 von axum. Ein Request mit größerem `Content-Length` bekommt
 `413 Payload Too Large`, bevor dein Handler läuft. Setze den Wert etwas über dein
@@ -388,7 +388,7 @@ sicheren Basenamen — es entfernt Verzeichniskomponenten (Path-Traversal) und e
 Zeichen:
 
 ```rust
-use rustango::uploads::sanitize_filename;
+use rustango::storage::uploads::sanitize_filename;
 
 sanitize_filename("../../etc/passwd");   // "passwd"   — no traversal
 sanitize_filename("my photo!.png");      // "my_photo_.png"
@@ -738,7 +738,7 @@ gehashten Namen ein Jahr lang als `immutable` ausgeliefert werden, und verlinke
 sie aus Templates:
 
 ```rust
-use rustango::static_files::{static_router, AssetManifest, StaticFiles};
+use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
@@ -756,7 +756,7 @@ veraltet daher nie; `to_json()` schreibt es für einen Bundler. Um ein einziges
 Binary ohne `static/`-Ordner auszuliefern, kompiliere das Verzeichnis ein:
 
 ```rust
-use rustango::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
+use rustango::http::static_files::{AssetManifest, EmbeddedDir, StaticFiles};
 
 static ASSETS: EmbeddedDir = rustango::embed_static!("static");
 let manifest = AssetManifest::from_embedded(&ASSETS).prefix("/static");

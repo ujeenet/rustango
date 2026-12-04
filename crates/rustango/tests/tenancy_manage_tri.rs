@@ -36,6 +36,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -72,6 +73,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         Self {
@@ -89,6 +91,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => BackendKind::MySql,
             Pool::Sqlite(_) => BackendKind::Sqlite,
+            _ => unreachable!("unhandled variant"),
         }
     }
 
@@ -121,7 +124,7 @@ impl Env {
         match self.backend() {
             BackendKind::Postgres => {
                 let mut o = base;
-                o.storage_mode = rustango::tenancy::StorageMode::Schema;
+                o.storage_mode = rustango::core::tenant::StorageMode::Schema;
                 o.schema_name = Some(format!("mt_{tag}"));
                 o
             }
@@ -129,13 +132,13 @@ impl Env {
             BackendKind::MySql => {
                 let url = scratch(&mut self.guards, "MYSQL_TEST_URL").await;
                 let mut o = base;
-                o.backend_kind = rustango::tenancy::BackendKind::MySql;
+                o.backend_kind = rustango::core::tenant::BackendKind::MySql;
                 o.database_url = Some(url);
                 o
             }
             _ => {
                 let mut o = base;
-                o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+                o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
                 o.database_url = Some(format!(
                     "sqlite://{}?mode=rwc",
                     self.tmp.path().join(format!("{tag}.db")).display()
@@ -227,6 +230,7 @@ impl Env {
                 "sqlite://{}?mode=rwc",
                 self.tmp.path().join("no/such/dir/x.db").display()
             ),
+            _ => unreachable!("unhandled variant"),
         }
     }
 
@@ -512,7 +516,7 @@ fn signals_lock() -> &'static tokio::sync::Mutex<()> {
 /// A tenant's run sends `pre_migrate` and `post_migrate` with its slug on
 /// every backend; MySQL and SQLite tenants sent neither.
 async fn tenant_migrate_sends_migrate_signals(pool: &Pool) {
-    use rustango::signals::migrate as sig;
+    use rustango::orm::signals::migrate as sig;
     use std::sync::{Arc, Mutex};
     let _g = signals_lock().lock().await;
     let mut env = Env::new(pool).await;
@@ -560,7 +564,7 @@ async fn forget_pending_refuses_an_unreadable_tenant(pool: &Pool) {
     let mut org = rustango::testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", missing.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -716,7 +720,7 @@ async fn check_deploy_names_a_role_named_schema(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "rolehome".into();
         o.display_name = "rolehome".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some(role[0].0.clone());
     });
     org.save(&env.registry).await.expect("insert org");
@@ -1027,7 +1031,7 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
             .expect_err("fell through to public");
         assert!(err.to_string().contains("mt_a"), "{args:?}: {err}");
     }
-    let public: Vec<rustango::tenancy::auth::User> = rustango::tenancy::auth::User::objects()
+    let public: Vec<rustango::auth::User> = rustango::auth::User::objects()
         .fetch(&env.registry)
         .await
         .unwrap();
@@ -1328,7 +1332,7 @@ async fn reseal_seals_a_plain_password_url(pool: &Pool) {
 pub struct Patient {
     #[rustango(primary_key)]
     pub id: rustango::sql::Auto<i64>,
-    pub ssn: rustango::casts::Cast<rustango::casts::EncryptedString>,
+    pub ssn: rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>,
 }
 
 /// A registry model with a sealed cast.
@@ -1338,14 +1342,14 @@ pub struct Patient {
 pub struct Vault {
     #[rustango(primary_key, max_length = 16)]
     pub name: String,
-    pub token: Option<rustango::casts::Cast<rustango::casts::EncryptedString>>,
+    pub token: Option<rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>>,
 }
 
 /// After a key rotation, app models' sealed casts are re-sealed under the
 /// new key, on the registry and in each tenant; a re-run changes nothing.
 #[cfg(feature = "casts")]
 async fn reseal_covers_sealed_casts(pool: &Pool) {
-    use rustango::casts::Cast;
+    use rustango::orm::casts::Cast;
     use rustango::sql::Auto;
     use rustango::testkit::matrix::fresh_table;
     const OLD: &str = "reseal-cast-old-key-0123456789abcdef";
@@ -1368,9 +1372,9 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     let id = *patient.id.get().expect("pk");
     // More rows than one page, then one sealed under a key nobody has.
     let sealed = |key: &str, text: &str| {
-        use rustango::casts::CastValue as _;
+        use rustango::orm::casts::CastValue as _;
         std::env::set_var("RUSTANGO_SECRET_KEY", key);
-        let v = rustango::casts::EncryptedString::to_db(&text.to_owned());
+        let v = rustango::orm::casts::EncryptedString::to_db(&text.to_owned());
         std::env::set_var("RUSTANGO_SECRET_KEY", OLD);
         rustango::core::SqlValue::String(v)
     };
@@ -1473,7 +1477,7 @@ async fn reseal_leaves_a_schema_mode_url_alone(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "schemaurl".into();
         o.display_name = "schemaurl".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some("mt_schemaurl".into());
         o.backend_kind = env.backend();
         o.database_url = Some(url.into());
@@ -1515,7 +1519,7 @@ async fn reseal_creates_no_missing_tenant_file(pool: &Pool) {
     let mut org = rustango::testkit::org();
     org.slug = "gone".into();
     org.display_name = "gone".into();
-    org.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", path.display()));
     org.save(&env.registry).await.expect("insert org");
     let dir = env.dir("migrations");
@@ -1533,6 +1537,7 @@ async fn reseal_leaves_a_sealed_url_without_a_password(pool: &Pool) {
         BackendKind::Sqlite => env.tenant_db_url("nopw").await,
         BackendKind::Postgres => "postgres://u@127.0.0.1:1/x".into(),
         BackendKind::MySql => "mysql://u@127.0.0.1:1/x".into(),
+        _ => unreachable!("unhandled variant"),
     };
     let sealed = rustango::tenancy::seal(&plain).expect("seal");
     let mut org = rustango::testkit::org_with(|o| {
@@ -1626,6 +1631,7 @@ async fn check_bounds_an_unreachable_tenant(pool: &Pool) {
         BackendKind::Postgres => format!("postgres://u:pw@127.0.0.1:{port}/x"),
         BackendKind::MySql => format!("mysql://u:pw@127.0.0.1:{port}/x"),
         BackendKind::Sqlite => return,
+        _ => unreachable!("unhandled variant"),
     };
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "blackhole".into();
@@ -2244,7 +2250,7 @@ async fn ignored_tenancy_flags_are_refused(pool: &Pool) {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "schemy".into();
         o.display_name = "schemy".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some("mt_schemy".into());
         o.backend_kind = env.backend();
     });
@@ -2288,6 +2294,7 @@ async fn org_path_prefix_is_indexed(pool: &Pool) {
         BackendKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name = ?"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let binds = ["rustango_orgs", "rustango_orgs_path_prefix_idx"]
         .map(|v| rustango::core::SqlValue::String(v.to_owned()))

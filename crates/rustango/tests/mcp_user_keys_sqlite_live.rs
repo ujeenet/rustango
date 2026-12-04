@@ -16,12 +16,12 @@
 
 use std::sync::Arc;
 
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::mcp::{
     call_tool, issue_agent_token, list_tools, verify_agent_token, McpContext, McpError,
 };
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{
     agent_token_still_valid_pool, authenticate_agent_pool, create_skill_pool, create_user_key_pool,
     delete_user_keys_pool, list_user_keys_pool, map_skill_to_permission_pool,
@@ -43,10 +43,10 @@ struct NoteInput {
     note: String,
 }
 
-impl rustango::openapi::OpenApiSchema for NoteInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("note", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for NoteInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("note", rustango::api::openapi::Schema::string())
             .required(["note"])
     }
 }
@@ -132,9 +132,14 @@ async fn permission_grants_flow_into_a_user_key() {
     let uid = make_user(&pool, "alice").await;
 
     // Owner holds the coaching permission (direct grant).
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
 
     // A skill bundling the tool, mapped to that permission.
     create_skill_pool(
@@ -174,22 +179,27 @@ async fn permission_grants_flow_into_a_user_key() {
     assert_eq!(tools, vec!["coach_log"]);
 
     // Token carries the owner + the resolved tools.
-    let jwt = Arc::new(JwtLifecycle::new(
-        b"user-keys-secret-at-least-32-bytes!!".to_vec(),
-    ));
+    let jwt = Arc::new(
+        JwtLifecycle::new(b"user-keys-secret-at-least-32-bytes!!".to_vec())
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+    );
     let token = issue_agent_token(
         &jwt,
         agent_id,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(uid),
         &agent_row.secret_prefix,
     )
     .expect("issue");
-    let agent = verify_agent_token(&jwt, &token, &rustango::tenancy::TenantSlug::new(1, "acme"))
-        .await
-        .expect("verify");
+    let agent = verify_agent_token(
+        &jwt,
+        &token,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .await
+    .expect("verify");
     assert_eq!(agent.user_id, Some(uid));
     assert_eq!(agent.tools, vec!["coach_log"]);
 
@@ -440,12 +450,22 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     map_skill_to_permission_pool(&pool, "billing", "mcp.billing")
         .await
         .expect("map billing");
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("perm coach");
-    set_user_perm_pool(uid, "mcp.billing", true, &pool)
-        .await
-        .expect("perm billing");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm coach");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "mcp.billing",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm billing");
 
     // Unscoped key → both skills.
     let full = create_user_key_pool(&pool, uid, "full", &[])
@@ -505,9 +525,14 @@ async fn scoped_key_without_grants_gets_nothing() {
         map_skill_to_permission_pool(&pool, skill, perm)
             .await
             .expect("map");
-        set_user_perm_pool(uid, perm, true, &pool)
-            .await
-            .expect("perm");
+        set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(uid),
+            perm,
+            true,
+            &pool,
+        )
+        .await
+        .expect("perm");
     }
 
     let scoped = create_user_key_pool(&pool, uid, "coach-only", &["coach".into()])
@@ -516,7 +541,7 @@ async fn scoped_key_without_grants_gets_nothing() {
     let agent_id = scoped.agent.id.get().copied().unwrap();
     rustango::tenancy::revoke_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, ""),
+        &rustango::core::tenant::TenantSlug::new(1, ""),
         &scoped.agent.name,
         "coach",
     )
@@ -556,9 +581,14 @@ async fn a_pinned_user_key_never_widens() {
     map_skill_to_permission_pool(&pool, "coach", "mcp.coach")
         .await
         .expect("map");
-    set_user_perm_pool(uid, "mcp.coach", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "mcp.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     let empty = |agent: i64, owner: i64| {
         let pool = pool.clone();
         async move {
@@ -574,7 +604,7 @@ async fn a_pinned_user_key_never_widens() {
     let id = key.agent.id.get().copied().unwrap();
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, ""),
+        &rustango::core::tenant::TenantSlug::new(1, ""),
         &key.agent.name,
         "coach",
     )
@@ -582,7 +612,7 @@ async fn a_pinned_user_key_never_widens() {
     .unwrap();
     revoke_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, ""),
+        &rustango::core::tenant::TenantSlug::new(1, ""),
         &key.agent.name,
         "coach",
     )
@@ -605,7 +635,7 @@ async fn a_pinned_user_key_never_widens() {
     row.save(&pool).await.unwrap();
     revoke_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, ""),
+        &rustango::core::tenant::TenantSlug::new(1, ""),
         &key.agent.name,
         "coach",
     )
@@ -620,7 +650,7 @@ async fn a_pinned_user_key_never_widens() {
     let id = key.agent.id.get().copied().unwrap();
     revoke_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, ""),
+        &rustango::core::tenant::TenantSlug::new(1, ""),
         &key.agent.name,
         "coach",
     )
@@ -634,9 +664,14 @@ async fn a_pinned_user_key_never_widens() {
 async fn a_user_key_request_reads_each_row_once() {
     let pool = world().await;
     let uid = make_user(&pool, "uksq_carol").await;
-    set_user_perm_pool(uid, "uksq.count", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "uksq.count",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "uksq_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -647,11 +682,11 @@ async fn a_user_key_request_reads_each_row_once() {
         .await
         .expect("key");
     // The first call runs the hash check and fills the raw-key cache.
-    let acme = rustango::tenancy::TenantSlug::new(1, "acme");
+    let acme = rustango::core::tenant::TenantSlug::new(1, "acme");
     let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-    let agent = rustango::test_assertions::assert_num_queries(6, verify())
+    let agent = rustango::testkit::assertions::assert_num_queries(6, verify())
         .await
         .expect("verify")
         .expect("valid");
@@ -670,11 +705,11 @@ async fn a_superuser_key_request_skips_the_permission_lookups() {
     let issued = create_user_key_pool(&pool, uid, "root", &[])
         .await
         .expect("key");
-    let acme = rustango::tenancy::TenantSlug::new(1, "acme");
+    let acme = rustango::core::tenant::TenantSlug::new(1, "acme");
     let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, pinned grants, skills with tools.
-    let agent = rustango::test_assertions::assert_num_queries(4, verify())
+    let agent = rustango::testkit::assertions::assert_num_queries(4, verify())
         .await
         .expect("verify")
         .expect("valid");

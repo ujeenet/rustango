@@ -25,8 +25,8 @@ fn db_org(slug: &str, url: &str, active: bool) -> Org {
         o.id = Auto::default();
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url.to_owned());
         o.active = active;
     })
@@ -153,8 +153,8 @@ async fn one_broken_tenant_does_not_stop_the_sweep() {
 #[cfg(feature = "jobs")]
 mod job_source {
     use super::*;
-    use rustango::audit::{self, with_tenant_source, AuditSource};
     use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue as _};
+    use rustango::orm::audit::{self, with_tenant_source, AuditSource};
     use rustango::tenancy::with_tenant;
     use rustango::Model;
     use std::sync::OnceLock;

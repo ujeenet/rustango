@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use rustango::auth_flows::{
+use rustango::auth::flows::{
     confirm_password_reset_pool_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::core::SqlValue;
@@ -88,7 +88,7 @@ async fn confirm_updates_password_on_valid_token() {
         "stored hash should be a real password hash: {stored}"
     );
     // The hash should verify against the cleartext we passed in.
-    assert!(rustango::passwords::verify("brand-new-strong-password", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify("brand-new-strong-password", &stored).unwrap());
 }
 
 #[tokio::test]

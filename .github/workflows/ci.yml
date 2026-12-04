@@ -378,6 +378,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango --features tenancy \
             --test branding_urls_are_escaped \
+            --test clippy_disallowed_paths_exist \
             --test database_url_one_resolver \
             --test dialect_branches_use_kind \
             --test docs_links \
@@ -396,17 +397,19 @@ jobs:
             --test every_serve_shuts_down_gracefully \
             --test every_serving_path_is_observable \
             --test every_migrate_path_normalises_datetimes \
+            --test every_module_respects_layers \
             --test every_router_builder_declares_access \
             --test every_structural_guard_runs_in_ci \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
+            --test module_moves \
             --test macro_no_backend_cfg \
             --test no_orphaned_doc_comments \
             --test one_redirect_sanitizer \
             --test one_html_escaper \
             --test pool_construction \
-            --test public_errors_are_non_exhaustive \
+            --test public_enums_are_non_exhaustive \
             --test sqlite_datetime_ddl_is_consistent \
             --test system_migration_scopes \
             --test tracing_targets \

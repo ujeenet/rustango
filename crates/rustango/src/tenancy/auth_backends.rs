@@ -44,7 +44,7 @@ use crate::sql::Pool;
 use super::auth::parse_basic_auth;
 use super::password;
 use super::password::HashLane;
-use crate::login_throttle::{ClientIp, LoginScope};
+use crate::auth::login_throttle::{ClientIp, LoginScope};
 
 // ------------------------------------------------------------------ AuthUser
 
@@ -76,7 +76,7 @@ pub enum AuthError {
     Inactive,
     /// Locked out or password hashing busy; answer with its response.
     #[error("login refused: {0:?}")]
-    Refused(crate::login_throttle::LoginRefused),
+    Refused(crate::auth::login_throttle::LoginRefused),
 }
 
 impl From<crate::sql::UnsavedRow> for AuthError {
@@ -89,10 +89,12 @@ impl AuthError {
     /// A hashing error: busy is [`LoginRefused::Busy`], anything else an
     /// invalid credential.
     ///
-    /// [`LoginRefused::Busy`]: crate::login_throttle::LoginRefused::Busy
+    /// [`LoginRefused::Busy`]: crate::auth::login_throttle::LoginRefused::Busy
     fn from_hash(e: super::TenancyError) -> Self {
         match e {
-            super::TenancyError::Busy => Self::Refused(crate::login_throttle::LoginRefused::Busy),
+            super::TenancyError::Busy => {
+                Self::Refused(crate::auth::login_throttle::LoginRefused::Busy)
+            }
             _ => Self::InvalidToken,
         }
     }
@@ -111,7 +113,7 @@ fn request_tenant(parts: &Parts) -> Result<&super::TenantSlug, AuthError> {
         Some(t) => Ok(t),
         None => {
             tracing::error!(
-                "auth backend ran without a TenantSlug; use require_auth / optional_auth"
+                target: "rustango::tenancy::auth_backends", "auth backend ran without a TenantSlug; use require_auth / optional_auth"
             );
             Err(AuthError::InvalidToken)
         }
@@ -253,7 +255,7 @@ impl AuthBackend for ModelBackend {
         let slug = tenant.slug.as_str();
         let scope = LoginScope::TenantBasic(tenant.clone());
         let refused = AuthError::Refused;
-        let mut attempt = crate::login_throttle::shared()
+        let mut attempt = crate::auth::login_throttle::shared()
             .begin_per_request(&scope, &client_ip(parts), &username)
             .await
             .map_err(refused)?;
@@ -274,14 +276,17 @@ impl AuthBackend for ModelBackend {
                 is_superuser: u.is_superuser,
             })
         };
+        // The SSO gate lives outside the cached hash, so a hit asks it again.
+        let registry = super::middleware::session_keys(&parts.extensions).map(|k| k.registry);
         if let Some((u, hit)) = user.as_ref().and_then(|u| Some((u, cached(u)?))) {
             // The stored identifier's lock too, when the submitted one differs.
             attempt
                 .resolve(super::login_key(field, u))
                 .await
                 .map_err(refused)?;
-            attempt.settle(true).await;
-            return Ok(Some(hit));
+            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), u).await;
+            attempt.settle(allowed).await;
+            return Ok(allowed.then_some(hit));
         }
 
         // A check at hash cost is reserved like a login.
@@ -302,8 +307,9 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::Refused)?;
         // A parallel request may have verified it while this one waited.
         if let Some(hit) = cached(&user) {
-            attempt.settle(true).await;
-            return Ok(Some(hit));
+            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
+            attempt.settle(allowed).await;
+            return Ok(allowed.then_some(hit));
         }
 
         // Verify before the active check so active vs inactive accounts
@@ -313,7 +319,6 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::from_hash)?;
         // Only after a right password, so the refusal reads as a wrong one.
         // Its extra reads are not timing-hidden; the caller knew the password.
-        let registry = super::middleware::session_keys(&parts.extensions).map(|k| k.registry);
         let ok = ok && super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
         if !user.active || !ok {
             attempt.settle(false).await;
@@ -354,6 +359,7 @@ impl AuthBackend for ModelBackend {
 #[derive(crate::Model, Clone)]
 #[rustango(
     table = "rustango_api_keys",
+    app = "tenancy",
     access = "admin_only",
     admin(
         list_display = "user_id, key_prefix, label, expires_at, created_at",
@@ -418,7 +424,7 @@ redacted_debug!(ApiKey { id, user_id, key_prefix, label, expires_at, created_at;
 // A key is minted by `create-api-key`, which shows the secret once; an admin
 // form could only store a row nobody can use (#1763).
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_api_keys",
     "add",
     |_, _| false
@@ -482,7 +488,7 @@ impl AuthBackend for ApiKeyBackend {
         // Failures per IP and per tenant; no lock, the prefix is no account.
         // Sent on every request: admitted before the lookup, only a miss counts.
         let scope = LoginScope::TenantApiKey(request_tenant(parts)?.clone());
-        let mut attempt = crate::login_throttle::shared()
+        let mut attempt = crate::auth::login_throttle::shared()
             .begin_per_request(&scope, &client_ip(parts), "")
             .await
             .map_err(AuthError::Refused)?;
@@ -583,24 +589,25 @@ impl StoredKeyHash {
     }
 }
 
-static API_KEY_SECRET: std::sync::OnceLock<crate::session::SessionSecret> =
+static API_KEY_SECRET: std::sync::OnceLock<crate::auth::signed_cookie::SessionSecret> =
     std::sync::OnceLock::new();
 
 /// Set the key that MACs API keys. The first call wins; returns `false` after.
 /// Unset, it is `RUSTANGO_SESSION_SECRET`, or in dev the tenant session key file.
 /// Changing this key (or rotating that secret) invalidates every API key.
-pub fn set_api_key_secret(secret: crate::session::SessionSecret) -> bool {
+pub fn set_api_key_secret(secret: crate::auth::signed_cookie::SessionSecret) -> bool {
     API_KEY_SECRET.set(secret).is_ok()
 }
 
 /// The CLI that mints a key and the server that checks it must agree, so
 /// this reads the env or the dev key file, never a per-process random key.
-fn api_key_secret() -> Result<&'static crate::session::SessionSecret, super::TenancyError> {
+fn api_key_secret(
+) -> Result<&'static crate::auth::signed_cookie::SessionSecret, super::TenancyError> {
     if let Some(s) = API_KEY_SECRET.get() {
         return Ok(s);
     }
     let secret = super::session::tenant_secret_from_env().inspect_err(|e| {
-        tracing::error!(error = %e, "API keys need RUSTANGO_SESSION_SECRET on the prod tier");
+        tracing::error!(target: "rustango::tenancy::auth_backends", error = %e, "API keys need RUSTANGO_SESSION_SECRET on the prod tier");
     })?;
     Ok(API_KEY_SECRET.get_or_init(|| secret))
 }
@@ -608,7 +615,7 @@ fn api_key_secret() -> Result<&'static crate::session::SessionSecret, super::Ten
 /// The CLI's key: a set one, else the server's, loaded only, never written.
 pub(crate) fn existing_api_key_secret() -> Result<
     (
-        &'static crate::session::SessionSecret,
+        &'static crate::auth::signed_cookie::SessionSecret,
         Option<super::session::KeySource>,
     ),
     super::TenancyError,
@@ -623,30 +630,34 @@ pub(crate) fn existing_api_key_secret() -> Result<
 
 /// `hmac-sha256v2$<hex>` of the secret half under a sub-key derived from
 /// `key`, so the server secret never keys this MAC; the prefix is only the lookup.
-fn api_key_mac(key: &crate::session::SessionSecret, secret: &str) -> String {
-    let sub = crate::session::sign(key, API_KEY_KDF_LABEL).to_vec();
+fn api_key_mac(key: &crate::auth::signed_cookie::SessionSecret, secret: &str) -> String {
+    let sub = crate::auth::signed_cookie::sign(key, API_KEY_KDF_LABEL).to_vec();
     tagged_mac(
         API_KEY_MAC_SCHEME,
-        &crate::session::SessionSecret::from_bytes(sub),
+        &crate::auth::signed_cookie::SessionSecret::from_bytes(sub),
         secret,
     )
 }
 
 /// The 0.60.x MAC, keyed by the server secret itself; verified, never minted.
-fn raw_secret_api_key_mac(key: &crate::session::SessionSecret, secret: &str) -> String {
+fn raw_secret_api_key_mac(key: &crate::auth::signed_cookie::SessionSecret, secret: &str) -> String {
     tagged_mac(API_KEY_RAW_MAC_SCHEME, key, secret)
 }
 
-fn tagged_mac(scheme: &str, key: &crate::session::SessionSecret, secret: &str) -> String {
+fn tagged_mac(
+    scheme: &str,
+    key: &crate::auth::signed_cookie::SessionSecret,
+    secret: &str,
+) -> String {
     let msg = [API_KEY_MAC_TAG, secret.as_bytes()].concat();
     format!(
         "{scheme}{}",
-        crate::hex::hex_encode(&crate::session::sign(key, &msg))
+        crate::hex::hex_encode(&crate::auth::signed_cookie::sign(key, &msg))
     )
 }
 
 fn mac_eq(stored: &str, mac: &str) -> bool {
-    crate::crypto::constant_time_compare(stored.as_bytes(), mac.as_bytes())
+    crate::crypto::internal::constant_time_compare(stored.as_bytes(), mac.as_bytes())
 }
 
 /// Swap a verified argon2 hash for the MAC. A failure only costs one more
@@ -664,7 +675,7 @@ async fn upgrade_api_key(pool: &Pool, key: &ApiKey, mac: &str) {
         .execute_pool(pool)
         .await
     {
-        tracing::warn!(error = %e, key_id = id, "could not upgrade an argon2 API key");
+        tracing::warn!(target: "rustango::tenancy::auth_backends", error = %e, key_id = id, "could not upgrade an argon2 API key");
     }
 }
 
@@ -684,7 +695,7 @@ pub async fn create_api_key(
 
 /// [`create_api_key`] with the MAC key given, so the CLI can pass a loaded one.
 pub(crate) async fn create_api_key_signed(
-    mac_key: &crate::session::SessionSecret,
+    mac_key: &crate::auth::signed_cookie::SessionSecret,
     user_id: i64,
     label: &str,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -737,20 +748,12 @@ pub(crate) async fn create_api_key_signed(
 pub struct JwtBackend {
     secret: Vec<u8>,
     /// Same key, for the login-session `pwf` claim (#2247).
-    pwf_secret: crate::session::SessionSecret,
+    pwf_secret: crate::auth::signed_cookie::SessionSecret,
     /// Token lifetime in seconds for tokens issued via [`JwtBackend::issue`].
     pub ttl_secs: i64,
-    /// Revocation list consulted on every authentication (#1402).
-    ///
-    /// `None` means revocation is not enforced on this backend, which is
-    /// the pre-0.57.3 behaviour and stays the default only because
-    /// turning it on silently would change what an existing deployment's
-    /// tokens do. Set it with [`JwtBackend::with_jti_store`], passing the
-    /// **same** store the issuing [`JwtLifecycle`] holds — two stores
-    /// mean logout writes to one and verification reads the other.
-    jti_store: Option<std::sync::Arc<dyn crate::jti_store::JtiStore>>,
-    /// Set once this backend has warned that revocation is not checked.
-    warned_unchecked: std::sync::atomic::AtomicBool,
+    /// Revocation list consulted on every authentication: the request's
+    /// registry by default, as [`JwtLifecycle`]'s, or [`JwtBackend::with_jti_store`].
+    revocations: super::jwt_lifecycle::Revocations,
     /// Set once this backend has warned about a token with no `iat`.
     warned_legacy: std::sync::atomic::AtomicBool,
 }
@@ -773,47 +776,32 @@ impl JwtBackend {
             "JwtBackend signing key is too short; need >= 32 bytes (a shorter key is forgeable)",
         );
         Self {
-            pwf_secret: crate::session::SessionSecret::from_bytes(secret.clone()),
+            pwf_secret: crate::auth::signed_cookie::SessionSecret::from_bytes(secret.clone()),
             secret,
             ttl_secs: 3600,
-            jti_store: None,
-            warned_unchecked: std::sync::atomic::AtomicBool::new(false),
+            revocations: super::jwt_lifecycle::Revocations::registry(
+                super::jwt_lifecycle::Holder::Backend,
+            ),
             warned_legacy: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Enforce revocation on this backend (#1402).
+    /// Swap the revocation store (#1402).
     ///
-    /// Pass the **same** store the issuing
-    /// [`JwtLifecycle`](crate::tenancy::jwt_lifecycle::JwtLifecycle)
-    /// holds. Without
-    /// this, `revoke()` and `/api/auth/logout` write to a blacklist that
-    /// nothing on the authentication path reads — a revoked token keeps
-    /// authenticating until it expires, and a deployment can watch a
-    /// shared Redis store fill with JTIs that all still work.
-    ///
-    /// Without it, a single-login logout and a refresh-replay revoke go
-    /// unseen; a password change and logout-all still end the token (#2247).
-    ///
-    /// Off by default because turning it on changes what an existing
-    /// deployment's live tokens do, which is not a thing to do silently
-    /// in a patch release.
+    /// The default is the registry of the tenant context `require_auth`
+    /// serves the request under, the store a default
+    /// [`JwtLifecycle`](crate::tenancy::jwt_lifecycle::JwtLifecycle) uses;
+    /// outside one every token with a `jti` is refused. Pass the **same**
+    /// store the issuing lifecycle holds: two stores mean logout writes to
+    /// one and verification reads the other.
     #[must_use]
-    pub fn with_jti_store(mut self, store: std::sync::Arc<dyn crate::jti_store::JtiStore>) -> Self {
-        self.jti_store = Some(store);
+    pub fn with_jti_store(
+        mut self,
+        store: std::sync::Arc<dyn crate::auth::jti_store::JtiStore>,
+    ) -> Self {
+        self.revocations =
+            super::jwt_lifecycle::Revocations::given(store, super::jwt_lifecycle::Holder::Backend);
         self
-    }
-
-    /// A revocable token met a backend with no store: say so, once (#1809).
-    fn warn_unchecked_revocation(&self) {
-        use std::sync::atomic::Ordering;
-        if !self.warned_unchecked.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                target: "rustango::tenancy",
-                "JwtBackend has no JTI store, so tokens are not checked for revocation: a \
-                 logged-out token works until it expires; call `with_jti_store`"
-            );
-        }
     }
 
     /// A token from before `iat` was stamped: it cannot be tied to a session.
@@ -878,10 +866,7 @@ impl JwtBackend {
     fn claims(&self, user_id: i64, tenant: Option<&super::TenantSlug>) -> serde_json::Value {
         let now = chrono::Utc::now().timestamp();
         let mut payload = serde_json::json!({"sub": user_id, "exp": self.exp(), "iat": now});
-        // Only a store can revoke a jti; without one it would only warn.
-        if self.jti_store.is_some() {
-            payload["jti"] = super::jwt_lifecycle::random_jti().into();
-        }
+        payload["jti"] = super::jwt_lifecycle::random_jti().into();
         if let (Some(t), Some(claims)) = (tenant, payload.as_object_mut()) {
             super::jwt_lifecycle::write_tenant_claims(claims, t);
         }
@@ -895,7 +880,7 @@ impl JwtBackend {
     ) -> Result<serde_json::Value, crate::sql::UnsavedRow> {
         let mut payload = self.claims(user.id.require()?, tenant);
         // Past the logout stamp, like the session claims below.
-        payload["iat"] = crate::session::issued_at(user.sessions_revoked_at).into();
+        payload["iat"] = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at).into();
         if let Some(claims) = payload.as_object_mut() {
             super::auth_routes::RefreshSession::for_user(&self.pwf_secret, user).write(claims);
         }
@@ -907,13 +892,14 @@ impl JwtBackend {
     }
 
     fn sign_payload(&self, payload: &serde_json::Value) -> String {
-        let claims = crate::jwt::Claims::from_map(payload.as_object().cloned().unwrap_or_default());
+        let claims =
+            crate::auth::jwt::Claims::from_map(payload.as_object().cloned().unwrap_or_default());
         // The one HS256 codec; the key length is asserted in `new`.
-        crate::jwt::encode(&claims, &self.secret).expect("JwtBackend key is >= 32 bytes")
+        crate::auth::jwt::encode(&claims, &self.secret).expect("JwtBackend key is >= 32 bytes")
     }
 
     /// Verify and return `(sub, jti, login session)`: a three-segment HS256
-    /// token from [`crate::jwt`], the shape `JwtLifecycle` and [`Self::issue`] mint.
+    /// token from [`crate::auth::jwt`], the shape `JwtLifecycle` and [`Self::issue`] mint.
     ///
     /// **Refresh tokens are refused.** They carry `typ: "refresh"` and are
     /// wire-identical to access tokens, so without this check one
@@ -928,10 +914,13 @@ impl JwtBackend {
         token: &str,
         scope: super::jwt_lifecycle::UserTokenScope<'_>,
     ) -> Option<VerifiedClaims> {
-        let payload =
-            serde_json::Value::Object(crate::jwt::verify(token, &self.secret).ok()?.into_map());
+        let payload = serde_json::Value::Object(
+            crate::auth::jwt::verify(token, &self.secret)
+                .ok()?
+                .into_map(),
+        );
         let exp = payload.get("exp")?.as_i64()?;
-        if crate::clock::unix_now_for_expiry() >= exp {
+        if crate::core::clock::unix_now_for_expiry() >= exp {
             return None; // expired
         }
         // Absent `typ` is a `JwtBackend::issue` token, which is an access
@@ -1009,16 +998,20 @@ impl AuthBackend for JwtBackend {
             return Err(AuthError::InvalidToken);
         };
 
-        // Revocation, when a store is wired (#1402). Without this the
-        // blacklist is write-only: `revoke()` and `/api/auth/logout` record
-        // a JTI that nothing ever reads, so a "logged out" token keeps
-        // working for its full remaining life.
-        match (self.jti_store.as_ref(), jti.as_deref()) {
-            (Some(store), Some(jti)) if store.is_used(jti).await => {
-                return Err(AuthError::InvalidToken);
-            }
-            (None, Some(_)) => self.warn_unchecked_revocation(),
-            _ => {}
+        // Revocation (#1402): the default store binds to this request's registry.
+        // Cost: one indexed EXISTS on the registry for the `jti` and session family.
+        if let Some(mounted) = super::extractors::MountedTenantContext::of(&parts.extensions) {
+            self.revocations
+                .bind_registry(&mounted.session_keys().registry);
+        }
+        if super::jwt_lifecycle::revoked_in(
+            self.revocations.store(),
+            jti.as_deref(),
+            session.as_ref().map(|s| s.fam.as_str()),
+        )
+        .await
+        {
+            return Err(AuthError::InvalidToken);
         }
 
         let users = super::auth::User::objects()
@@ -1040,7 +1033,8 @@ impl AuthBackend for JwtBackend {
             (Some(session), _) => {
                 let check = super::auth_routes::SessionCheck {
                     pwf_secret: &self.pwf_secret,
-                    families: self.jti_store.as_deref(),
+                    // Checked with the `jti` above.
+                    families: None,
                     cap_secs: None,
                 };
                 session.admits(&check, &user).await
@@ -1072,7 +1066,7 @@ impl AuthBackend for JwtBackend {
 // ------------------------------------------------------------------ helpers
 
 fn extract_bearer(parts: &Parts) -> Result<Option<&str>, AuthError> {
-    Ok(crate::bearer::token(&parts.headers))
+    Ok(crate::auth::bearer::token(&parts.headers))
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -1082,7 +1076,7 @@ mod tests {
     /// The MAC depends on the server key and the secret.
     #[test]
     fn api_key_mac_binds_key_and_secret() {
-        use crate::session::SessionSecret;
+        use crate::auth::signed_cookie::SessionSecret;
         let (a, b) = (
             SessionSecret::from_bytes(vec![1; 32]),
             SessionSecret::from_bytes(vec![2; 32]),
@@ -1100,34 +1094,74 @@ mod tests {
         );
     }
 
-    /// Authenticate `token` twice on `backend`; count revocation warnings.
-    async fn revocation_warnings(backend: &JwtBackend, token: &str) -> usize {
-        let buf = crate::testkit::CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
-        let _g = tracing::subscriber::set_default(subscriber);
-        let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        for _ in 0..2 {
-            let (parts, ()) = axum::http::Request::builder()
-                .header("authorization", format!("Bearer {token}"))
-                .body(())
-                .unwrap()
-                .into_parts();
-            let _ = backend.authenticate(&parts, &pool).await;
-        }
-        buf.contents().matches("not checked for revocation").count()
-    }
-
-    /// #1809 — a revocable token on a backend without a JTI store is not silent.
+    /// A default backend checks the request's registry for revocations: a
+    /// revoked token is refused, and one with a `jti` outside a tenant request.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_revocable_token_without_a_jti_store_warns_once() {
-        let token = super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32])
-            .issue_pair(42)
-            .access;
-        let backend = JwtBackend::new(vec![7u8; 32]);
-        assert_eq!(revocation_warnings(&backend, &token).await, 1);
+    async fn a_default_backend_sees_revocations_in_the_registry() {
+        use crate::tenancy::extractors::DatabaseTenantContext;
+        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        let key = vec![7u8; 32];
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
+            .await
+            .unwrap();
+        let mut user = crate::testkit::user();
+        user.insert(&pool).await.unwrap();
+        let id = *user.id.get().unwrap();
+        let ctx = std::sync::Arc::new(DatabaseTenantContext {
+            pools: std::sync::Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
+                BackendKind::Sqlite,
+            )),
+            resolver: ChainResolver::new(),
+            session_secret: SessionSecret::from_bytes(vec![1; 32]),
+            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
+            registry: pool.clone(),
+        });
+        let backend = JwtBackend::new(key.clone());
+        let check = |token: String| {
+            let (backend, pool, ctx) = (&backend, &pool, ctx.clone());
+            async move {
+                let (mut parts, ()) = axum::http::Request::builder()
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(())
+                    .unwrap()
+                    .into_parts();
+                parts.extensions.insert(ctx);
+                backend
+                    .authenticate(&parts, pool)
+                    .await
+                    .map(|u| u.map(|u| u.id))
+            }
+        };
+        assert_eq!(check(backend.issue(id)).await.ok(), Some(Some(id)));
+
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key);
+        lifecycle.bind_registry(&pool);
+        let access = lifecycle.issue_pair(id).access;
+        assert_eq!(check(access.clone()).await.ok(), Some(Some(id)));
+        assert!(lifecycle.revoke(&access).await);
+        assert!(
+            matches!(check(access).await, Err(AuthError::InvalidToken)),
+            "revoked"
+        );
+        let unbound = JwtBackend::new(vec![7u8; 32]);
+        let token = unbound.issue(id);
+        let (parts, ()) = axum::http::Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert!(
+            matches!(
+                unbound.authenticate(&parts, &pool).await,
+                Err(AuthError::InvalidToken)
+            ),
+            "no registry bound: refused"
+        );
     }
 
     /// The Basic cache key changes with the stored hash and the
@@ -1225,11 +1259,11 @@ mod tests {
     /// before the user lookup: here there is no user table to look in.
     #[tokio::test]
     async fn a_locked_basic_account_is_refused_before_the_lookup() {
-        use crate::login_throttle::LoginRefused;
+        use crate::auth::login_throttle::LoginRefused;
         use base64::Engine as _;
-        let scope = LoginScope::TenantBasic(crate::tenancy::TenantSlug::new(1, "t-prelock"));
-        for _ in 0..crate::account_lockout::DEFAULT_MAX_ATTEMPTS {
-            let a = crate::login_throttle::shared()
+        let scope = LoginScope::TenantBasic(crate::core::tenant::TenantSlug::new(1, "t-prelock"));
+        for _ in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            let a = crate::auth::login_throttle::shared()
                 .begin(&scope, &ClientIp::default(), "locked-user")
                 .await
                 .unwrap();
@@ -1255,25 +1289,27 @@ mod tests {
     #[tokio::test]
     async fn a_parallel_burst_of_api_key_guesses_is_bounded_by_the_ip_limit() {
         let slow = std::sync::Arc::new(
-            crate::login_throttle::counting::CountingWrites::with_read_delay(
+            crate::auth::login_throttle::counting::CountingWrites::with_read_delay(
                 std::time::Duration::from_millis(100),
             ),
         );
         // A window that cannot roll over mid-burst: the per-IP windows line
         // up with the clock, and the slow cache stretches the burst.
-        let limits = crate::login_throttle::LoginLimits {
+        let limits = crate::auth::login_throttle::LoginLimits {
             ip_limit: 3,
             ip_window: std::time::Duration::from_secs(10 * 365 * 24 * 3600),
             ..Default::default()
         };
-        let installed = crate::login_throttle::configure_shared(
-            crate::login_throttle::LoginThrottle::with_cache(limits, slow),
+        let installed = crate::auth::login_throttle::configure_shared(
+            crate::auth::login_throttle::LoginThrottle::with_cache(limits, slow),
         );
         // nextest runs each test in its own process; another gate won here.
         if !installed {
             return;
         }
-        set_api_key_secret(crate::session::SessionSecret::from_bytes(vec![7; 32]));
+        set_api_key_secret(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7; 32],
+        ));
         let (pool, user) = jwt_user("api_key_burst_gate").await;
         crate::testkit::create_tables_for::<ApiKey>(&pool)
             .await
@@ -1340,13 +1376,13 @@ mod tests {
     async fn a_parallel_burst_of_basic_user_guesses_is_bounded_by_the_lock() {
         use base64::Engine as _;
         let slow = std::sync::Arc::new(
-            crate::login_throttle::counting::CountingWrites::with_read_delay(
+            crate::auth::login_throttle::counting::CountingWrites::with_read_delay(
                 std::time::Duration::from_millis(100),
             ),
         );
-        let installed = crate::login_throttle::configure_shared(
-            crate::login_throttle::LoginThrottle::with_cache(
-                crate::login_throttle::LoginLimits::default(),
+        let installed = crate::auth::login_throttle::configure_shared(
+            crate::auth::login_throttle::LoginThrottle::with_cache(
+                crate::auth::login_throttle::LoginLimits::default(),
                 slow,
             ),
         );
@@ -1392,7 +1428,7 @@ mod tests {
                 other => panic!("a wrong password got {:?}", other.map(|u| u.map(|u| u.id))),
             }
         }
-        let max = crate::account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
+        let max = crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
         assert!(misses <= max, "{misses} wrong passwords were checked");
         // In flight, the right one may pass before the lock; it clears nothing.
         match right.await.unwrap() {
@@ -1420,20 +1456,22 @@ mod tests {
     /// so it leaves the per-IP limit as it was; a wrong one is counted.
     #[tokio::test]
     async fn right_api_keys_leave_the_limit_as_it_was() {
-        let limits = crate::login_throttle::LoginLimits {
+        let limits = crate::auth::login_throttle::LoginLimits {
             ip_limit: 3,
             ..Default::default()
         };
         let cache: crate::cache::BoxedCache =
             std::sync::Arc::new(crate::cache::InMemoryCache::new());
-        let installed = crate::login_throttle::configure_shared(
-            crate::login_throttle::LoginThrottle::with_cache(limits, cache),
+        let installed = crate::auth::login_throttle::configure_shared(
+            crate::auth::login_throttle::LoginThrottle::with_cache(limits, cache),
         );
         // nextest runs each test in its own process; another gate won here.
         if !installed {
             return;
         }
-        set_api_key_secret(crate::session::SessionSecret::from_bytes(vec![7; 32]));
+        set_api_key_secret(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7; 32],
+        ));
         let (pool, user) = jwt_user("api_key_quiet_gate").await;
         crate::testkit::create_tables_for::<ApiKey>(&pool)
             .await
@@ -1471,11 +1509,11 @@ mod tests {
     }
 
     /// A user row in a fresh shared in-memory `SQLite`.
-    async fn jwt_user(name: &str) -> (Pool, crate::tenancy::auth::User) {
+    async fn jwt_user(name: &str) -> (Pool, crate::auth::User) {
         let pool = Pool::connect(&format!("sqlite:file:{name}?mode=memory&cache=shared"))
             .await
             .unwrap();
-        crate::testkit::create_tables_for::<crate::tenancy::auth::User>(&pool)
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
             .unwrap();
         let mut user = crate::testkit::user();
@@ -1498,6 +1536,75 @@ mod tests {
         backend.authenticate(&parts, pool).await
     }
 
+    /// A backend with its own store, as no tenant context binds one here.
+    fn test_backend() -> JwtBackend {
+        JwtBackend::new(vec![7u8; 32]).with_jti_store(std::sync::Arc::new(
+            crate::auth::jti_store::InMemoryJtiStore::new(),
+        ))
+    }
+
+    /// Counts lookups, so a test can see how many round trips a request costs.
+    #[derive(Default)]
+    struct CountingStore {
+        inner: crate::auth::jti_store::InMemoryJtiStore,
+        is_used: std::sync::atomic::AtomicUsize,
+        any_used: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::auth::jti_store::JtiStore for CountingStore {
+        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.is_used
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.is_used(jti)
+        }
+        fn mark_used<'a>(
+            &'a self,
+            jti: &'a str,
+            exp: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.inner.mark_used(jti, exp)
+        }
+        fn any_used<'a>(
+            &'a self,
+            jtis: &'a [&'a str],
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.any_used
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.any_used(jtis)
+        }
+    }
+
+    /// A session token's `jti` and family cost one store lookup, and a
+    /// revoked family still refuses it.
+    #[tokio::test]
+    async fn a_session_token_costs_one_revocation_lookup() {
+        use std::sync::atomic::Ordering;
+        let (pool, user) = jwt_user("jwt_one_revocation_lookup").await;
+        let store = std::sync::Arc::new(CountingStore::default());
+        let backend = JwtBackend::new(vec![7u8; 32]).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32])
+            .with_jti_store(store.clone());
+        let session =
+            super::super::auth_routes::RefreshSession::for_user(&backend.pwf_secret, &user);
+        let mut claims = serde_json::Map::new();
+        session.write(&mut claims);
+        let access = lifecycle
+            .issue_access_with(*user.id.get().unwrap(), claims)
+            .unwrap();
+        assert!(bearer(&backend, &access, None, &pool)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(store.is_used.load(Ordering::Relaxed), 0);
+        assert_eq!(store.any_used.load(Ordering::Relaxed), 1);
+        lifecycle
+            .revoke_family(&session.fam, chrono::Utc::now().timestamp() + 60)
+            .await
+            .unwrap();
+        let r = bearer(&backend, &access, None, &pool).await;
+        assert!(matches!(r, Err(AuthError::InvalidToken)), "{r:?}");
+    }
+
     /// The tenant `bearer` binds a slug to: org 1.
     fn acme() -> super::super::TenantSlug {
         super::super::TenantSlug::new(1, "acme")
@@ -1507,7 +1614,7 @@ mod tests {
     /// permission check would match whichever row holds id 0.
     #[test]
     fn an_unsaved_user_is_refused_a_token_not_given_sub_zero() {
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let user = crate::testkit::user();
         assert!(user.id.is_unset());
         assert!(backend.issue_for_user(&user).is_err());
@@ -1520,7 +1627,7 @@ mod tests {
     async fn a_token_of_a_purged_tenant_is_refused_by_its_slug_heir() {
         let (pool, user) = jwt_user("jwt_slug_heir").await;
         let id = *user.id.get().unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let heir = super::super::TenantSlug::new(2, "acme");
         let auth = |token: String| {
             let (backend, pool, heir) = (&backend, &pool, heir.clone());
@@ -1556,7 +1663,7 @@ mod tests {
     async fn issued_tokens_end_with_the_session() {
         let (pool, mut user) = jwt_user("jwt_issue_ends_with_session").await;
         let id = *user.id.get().unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let plain = backend.issue(id);
         let bound = backend.issue_for_tenant(id, &acme());
         assert!(bearer(&backend, &plain, None, &pool)
@@ -1583,10 +1690,11 @@ mod tests {
     #[tokio::test]
     async fn a_user_token_right_after_logout_all_is_accepted() {
         let (pool, mut user) = jwt_user("jwt_after_logout_all").await;
-        let cutoff = crate::session::logout_cutoff_at(None, chrono::Utc::now().timestamp());
+        let cutoff =
+            crate::auth::signed_cookie::logout_cutoff_at(None, chrono::Utc::now().timestamp());
         user.sessions_revoked_at = Some(cutoff);
         user.save(&pool).await.unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         for (token, tenant) in [
             (backend.issue_for_user(&user).unwrap(), None),
             (
@@ -1603,7 +1711,7 @@ mod tests {
     #[tokio::test]
     async fn user_bound_tokens_end_with_the_password_hash() {
         let (pool, mut user) = jwt_user("jwt_user_bound_pwf").await;
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let token = backend.issue_for_tenant_user(&user, &acme()).unwrap();
         assert!(bearer(&backend, &token, Some("acme"), &pool)
             .await
@@ -1619,7 +1727,7 @@ mod tests {
     #[tokio::test]
     async fn a_legacy_token_is_accepted_with_one_warning() {
         let (pool, user) = jwt_user("jwt_legacy_token_warns").await;
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let legacy = backend.sign_payload(&serde_json::json!({
             "sub": *user.id.get().unwrap(),
             "exp": backend.exp(),
@@ -1644,11 +1752,13 @@ mod tests {
         );
     }
 
-    /// A token with no `jti` can't be revoked, so there is nothing to warn about.
-    #[tokio::test]
-    async fn a_token_without_a_jti_stays_silent() {
-        let backend = JwtBackend::new(vec![7u8; 32]);
-        let token = backend.issue(42);
-        assert_eq!(revocation_warnings(&backend, &token).await, 0);
+    /// Every token the backend issues can be revoked.
+    #[test]
+    fn issued_tokens_carry_a_jti() {
+        let backend = test_backend();
+        let payload = crate::auth::jwt::verify(&backend.issue(42), &[7u8; 32])
+            .unwrap()
+            .into_map();
+        assert!(payload.contains_key("jti"), "{payload:?}");
     }
 }

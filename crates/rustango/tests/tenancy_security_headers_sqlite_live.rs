@@ -10,7 +10,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
-use rustango::security_headers::SecurityHeadersLayer;
+use rustango::middleware::security_headers::SecurityHeadersLayer;
 use rustango::sql::sqlx;
 use tower::ServiceExt;
 
@@ -95,7 +95,7 @@ async fn nothing_is_added_without_the_setter() {
 /// too, so the layer cannot sit on the tenant branch alone.
 #[tokio::test]
 async fn the_host_allowlist_covers_the_console() {
-    use rustango::host_validation::AllowedHostsLayer;
+    use rustango::middleware::host_validation::AllowedHostsLayer;
     let (app, _tmp) = build(|b| b.allowed_hosts(AllowedHostsLayer::new(["acme.localhost"]))).await;
     assert_eq!(
         status(&app, "localhost", "/login").await,
@@ -111,7 +111,7 @@ async fn the_host_allowlist_covers_the_console() {
 /// not only on the api routes.
 #[tokio::test]
 async fn the_host_allowlist_covers_both_branches() {
-    use rustango::host_validation::AllowedHostsLayer;
+    use rustango::middleware::host_validation::AllowedHostsLayer;
     let (app, _tmp) =
         build(|b| b.allowed_hosts(AllowedHostsLayer::new(["localhost", ".localhost"]))).await;
     for uri in ["/login", "/app"] {
@@ -133,7 +133,7 @@ async fn the_host_allowlist_covers_both_branches() {
 /// #1700 — plain HTTP is redirected on both branches.
 #[tokio::test]
 async fn the_https_redirect_covers_both_branches() {
-    use rustango::ssl_redirect::SslRedirectLayer;
+    use rustango::middleware::ssl_redirect::SslRedirectLayer;
     let (app, _tmp) = build(|b| b.ssl_redirect(SslRedirectLayer::new())).await;
     for (host, uri) in [
         ("localhost", "/login"),
@@ -182,7 +182,7 @@ async fn a_panic_is_a_500_without_observability() {
 /// and the header's placeholder is filled with that same nonce.
 #[tokio::test]
 async fn the_console_login_passes_a_strict_csp() {
-    use rustango::csp_nonce::CSP_NONCE_PLACEHOLDER;
+    use rustango::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER;
     let csp = format!(
         "default-src 'self'; script-src {CSP_NONCE_PLACEHOLDER}; style-src {CSP_NONCE_PLACEHOLDER}"
     );
@@ -223,7 +223,7 @@ async fn post_status(app: &axum::Router, host: &str, uri: &str, len: usize) -> S
 /// admin, not only the api router.
 #[tokio::test]
 async fn the_body_limit_covers_the_console_and_tenant_admin() {
-    use rustango::body_limit::BodyLimitLayer;
+    use rustango::middleware::body_limit::BodyLimitLayer;
     let (app, _tmp) = build(|b| b.body_limit(BodyLimitLayer::new(64))).await;
     for (host, uri) in [("localhost", "/login"), ("acme.localhost", "/login")] {
         assert_eq!(
@@ -237,7 +237,7 @@ async fn the_body_limit_covers_the_console_and_tenant_admin() {
 /// A raised cap lets the console read a form over axum's 2 MiB default.
 #[tokio::test]
 async fn a_raised_body_limit_reaches_the_console_form() {
-    use rustango::body_limit::BodyLimitLayer;
+    use rustango::middleware::body_limit::BodyLimitLayer;
     let (app, _tmp) = build(|b| b.body_limit(BodyLimitLayer::new(8 << 20))).await;
     assert_ne!(
         post_status(&app, "localhost", "/login", 3 << 20).await,

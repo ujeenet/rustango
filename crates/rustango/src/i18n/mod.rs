@@ -296,6 +296,7 @@ pub fn known_locales() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// usable content locale even when `known == false` — content translation
 /// is code-agnostic; only chrome/plural/RTL degrade.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LocaleInfo {
     /// The queried code, lowercased.
     pub code: String,
@@ -1137,7 +1138,7 @@ fn catalog_files(dir: &Path) -> Result<Vec<(Locale, std::path::PathBuf)>, I18nEr
         let locale = Locale::new(stem);
         if out.iter().any(|(l, _)| *l == locale) {
             tracing::warn!(
-                file = %p.display(),
+                target: "rustango::i18n", file = %p.display(),
                 locale = locale.as_str(),
                 "i18n: duplicate catalog for one locale in the same directory, ignored"
             );

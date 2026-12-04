@@ -4,8 +4,8 @@
 //! ## Why this exists
 //!
 //! The integration suite is shaped by dialect rather than by feature.
-//! Of 211 `*_sqlite_live.rs` files, 17 stems have a sibling
-//! file for another backend and **193 have no MySQL or PG counterpart at
+//! Of 212 `*_sqlite_live.rs` files, 17 stems have a sibling
+//! file for another backend and **194 have no MySQL or PG counterpart at
 //! all** — not because those features are SQLite-only, but because
 //! writing the second and third copy by hand costs more than it returns.
 //! The `orm_*` scenario files already solved this for eight features;
@@ -53,6 +53,7 @@ use crate::sql::Pool;
 
 /// A backend a tri-dialect test can run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Backend {
     /// Reads `DATABASE_URL`. Needs a server.
     Postgres,
@@ -721,6 +722,10 @@ macro_rules! by_dialect {
                 value: $sq,
                 why: $sqw,
             },
+            // `DialectKind` is `#[non_exhaustive]`; the three arms above are
+            // the ones the macro makes the caller spell out.
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("by_dialect!: no arm for this dialect"),
         }
     }};
 }

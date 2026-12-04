@@ -297,7 +297,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cargo-rustango"
-version = "0.73.0"
+version = "0.80.0"
 dependencies = [
  "toml",
 ]
@@ -1882,6 +1882,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2260,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.73.0"
+version = "0.80.0"
 dependencies = [
  "argon2",
  "async-stream",
@@ -2325,8 +2335,9 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.73.0"
+version = "0.80.0"
 dependencies = [
+ "prettyplease",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
@@ -2336,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-orm-macros"
-version = "0.73.0"
+version = "0.80.0"
 dependencies = [
  "rustango",
  "rustango-macros",

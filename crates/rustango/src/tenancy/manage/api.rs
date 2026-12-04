@@ -17,11 +17,11 @@ use std::path::Path;
 
 use sqlx::Database;
 
+use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::{Auto, FetcherPool};
 use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::org::{Org, StorageMode};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 
@@ -35,7 +35,7 @@ use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 pub struct CreateTenantOpts {
     pub mode: StorageMode,
     /// `None` takes the registry's; anything else must equal it.
-    pub backend: Option<crate::tenancy::BackendKind>,
+    pub backend: Option<crate::core::tenant::BackendKind>,
     pub display_name: Option<String>,
     pub schema_name: Option<String>,
     /// An existing database. Database mode needs this or `database_server`.

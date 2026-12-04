@@ -46,7 +46,7 @@ async fn sigterm_drains_the_server_and_the_next_line_runs() {
 
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
-            .with_graceful_shutdown(rustango::shutdown::shutdown_signal())
+            .with_graceful_shutdown(rustango::server::shutdown::shutdown_signal())
             .await
             .expect("serve");
         flag.store(true, Ordering::SeqCst);

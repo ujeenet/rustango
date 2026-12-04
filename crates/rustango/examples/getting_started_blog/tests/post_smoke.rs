@@ -1,6 +1,6 @@
 use getting_started_blog::urls;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 async fn app() -> axum::Router {

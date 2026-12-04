@@ -6,7 +6,7 @@ use std::io::Write;
 use sqlx::Database;
 
 use crate::core::ModelScope;
-use crate::prunable::PruneOptions;
+use crate::orm::prunable::PruneOptions;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 
@@ -32,7 +32,7 @@ where
             _ => rest.push(arg.clone()),
         }
     }
-    let parsed = crate::migrate::manage::parse_prune_args(&rest)?;
+    let parsed = crate::manage::migrate::parse_prune_args(&rest)?;
     if parsed.help {
         writeln!(w, "{USAGE}")?;
         writeln!(w)?;
@@ -59,7 +59,7 @@ where
     };
     // The tables `scope` owns that the flags select; `None` when none are left.
     let opts_for = |scope: ModelScope| -> Option<PruneOptions> {
-        let only: Vec<String> = crate::prunable::names_in_scope(scope)
+        let only: Vec<String> = crate::orm::prunable::names_in_scope(scope)
             .into_iter()
             .filter(|n| parsed.only.is_empty() || parsed.only.iter().any(|o| o == n))
             .filter(|n| !parsed.except.iter().any(|e| e == n))
@@ -76,7 +76,7 @@ where
         writeln!(w, "registry:")?;
         match opts_for(ModelScope::Registry) {
             Some(opts) => {
-                crate::migrate::manage::run_prune(&pools.registry_pool(), &opts, pretend, w)
+                crate::manage::migrate::run_prune(&pools.registry_pool(), &opts, pretend, w)
                     .await?;
             }
             None => writeln!(w, "  no matching registry prunable models")?,
@@ -92,7 +92,7 @@ where
     if let Some(org) = org {
         let (pool, own) = pools.operator_pool_dyn(&org).await?;
         writeln!(w, "tenant {}:", org.slug)?;
-        let r = crate::migrate::manage::run_prune(&pool, &opts, pretend, w).await;
+        let r = crate::manage::migrate::run_prune(&pool, &opts, pretend, w).await;
         if own {
             pool.close().await;
         }
@@ -103,7 +103,7 @@ where
         let opts = opts.clone();
         async move {
             let mut out = Vec::new();
-            crate::migrate::manage::run_prune(&pool, &opts, pretend, &mut out)
+            crate::manage::migrate::run_prune(&pool, &opts, pretend, &mut out)
                 .await
                 .map(|()| out)
         }

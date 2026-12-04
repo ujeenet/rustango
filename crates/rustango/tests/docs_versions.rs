@@ -72,7 +72,7 @@ fn published_pages(root: &Path) -> HashSet<String> {
 /// Does `line` use `rustango` as a word, rather than as part of a longer
 /// identifier?
 ///
-/// `rustango 0.44.0` yes; `rustango::openapi` and `cargo-rustango` no —
+/// `rustango 0.44.0` yes; `rustango::api::openapi` and `cargo-rustango` no —
 /// a `use` line naming a module is not the framework announcing its
 /// version, and that distinction is what keeps
 /// `OpenApiSpec::new("Blog API", "1.0.0")` out of the results.
@@ -345,7 +345,7 @@ mod tests {
         assert!(names_rustango(r#""name": "rustango", "version": "0.44.0""#));
         // A module path or the scaffolder binary is not the framework
         // announcing a version.
-        assert!(!names_rustango("use rustango::openapi::OpenApiSpec;"));
+        assert!(!names_rustango("use rustango::api::openapi::OpenApiSpec;"));
         assert!(!names_rustango("cargo install cargo-rustango"));
     }
 
@@ -369,7 +369,7 @@ mod tests {
     /// rustango. Flagging this is what would get the test deleted.
     #[test]
     fn a_readers_own_api_version_is_not_claimed() {
-        let text = "```rust\nuse rustango::openapi::OpenApiSpec;\n\
+        let text = "```rust\nuse rustango::api::openapi::OpenApiSpec;\n\
                     let spec = OpenApiSpec::new(\"Blog API\", \"1.0.0\");\n```";
         assert!(claimed_versions(text).is_empty());
     }

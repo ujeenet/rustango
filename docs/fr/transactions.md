@@ -95,6 +95,12 @@ Ceux-ci s'exécutent **hors** du bloc, sur leur propre connexion :
 un pool connecté à part (même vers la même base). Ils ne voient pas les
 écritures du bloc et peuvent attendre des verrous qu'il détient.
 
+`transaction_pool` et `write_transaction` sur le pool du bloc renvoient
+`ExecError::InAtomic` : une seconde transaction ne verrait pas les lignes du
+bloc et, sur un pool à une connexion, attendrait sans fin. Utilisez un `atomic`
+imbriqué, ou `own_transaction(&pool)` pour un travail qui doit committer seul,
+quoi que fasse le bloc. Il prend une seconde connexion.
+
 Un `DatabaseCache` sur le pool du bloc lit dans le bloc et met ses écritures
 en file jusqu'à la fin du bloc ; il y refuse `incr`, `add` et le DDL. Un
 changement du registre de tenancy dans un bloc sur le pool du registre est
@@ -276,8 +282,10 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   sérialisable. Sans niveau, le bloc utilise la valeur par défaut du serveur
   (PostgreSQL : read committed ; MySQL : repeatable read).
 - **Les paramètres** (`TxSetting`) sont propres à PostgreSQL, par exemple
-  `app.account_id` pour les politiques de sécurité de ligne. Chacun est fixé
-  avec `set_config(name, value, true)` et disparaît à la fin du bloc. La valeur
+  `app.account_id` pour les politiques de sécurité de ligne. Tous sont fixés en
+  une seule instruction après `BEGIN`, avec `set_config(name, value, true)`, et
+  disparaissent à la fin du bloc. Un même nom donné deux fois garde la dernière
+  valeur. La valeur
   est liée. Le nom doit contenir un point (`prefix.name`), chaque partie étant un
   identifiant simple ; `search_path` ou `role` renvoient donc
   `ExecError::InvalidTxSetting`. Sur MySQL et SQLite, les paramètres renvoient
@@ -292,7 +300,8 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 dans un bloc sur `pool` (ou un clone), si bien que les appels de l'ORM qui
 reçoivent `pool` s'exécutent sur sa transaction. Il vaut `false` hors d'un bloc
 et pour tout autre pool. Il reste `true` dans un bloc qui a échoué ou s'est
-terminé tôt.
+terminé tôt. Une requête d'écriture sous `atomic_requests` compte comme un
+bloc ; une tâche lancée avec `tokio::spawn` et le travail `outside_atomic` non.
 
 ## Get or create dans une transaction
 
@@ -513,7 +522,7 @@ n'est pas 2xx ni 3xx, ou un panic, annule toutes les écritures que le handler y
 a faites.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.

@@ -4,7 +4,7 @@
 //! * POST /accounts/login    — verify password, mint HS256 JWT
 //! * GET  /accounts/me       — Bearer-token-authenticated user lookup
 //!
-//! Exercises `rustango::passwords::{hash, verify}` + `rustango::jwt::{encode, decode}`
+//! Exercises `rustango::auth::passwords::{hash, verify}` + `rustango::auth::jwt::{encode, decode}`
 //! end-to-end. The JWT secret is read from `SHOWCASE_JWT_SECRET` so
 //! the playwright suite can pre-set it; falls back to a random
 //! per-process secret if unset (rejects any token after restart).
@@ -17,27 +17,11 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Op;
-use rustango::jwt::{decode, encode, Claims};
-use rustango::passwords;
+use rustango::auth::jwt::{decode, encode, Claims};
+use rustango::auth::passwords;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 use super::models::User;
-
-#[cfg(feature = "postgres")]
-type AttachedPool = sqlx::PgPool;
-#[cfg(not(feature = "postgres"))]
-type AttachedPool = Pool;
-
-fn into_pool(p: &AttachedPool) -> Pool {
-    #[cfg(feature = "postgres")]
-    {
-        Pool::from(p.clone())
-    }
-    #[cfg(not(feature = "postgres"))]
-    {
-        p.clone()
-    }
-}
 
 #[must_use]
 pub fn api() -> Router {
@@ -53,7 +37,7 @@ fn jwt_secret() -> &'static [u8] {
     static SECRET: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     SECRET.get_or_init(|| match std::env::var("SHOWCASE_JWT_SECRET") {
         Ok(s) if !s.is_empty() => s.into_bytes(),
-        _ => rustango::random::get_random_token_urlsafe(64).into_bytes(),
+        _ => rustango::crypto::random::get_random_token_urlsafe(64).into_bytes(),
     })
 }
 
@@ -85,10 +69,9 @@ impl From<&User> for UserOut {
 }
 
 async fn register(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<RegisterIn>,
 ) -> Result<(StatusCode, Json<UserOut>), (StatusCode, String)> {
-    let pool = into_pool(&pool);
 
     if input.password.len() < 8 {
         return Err((
@@ -146,10 +129,9 @@ struct LoginOut {
 }
 
 async fn login(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     Json(input): Json<LoginIn>,
 ) -> Result<Json<LoginOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
     let mut rows: Vec<User> = User::objects()
         .filter_op("username", Op::Eq, input.username.clone())
         .fetch(&pool)
@@ -186,10 +168,9 @@ async fn login(
 }
 
 async fn me(
-    Extension(pool): Extension<AttachedPool>,
+    Extension(pool): Extension<Pool>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<UserOut>, (StatusCode, String)> {
-    let pool = into_pool(&pool);
 
     let token = headers
         .get(header::AUTHORIZATION)

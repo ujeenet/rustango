@@ -300,7 +300,7 @@ fn read_new_password_on(
     if skip_validation {
         return Ok(password);
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&password) {
+    if let Err(e) = crate::auth::password_validators::check_builtin_form_password(&password) {
         if interactive {
             console.warn(&format!("error: {}", e.message));
             let answer = console
@@ -401,7 +401,7 @@ mod tests {
                 ),
                 "{weak} was accepted"
             );
-            assert!(!crate::passwords::strength_score(weak).is_empty());
+            assert!(!crate::auth::passwords::strength_score(weak).is_empty());
         }
         let strong = "Tr0ub4dor&3-Battery";
         assert_eq!(

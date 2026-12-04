@@ -326,6 +326,7 @@ impl Validator {
 /// Backends recognized by [`DatabaseUrlBuilder`] and
 /// [`database_url_from_env`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DbDriver {
     Postgres,
     Mysql,
@@ -831,16 +832,25 @@ mod tests {
     use super::*;
 
     fn with_env<F: FnOnce()>(name: &str, value: &str, f: F) {
-        let _g = crate::error::test_env::lock();
-        std::env::set_var(name, value);
+        let mut g = crate::error::test_env::lock();
+        g.set(name, value);
         f();
-        std::env::remove_var(name);
     }
 
     fn without_env<F: FnOnce()>(name: &str, f: F) {
-        let _g = crate::error::test_env::lock();
-        std::env::remove_var(name);
+        let mut g = crate::error::test_env::lock();
+        g.remove(name);
         f();
+    }
+
+    /// Lock, then clear the DB vars: the developer's shell may export
+    /// `DATABASE_URL`. Restored on drop.
+    fn db_env() -> crate::error::test_env::EnvGuard {
+        let mut g = crate::error::test_env::lock();
+        for n in DB_VARS {
+            g.remove(n);
+        }
+        g
     }
 
     /// With no bind configured, only the deployed tiers listen on every interface.
@@ -967,16 +977,14 @@ mod tests {
     #[test]
     fn validator_check_passes_when_all_required_set() {
         // Set both vars inline: nesting `with_env` would deadlock.
-        let _g = crate::error::test_env::lock();
-        std::env::set_var("RUSTANGO_TEST_VALID_DB", "x");
-        std::env::set_var("RUSTANGO_TEST_VALID_KEY", "y");
+        let mut g = crate::error::test_env::lock();
+        g.set("RUSTANGO_TEST_VALID_DB", "x");
+        g.set("RUSTANGO_TEST_VALID_KEY", "y");
         let v = Validator::new()
             .require("RUSTANGO_TEST_VALID_DB", "db url")
             .require("RUSTANGO_TEST_VALID_KEY", "key");
         assert!(v.check().is_empty());
         assert!(v.check_or_error().is_ok());
-        std::env::remove_var("RUSTANGO_TEST_VALID_DB");
-        std::env::remove_var("RUSTANGO_TEST_VALID_KEY");
     }
 
     #[test]
@@ -1081,31 +1089,6 @@ mod tests {
         ));
     }
 
-    /// Drop guard that puts a set of env vars back as it found them.
-    /// The developer's shell may already export `DATABASE_URL`.
-    struct EnvSnapshot {
-        saved: Vec<(&'static str, Option<String>)>,
-    }
-    impl EnvSnapshot {
-        fn capture(names: &[&'static str]) -> Self {
-            let saved = names.iter().map(|n| (*n, std::env::var(n).ok())).collect();
-            for n in names {
-                std::env::remove_var(n);
-            }
-            Self { saved }
-        }
-    }
-    impl Drop for EnvSnapshot {
-        fn drop(&mut self) {
-            for (name, prev) in &self.saved {
-                match prev {
-                    Some(v) => std::env::set_var(name, v),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-
     const DB_VARS: &[&str] = &[
         "DATABASE_URL",
         "DB_DRIVER",
@@ -1121,51 +1104,46 @@ mod tests {
 
     #[test]
     fn database_url_from_env_prefers_database_url() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DATABASE_URL", "postgres://x@y:1/z");
+        let mut g = db_env();
+        g.set("DATABASE_URL", "postgres://x@y:1/z");
         let url = database_url_from_env().unwrap();
         assert_eq!(url, "postgres://x@y:1/z");
     }
 
     #[test]
     fn database_url_normalizes_postgresql_scheme() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DATABASE_URL", "postgresql://x@y:1/z");
+        let mut g = db_env();
+        g.set("DATABASE_URL", "postgresql://x@y:1/z");
         let url = database_url_from_env().unwrap();
         assert_eq!(url, "postgres://x@y:1/z");
     }
 
     #[test]
     fn database_url_assembles_from_split_vars() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DB_HOST", "db.example.com");
-        std::env::set_var("DB_PORT", "6543");
-        std::env::set_var("DB_USER", "app");
-        std::env::set_var("DB_PASSWORD", "p@ss");
-        std::env::set_var("DB_NAME", "appdb");
+        let mut g = db_env();
+        g.set("DB_HOST", "db.example.com");
+        g.set("DB_PORT", "6543");
+        g.set("DB_USER", "app");
+        g.set("DB_PASSWORD", "p@ss");
+        g.set("DB_NAME", "appdb");
         let url = database_url_from_env().unwrap();
         assert_eq!(url, "postgres://app:p%40ss@db.example.com:6543/appdb");
     }
 
     #[test]
     fn database_url_assembles_mysql_when_driver_set() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DB_DRIVER", "mysql");
-        std::env::set_var("DB_USER", "u");
-        std::env::set_var("DB_NAME", "d");
+        let mut g = db_env();
+        g.set("DB_DRIVER", "mysql");
+        g.set("DB_USER", "u");
+        g.set("DB_NAME", "d");
         let url = database_url_from_env().unwrap();
         assert_eq!(url, "mysql://u@localhost:3306/d");
     }
 
     #[test]
     fn database_url_errors_when_required_missing() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DB_NAME", "x");
+        let mut g = db_env();
+        g.set("DB_NAME", "x");
         // DB_USER missing
         let err = database_url_from_env().unwrap_err();
         match err {
@@ -1425,11 +1403,10 @@ mod tests {
 
     #[test]
     fn database_url_errors_on_bad_driver() {
-        let _g = crate::error::test_env::lock();
-        let _snap = EnvSnapshot::capture(DB_VARS);
-        std::env::set_var("DB_DRIVER", "oracle");
-        std::env::set_var("DB_USER", "u");
-        std::env::set_var("DB_NAME", "d");
+        let mut g = db_env();
+        g.set("DB_DRIVER", "oracle");
+        g.set("DB_USER", "u");
+        g.set("DB_NAME", "d");
         let err = database_url_from_env().unwrap_err();
         assert!(matches!(err, EnvError::UnsupportedDriver(_)));
     }

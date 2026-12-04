@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::post;
 use axum::Router;
-use rustango::hmac_auth::{sign_now, HmacAuthLayer, KeyResolver};
+use rustango::auth::hmac_auth::{sign_now, HmacAuthLayer, KeyResolver};
 use tower::{Layer, ServiceExt};
 
 const KEY_ID: &str = "k_demo";

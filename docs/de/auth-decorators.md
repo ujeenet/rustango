@@ -8,7 +8,7 @@ beantwortet (API-Ablauf) —, bevor sie je den Handler erreichen.
 
 [![Zugriffs-Dekoratoren: login_required leitet anonyme Browser per 302 auf /login?next= um, die _or_403-Familie gibt 401/403 für APIs zurück, superuser_required sichert nach Rolle ab](../img/auth-decorators.png)](../img/auth-decorators.png)
 
-> **Quelle:** `rustango::auth_decorators` (`login_required`, `login_required_or_401`,
+> **Quelle:** `rustango::auth::decorators` (`login_required`, `login_required_or_401`,
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + die `_or_403`-Varianten; `safe_next`, `extract_next`) —
 > die Gatter liegen hinter dem Feature `tenancy` und funktionieren nur unter dem
@@ -49,7 +49,7 @@ beantwortet (API-Ablauf) —, bevor sie je den Handler erreichen.
 ## Schnellstart
 
 ```rust
-use rustango::auth_decorators::login_required;
+use rustango::auth::decorators::login_required;
 
 // Scope the gate to a sub-router (the idiomatic shape):
 let private = Router::new()
@@ -110,7 +110,7 @@ Alle sind tower-Layer — `.layer(...)` sie auf einen Router oder Sub-Router.
 sodass Sie über jedes Feld absichern können:
 
 ```rust
-use rustango::auth_decorators::{user_passes_test, superuser_required_or_403};
+use rustango::auth::decorators::{user_passes_test, superuser_required_or_403};
 
 // Staff-only sub-router (browser):
 let staff = Router::new()
@@ -138,8 +138,8 @@ zusätzlich den `Tenant`-Extraktor auf, sodass Routen, die es verwenden, unter d
 Mandantenkontext eingehängt werden müssen:
 
 ```rust
-use rustango::auth_decorators::permission_required;
-use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
+use rustango::auth::decorators::permission_required;
+use rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
 
 let admin = Router::new()
     .route("/admin", get(dashboard))
@@ -157,7 +157,7 @@ spiegeln, ist ein lehrbuchmäßiges Open-Redirect-Loch (Phishing). `safe_next` i
 der Schutz:
 
 ```rust
-use rustango::auth_decorators::{extract_next, safe_next};
+use rustango::auth::decorators::{extract_next, safe_next};
 
 async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Response {
     // … verify credentials, set the session …

@@ -186,7 +186,7 @@ Vous pouvez **mélanger les trois** dans un même queryset.
 
 ```rust
 use axum::http::StatusCode;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 
 async fn handler() -> Result<Json<Post>, ApiError> {
     let post = Post::objects().find(1, &pool).await
@@ -291,7 +291,7 @@ quiconque s'en retire à connaître toute la liste.
 Pour réduire un binaire qui n'a pas besoin de tout, désactivez les valeurs par défaut et ne listez que ce que vous utilisez :
 
 ```toml
-rustango = { version = "0.73", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

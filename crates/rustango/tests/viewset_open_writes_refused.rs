@@ -3,11 +3,11 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "runtime"))]
 
+use rustango::api::viewset::ViewSet;
+#[cfg(feature = "tenancy")]
+use rustango::api::viewset::ViewSetPerms;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::viewset::ViewSet;
-#[cfg(feature = "tenancy")]
-use rustango::viewset::ViewSetPerms;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

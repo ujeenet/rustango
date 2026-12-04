@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use rustango::core::SqlValue;
 use rustango::sql::Pool;
-use rustango::template_views::{BulkActionFuture, ListView, TenantBulkActionPoolFn};
+use rustango::templates::views::{BulkActionFuture, ListView, TenantBulkActionPoolFn};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

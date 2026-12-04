@@ -13,7 +13,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::contenttypes::{self, ContentType};
+use rustango::orm::contenttypes::{self, ContentType};
 use rustango::sql::{sqlx, Auto};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -340,7 +340,7 @@ async fn ensure_seeded_skips_content_type_table_itself() {
 
 #[test]
 fn generic_foreign_key_constructs_and_compares() {
-    use rustango::contenttypes::GenericForeignKey;
+    use rustango::orm::contenttypes::GenericForeignKey;
     let g = GenericForeignKey::new(7, 42);
     assert_eq!(g.content_type_id, 7);
     assert_eq!(g.object_pk, 42);
@@ -350,7 +350,7 @@ fn generic_foreign_key_constructs_and_compares() {
 
 #[tokio::test]
 async fn for_target_resolves_via_content_type() {
-    use rustango::contenttypes::GenericForeignKey;
+    use rustango::orm::contenttypes::GenericForeignKey;
     let _g = ct_lock().lock().await;
     let Some(pool) = fresh_pool().await else {
         eprintln!("DATABASE_URL unset — skipping");
@@ -442,7 +442,7 @@ async fn prefetch_soft_short_circuits_on_empty_parent_list() {
 
 #[tokio::test]
 async fn prefetch_generic_hydrates_typed_targets() {
-    use rustango::contenttypes::GenericForeignKey;
+    use rustango::orm::contenttypes::GenericForeignKey;
     let _g = ct_lock().lock().await;
     let Some(pool) = fresh_pool().await else {
         eprintln!("DATABASE_URL unset — skipping");

@@ -183,7 +183,7 @@ repeated to repair a stretch of rows in one command.
 
 ## Migrate signals
 
-`rustango::signals::migrate::connect_pre_migrate` and `connect_post_migrate`
+`rustango::orm::signals::migrate::connect_pre_migrate` and `connect_post_migrate`
 receivers run before and after a migrate run. Their context carries
 the run's `pool` and its `tenant` slug (`None` for the registry or a
 single-database run). A tenant run sends once per tenant with that tenant's

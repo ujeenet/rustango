@@ -11,18 +11,35 @@
 //! Grep, not expansion: a consumer-side check needs a fixture crate
 //! built without rustango's default features.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `cfg(feature = "postgres")` occurrences left in the macro source.
 /// Lower it when one goes; never raise it.
 const POSTGRES_ARMS_LEFT: usize = 3;
 
+/// Every `.rs` file under the macro crate's `src/`, concatenated.
 fn macro_source() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    fn walk(dir: &Path, out: &mut String) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("rustango-macros/src/lib.rs");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+        .join("rustango-macros/src");
+    let mut body = String::new();
+    walk(&src, &mut body);
+    body
 }
 
 #[test]
@@ -31,7 +48,7 @@ fn macro_emits_no_mysql_or_sqlite_cfg_arms() {
     for needle in [r#"cfg(feature = "mysql")"#, r#"cfg(feature = "sqlite")"#] {
         assert!(
             !body.contains(needle),
-            "rustango-macros/src/lib.rs contains `{needle}`: backend cfgs must not be \
+            "rustango-macros/src contains `{needle}`: backend cfgs must not be \
              emitted into consumer code. Gate inside rustango and call it unconditionally."
         );
     }
@@ -44,7 +61,7 @@ fn macro_emits_no_new_postgres_cfg_arms() {
         .count();
     assert_eq!(
         n, POSTGRES_ARMS_LEFT,
-        "`cfg(feature = \"postgres\")` count in rustango-macros/src/lib.rs changed: gate new \
+        "`cfg(feature = \"postgres\")` count in rustango-macros/src changed: gate new \
          backend code inside rustango, and lower POSTGRES_ARMS_LEFT when one goes."
     );
 }

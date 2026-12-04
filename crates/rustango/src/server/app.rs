@@ -39,8 +39,8 @@ pub struct AppBuilder {
     api: Option<Router>,
     schemas: Vec<&'static ModelSchema>,
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::errors::ErrorPagesLayer>,
-    atomic_requests: Option<crate::atomic_request::AtomicRequests>,
+    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
+    atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
 }
 
 impl AppBuilder {
@@ -169,9 +169,12 @@ impl AppBuilder {
 
     /// Run each write request to `api` in one `atomic` block on the pool: a
     /// response that is not 2xx/3xx, or a panic, rolls back every write it
-    /// made there. See [`crate::atomic_request`].
+    /// made there. See [`crate::middleware::atomic_request`].
     #[must_use]
-    pub fn atomic_requests(mut self, requests: crate::atomic_request::AtomicRequests) -> Self {
+    pub fn atomic_requests(
+        mut self,
+        requests: crate::middleware::atomic_request::AtomicRequests,
+    ) -> Self {
         self.atomic_requests = Some(requests);
         self
     }
@@ -180,7 +183,7 @@ impl AppBuilder {
     /// error page. Off by default.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::errors::ErrorPagesLayer) -> Self {
+    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
         self
     }
@@ -199,9 +202,13 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let app = self.into_app();
-        let listener = crate::shutdown::bind_announced(addr, None).await?;
-        crate::shutdown::serve_until_drained(listener, app, crate::shutdown::DEFAULT_DRAIN_TIMEOUT)
-            .await?;
+        let listener = crate::server::shutdown::bind_announced(addr, None).await?;
+        crate::server::shutdown::serve_until_drained(
+            listener,
+            app,
+            crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
+        )
+        .await?;
         Ok(())
     }
 
@@ -210,7 +217,8 @@ impl AppBuilder {
         let app = self.api.unwrap_or_else(Router::new);
         let app = match &self.atomic_requests {
             Some(requests) => app.layer(
-                crate::atomic_request::AtomicRequestLayer::new(self.pool.clone()).with(requests),
+                crate::middleware::atomic_request::AtomicRequestLayer::new(self.pool.clone())
+                    .with(requests),
             ),
             None => app,
         };
@@ -219,7 +227,7 @@ impl AppBuilder {
         // Outside the panic guard, so its 500 is dressed too.
         #[cfg(feature = "template_views")]
         if let Some(layer) = self.error_pages {
-            use crate::errors::ErrorPagesRouterExt as _;
+            use crate::http::error_pages::ErrorPagesRouterExt as _;
             return app.error_pages(layer);
         }
         app
@@ -276,7 +284,10 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], crate::error::OPAQUE_SERVER_ERROR.as_bytes());
+        assert_eq!(
+            &body[..],
+            crate::error::body::OPAQUE_SERVER_ERROR.as_bytes()
+        );
     }
 
     /// #2168 — a user layer added after `catch_panics` sees the panic 500.

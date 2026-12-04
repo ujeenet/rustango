@@ -21,10 +21,10 @@ use super::{
     urlencoding_lite, ConsoleState,
 };
 use crate::admin::totp_store::Stored;
-use crate::login_throttle::CodeStep;
-use crate::session::PendingSecondFactor as Pending;
+use crate::auth::login_throttle::CodeStep;
+use crate::auth::signed_cookie::PendingSecondFactor as Pending;
+use crate::auth::totp::TotpSecret;
 use crate::tenancy::{auth, operator_totp};
-use crate::totp::TotpSecret;
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
 /// Domain tag: a pending cookie is never a valid MAC of a session.
@@ -134,7 +134,7 @@ fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(max_age))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -146,7 +146,8 @@ fn code_url(next: &str) -> String {
 
 /// Key for the rehash sealed in the pending cookie, apart from the session MAC.
 fn upgrade_key(state: &ConsoleState) -> String {
-    let key = crate::session::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
+    let key =
+        crate::auth::signed_cookie::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
 }
 
@@ -163,7 +164,7 @@ pub(super) fn challenge(
     };
     let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
     pending.upgrade = op.upgrade().and_then(|new| {
-        crate::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
+        crate::crypto::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
     });
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
@@ -181,7 +182,7 @@ async fn pending_operator(
 ) -> Option<auth::PasswordVerified<auth::Operator>> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let pending = crate::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+    let pending = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
         .and_then(|v| Pending::open(&state.session_secret, TAG, v))?;
     let op = auth::Operator::objects()
         .where_(auth::Operator::id.eq(pending.uid))
@@ -191,7 +192,7 @@ async fn pending_operator(
         .into_iter()
         .next()?;
     let upgrade = pending.upgrade.as_deref().and_then(|sealed| {
-        let new = crate::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
+        let new = crate::crypto::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
         String::from_utf8(new).ok()
     });
     (op.active
@@ -209,7 +210,7 @@ fn expired(next: &str) -> Response<Body> {
 }
 
 fn otpauth(state: &ConsoleState, op: &auth::Operator, secret: &TotpSecret) -> String {
-    crate::totp::otpauth_url(&state.op_brand.name, &op.username, secret)
+    crate::auth::totp::otpauth_url(&state.op_brand.name, &op.username, secret)
 }
 
 /// The secret an enrollment shows: the one in progress, else a new one.
@@ -217,7 +218,7 @@ async fn enrollment_secret(
     state: &ConsoleState,
     op: &auth::Operator,
 ) -> Result<TotpSecret, &'static str> {
-    if crate::aead::key_status() == crate::aead::KeyStatus::Missing {
+    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
         return Err("RUSTANGO_SECRET_KEY is not set, so a second factor cannot be stored.");
     }
     state.totp.ensure(&state.registry).await;
@@ -327,13 +328,13 @@ pub(super) struct CodeInput {
 
 pub(super) async fn code_submit(
     State(state): State<ConsoleState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
 ) -> Response<Body> {
-    use crate::login_throttle::LoginScope;
-    use crate::signals::auth::{
+    use crate::auth::login_throttle::LoginScope;
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
     let next = sanitize_next(form.next.as_deref());
@@ -345,7 +346,7 @@ pub(super) async fn code_submit(
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let attempt = match crate::login_throttle::shared()
+    let attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Operator, &ip, &op.username)
         .await
     {
@@ -445,7 +446,7 @@ fn account_page(
     // Without a key the "Set it up" link leads back here; say what to do instead.
     ctx.insert(
         "key_missing",
-        &(crate::aead::key_status() == crate::aead::KeyStatus::Missing),
+        &(crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing),
     );
     no_store(render(state, "op_totp.html", &ctx))
 }
@@ -478,23 +479,23 @@ pub(super) struct AccountInput {
 
 async fn begin(
     op: &auth::Operator,
-    ip: &crate::login_throttle::ClientIp,
-) -> Result<crate::login_throttle::LoginAttempt, Response<Body>> {
-    crate::login_throttle::shared()
+    ip: &crate::auth::login_throttle::ClientIp,
+) -> Result<crate::auth::login_throttle::LoginAttempt, Response<Body>> {
+    crate::auth::login_throttle::shared()
         .begin(
-            &crate::login_throttle::LoginScope::Operator,
+            &crate::auth::login_throttle::LoginScope::Operator,
             ip,
             &op.username,
         )
         .await
-        .map_err(crate::login_throttle::LoginRefused::into_response)
+        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
 }
 
 /// `POST /account/totp`: confirm the enrollment with a code.
 pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -543,7 +544,7 @@ pub(super) async fn account_confirm(
 pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
@@ -640,7 +641,7 @@ mod missing_table_tests {
     /// The table exists but the device row does not decode: refused.
     async fn an_unreadable_table_is_refused(pool: &Pool) {
         use crate::sql::UpdaterPool as _;
-        crate::aead::set_test_key();
+        crate::crypto::aead::set_test_key();
         let db = OwnDatabase::on(pool).await;
         let pool = &db.pool;
         operator_totp::ensure_table(pool).await.unwrap();

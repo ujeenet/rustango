@@ -9,7 +9,7 @@
 //! A tenant role creates nothing: no trigger, function, table or temp object
 //! the registry login could later run or resolve.
 
-use crate::session::{SessionSecret, SessionSecretError};
+use crate::auth::signed_cookie::{SessionSecret, SessionSecretError};
 use crate::sql::server::{Login, LoginName, LoginPassword};
 use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
@@ -58,7 +58,7 @@ pub(crate) fn load_secret() -> Result<RoleSecrets, String> {
                  derive from it ({HINT}), or turn off TenantPoolsConfig::schema_tenant_roles"
             ))
         }
-        Err(_) => crate::session::load_or_create_key_file(
+        Err(_) => crate::private_file::load_or_create_key_file(
             std::path::Path::new(ROLE_KEY_PATH),
             "tenant role secret",
             ROLE_SECRET_ENV,
@@ -95,7 +95,7 @@ impl TenantRole {
     pub(crate) fn derive(secret: &SessionSecret, database: &str, schema: &str) -> Self {
         use base64::Engine as _;
         let name = role_name(database, schema);
-        let mac = crate::session::sign_tagged(secret, PASSWORD_TAG, name.as_bytes());
+        let mac = crate::auth::signed_cookie::sign_tagged(secret, PASSWORD_TAG, name.as_bytes());
         let password = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac);
         Self {
             login: Login::new(LoginName::new(&name).expect("`rgo_t_<hex>` is a valid login")),

@@ -1,0 +1,22 @@
+fn main() -> ::std::process::ExitCode {
+    {
+        let _ = ::rustango::__rt::logging::Setup::new()
+            .with_default_env_filter(::rustango::__rt::runtime::main_default_filter())
+            .with_format(::rustango::__rt::runtime::main_format())
+            .install();
+    }
+    async fn __rustango_main_body() -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+    ::rustango::__rt::runtime::run_on_main_thread(
+        ::rustango::__rt::runtime::MAIN_STACK_SIZE,
+        || {
+            let __rt = ::rustango::__rt::runtime::tokio::runtime::Builder::new_multi_thread()
+                .thread_stack_size(::rustango::__rt::runtime::MAIN_STACK_SIZE)
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime");
+            ::std::process::Termination::report(__rt.block_on(__rustango_main_body()))
+        },
+    )
+}

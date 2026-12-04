@@ -536,7 +536,7 @@ where
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     let done = exec.execute(q);
     Box::pin(async move { Ok(done.await?.rows_affected()) })
 }
@@ -555,7 +555,7 @@ where
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     let done = exec.execute(q);
     Box::pin(async move { Ok(done.await?.rows_affected()) })
 }
@@ -574,7 +574,7 @@ where
         Ok(q) => q,
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
-    crate::test_assertions::query_counter::bump();
+    crate::sql::query_counter::bump();
     let done = exec.execute(q);
     Box::pin(async move { Ok(done.await?.rows_affected()) })
 }
@@ -780,8 +780,9 @@ enum WriteTxConn {
 pub async fn write_tx(pool: &Pool) -> Result<WriteTx, ExecError> {
     match atomic::join(pool, Stmt::Write).await {
         Some(w) => Ok(WriteTx(WriteTxConn::Joined(w?))),
+        // No block on `pool`: the write's own transaction.
         None => Ok(WriteTx(WriteTxConn::Own(
-            super::write_transaction(pool).await?,
+            super::tx::begin(pool, true).await?,
         ))),
     }
 }
@@ -1224,7 +1225,7 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
                 ));
             }
             let stmt = stmts.remove(0);
-            crate::test_assertions::query_counter::bump();
+            crate::sql::query_counter::bump();
             let q = super::bind_pg(sqlx::query(&stmt.sql), stmt.params, &NO_TEMPS)?;
             if !returns {
                 q.execute(self).await?;

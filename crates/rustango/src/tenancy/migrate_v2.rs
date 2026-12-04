@@ -7,8 +7,8 @@ use std::path::Path;
 use sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
+use crate::core::tenant::{Org, StorageMode};
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::LockScope;
 
@@ -1215,7 +1215,7 @@ where
     match c.target {
         Chain::Database => {
             let name = c.database.clone().unwrap_or_default();
-            match crate::databases::get(&name) {
+            match crate::orm::databases::get(&name) {
                 Some(pool) => {
                     if behind_on(pool).await? {
                         behind.push(format!("database `{name}`"));

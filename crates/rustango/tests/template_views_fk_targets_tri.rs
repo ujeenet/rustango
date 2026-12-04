@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::template_views::CreateView;
+use rustango::templates::views::CreateView;
 use rustango::{tri_dialect_test, Model};
 use tera::Tera;
 use tower::ServiceExt as _;

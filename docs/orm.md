@@ -1270,7 +1270,7 @@ To prefetch by FK field instead of relation name, `fetch_with_prefetch_pool(Auth
 
 ### Read replicas and routing
 
-Register each pool under a name once at startup: `rustango::databases::register("default", primary)` and `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` runs on that pool. `.routed()` asks the routers instead: implement `DatabaseRouter` (`db_for_read` / `db_for_write` return an alias or `None`), add it with `databases::register_router`, and the first router that answers wins; with no answer `"default"` is used. Both offer read terminals only (`fetch`, `first`, `count`, `exists`), so a write never lands on a replica by accident; write with `&rustango::databases::write_pool_for(Post::SCHEMA)`. A locking read (`select_for_update`) through `.routed()` goes to the write pool, where the lock holds.
+Register each pool under a name once at startup: `rustango::orm::databases::register("default", primary)` and `register("replica", replica)`. `Post::objects().using("replica").fetch().await?` runs on that pool. `.routed()` asks the routers instead: implement `DatabaseRouter` (`db_for_read` / `db_for_write` return an alias or `None`), add it with `databases::register_router`, and the first router that answers wins; with no answer `"default"` is used. Both offer read terminals only (`fetch`, `first`, `count`, `exists`), so a write never lands on a replica by accident; write with `&rustango::orm::databases::write_pool_for(Post::SCHEMA)`. A locking read (`select_for_update`) through `.routed()` goes to the write pool, where the lock holds.
 
 ### Custom joins
 
@@ -1559,7 +1559,7 @@ Junction table (`post_tags`) is auto-created by `dbmigrate make` with composite 
 
 ### Polymorphic many-to-many
 
-`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` lets several models (`Post`, `Video`) share one pivot and one related set. `post.labels_m2m()` has the same `all` / `add` / `remove` / `set` / `clear` / `contains` as above, scoped to the owner's content type, and deleting an owner deletes its pivot rows. `dbmigrate make` creates the pivot: the three columns, all NOT NULL and together the primary key; `to` (the related table) gives `related_column` that table's key type and a `CASCADE` FK, else it is a `BIGINT`. Owners sharing a pivot must declare the same columns and have the same key type. If you own the table yourself (a model of its own, or raw SQL), set `auto_create = false`. The content types must be seeded: call `rustango::contenttypes::ensure_seeded(&pool)` at startup (`migrate-tenants` does it per tenant), or `add` fails with `ExecError::ContentTypeNotRegistered`.
+`generic_m2m(name = "labels", through = "taggables", pk_column = "taggable_id", ct_column = "taggable_type", related_column = "tag_id", to = "tag")` lets several models (`Post`, `Video`) share one pivot and one related set. `post.labels_m2m()` has the same `all` / `add` / `remove` / `set` / `clear` / `contains` as above, scoped to the owner's content type, and deleting an owner deletes its pivot rows. `dbmigrate make` creates the pivot: the three columns, all NOT NULL and together the primary key; `to` (the related table) gives `related_column` that table's key type and a `CASCADE` FK, else it is a `BIGINT`. Owners sharing a pivot must declare the same columns and have the same key type. If you own the table yourself (a model of its own, or raw SQL), set `auto_create = false`. The content types must be seeded: call `rustango::orm::contenttypes::ensure_seeded(&pool)` at startup (`migrate-tenants` does it per tenant), or `add` fails with `ExecError::ContentTypeNotRegistered`.
 
 ### Proxy models
 
@@ -1567,7 +1567,7 @@ Junction table (`post_tags`) is auto-created by `dbmigrate make` with composite 
 
 ### Generic relations
 
-A child that can point at any model carries a content-type id and a key: `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` on a struct with `content_type_id: i64` and `object_pk: i64` fields. A parent declares the reverse side with `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, which `where_has` and `annotate_count` use. The content type of a model comes from `rustango_content_types`; seed it at startup with `rustango::contenttypes::ensure_seeded(&pool)` (idempotent; `migrate-tenants` runs it per tenant) and read one with `ContentType::get_for_model::<Post>(&pool)`.
+A child that can point at any model carries a content-type id and a key: `#[rustango(generic_fk(name = "target", ct_column = "content_type_id", pk_column = "object_pk"))]` on a struct with `content_type_id: i64` and `object_pk: i64` fields. A parent declares the reverse side with `generic_has(name = "comments", child = "Comment", ct_column = "content_type_id", pk_column = "object_pk")`, which `where_has` and `annotate_count` use. The content type of a model comes from `rustango_content_types`; seed it at startup with `rustango::orm::contenttypes::ensure_seeded(&pool)` (idempotent; `migrate-tenants` runs it per tenant) and read one with `ContentType::get_for_model::<Post>(&pool)`.
 
 ---
 
@@ -1663,7 +1663,7 @@ pub struct Post { ... }
 Every save/delete writes a row to `rustango_audit_log` with a `before / after` JSONB diff for the listed fields. Set the source per-request:
 
 ```rust
-use rustango::audit::{with_source, AuditSource};
+use rustango::orm::audit::{with_source, AuditSource};
 
 with_source(
     AuditSource::User { id: user_id.to_string() },
@@ -1680,8 +1680,8 @@ Audited rows an FK `on_delete = "cascade"` removes get a `delete` entry, read be
 Cleanup:
 
 ```rust
-rustango::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
-rustango::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
+rustango::orm::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
+rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
 
 // CLI
 manage audit-cleanup --days 90
@@ -1816,7 +1816,7 @@ Each filter call AND-joins to any preceding ones; mix string lookups, `filter_op
 In a multi-tenant app, run each query against the current tenant's connection rather than the shared pool. Grab a per-request connection and pass it to `fetch_on` (which accepts any database executor) instead of `fetch` (which always uses `&pool`).
 
 ```rust
-use rustango::extractors::Tenant;
+use rustango::tenancy::extractors::Tenant;
 
 async fn handler(mut t: Tenant) -> Result<...> {
     let conn = t.conn().await?; // &mut PgConnection, taken on first use
@@ -1884,7 +1884,7 @@ Fire a hook before or after a model is saved or deleted: `pre_save`, `post_save`
 Saving does not send them: no ORM write fires these signals, so call `send_post_save(&post, PostSaveContext { created })` (and friends) yourself after the write.
 
 ```rust
-use rustango::signals::{connect_post_save, PostSaveContext};
+use rustango::orm::signals::{connect_post_save, PostSaveContext};
 
 connect_post_save::<Post, _, _>(|post, ctx| async move {
     if ctx.created {
@@ -1893,7 +1893,7 @@ connect_post_save::<Post, _, _>(|post, ctx| async move {
 });
 ```
 
-`T: Clone + 'static` is required (the dispatcher hands each receiver an `Arc<T>` clone). Receivers run sequentially in registration order. Disconnect via the `ReceiverId` returned by `connect_*`. The four signal kinds + their context shapes are documented inline in `rustango::signals`.
+`T: Clone + 'static` is required (the dispatcher hands each receiver an `Arc<T>` clone). Receivers run sequentially in registration order. Disconnect via the `ReceiverId` returned by `connect_*`. The four signal kinds + their context shapes are documented inline in `rustango::orm::signals`.
 
 ### Request lifecycle
 
@@ -1901,7 +1901,7 @@ Fire a hook around every HTTP request: `request_started`, `request_finished`, `g
 
 ```rust
 use axum::Router;
-use rustango::signals::request::{
+use rustango::orm::signals::request::{
     connect_request_started, connect_request_finished, RequestSignalsLayer,
 };
 

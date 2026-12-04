@@ -3,7 +3,7 @@
 //!
 //! One small table: username, password hash, superuser flag, active
 //! flag and a created-at timestamp. Just enough for `POST /login` via
-//! [`crate::passwords::verify`] and the sidebar's visibility check.
+//! [`crate::auth::passwords::verify`] and the sidebar's visibility check.
 //!
 //! An app that needs roles, permissions or profile data adds its own
 //! tables, or moves to the `tenancy` feature and its `tenancy::User`.
@@ -16,7 +16,7 @@ use crate::Model;
 ///
 /// `username` is the login key and a UNIQUE index keeps it unique.
 /// `password_hash` is the argon2id PHC string from
-/// [`crate::passwords::hash`].
+/// [`crate::auth::passwords::hash`].
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_admin_users",
@@ -38,7 +38,7 @@ pub struct AdminUser {
     #[rustango(help_text = "Login for the admin, e.g. `admin`. Unique.")]
     #[rustango(verbose_name = "Username")]
     pub username: String,
-    /// argon2id PHC string from [`crate::passwords::hash`].
+    /// argon2id PHC string from [`crate::auth::passwords::hash`].
     #[rustango(max_length = 200)]
     #[rustango(
         help_text = "Argon2id hash of the password; the password itself is never stored. Set with `create-admin` or the password pages."
@@ -98,7 +98,7 @@ fn admin_hash_password<'a>(
         else {
             return Ok(());
         };
-        let hash = crate::passwords::hash_async(&plain)
+        let hash = crate::auth::passwords::hash_async(&plain)
             .await
             .map_err(|e| e.to_string())?;
         values.push(("password_hash", crate::core::SqlValue::String(hash)));
@@ -121,7 +121,7 @@ inventory::submit! {
     }
 }
 
-super::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");
+crate::auth::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");
 #[cfg(feature = "admin-sso")]
 crate::register_admin_superuser_fields!(AdminUser, Add, [email]);
 #[cfg(feature = "admin-sso")]
@@ -132,17 +132,17 @@ impl AdminUser {
     /// Sync: in a request handler, hash with `passwords::hash_async` instead.
     ///
     /// # Errors
-    /// [`crate::passwords::PasswordError`] from `passwords::hash`.
+    /// [`crate::auth::passwords::PasswordError`] from `passwords::hash`.
     #[allow(clippy::disallowed_methods)]
     pub fn new_with_password(
         username: impl Into<String>,
         password: &str,
         is_superuser: bool,
-    ) -> Result<Self, crate::passwords::PasswordError> {
+    ) -> Result<Self, crate::auth::passwords::PasswordError> {
         Ok(Self {
             id: Auto::Unset,
             username: username.into(),
-            password_hash: crate::passwords::hash(password)?,
+            password_hash: crate::auth::passwords::hash(password)?,
             #[cfg(feature = "admin-sso")]
             email: None,
             is_superuser,

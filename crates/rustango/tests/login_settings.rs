@@ -13,9 +13,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustango::account_lockout::{self, Lockout};
+use rustango::auth::account_lockout::{self, Lockout};
+use rustango::auth::login_throttle::{self, ClientIp, LoginLimits, LoginScope, LoginThrottle};
 use rustango::config::Settings;
-use rustango::login_throttle::{self, ClientIp, LoginLimits, LoginScope, LoginThrottle};
 use rustango::manage::Cli;
 
 fn apply(f: impl FnOnce(&mut rustango::config::AuthSettings)) {
@@ -44,7 +44,10 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
             global_window: Duration::from_secs(17),
         }
     );
-    assert_eq!(rustango::passwords::hash_wait(), Duration::from_millis(19));
+    assert_eq!(
+        rustango::auth::passwords::hash_wait(),
+        Duration::from_millis(19)
+    );
     assert_eq!(
         account_lockout::shared().lock_duration(),
         Duration::from_secs(23)
@@ -75,7 +78,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
         Lockout::new(Arc::new(rustango::cache::InMemoryCache::new()))
             .lockout_duration(Duration::from_secs(31))
     ));
-    assert!(rustango::passwords::configure_hash_wait(
+    assert!(rustango::auth::passwords::configure_hash_wait(
         Duration::from_millis(37)
     ));
     assert_eq!(login_throttle::shared().limits().ip_limit, 29);
@@ -83,7 +86,10 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
         account_lockout::shared().lock_duration(),
         Duration::from_secs(31)
     );
-    assert_eq!(rustango::passwords::hash_wait(), Duration::from_millis(37));
+    assert_eq!(
+        rustango::auth::passwords::hash_wait(),
+        Duration::from_millis(37)
+    );
 
     // Settings applied after code do not replace it.
     apply(|a| {
@@ -92,7 +98,10 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
         a.lockout_duration_secs = Some(47);
     });
     assert_eq!(login_throttle::shared().limits().ip_limit, 29);
-    assert_eq!(rustango::passwords::hash_wait(), Duration::from_millis(37));
+    assert_eq!(
+        rustango::auth::passwords::hash_wait(),
+        Duration::from_millis(37)
+    );
     assert_eq!(
         account_lockout::shared().lock_duration(),
         Duration::from_secs(31)
@@ -102,7 +111,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
 /// `[auth] argon2_*` set the cost of new hashes; code wins (#1728).
 #[test]
 fn argon2_keys_reach_the_hasher() {
-    use rustango::passwords::{self, Argon2Params};
+    use rustango::auth::passwords::{self, Argon2Params};
     // An invalid combination keeps the default.
     apply(|a| a.argon2_parallelism = Some(0));
     assert_eq!(passwords::argon2_params(), Argon2Params::DEFAULT);

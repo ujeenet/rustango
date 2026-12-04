@@ -66,9 +66,11 @@ fn maybe_my_from_row_resolves_for_derived_model() {
     // The MaybeMyFromRow bound is what `select_rows_pool` and
     // `FetcherPool::fetch` use. Confirm derived models satisfy
     // it under the mysql feature config.
-    fn check<T: rustango::sql::MaybeMyFromRow>() {}
-    check::<User>();
-    check::<Post>();
+    // The bound itself is derive support; check it through a public fn.
+    fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
+        let _fut = rustango::sql::select_rows_pool::<User>(pool, q);
+        let _fut = rustango::sql::select_rows_pool::<Post>(pool, q);
+    }
 }
 
 #[test]
@@ -101,9 +103,10 @@ fn maybe_my_load_related_resolves_for_derived_model() {
     // executor functions will bound on. Even FK-less models satisfy it
     // because the proc macro emits an empty-arms LoadRelatedMy impl
     // (mirroring how PG's LoadRelated is universally implemented).
-    fn check<T: rustango::sql::MaybeMyLoadRelated>() {}
-    check::<User>();
-    check::<Post>();
+    fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
+        let _fut = rustango::sql::select_rows_pool_with_related::<User>(pool, q);
+        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(pool, q);
+    }
 }
 
 #[test]
@@ -226,15 +229,15 @@ fn audit_ensure_table_pool_and_emit_one_pool_are_callable() {
     // batch 16 — bi-dialect audit primitives. Compile-time probe;
     // execution would dial the pool and write to rustango_audit_log.
     fn _probe(pool: &rustango::sql::Pool) {
-        let entry = rustango::audit::PendingEntry {
+        let entry = rustango::orm::audit::PendingEntry {
             entity_table: "users",
             entity_pk: "1".into(),
-            operation: rustango::audit::AuditOp::Update,
-            source: rustango::audit::AuditSource::System,
+            operation: rustango::orm::audit::AuditOp::Update,
+            source: rustango::orm::audit::AuditSource::System,
             changes: serde_json::json!({}),
         };
-        let _fut = rustango::audit::ensure_table_pool(pool);
-        let _fut = rustango::audit::emit_one(pool, &entry);
+        let _fut = rustango::orm::audit::ensure_table_pool(pool);
+        let _fut = rustango::orm::audit::emit_one(pool, &entry);
     }
 }
 
@@ -360,7 +363,7 @@ fn audit_insert_one_with_audit_pool_is_callable() {
             vec![SqlValue::String("seed".into())],
         )
         .returning(vec!["id"]);
-        let _fut = rustango::audit::insert_one_with_audit(pool, &q, rec, |r, op| {
+        let _fut = rustango::orm::audit::insert_one_with_audit(pool, &q, rec, |r, op| {
             r.__rustango_audit_entry(op)
         });
     }
@@ -378,14 +381,14 @@ fn audit_save_one_with_audit_pool_is_callable() {
             )],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::audit::PendingEntry {
+        let entry = rustango::orm::audit::PendingEntry {
             entity_table: "mysql_from_row_audited",
             entity_pk: "1".into(),
-            operation: rustango::audit::AuditOp::Update,
-            source: rustango::audit::AuditSource::System,
+            operation: rustango::orm::audit::AuditOp::Update,
+            source: rustango::orm::audit::AuditSource::System,
             changes: serde_json::json!({}),
         };
-        let _fut = rustango::audit::save_one_with_audit(pool, &q, &entry);
+        let _fut = rustango::orm::audit::save_one_with_audit(pool, &q, &entry);
     }
 }
 
@@ -397,14 +400,14 @@ fn audit_delete_one_with_audit_pool_is_callable() {
             <AuditedRecord as Model>::SCHEMA,
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::audit::PendingEntry {
+        let entry = rustango::orm::audit::PendingEntry {
             entity_table: "mysql_from_row_audited",
             entity_pk: "1".into(),
-            operation: rustango::audit::AuditOp::Delete,
-            source: rustango::audit::AuditSource::System,
+            operation: rustango::orm::audit::AuditOp::Delete,
+            source: rustango::orm::audit::AuditSource::System,
             changes: serde_json::json!({}),
         };
-        let _fut = rustango::audit::delete_one_with_audit(pool, &q, &entry);
+        let _fut = rustango::orm::audit::delete_one_with_audit(pool, &q, &entry);
     }
 }
 
@@ -455,7 +458,7 @@ fn audit_mysql_ddl_uses_backticks_and_json() {
     use rustango::migrate::{detect_changes, render_changes_split_with_dialect, SchemaSnapshot};
     use rustango::sql::{Dialect, MySql};
 
-    let snapshot = SchemaSnapshot::from_models(&[rustango::audit::AuditLog::SCHEMA]);
+    let snapshot = SchemaSnapshot::from_models(&[rustango::orm::audit::AuditLog::SCHEMA]);
     let changes = detect_changes(&SchemaSnapshot::default(), &snapshot);
     let batch = render_changes_split_with_dialect(&changes, &snapshot, &MySql as &dyn Dialect)
         .expect("render audit DDL for MySQL");

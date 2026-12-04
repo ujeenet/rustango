@@ -1,7 +1,7 @@
 #![cfg(feature = "serializer")]
 //! Unit tests for #[derive(Serializer)] — no database required.
 
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::Serializer;
 
 // ------------------------------------------------------------------ Fixtures
@@ -222,7 +222,7 @@ fn custom_validate_passes_with_title() {
 #[cfg(feature = "openapi")]
 mod openapi_auto_derive {
     use super::*;
-    use rustango::openapi::{OpenApiSchema, Schema};
+    use rustango::api::openapi::{OpenApiSchema, Schema};
     use serde_json::Value;
 
     fn schema_value<S: OpenApiSchema>() -> Value {
@@ -349,7 +349,7 @@ mod openapi_auto_derive {
 // ============================================================================
 
 mod advanced_attrs {
-    use rustango::serializer::ModelSerializer;
+    use rustango::api::serializer::ModelSerializer;
     use rustango::sql::{Auto, ForeignKey};
     use rustango::Serializer;
 
@@ -604,7 +604,7 @@ mod advanced_attrs {
 // ============================================================================
 
 mod declarative_validators {
-    use rustango::serializer::ModelSerializer;
+    use rustango::api::serializer::ModelSerializer;
     use rustango::sql::Auto;
     use rustango::Serializer;
 
@@ -711,7 +711,7 @@ mod declarative_validators {
     #[cfg(feature = "openapi")]
     #[test]
     fn the_openapi_schema_carries_the_limits() {
-        use rustango::openapi::OpenApiSchema as _;
+        use rustango::api::openapi::OpenApiSchema as _;
         let v = serde_json::to_value(DvWidgetSer::openapi_schema()).unwrap();
         assert_eq!(v["properties"]["code"]["maxLength"], 5, "{v}");
         assert_eq!(v["properties"]["level"]["minimum"], 0.0, "{v}");

@@ -95,14 +95,14 @@ tokens de rafraîchissement — les deux sont identiques sur le fil à `typ` pr�
 donc un token de rafraîchissement présenté comme bearer serait une
 authentification valant des jours au lieu de quelques minutes.
 
-**La révocation est optionnelle et désactivée par défaut.** Un `JwtBackend` nu
-ne consulte jamais de liste noire : un token révoqué par `/api/auth/logout`
-continue donc de s'authentifier via ce backend jusqu'à sa propre expiration.
-Partagez un magasin entre le cycle de vie et le backend pour que la déconnexion
-prenne effet :
+**La révocation est active par défaut.** Comme un `JwtLifecycle` par défaut,
+`JwtBackend` consulte le registre du contexte de tenant de la requête (un `EXISTS`
+indexé par token avec `jti`) : un token révoqué par `/api/auth/logout` est refusé
+aussitôt. Hors d'une requête de tenant, tout token avec `jti` est refusé tant que vous
+ne passez pas de magasin, qui doit être celui du cycle de vie :
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis en production
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
@@ -188,7 +188,7 @@ Les handlers lisent l'utilisateur authentifié avec l'extracteur `CurrentUser`.
 Il est infaillible — `Some(user)` lorsqu'un backend en a résolu un, `None` sinon :
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

@@ -362,7 +362,7 @@ async fn viewset_cannot_repoint(pool: &Pool) {
         .unwrap()
         .remove(0);
     let fields: Vec<&str> = Media::SCHEMA.scalar_fields().map(|f| f.name).collect();
-    let app = rustango::viewset::ViewSet::for_model(Media::SCHEMA, &fields)
+    let app = rustango::api::viewset::ViewSet::for_model(Media::SCHEMA, &fields)
         .allow_anonymous()
         .router("/media", pool.clone());
     let body = serde_json::json!({

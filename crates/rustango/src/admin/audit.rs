@@ -20,7 +20,7 @@ use super::render;
 use super::templates::render_with_chrome;
 use super::urls::AppState;
 use super::views::{fetch_capped_facet, FacetRow};
-use crate::audit::AuditPerm;
+use crate::orm::audit::AuditPerm;
 
 /// Page size for the `/__audit` activity feed. Matches the per-table
 /// admin list views (50 by default).
@@ -49,18 +49,19 @@ pub(crate) struct AuditReader<'a> {
 impl AuditReader<'_> {
     pub(crate) async fn list(
         &self,
-        filter: &crate::audit::AuditFilter,
+        filter: &crate::orm::audit::AuditFilter,
         page_size: i64,
         offset: i64,
-    ) -> Result<Vec<crate::audit::AuditEntry>, sqlx::Error> {
-        crate::audit::list_in(self.pool, filter, self.tables.as_deref(), page_size, offset).await
+    ) -> Result<Vec<crate::orm::audit::AuditEntry>, sqlx::Error> {
+        crate::orm::audit::list_in(self.pool, filter, self.tables.as_deref(), page_size, offset)
+            .await
     }
 
     pub(crate) async fn count(
         &self,
-        filter: &crate::audit::AuditFilter,
+        filter: &crate::orm::audit::AuditFilter,
     ) -> Result<i64, sqlx::Error> {
-        crate::audit::count_in(self.pool, filter, self.tables.as_deref()).await
+        crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref()).await
     }
 
     /// The newest `limit` entries of one row's history. The caller already
@@ -70,13 +71,13 @@ impl AuditReader<'_> {
         table: &str,
         pk: &str,
         limit: i64,
-    ) -> Result<Vec<crate::audit::AuditEntry>, sqlx::Error> {
-        let filter = crate::audit::AuditFilter {
+    ) -> Result<Vec<crate::orm::audit::AuditEntry>, sqlx::Error> {
+        let filter = crate::orm::audit::AuditFilter {
             entity_table: Some(table.to_owned()),
             entity_pk: Some(pk.to_owned()),
             ..Default::default()
         };
-        crate::audit::list_in(self.pool, &filter, None, limit, 0).await
+        crate::orm::audit::list_in(self.pool, &filter, None, limit, 0).await
     }
 
     /// `column`'s most used values, at most `limit + 1` of them plus
@@ -89,7 +90,7 @@ impl AuditReader<'_> {
         active: Option<&str>,
     ) -> Result<(Vec<FacetRow>, usize), AdminError> {
         use crate::core::{Filter, Model as _, Op, SelectQuery, SqlValue, WhereExpr};
-        let schema = crate::audit::AuditLog::SCHEMA;
+        let schema = crate::orm::audit::AuditLog::SCHEMA;
         let (Some(field), Some(table_field)) = (schema.field(column), schema.field("entity_table"))
         else {
             return Ok((Vec::new(), 0));
@@ -159,7 +160,7 @@ impl AppState {
 /// `true` when a hook narrows which of `table`'s rows a request may see.
 fn row_limited(table: &str) -> bool {
     !super::queryset_hooks::for_table(table).is_empty()
-        || super::object_permissions::has_hook(table, "view")
+        || crate::auth::object_permissions::has_hook(table, "view")
 }
 
 /// The feed's mounted path: `audit_url` is relative to the admin prefix.
@@ -185,19 +186,19 @@ pub(crate) async fn audit_log_view(
     let reader = state
         .audit_reader()
         .ok_or_else(|| audit_forbidden("view"))?;
-    let page = crate::list_params::parse_page(&params);
-    let offset = crate::list_params::check_offset(
-        crate::list_params::page_offset(page, AUDIT_PAGE_SIZE),
+    let page = crate::query::list_params::parse_page(&params);
+    let offset = crate::query::list_params::check_offset(
+        crate::query::list_params::page_offset(page, AUDIT_PAGE_SIZE),
         super::views::ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
 
     // Collect the active filters into an `AuditFilter` for the listing
-    // helpers in `crate::audit`. `entity_pk` is filterable (it drives
+    // helpers in `crate::orm::audit`. `entity_pk` is filterable (it drives
     // the "View full history" link on a row's detail page) but it is
     // not in the facet rail: per-PK cardinality is unbounded, so it
     // only shows up as an active-filter pill.
-    let filter = crate::audit::AuditFilter {
+    let filter = crate::orm::audit::AuditFilter {
         entity_table: params
             .get("entity_table")
             .filter(|s| !s.is_empty())
@@ -227,7 +228,7 @@ pub(crate) async fn audit_log_view(
     }
 
     // Count, page of rows and facet group-bys all go through the
-    // helpers in `crate::audit`, which render SQL per dialect, so this
+    // helpers in `crate::orm::audit`, which render SQL per dialect, so this
     // view works on any supported backend.
     let total = reader.count(&filter).await.unwrap_or(0);
     let entries = reader
@@ -369,7 +370,7 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(50)
                 .max(0);
-            let removed = crate::audit::cleanup_keep_last_n_pool(&state.pool, keep)
+            let removed = crate::orm::audit::cleanup_keep_last_n_pool(&state.pool, keep)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
@@ -392,7 +393,7 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(90)
                 .max(0);
-            let removed = crate::audit::cleanup_older_than_pool(&state.pool, days)
+            let removed = crate::orm::audit::cleanup_older_than_pool(&state.pool, days)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
@@ -410,14 +411,14 @@ pub(crate) async fn audit_cleanup_submit(
             )
         }
     };
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table: "rustango_audit_log",
         entity_pk: "*".into(),
-        operation: crate::audit::AuditOp::Delete,
-        source: crate::audit::current_source(),
+        operation: crate::orm::audit::AuditOp::Delete,
+        source: crate::orm::audit::current_source(),
         changes,
     };
-    if let Err(e) = crate::audit::emit_security(&state.pool, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
         tracing::warn!(target: "rustango::admin::audit",
             error = %e, "audit_cleanup self-audit emit failed");
     }
@@ -432,7 +433,7 @@ pub(crate) fn admin_audit_diff_entry(
     pk_str: &str,
     row: &serde_json::Value,
     form: &HashMap<String, String>,
-) -> Option<crate::audit::PendingEntry> {
+) -> Option<crate::orm::audit::PendingEntry> {
     let row = &mask_secrets(model, &super::helpers::admin_config_or_default(model), row);
     // Both sides use typed JSON (numbers as numbers, bools as bools),
     // so an app-code write and an admin form POST produce the same
@@ -464,7 +465,7 @@ pub(crate) fn admin_audit_diff_entry(
             (f.name, v)
         })
         .collect();
-    crate::audit::PendingEntry::update_diff(
+    crate::orm::audit::PendingEntry::update_diff(
         model.table,
         pk_str.to_owned(),
         &before_pairs,
@@ -502,7 +503,10 @@ pub(super) fn audit_form(
             continue;
         };
         if super::helpers::is_secret_field(admin_cfg, f) {
-            out.insert(f.name.to_owned(), crate::audit::SECRET_CHANGED.to_owned());
+            out.insert(
+                f.name.to_owned(),
+                crate::orm::audit::SECRET_CHANGED.to_owned(),
+            );
         } else if let crate::core::SqlValue::DateTime(at) = value {
             out.insert(f.name.to_owned(), at.to_rfc3339());
         } else if !out.contains_key(f.name) {
@@ -527,7 +531,7 @@ fn mask_secrets(
     for f in model.scalar_fields() {
         if super::helpers::is_secret_field(admin_cfg, f) {
             if let Some(v) = row.get_mut(f.name) {
-                *v = crate::audit::mask_secret(v);
+                *v = crate::orm::audit::mask_secret(v);
             }
         }
     }
@@ -535,8 +539,8 @@ fn mask_secrets(
 }
 
 /// Write `entry` after its data write committed; a failure only warns.
-pub(crate) async fn emit_best_effort(state: &AppState, entry: &crate::audit::PendingEntry) {
-    if let Err(e) = crate::audit::emit_one(&state.pool, entry).await {
+pub(crate) async fn emit_best_effort(state: &AppState, entry: &crate::orm::audit::PendingEntry) {
+    if let Err(e) = crate::orm::audit::emit_one(&state.pool, entry).await {
         tracing::warn!(
             target: "rustango::admin::audit",
             error = %e,
@@ -550,13 +554,13 @@ pub(crate) async fn emit_best_effort(state: &AppState, entry: &crate::audit::Pen
 /// [`emit_best_effort`] for a bulk action's entries.
 pub(crate) async fn emit_many_best_effort(
     state: &AppState,
-    entries: &[crate::audit::PendingEntry],
+    entries: &[crate::orm::audit::PendingEntry],
     action: &str,
 ) {
     let Some(first) = entries.first() else {
         return;
     };
-    if let Err(e) = crate::audit::emit_many(&state.pool, entries).await {
+    if let Err(e) = crate::orm::audit::emit_many(&state.pool, entries).await {
         tracing::warn!(
             target: "rustango::admin::audit",
             error = %e,
@@ -572,9 +576,9 @@ pub(crate) async fn emit_many_best_effort(
 pub(crate) fn admin_audit_entry(
     model: &'static crate::core::ModelSchema,
     pk_str: &str,
-    op: crate::audit::AuditOp,
+    op: crate::orm::audit::AuditOp,
     form: &HashMap<String, String>,
-) -> crate::audit::PendingEntry {
+) -> crate::orm::audit::PendingEntry {
     // Snapshot every field the form carries and skip the rest, such as
     // unchecked checkboxes. Values coerce to typed JSON so a create
     // snapshot has the same shape as a diff.
@@ -590,12 +594,12 @@ pub(crate) fn admin_audit_entry(
                 .map(|v| (f.name, render::coerce_form_to_json(f, v)))
         })
         .collect();
-    crate::audit::PendingEntry {
+    crate::orm::audit::PendingEntry {
         entity_table: model.table,
         entity_pk: pk_str.to_owned(),
         operation: op,
-        source: crate::audit::current_source(),
-        changes: crate::audit::snapshot_changes(&pairs),
+        source: crate::orm::audit::current_source(),
+        changes: crate::orm::audit::snapshot_changes(&pairs),
     }
 }
 
@@ -604,10 +608,10 @@ pub(crate) fn admin_audit_entry(
 pub(crate) fn admin_row_snapshot_entry(
     model: &'static crate::core::ModelSchema,
     pk_str: String,
-    op: crate::audit::AuditOp,
+    op: crate::orm::audit::AuditOp,
     row: &Value,
     action: Option<&str>,
-) -> crate::audit::PendingEntry {
+) -> crate::orm::audit::PendingEntry {
     let cfg = super::helpers::admin_config_or_default(model);
     let row = mask_secrets(model, &cfg, row);
     let mut pairs: Vec<(&str, Value)> = model
@@ -617,12 +621,12 @@ pub(crate) fn admin_row_snapshot_entry(
     if let Some(name) = action {
         pairs.push(("__action", Value::String(name.to_owned())));
     }
-    crate::audit::PendingEntry {
+    crate::orm::audit::PendingEntry {
         entity_table: model.table,
         entity_pk: pk_str,
         operation: op,
-        source: crate::audit::current_source(),
-        changes: crate::audit::snapshot_changes(&pairs),
+        source: crate::orm::audit::current_source(),
+        changes: crate::orm::audit::snapshot_changes(&pairs),
     }
 }
 
@@ -645,7 +649,7 @@ pub(crate) fn split_action_marker(changes: &Value) -> (Option<String>, Value) {
 
 // The canonical encoder under the local name. An earlier local version
 // left `/`, `@` and non-ASCII bytes unencoded.
-use crate::url_codec::url_encode as url_encode_q;
+use crate::http::url_codec::url_encode as url_encode_q;
 
 #[cfg(test)]
 mod tests {
@@ -685,7 +689,7 @@ mod tests {
         let out = audit_form(model, &crate::core::AdminConfig::DEFAULT, &form, &written);
         assert_eq!(
             out.get("password_hash").map(String::as_str),
-            Some(crate::audit::SECRET_CHANGED)
+            Some(crate::orm::audit::SECRET_CHANGED)
         );
     }
 }

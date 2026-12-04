@@ -76,7 +76,7 @@ El `target` de un archivo decide dónde se ejecuta. `tenant` se ejecuta en la ba
 en el registro de tenancy. `every_database` se ejecuta una vez por base de datos física, antes de la cadena de tenants: la base de datos única o la del
 registro y cada base de datos de tenant en modo base de datos (los tenants en modo esquema comparten la del registro). Úsalo para
 extensiones que necesita un tenant en modo base de datos. `database` se ejecuta una vez en la base de datos configurada que nombra `"database"`:
-regístrala con `rustango::databases::register` antes de migrar; los archivos de una app nombran una sola base de datos.
+regístrala con `rustango::orm::databases::register` antes de migrar; los archivos de una app nombran una sola base de datos.
 
 Con tenancy, `make` escribe los modelos `scope = "registry"` en un archivo `registry` y los demás en un archivo `tenant`.
 Una tabla nunca pasa de uno a otro: `make` y `check` rechazan una cadena que tiene una tabla cuyo modelo ahora tiene el

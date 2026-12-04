@@ -60,7 +60,7 @@ fn price_min(params: &HashMap<String, String>, _: &'static ModelSchema) -> Vec<W
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    use rustango::viewset::ViewSet;
+    use rustango::api::viewset::ViewSet;
     ViewSet::for_model(
         Item::SCHEMA,
         &["id", "name", "category_id", "created_at", "price"],
@@ -216,7 +216,7 @@ tri_dialect_test! {
 #[test]
 #[should_panic(expected = "is nullable")]
 fn a_nullable_cursor_column_is_refused_at_build_time() {
-    let _ = rustango::viewset::ViewSet::for_model(
+    let _ = rustango::api::viewset::ViewSet::for_model(
         Item::SCHEMA,
         &["id", "name", "category_id", "created_at", "price"],
     )

@@ -11,7 +11,7 @@ Refresh und **Widerruf** für das Abmelden. **Rustango** liefert das als
 
 > **Quelle:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) und `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::jti_store` (`JtiStore`, `InMemoryJtiStore`) — hinter `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — hinter `jwt` +
 > `tenancy`.
 >
 > **Lauffähige Version:** Die Token-Engine wird durch den getesteten
@@ -249,7 +249,7 @@ einen gemeinsamen, dauerhaften Speicher (Redis / DB) installieren, damit ein
 Logout auf einer Replica von allen respektiert wird:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 use std::sync::Arc;
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // in Prod durch Redis ersetzen
@@ -276,7 +276,7 @@ dem ein widerrufener `jti` woanders noch akzeptiert wird. Beide Methoden geben
 dyn-kompatibel):
 
 ```rust
-use rustango::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore};
 
 impl JtiStore for PgJtiStore {
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
@@ -349,7 +349,7 @@ Benutzerdefinierte Claims überleben `refresh` (werden auf das neue Paar
 
   Vor 0.57.5 waren es zwei
   Segmente ohne Header, signiert nur über die Payload — lesbar von nichts außer
-  rustango und sogar von `rustango::jwt::decode` abgelehnt. Wer dafür einen
+  rustango und sogar von `rustango::auth::jwt::decode` abgelehnt. Wer dafür einen
   eigenen Verifier geschrieben hat, kann ihn wegwerfen.
 
   Seit 0.62.0 wird ein zweiteiliges Token abgewiesen, von `JwtLifecycle` wie

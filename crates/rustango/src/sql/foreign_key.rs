@@ -35,7 +35,8 @@
 //! Limitations:
 //! * The FK references the target's PK column unless the field sets
 //!   `#[rustango(on = "user_uuid")]`. The value does not carry `on`, so
-//!   `get` cannot tell two FKs to one target with different `on` apart.
+//!   `get` picks among two FKs to one target by the key's type, and
+//!   refuses when both columns have that type.
 
 use crate::core::SqlValue;
 use crate::core::{Model, Op};
@@ -174,8 +175,10 @@ impl<T, K: Default> Default for ForeignKey<T, K> {
 /// `integer`, not an object — which is what the endpoint accepts and
 /// returns.
 #[cfg(feature = "openapi")]
-impl<T, K: crate::openapi::OpenApiSchema> crate::openapi::OpenApiSchema for ForeignKey<T, K> {
-    fn openapi_schema() -> crate::openapi::Schema {
+impl<T, K: crate::api::openapi::OpenApiSchema> crate::api::openapi::OpenApiSchema
+    for ForeignKey<T, K>
+{
+    fn openapi_schema() -> crate::api::openapi::Schema {
         K::openapi_schema()
     }
 }
@@ -286,46 +289,60 @@ where
     }
 }
 
-/// The field a `ForeignKey<T>` key matches: the one `on` column every
-/// registered FK to `T` names, else `T`'s PK. The key alone cannot say.
-/// A heuristic until `ForeignKey` carries its `on` column.
-fn target_field<T: Model>() -> Result<&'static crate::core::FieldSchema, ExecError> {
+/// The field a `ForeignKey<T, K>` key matches: the one `on` column the
+/// registered FKs to `T` name, else `T`'s PK when none names one. When they
+/// name several, the one whose type fits `key` (an `i64` key picks the PK
+/// over a text `code`); a key that fits more than one is refused.
+///
+/// # Errors
+/// [`ExecError::AmbiguousForeignKeyTarget`] when `key` fits several columns.
+fn target_field<T: Model, K: Clone + Into<SqlValue> + 'static>(
+    key: &K,
+) -> Result<&'static crate::core::FieldSchema, ExecError> {
+    use std::any::TypeId;
     use std::collections::HashMap;
     use std::sync::{OnceLock, PoisonError, RwLock};
-    // Per target table; the inventory is fixed for the process.
-    static FIELDS: OnceLock<RwLock<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    // Per target table and key type; the inventory is fixed for the process.
+    type Cache = RwLock<HashMap<(&'static str, TypeId), &'static str>>;
+    static FIELDS: OnceLock<Cache> = OnceLock::new();
     let pk = T::SCHEMA
         .primary_key()
         .ok_or(ExecError::MissingPrimaryKey {
             table: T::SCHEMA.table,
         })?;
     let cache = FIELDS.get_or_init(RwLock::default);
-    let table = T::SCHEMA.table;
+    let slot = (T::SCHEMA.table, TypeId::of::<K>());
     let cached = cache
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(table)
+        .get(&slot)
         .copied();
     let name = match cached {
         Some(name) => name,
         None => {
-            let name = shared_on_field(T::SCHEMA).map_or(pk.name, |f| f.name);
+            let key_type = key.clone().into().field_type();
+            let name = match on_field_for(T::SCHEMA, key_type)? {
+                Some(f) => f.name,
+                None => pk.name,
+            };
             cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(table, name);
+                .insert(slot, name);
             name
         }
     };
     Ok(T::SCHEMA.field(name).unwrap_or(pk))
 }
 
-/// The field of the one `on` column every registered FK to `target` names.
-fn shared_on_field(
+/// The field of the `on` column a key of `key_type` matches among those the
+/// registered FKs to `target` name; `None` when no FK exists.
+fn on_field_for(
     target: &'static crate::core::ModelSchema,
-) -> Option<&'static crate::core::FieldSchema> {
+    key_type: Option<crate::core::FieldType>,
+) -> Result<Option<&'static crate::core::FieldSchema>, ExecError> {
     use crate::core::Relation;
-    let mut ons = inventory::iter::<crate::core::ModelEntry>
+    let mut cols: Vec<&'static str> = inventory::iter::<crate::core::ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.fields)
         .filter_map(|f| match f.relation {
@@ -333,13 +350,32 @@ fn shared_on_field(
                 Some(on)
             }
             _ => None,
-        });
-    let first = ons.next()?;
-    if ons.all(|on| on == first) {
-        target.field_by_column(first)
-    } else {
-        None
+        })
+        .collect();
+    cols.sort_unstable();
+    cols.dedup();
+    if let [one] = cols.as_slice() {
+        return Ok(target.field_by_column(one));
     }
+    let fits: Vec<&'static crate::core::FieldSchema> = cols
+        .iter()
+        .filter_map(|c| target.field_by_column(c))
+        .filter(|f| key_type.is_some_and(|k| same_kind(k, f.ty)))
+        .collect();
+    match (cols.as_slice(), fits.as_slice()) {
+        ([], _) => Ok(None),
+        (_, [one]) => Ok(Some(*one)),
+        _ => Err(ExecError::AmbiguousForeignKeyTarget {
+            table: target.table,
+            columns: cols.join(", "),
+        }),
+    }
+}
+
+/// Integer widths count as one kind: an `i64` key may hold an `i32` PK.
+fn same_kind(a: crate::core::FieldType, b: crate::core::FieldType) -> bool {
+    use crate::core::FieldType::{I16, I32, I64};
+    a == b || (matches!(a, I16 | I32 | I64) && matches!(b, I16 | I32 | I64))
 }
 
 impl<T, K> ForeignKey<T, K>
@@ -351,19 +387,21 @@ where
     /// it on the field, e.g. on a tenant connection whose `search_path`
     /// is already set.
     ///
-    /// The key matches the `on` column of the FKs to `T`; if they name
-    /// different columns, it matches `T`'s PK.
+    /// The key matches the `on` column of the FKs to `T`, or `T`'s PK
+    /// when none names one; among several, the one the key's type fits.
     ///
     /// # Errors
     /// [`ExecError::ForeignKeyTargetMissing`] when no target row has the
-    /// PK, [`ExecError::MissingPrimaryKey`], or the fetch's own errors.
+    /// PK, [`ExecError::AmbiguousForeignKeyTarget`] when the key's type fits
+    /// several `on` columns of FKs to `T`, [`ExecError::MissingPrimaryKey`], or the
+    /// fetch's own errors.
     pub async fn get_on<'c, E: crate::sql::SqlExecutor<'c>>(
         &mut self,
         executor: E,
     ) -> Result<&T, ExecError> {
         if matches!(self, Self::Unloaded(_)) {
             let pk = self.pk_ref().clone();
-            let target = target_field::<T>()?;
+            let target = target_field::<T, K>(&pk)?;
             let mut rows: Vec<T> = QuerySet::<T>::new()
                 .filter_op(target.name, Op::Eq, pk.clone())
                 .fetch_on(executor)
@@ -412,7 +450,7 @@ where
         use crate::sql::FetcherPool as _;
         if matches!(self, Self::Unloaded(_)) {
             let pk = self.pk_ref().clone();
-            let target = target_field::<T>()?;
+            let target = target_field::<T, K>(&pk)?;
             let mut rows: Vec<T> = QuerySet::<T>::new()
                 .filter_op(target.name, Op::Eq, pk.clone())
                 .fetch(pool)

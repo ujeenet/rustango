@@ -189,7 +189,7 @@ la opción puede repetirse para reparar una serie de filas en un solo comando.
 
 ## Señales de migrate
 
-Los receptores `rustango::signals::migrate::connect_pre_migrate` y
+Los receptores `rustango::orm::signals::migrate::connect_pre_migrate` y
 `connect_post_migrate` se ejecutan antes y después de una ejecución de migrate. Su
 contexto lleva el `pool` de la ejecución y su slug `tenant`
 (`None` para el registro o una ejecución de una sola base de datos). Una ejecución de

@@ -6,7 +6,7 @@
 //!
 //! `max_connections(1)` keeps DDL + writes + reads on one in-memory DB.
 
-use rustango::passkey;
+use rustango::auth::passkey;
 use rustango::sql::{sqlx, Pool};
 
 async fn pool() -> Pool {
@@ -109,7 +109,7 @@ async fn credential_id_is_unique() {
 #[cfg(feature = "tenancy")]
 #[tokio::test]
 async fn revoke_removes_only_the_owners_credentials() {
-    use rustango::tenancy::User;
+    use rustango::auth::User;
     let p = pool().await;
     rustango::testkit::create_tables_for::<User>(&p)
         .await

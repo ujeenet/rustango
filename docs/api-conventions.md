@@ -186,7 +186,7 @@ You can **mix all three** in a single queryset.
 
 ```rust
 use axum::http::StatusCode;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 
 async fn handler() -> Result<Json<Post>, ApiError> {
     let post = Post::objects().find(1, &pool).await
@@ -291,7 +291,7 @@ into `default`, means anyone opting out has to know all thirty-eight.
 To trim a binary that doesn't need everything, opt out of the defaults and list only what you use:
 
 ```toml
-rustango = { version = "0.73", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

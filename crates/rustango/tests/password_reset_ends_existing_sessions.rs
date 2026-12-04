@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use rustango::auth_flows::{
+use rustango::auth::flows::{
     confirm_password_reset_pool, confirm_password_reset_pool_into, LinkScope, LinkTarget,
     PasswordReset, SingleDb,
 };
@@ -27,7 +27,7 @@ const STRONG: &str = "brand-new-strong-password-7!";
 /// away from the one the middleware reads.
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     let sq = match &pool {
@@ -152,7 +152,7 @@ async fn the_hash_still_rotates_alongside_the_stamp() {
 
     assert_ne!(stored, "OLD-HASH", "the hash must have rotated");
     assert!(
-        rustango::passwords::verify(STRONG, &stored).unwrap(),
+        rustango::auth::passwords::verify(STRONG, &stored).unwrap(),
         "and must verify against the new password"
     );
     assert!(password_changed_at(&pool).await.is_some());

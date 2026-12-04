@@ -2,7 +2,7 @@
 //! A serializer's `validate()` refuses what the model write would refuse:
 //! named validators, and `""` on a non-blank `choices` field. No database.
 
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::Auto;
 use rustango::Serializer;
 

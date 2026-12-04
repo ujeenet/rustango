@@ -63,7 +63,7 @@ MCP is the optional `mcp` feature (off by default). Turn it on:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.73", features = ["mcp"] }
+rustango = { version = "0.80", features = ["mcp"] }
 ```
 
 It pulls in `tenancy` (agents/skills), `sse` (the notification stream),
@@ -95,11 +95,11 @@ rustango::register_mcp_tool!(
 #[derive(serde::Deserialize)]
 struct AddInput { a: i64, b: i64 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -181,7 +181,7 @@ gets `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.73.0" },
+    "serverInfo": { "name": "rustango", "version": "0.80.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -212,7 +212,7 @@ create_skill_pool(&pool, "calculator", "Calculator", "does arithmetic",
                   "You are a precise calculator.", &["add".into()]).await?;
 
 // 3. Grant it to the agent in tenant "acme".
-grant_skill_pool(&pool, &rustango::tenancy::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
+grant_skill_pool(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
 The client exchanges its credential for a **tenant-pinned, scoped JWT** at

@@ -7,7 +7,7 @@ or answered with 401/403 (API flow) — before they ever reach the handler.
 
 [![Access decorators: login_required 302s anonymous browsers to /login?next=, the _or_403 family returns 401/403 for APIs, superuser_required gates by role](img/auth-decorators.png)](img/auth-decorators.png)
 
-> **Source:** `rustango::auth_decorators` (`login_required`, `login_required_or_401`,
+> **Source:** `rustango::auth::decorators` (`login_required`, `login_required_or_401`,
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + `_or_403` variants; `safe_next`, `extract_next`) —
 > the gates are behind the `tenancy` feature and work only under the tenancy
@@ -46,7 +46,7 @@ or answered with 401/403 (API flow) — before they ever reach the handler.
 ## Quick start
 
 ```rust
-use rustango::auth_decorators::login_required;
+use rustango::auth::decorators::login_required;
 
 // Scope the gate to a sub-router (the idiomatic shape):
 let private = Router::new()
@@ -107,7 +107,7 @@ All are tower layers — `.layer(...)` them onto a router or sub-router.
 gate on any field:
 
 ```rust
-use rustango::auth_decorators::{user_passes_test, superuser_required_or_403};
+use rustango::auth::decorators::{user_passes_test, superuser_required_or_403};
 
 // Staff-only sub-router (browser):
 let staff = Router::new()
@@ -134,8 +134,8 @@ the `Tenant` extractor, so routes using it must be mounted under the tenant
 context:
 
 ```rust
-use rustango::auth_decorators::permission_required;
-use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
+use rustango::auth::decorators::permission_required;
+use rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
 
 let admin = Router::new()
     .route("/admin", get(dashboard))
@@ -152,7 +152,7 @@ value** — echoing it into a redirect unchecked is a textbook open-redirect
 (phishing) hole. `safe_next` is the guard:
 
 ```rust
-use rustango::auth_decorators::{extract_next, safe_next};
+use rustango::auth::decorators::{extract_next, safe_next};
 
 async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Response {
     // … verify credentials, set the session …

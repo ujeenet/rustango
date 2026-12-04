@@ -41,9 +41,9 @@ que añade la fila `SsoLink` en el admin; la línea de log del rechazo indica el
 subject. (El flujo de miembro, más abajo, también puede crear una cuenta para un
 correo desconocido; está desactivado por defecto.)
 
-> **Fuente:** el núcleo independiente del admin `rustango::sso` (`SsoProvider`,
+> **Fuente:** el núcleo independiente del admin `rustango::auth::sso` (`SsoProvider`,
 > `build_provider`, `verified_email`, `ResolvedSso`, `SsoError`), la tabla de
-> enlaces `rustango::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), el cableado del
+> enlaces `rustango::auth::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), el cableado del
 > bare-admin `rustango::admin::sso`, el SSO por tenant/consola
 > (proveedores compartidos: la tabla del registro `rustango_shared_sso_providers`,
 > editada en la consola del operador) y el SSO de miembro
@@ -240,15 +240,15 @@ compilarse sin arrastrar `crate::admin`:
 
 | Funcionalidad | Arrastra | Te da |
 |---|---|---|
-| `sso` | `oauth2`, `casts` | El núcleo independiente del admin: `rustango::sso` — el handshake OIDC / OAuth social, el modelo `SsoProvider` respaldado por BD (secreto cifrado en reposo vía `casts`) y el flujo de miembro (`tenancy::member_auth`, con `tenancy`). |
+| `sso` | `oauth2`, `casts` | El núcleo independiente del admin: `rustango::auth::sso` — el handshake OIDC / OAuth social, el modelo `SsoProvider` respaldado por BD (secreto cifrado en reposo vía `casts`) y el flujo de miembro (`tenancy::member_auth`, con `tenancy`). |
 | `admin-sso` | `admin`, `sso` | Lo anterior **más** el cableado de inicio de sesión del bare-admin (`rustango::admin::sso`) — botones de SSO en la página de inicio de sesión del admin que acuñan la sesión de administrador. |
 
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.73", features = ["admin-sso"] }
+rustango = { version = "0.80", features = ["admin-sso"] }
 # Member (end-user) SSO without the auto-admin:
-rustango = { version = "0.73", features = ["tenancy", "sso"] }
+rustango = { version = "0.80", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` y las rutas históricas del núcleo `admin::sso::*` son
@@ -353,7 +353,7 @@ reutilizado tras una restauración, por ejemplo) se borra, y el inicio de sesió
 sigue como sin enlace. Un enlace cuyo usuario ya no existe se borra en el
 siguiente inicio de sesión, y borrar un usuario en el admin borra sus enlaces.
 Si los valores `created_at` de las cuentas se importan o se rellenan después de
-sus enlaces, `rustango::sso::link::set_stale_links(StaleLinks::Warn)` solo
+sus enlaces, `rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` solo
 registra un aviso y aun así inicia sesión.
 
 Con la funcionalidad `totp`, un usuario del bare admin con un dispositivo TOTP
@@ -375,7 +375,7 @@ Las superficies anteriores inician sesión a las personas en un **admin**.
 usuario final en el propio pool de usuarios de un tenant (`rustango_users`) y
 acuña una **sesión de miembro**, de modo que un socio de gimnasio / cliente SaaS
 puede «Iniciar sesión con Google» sin tocar el admin. Reutiliza exactamente el mismo
-núcleo `rustango::sso` y las propias filas `SsoProvider` del tenant — solo difiere
+núcleo `rustango::auth::sso` y las propias filas `SsoProvider` del tenant — solo difiere
 la sesión que acuña, razón por la cual vive tras la funcionalidad `sso` (no
 `admin-sso`) y no necesita auto-admin.
 
@@ -423,10 +423,7 @@ Diferencias respecto al flujo del admin:
   `sso::policy::admit` con `AdmitRequest::new(pool, Surface::Member,
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` y
   `tenancy::member_auth::TenantAccounts(pool)`; la `EffectivePolicy` que pasa
-  es la política de inicio de sesión, así que pon ahí sus reglas. El
-  `find_or_provision_member` obsoleto aún aplica las reglas de un proveedor de
-  tenant, pero una clave de app no tiene ninguna: con `auto_provision` registra
-  cualquier correo verificado.
+  es la política de inicio de sesión, así que pon ahí sus reglas.
 - **Su propia cookie de sesión.** La cookie de miembro
   (`rustango_member_session`) está **separada por dominio** de las cookies de
   sesión de tenant / admin: el mensaje firmado lleva una etiqueta por dominio y

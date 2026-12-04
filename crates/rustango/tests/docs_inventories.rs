@@ -20,6 +20,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
+#[path = "support/module_moves.rs"]
+mod module_moves;
+
 /// Pages carrying the inventory — the English one and its translations.
 const TESTING_PAGES: &[&str] = &[
     "docs/testing.md",
@@ -44,10 +48,10 @@ fn repo_root() -> PathBuf {
         .expect("resolve repo root")
 }
 
-/// Every helper `rustango::test_assertions` exports.
+/// Every helper `rustango::testkit::assertions` exports.
 fn exported_helpers(root: &Path) -> BTreeSet<String> {
-    let src = root.join("crates/rustango/src/test_assertions.rs");
-    let text = std::fs::read_to_string(src).expect("read test_assertions.rs");
+    let src = root.join("crates/rustango/src/testkit/assertions.rs");
+    let text = std::fs::read_to_string(src).expect("read testkit/assertions.rs");
 
     let names: BTreeSet<String> = text
         .lines()
@@ -62,7 +66,7 @@ fn exported_helpers(root: &Path) -> BTreeSet<String> {
 
     assert!(
         !names.is_empty(),
-        "parsed no `pub fn assert_*` out of test_assertions.rs — the module \
+        "parsed no `pub fn assert_*` out of testkit/assertions.rs — the module \
          moved or changed shape, so this guard is no longer reading what it \
          claims to"
     );
@@ -115,7 +119,7 @@ fn the_documented_assertion_helpers_are_the_ones_that_exist() {
 
         assert!(
             missing.is_empty() && invented.is_empty(),
-            "{page} does not list the helpers `test_assertions` exports.\n  \
+            "{page} does not list the helpers `testkit::assertions` exports.\n  \
              exported but undocumented: {missing:?}\n  \
              documented but nonexistent: {invented:?}\n\n\
              The page presents this as the available set, so a helper missing \
@@ -137,15 +141,23 @@ const LOGGING_PAGES: &[&str] = &[
     "docs/fr/logging.md",
 ];
 
-/// Every target the framework names explicitly in a `target:` argument.
-///
-/// Events that pass no `target:` inherit their module path and are
-/// reachable the same way — the page says so, and they are deliberately
-/// out of this set, because there is no list of them to drift against.
-fn explicit_targets(root: &Path) -> BTreeSet<String> {
+/// Moves below the crate root (`new` -> `old`), which the root alias
+/// table does not list.
+const NESTED_MOVES: &[(&str, &str)] = &[
+    ("manage::migrate", "migrate::manage"),
+    ("manage::cli", "manage"),
+];
+
+/// Every `target: "rustango::…"` in the source: `(all, named)`, where
+/// `named` leaves out targets that only pin their module path (`all`
+/// still holds them, so a documented module-path target is real). A
+/// module moved into a group keeps its old path as its target.
+fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let src = root.join("crates/rustango/src");
-    let mut out = BTreeSet::new();
-    let mut stack = vec![src];
+    let moves = module_moves::moves(&src);
+    let mut all = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    let mut stack = vec![src.clone()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -158,12 +170,43 @@ fn explicit_targets(root: &Path) -> BTreeSet<String> {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
+                let module = module_path_of(&src, &path);
+                let old = moves
+                    .iter()
+                    .map(|m| (m.target(), m.old.clone()))
+                    .chain(
+                        NESTED_MOVES
+                            .iter()
+                            .map(|(new, old)| ((*new).to_owned(), (*old).to_owned())),
+                    )
+                    .find_map(|(new, old)| {
+                        let rest = module.strip_prefix(&format!("rustango::{new}"))?;
+                        (rest.is_empty() || rest.starts_with("::"))
+                            .then(|| format!("rustango::{old}{rest}"))
+                    });
+                let pinned_to = |t: &str, module: &str| {
+                    t == module
+                        || t.strip_prefix(&format!("{module}::")).is_some_and(|m| {
+                            text.lines().any(|l| {
+                                l.trim_start()
+                                    .trim_start_matches("pub ")
+                                    .starts_with(&format!("mod {m} {{"))
+                            })
+                        })
+                };
+                let pinned = |t: &str| {
+                    pinned_to(t, &module) || old.as_deref().is_some_and(|o| pinned_to(t, o))
+                };
                 for line in text.lines() {
                     let mut rest = line;
                     while let Some(at) = rest.find("target: \"rustango::") {
                         let tail = &rest[at + "target: \"".len()..];
                         if let Some(end) = tail.find('"') {
-                            out.insert(tail[..end].to_owned());
+                            let t = tail[..end].to_owned();
+                            if !pinned(&t) {
+                                named.insert(t.clone());
+                            }
+                            all.insert(t);
                             rest = &tail[end..];
                         } else {
                             break;
@@ -174,11 +217,30 @@ fn explicit_targets(root: &Path) -> BTreeSet<String> {
         }
     }
     assert!(
-        !out.is_empty(),
+        !named.is_empty(),
         "found no `target: \"rustango::…\"` sites — the convention changed, \
          so this guard is no longer reading what it claims to"
     );
-    out
+    (all, named)
+}
+
+/// `src/a/b.rs` and `src/a/b/mod.rs` → `rustango::a::b`.
+fn module_path_of(src: &Path, file: &Path) -> String {
+    let rel = file
+        .strip_prefix(src)
+        .expect("under src")
+        .with_extension("");
+    let mut parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if matches!(parts.last().map(String::as_str), Some("mod" | "lib")) {
+        parts.pop();
+    }
+    std::iter::once("rustango".to_owned())
+        .chain(parts)
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 /// Targets a page's table lists, as `| `rustango::x` | …` rows.
@@ -197,7 +259,7 @@ fn documented_targets(text: &str) -> BTreeSet<String> {
 #[test]
 fn the_documented_tracing_targets_are_the_ones_that_exist() {
     let root = repo_root();
-    let actual = explicit_targets(&root);
+    let (actual, named) = explicit_targets(&root);
 
     for page in LOGGING_PAGES {
         let path = root.join(page);
@@ -207,7 +269,7 @@ fn the_documented_tracing_targets_are_the_ones_that_exist() {
         let text = std::fs::read_to_string(&path).expect("read page");
         let documented = documented_targets(&text);
 
-        let missing: Vec<&String> = actual.difference(&documented).collect();
+        let missing: Vec<&String> = named.difference(&documented).collect();
         let invented: Vec<&String> = documented.difference(&actual).collect();
 
         assert!(

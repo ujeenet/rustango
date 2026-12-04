@@ -1143,8 +1143,8 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-// The SHA-256, HMAC and hex helpers live in `crate::crypto`.
-use crate::crypto::{hex_encode, hmac_sha256, sha256_hex};
+// The SHA-256, HMAC and hex helpers live in `crate::crypto::internal`.
+use crate::crypto::internal::{hex_encode, hmac_sha256, sha256_hex};
 
 /// Signs each chunk of an `aws-chunked` body, chained from the
 /// request's own signature.

@@ -8,11 +8,13 @@
 
 use std::sync::Arc;
 
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 
 fn jwt() -> JwtLifecycle {
+    // No registry here, so the in-memory store is chosen explicitly.
     JwtLifecycle::new(b"a-signing-secret-at-least-32-bytes-long!!".to_vec())
+        .with_jti_store(Arc::new(InMemoryJtiStore::new()))
 }
 
 #[tokio::test]
@@ -20,7 +22,10 @@ async fn login_issues_a_pair_and_the_token_types_are_distinct() {
     let j = jwt();
     let pair = j.issue_pair(42); // what POST /api/auth/login returns
 
-    let claims = j.verify_access(&pair.access).await.expect("access verifies");
+    let claims = j
+        .verify_access(&pair.access)
+        .await
+        .expect("access verifies");
     assert_eq!(claims.sub, 42);
     assert_eq!(claims.typ, "access");
 
@@ -35,7 +40,10 @@ async fn refresh_rotates_and_blacklists_the_old_refresh_token() {
     let j = jwt();
     let pair = j.issue_pair(7);
 
-    let rotated = j.refresh(&pair.refresh).await.expect("POST /api/auth/refresh");
+    let rotated = j
+        .refresh(&pair.refresh)
+        .await
+        .expect("POST /api/auth/refresh");
     assert_ne!(pair.access, rotated.access);
     assert_eq!(j.verify_access(&rotated.access).await.unwrap().sub, 7);
 

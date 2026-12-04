@@ -18,8 +18,8 @@ unterscheiden.
 > **Quelle:** `rustango::logging` (`setup`, `setup_for_env`, `Setup`,
 > `Rotation`, `DEFAULT_FILTER`) — das Modul ist ungegated, aber jeder Installer
 > braucht das Feature `runtime`. `Setup::from_settings` braucht zusätzlich
-> `config`. `rustango::access_log`, `rustango::tenant_log`,
-> `rustango::tracing_layer` und `rustango::request_id` brauchen `manage`,
+> `config`. `rustango::middleware::access_log`, `rustango::middleware::tenant_log`,
+> `rustango::middleware::tracing_layer` und `rustango::middleware::request_id` brauchen `manage`,
 > `admin` **oder** `tenancy`.
 >
 > **Ausführbare Version:** die Settings und Defaults hier sind abgesichert durch
@@ -152,6 +152,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::request_timeout` | Request-Timeout |
 | `rustango::scheduler` | Cron / geplante Tasks |
 | `rustango::server` | Serverstart und -shutdown |
+| `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |
@@ -183,10 +184,10 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 `rustango::tenancy::operator_console::action`, ein Event pro Änderung; mit
 `RUST_LOG=rustango::tenancy::operator_console::action=info` sehen Sie nur diese.
 
-Das sind die Targets, die das Framework explizit benennt. Events ohne eigenes
-Target erben ihren Modulpfad, was dieselbe Form ergibt —
+Das sind die Subsystem-Targets. Alle anderen Events des Frameworks setzen fest
+den Modulpfad, in dem sie geschrieben wurden, was dieselbe Form ergibt —
 `rustango::access_log` und `rustango::tracing_layer` sind genauso erreichbar wie
-die Zeilen oben.
+die Zeilen oben und behalten ihr Target, wenn Code verschoben wird.
 
 > **Ein Target ist ein String, kein Pfad.** `target: "crate::cache"` kompiliert
 > anstandslos und liegt dann in einem Namensraum, auf den kein Filter passt.
@@ -376,7 +377,7 @@ Ein Event pro abgeschlossenem Request, mit den Feldern, nach denen im Betrieb
 gesucht wird:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 
 let app = router.access_log(AccessLogLayer::default());
 ```
@@ -428,7 +429,7 @@ leer, „kein Mandant“ liest sich also anders als ein Feld, das verloren ging.
 
 Nichts zu verdrahten: `ChainResolver` veröffentlicht die Identität, sobald er
 eine auflöst, und das Access-Log liest sie zurück. Der Mechanismus ist
-[`rustango::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenant_log.rs),
+[`rustango::middleware::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/middleware/tenant_log.rs),
 ein Slot pro Request — nötig, weil die Mandantenidentität in einem Extractor
 lebt, also innerhalb des Handlers und unterhalb der Middleware, die sie loggen
 möchte.
@@ -437,7 +438,7 @@ Der Slug wird vom Betreiber vergeben und ist oft der Kundenname. Wenn Logs Ihre
 Infrastruktur verlassen, labeln Sie stattdessen per ID:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, TenantField};
+use rustango::middleware::access_log::{AccessLogLayer, TenantField};
 
 AccessLogLayer::default().tenant_field(TenantField::Id)     // tenant=42
 AccessLogLayer::default().tenant_field(TenantField::Both)   // tenant=acme#42
@@ -455,7 +456,7 @@ AccessLogLayer::default().tenant_field(TenantField::Off)    // tenant=-
 sodass ein Collector keine Attribut-Umbenennungsregeln braucht:
 
 ```rust,ignore
-use rustango::tracing_layer::TracingLayer;
+use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceBuilder;
 
 let app = ServiceBuilder::new().layer(TracingLayer::new()).service(router);

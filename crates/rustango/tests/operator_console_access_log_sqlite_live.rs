@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::Request;
-use rustango::access_log::AccessLogLayer;
+use rustango::middleware::access_log::AccessLogLayer;
 use rustango::sql::sqlx;
 use rustango::testkit::CaptureWriter;
 use tower::ServiceExt;
@@ -76,7 +76,7 @@ async fn the_standalone_console_logs_once() {
     let pool = rustango::sql::Pool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
-    let secret = rustango::session::SessionSecret::from_bytes(vec![7; 32]);
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
     let app = rustango::tenancy::operator_console::router(pool, secret);
     assert_one_redacted(&access_lines(app).await);
 }

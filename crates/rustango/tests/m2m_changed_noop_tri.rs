@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use rustango::core::{FieldSchema, FieldType, IndexSchema, Model as _, ModelSchema, SqlValue};
-use rustango::signals::m2m::{clear_all, connect_m2m_changed, M2mAction, M2mChangedContext};
+use rustango::orm::signals::m2m::{clear_all, connect_m2m_changed, M2mAction, M2mChangedContext};
 use rustango::sql::{Auto, GenericM2MManager, M2MManager, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -151,12 +151,12 @@ async fn setup(pool: &Pool) {
         .await
         .expect("tables");
     // Another suite may have left this table with a different shape.
-    let ct = rustango::contenttypes::ContentType::SCHEMA.table;
+    let ct = rustango::orm::contenttypes::ContentType::SCHEMA.table;
     rustango::testkit::matrix::drop_table(pool, ct).await;
-    rustango::contenttypes::ensure_seeded(pool)
+    rustango::orm::contenttypes::ensure_seeded(pool)
         .await
         .expect("content types");
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::clear_cache();
 }
 
 fn tags(through: &'static ModelSchema) -> GenericM2MManager {
@@ -283,9 +283,9 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         src_col: "post_id",
         dst_col: "tag_id",
     };
-    let statements = rustango::test_assertions::QueryCounter::scope(async {
+    let statements = rustango::testkit::assertions::QueryCounter::scope(async {
         tags().add(7_i64, pool).await.expect("add");
-        rustango::test_assertions::QueryCounter::current()
+        rustango::testkit::assertions::QueryCounter::current()
     })
     .await;
     assert_eq!(statements, 1, "add on a keyed junction is one insert");
@@ -484,7 +484,7 @@ async fn set_reports_added_and_removed(pool: &Pool) {
 
 /// A generic M2M carries its owner's content type, and `set` its diff.
 async fn generic_signal_carries_content_type_and_diff(pool: &Pool) {
-    let ct = rustango::contenttypes::ContentType::get_for_schema(pool, Doc::SCHEMA)
+    let ct = rustango::orm::contenttypes::ContentType::get_for_schema(pool, Doc::SCHEMA)
         .await
         .expect("content type")
         .and_then(|c| c.id.get().copied());

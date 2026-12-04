@@ -25,12 +25,12 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
+use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::viewset::ViewSet;
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::api::viewset::ViewSet;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -184,7 +184,7 @@ async fn dbcache(State(st): State<AppState>, Json(b): Json<serde_json::Value>) -
 /// The proxies whose `X-Forwarded-For` this deployment believes, from
 /// `TRUSTED_PROXIES` (comma-separated CIDRs). Unset trusts none.
 #[must_use]
-pub fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
+pub fn real_ip_layer() -> rustango::middleware::real_ip::RealIpLayer {
     let nets: Vec<String> = std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
@@ -192,7 +192,7 @@ pub fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
-    let layer = rustango::real_ip::RealIpLayer::default();
+    let layer = rustango::middleware::real_ip::RealIpLayer::default();
     if nets.is_empty() {
         return layer;
     }
@@ -214,7 +214,7 @@ fn storefront(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/shop/products", get(views::storefront))
         .layer(
-            rustango::cache_page::CachePageLayer::new(cache)
+            rustango::cache::page::CachePageLayer::new(cache)
                 .timeout(std::time::Duration::from_secs(30))
                 .key_prefix(&cache_namespace())
                 .vary_on(["host"]),

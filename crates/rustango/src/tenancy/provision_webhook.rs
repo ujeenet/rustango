@@ -3,7 +3,7 @@
 //! A billing system fires `checkout.completed`; a tenant appears. The
 //! alternative today is that somebody notices and runs a CLI verb.
 //!
-//! Note the direction. [`crate::webhook_delivery`] is **outbound** —
+//! Note the direction. [`crate::jobs::webhook_delivery`] is **outbound** —
 //! rustango POSTs signed payloads to subscribers. This is the opposite
 //! way round, and it is the more dangerous one: it accepts input from
 //! outside and creates infrastructure from it.
@@ -47,7 +47,7 @@
 //! secret should not be an unbounded tenant-creation faucet — say so
 //! in the deployment docs and layer the middleware.
 //!
-//! **The completion callback.** [`crate::webhook_delivery`] needs a job
+//! **The completion callback.** [`crate::jobs::webhook_delivery`] needs a job
 //! queue handle, and reaching into the caller's would be guessing at
 //! their setup. The run is pollable and streamable in the meantime.
 //!
@@ -64,15 +64,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::webhook::{verify_signature, SignatureFormat};
+use crate::http::webhook::{verify_signature, SignatureFormat};
 
-use super::org::{BackendKind, StorageMode};
 use super::preflight::Preflight;
 use super::provision::{DatabaseSource, ProvisionRequest, TenantProvisioner, TenantStorage};
 use super::provision_store::{self as store, RunState};
+use crate::core::tenant::{BackendKind, StorageMode};
 
 /// Where a new tenant's database URL comes from.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum UrlPolicy {
     /// Derive it, substituting `{slug}` in the template.
     ///
@@ -231,7 +232,7 @@ impl std::fmt::Debug for ProvisionPayload {
             .field("host_pattern", &self.host_pattern)
             .field(
                 "database_url",
-                &super::org::redacted_url(self.database_url.as_deref()),
+                &crate::core::tenant::redacted_url(self.database_url.as_deref()),
             )
             .field("admin_email", &self.admin_email)
             .field("admin_username", &self.admin_username)
@@ -241,6 +242,7 @@ impl std::fmt::Debug for ProvisionPayload {
 
 /// What the caller gets back.
 #[derive(Debug, serde::Serialize)]
+#[non_exhaustive]
 pub struct Accepted {
     pub run_id: i64,
     pub slug: String,
@@ -275,7 +277,8 @@ impl IntoResponse for Refusal {
             Self::Policy(m) => (StatusCode::FORBIDDEN, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
-        crate::api_errors::ApiError::logged(code, "provision_webhook", message).into_response()
+        crate::http::api_errors::ApiError::logged(code, "provision_webhook", message)
+            .into_response()
     }
 }
 

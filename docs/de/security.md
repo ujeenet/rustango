@@ -62,7 +62,7 @@ Security-Header teilen dem Browser mit, wie er deine Benutzer schützen soll (Cl
 > Vertiefung: [Middleware](middleware.md) behandelt, wie Layer funktionieren, ihre Reihenfolge, den vollständigen eingebauten Katalog und das Schreiben eigener Layer (locale-, zeitzonenbewusst, Header, CSRF).
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
 
 let app = router.security_headers(SecurityHeadersLayer::strict());
 ```
@@ -122,7 +122,7 @@ Nachdem du verifiziert hast, dass keine Konsolenfehler auftreten → schalte `cs
 CORS steuert, welche anderen Websites deine API aus einem Browser heraus aufrufen dürfen. Standardmäßig blockieren Browser diese Aufrufe; du lässt bestimmte Origins gezielt wieder zu. Liste in Produktion deine echten Frontend-Domains auf und öffne es niemals für alle.
 
 ```rust
-use rustango::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 
 // Production
 let layer = CorsLayer::new()
@@ -151,7 +151,7 @@ Nutze `.allow_origins([...])` mit den Origins, die du tatsächlich bedienst. Die
 Rate Limiting begrenzt, wie viele Anfragen ein Client in einem Zeitfenster stellen kann. Nutze es, um Brute-Force-Logins, Scraping und Missbrauch auszubremsen. Du kannst pro IP, pro API-Key oder global für einen teuren Endpunkt begrenzen.
 
 ```rust
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 // Per-IP
 router.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)));
@@ -170,7 +170,7 @@ Bei Erschöpfung: `429 Too Many Requests` mit `Retry-After`-Header. Jede erfolgr
 > Mounte `RealIpLayer` **und sag ihm, welchen Hops er glauben soll**:
 >
 > ```rust
-> use rustango::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
+> use rustango::middleware::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
 >
 > app.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
 >    .real_ip(
@@ -189,7 +189,7 @@ Bei Erschöpfung: `429 Too Many Requests` mit `Retry-After`-Header. Jede erfolgr
 
 ### Eingebaute Login-Limits
 
-Jeder eingebaute Passwort-Login (Admin, Operator-Konsole, Tenant-Admin, JWT `/auth/login`) läuft vor dem Benutzer-Lookup durch `rustango::login_throttle`. Er prüft der Reihe nach eine Sperre pro Benutzername (5 Fehlversuche, 15 Min.), die unbekannte Benutzernamen genauso zählt wie echte, ein Limit pro IP (20 fehlgeschlagene Logins/Min.; IPv6 zählt pro /64) und ein globales Limit pro Login (je 600 fehlgeschlagene Logins/Min. für den Admin, die Operator-Konsole und jeden Tenant). Ein erfolgreicher Login zählt nicht gegen die Limits. Ein Benutzername, der sich in den letzten 30 Tagen von einer IP angemeldet hat, überspringt von dieser IP ein ausgeschöpftes globales Limit, sodass ein Spray von vielen IPs nicht jeden Benutzer aussperren kann. Von dieser IP zählt er außerdem auf eine eigene Benutzernamen-Sperre, sodass falsche Passwörter eines anderen Clients den Benutzer nicht aussperren; sein IP-Limit gilt weiter. Sobald die Benutzerzeile gefunden ist, folgt die Sperre auch dem gespeicherten Benutzernamen, sodass Schreibweisen, die die Datenbank als gleich behandelt (MySQL setzt `alicé` mit `alice` gleich), eine Sperre teilen. HTTP Basic und API-Keys haben ihren eigenen Bereich und zählen nur Fehlversuche. Ein abgelehnter Login bekommt `429` mit `Retry-After`, und dieselbe Antwort, ob das Konto existiert oder nicht.
+Jeder eingebaute Passwort-Login (Admin, Operator-Konsole, Tenant-Admin, JWT `/auth/login`) läuft vor dem Benutzer-Lookup durch `rustango::auth::login_throttle`. Er prüft der Reihe nach eine Sperre pro Benutzername (5 Fehlversuche, 15 Min.), die unbekannte Benutzernamen genauso zählt wie echte, ein Limit pro IP (20 fehlgeschlagene Logins/Min.; IPv6 zählt pro /64) und ein globales Limit pro Login (je 600 fehlgeschlagene Logins/Min. für den Admin, die Operator-Konsole und jeden Tenant). Ein erfolgreicher Login zählt nicht gegen die Limits. Ein Benutzername, der sich in den letzten 30 Tagen von einer IP angemeldet hat, überspringt von dieser IP ein ausgeschöpftes globales Limit, sodass ein Spray von vielen IPs nicht jeden Benutzer aussperren kann. Von dieser IP zählt er außerdem auf eine eigene Benutzernamen-Sperre, sodass falsche Passwörter eines anderen Clients den Benutzer nicht aussperren; sein IP-Limit gilt weiter. Sobald die Benutzerzeile gefunden ist, folgt die Sperre auch dem gespeicherten Benutzernamen, sodass Schreibweisen, die die Datenbank als gleich behandelt (MySQL setzt `alicé` mit `alice` gleich), eine Sperre teilen. HTTP Basic und API-Keys haben ihren eigenen Bereich und zählen nur Fehlversuche. Ein abgelehnter Login bekommt `429` mit `Retry-After`, und dieselbe Antwort, ob das Konto existiert oder nicht.
 
 Hinter einem Reverse Proxy mountest du `RealIpLayer` mit deinen Proxys wie oben gezeigt; eine `Cli`-App ruft stattdessen `Cli::with_trusted_proxies(["127.0.0.1/32"])?` auf. Ohne das hat jeder Client die Adresse des Proxys und teilt sich einen IP-Bucket; eine Warnung wird einmal geloggt, wenn Forwarding-Header eintreffen.
 
@@ -203,8 +203,8 @@ Feinjustiert wird unter `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `log
 
 ```rust
 use rustango::cache::RedisCache;
-use rustango::rate_limit::KeyBy;
-use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
+use rustango::middleware::rate_limit::KeyBy;
+use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 
 let cache: rustango::cache::BoxedCache =
     std::sync::Arc::new(RedisCache::new("redis://localhost").await?);
@@ -232,7 +232,7 @@ Er zählt in festen Fenstern, also kann ein Burst über eine Fenstergrenze das D
 Sperre sensible Routen (wie dein Admin) auf eine bekannte Menge von IP-Adressen ein oder blockiere bestimmte Missbraucher. Eine Allowlist erlaubt nur die aufgeführten Netzwerke; eine Blocklist verweigert die aufgeführten.
 
 ```rust
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt};
 
 // Internal admin only
 let admin_router = admin_router
@@ -270,7 +270,7 @@ hat, sonst der verbindende Socket. Ein Forwarded-Header von jemand anderem wird
 ignoriert.
 
 ```rust
-use rustango::real_ip::ClientAddr;
+use rustango::middleware::real_ip::ClientAddr;
 
 async fn sign_in(ClientAddr(ip): ClientAddr) { /* … */ }        // 500 without ConnectInfo
 async fn audit(ip: Option<ClientAddr>) { /* … */ }             // None without ConnectInfo
@@ -422,7 +422,7 @@ impl AuthBackend for OAuthBackend {
 Speichere Passwörter niemals als Klartext. Hashe sie bei der Registrierung mit `hash` und vergleiche beim Login den Versuch mit `verify`. Nutze `strength_score`, um schwache Passwörter abzulehnen, bevor du sie überhaupt hashst.
 
 ```rust
-use rustango::passwords::{hash, verify, strength_score, StrengthIssue};
+use rustango::auth::passwords::{hash, verify, strength_score, StrengthIssue};
 
 // Signup
 let issues = strength_score(&new_password);
@@ -523,7 +523,7 @@ Die standardmäßige In-Memory-Blacklist (`InMemoryJtiStore`) räumt abgelaufene
 API-Keys erlauben Skripten und Services die Authentifizierung ohne Benutzername, Passwort oder Session — praktisch für Machine-to-Machine-Zugriff. Du generierst einen Key, zeigst ihn dem Benutzer einmal und speicherst nur seinen Präfix und Hash.
 
 ```rust
-use rustango::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
 
 // Issuance
 let (full_token, prefix, hash) = generate_key_async().await?;
@@ -548,7 +548,7 @@ Diese Keys funktionieren direkt mit dem Multi-Tenancy-`ApiKeyBackend` — beide 
 TOTP ist der 6-stellige Code aus einer Authenticator-App — ein zweiter Faktor zusätzlich zum Passwort. Du generierst pro Benutzer ein Secret, zeigst es als QR-Code zum Einrichten an und verifizierst dann bei jedem Login den eingetippten Code. Es folgt dem RFC-6238-Standard.
 
 ```rust
-use rustango::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
@@ -579,7 +579,7 @@ Die Operator-Konsole hat denselben zweiten Faktor, freiwillig pro Operator oder 
 Eine signierte URL trägt eine manipulationssichere Signatur, sodass du ihr ohne Session vertrauen kannst — perfekt für Magic-Link-Logins, Passwort-Resets und zeitlich begrenzte Download-Links. Du `sign`st eine URL (optional mit einem Ablaufdatum) und `verify`st sie, wenn der Benutzer klickt.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -622,7 +622,7 @@ Stripe und Slack signieren nicht nur den Body: sie signieren einen Zeitstempel z
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_signature, SignatureFormat};
+use rustango::http::webhook::{verify_signature, SignatureFormat};
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.
@@ -680,7 +680,7 @@ Rustangos eigene Zustellungen tragen `X-Webhook-Signature-V2`, signiert über Id
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
+use rustango::http::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
 
 fn check(secret: &[u8], headers: &HeaderMap, body: &Bytes) -> StatusCode {
     let h = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -718,7 +718,7 @@ Avatar-URL), darf weder dein privates Netz noch den Cloud-Metadata-Endpunkt
 erreichen. Schicke sie durch `outbound::Egress` (das Feature `http-client`):
 
 ```rust
-use rustango::outbound::Egress;
+use rustango::http::outbound::Egress;
 
 let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked if private
 let resp = target.request(reqwest::Method::GET).send().await?;
@@ -778,7 +778,7 @@ Es verwendet eine eingehende `X-Request-Id` nur von einem Proxy wieder, der in `
 In Handlern:
 
 ```rust
-async fn handler(id: rustango::request_id::RequestId) -> String {
+async fn handler(id: rustango::middleware::request_id::RequestId) -> String {
     tracing::info!(req_id = %id.0, "handling /me");
     format!("req {}", id.0)
 }
@@ -803,7 +803,7 @@ Deine `config/*.toml`-Dateien landen in Git, also gehören auch dort keine Passw
 Die Secrets, die dein eigener Code braucht, liest du zur Laufzeit über das `Secrets`-Trait, das darüber abstrahiert, wo sie tatsächlich liegen. (Ein „Trait" ist Rusts Version eines Interface.) Das eingebaute `EnvSecrets` liest aus Umgebungsvariablen.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)
@@ -856,7 +856,7 @@ Ein paar End-to-End-Flows müssen noch aus den untenstehenden Primitiven zusamme
 Bereits mitgeliefert (greife nicht zu einem Workaround):
 
 - **OAuth2 / OIDC Social Login** — `oauth2::providers` bringt Google-, GitHub-, Microsoft-, GitLab- und Discord-Helper mit (plus `OAuth2Provider::from_discovery` für jeden OIDC-Provider), und `oauth2::router::oauth2_router` mountet die Login- + Callback-Routen; Ihr `OnAuthSuccess`-Hook findet den Benutzer über `AuthSuccess::identity_key()` und setzt das Session-Cookie.
-- **Sperre pro Account** — `rustango::account_lockout::Lockout` (cache-gestützt; `is_locked` / `record_failure` / `clear`, konfigurierbare `max_attempts` + `lockout_duration`).
+- **Sperre pro Account** — `rustango::auth::account_lockout::Lockout` (cache-gestützt; `is_locked` / `record_failure` / `clear`, konfigurierbare `max_attempts` + `lockout_duration`).
 - **CSP-Report-Endpunkt** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Verteiltes Rate Limiting** — `rate_limit_cache::CacheRateLimitLayer` (siehe [Anfragen per Rate Limiting drosseln](#anfragen-per-rate-limiting-drosseln)).
 

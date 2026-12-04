@@ -4,6 +4,47 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.80.0] — 2026-12-04
+
+### Added
+
+- `JtiStore::any_used`: one lookup for several token ids; `DbJtiStore` answers with one `EXISTS … IN`, so a bearer request checks its token and session family in one round trip.
+- `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection; on SQLite, whose block holds the one write lock, it is refused there). Registry changes, the MySQL cache counter, test resets and `flush` use it.
+
+### Changed
+
+- The built-in admin, operator-console, tenant-login and error-page templates register their filters before loading, and `_op_sso_shared_form.html` indexes with `k[0]`: both are ready for Tera 2 and render the same today. Golden HTML tests (`RUSTANGO_BLESS=1` to update) pin every built-in template.
+- Every public enum and the output-only structs (reports, outcomes, events, observer contexts) are `#[non_exhaustive]`; adding a variant or field is no longer a breaking change. The guard test lists the few enums that stay closed.
+- `PrivilegeReport::backend`, `RequiredRights::rights` and `RightsReport::backend` take a `DialectKind`, and `DbServer::backend` is a `BackendKind`, instead of backend strings. Stored values and printed labels are unchanged.
+- A ViewSet JSON write body and `ModelFormFor::from_json` keep each value's JSON type to the column: a number, bool, array or object that does not fit its field (`true` or `5` on a string field, `1` on a bool) is refused (a ViewSet 400, a `from_json` field error) instead of being stored as text. JSON strings and form posts read as before.
+- `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool return `ExecError::InAtomic` instead of opening a second transaction that missed the block's rows (and hung on a one-connection pool).
+- `atomic_with` sets all its PostgreSQL settings in one statement after `BEGIN` (was one per setting); the same name given twice keeps the last value. `TxSetting`'s `Debug` hides the value.
+- A pool statement outside any block no longer clones the pool to look for one.
+- `ForeignKey::get` / `get_on` / `get_pool` on a target whose foreign keys name different `on` columns match the column the key's type fits (an integer key the PK, a text key a `code` column), and refuse a key that fits several (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
+- The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
+- JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens, and fails every revoke, until given a store.
+- `JwtBackend` checks revocations by default in the same registry store (one `EXISTS` per authenticated request for the token and its session family) and stamps a `jti` on every token it issues; outside a tenant request it refuses tokens with a `jti` until given a store.
+- The permission API takes typed ids: `UserId` and `RoleId` (in `auth::permissions`) instead of `i64`, so swapped user and role arguments no longer compile. `create_role_pool`, `get_or_create_role_pool` and `user_roles_pool` return `RoleId`.
+- `query_counter` lives in `sql` (`rustango::sql::query_counter`), since every query bumps it; `testkit::assertions::query_counter` re-exports it.
+- `Cli::api()` handlers in single-database serving get `Extension<rustango::sql::Pool>` on every backend; a Postgres build still injects the deprecated `sqlx::PgPool` too, until 0.90.0.
+- `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name. `TenantPool::pool()` is deprecated (it returns the registry pool for a schema tenant); `TenantPool::database()` returns a database-mode tenant's pool.
+- Root modules moved into groups (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`; `errors` is now `http::error_pages`, `http_methods` `http::methods`, `http_query` `http::query_string`), and small ones folded into `core`, `query`, `cache`, `email`, `jobs`, `storage`, `server` and `tenancy`; tenant context types (`Org`, `TenantSlug`, `RequestTenant`) moved from `tenancy` to `core::tenant`. `User`, `Principal`, `AuthenticatedUser`, `CurrentUser` and the permissions engine moved from `tenancy` to `auth` (`tenancy::permissions` is now `auth::permissions`). `admin::object_permissions::{AdminWrite, AdminSuperuserFields}` moved to `auth::object_permissions`. The migration CLI moved from `migrate::manage` to `manage::migrate`; the `manage` module itself is no longer feature-gated, only its `Cli` part is. The old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
+- The old module paths are `#[deprecated]`; rustc warns on a glob or module import of one (not on a path to an item inside it).
+
+### Removed
+
+- `JtiBlacklist::shared()`, the in-memory handoff singleton: use `JtiBlacklist::with_store`.
+- Every `#[deprecated]` item: the derived `_pool` aliases (`save_pool`, `delete_pool`, `insert_pool`, `<child>_set_pool`), `audit::emit_one_pool` / `emit_many_pool`, `ViewSet::router_pool`, `MediaManager::new_pool` / `pool_dyn` / `list_collections`, `AccessLogLayer::trust_proxy_headers`, `session::load_session_secret_for_tier`, `member_auth::find_or_provision_member` and `MemberSignIn`, `tenancy::authenticate_user`, `admin::session::is_superuser`, `AdminQuerySetHook`, `AdminObjectPermission`, `totp_store::confirmed_secret`, and `provision_store::append_event` / `finish_run`. See UPGRADING for each replacement.
+- The doc-hidden root re-exports the derives used (`__private_runtime`, `__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum`): derives now emit `rustango::__rt::…` only.
+- `sql::LoadRelatedMy`, `sql::LoadRelatedSqlite` and `sql::MysqlAutoIdSet`: derive-only, now reached through the hidden `__rt` module.
+
+### Fixed
+
+- A migration that renames an FK column and then drops a composite FK on that column no longer fails on MySQL with "not in the catalog" (the rename had already moved the FK off).
+- Engine v1 migrations add back the FKs a key change drops exactly as the catalog had them, in their own schema: MySQL no longer loses FKs no model declares, pointing at a retyped column or on a changed one, and Postgres moves composite FKs on or to a retyped column too. One the migration drops later stays dropped.
+- Engine v1 migrations: renaming a foreign-key column on MySQL and PostgreSQL keeps the FKs no model declares on it (they were dropped), as the catalog had them.
+- A cached HTTP Basic credential is checked against the tenant's SSO password rules on every hit, so switching a user to SSO-only or turning password login off takes effect at once, not after 30 s.
+
 ## [0.73.0] — 2026-12-02
 
 ### Added

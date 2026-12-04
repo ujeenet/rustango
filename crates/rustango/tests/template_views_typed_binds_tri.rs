@@ -13,7 +13,7 @@ use rustango::core::Model as _;
 #[cfg(feature = "sqlite")]
 use rustango::sql::CounterPool as _;
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 use tera::Tera;
 use tower::ServiceExt as _;
@@ -733,7 +733,7 @@ async fn sqlite_text_uuid_key_is_found_by_every_view() {
     t.add_raw_templates(vec![("t.html", "ok"), ("form.html", "form")])
         .unwrap();
     let t = Arc::new(t);
-    let rename: rustango::template_views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             TextKey::objects()
@@ -915,7 +915,7 @@ async fn sqlite_bulk_action_skips_a_hidden_row_sharing_the_uuid() {
         .unwrap();
     let t = Arc::new(t);
     // Unscoped on purpose: only the key narrowing protects the hidden row.
-    let rename: rustango::template_views::BulkActionFn = Arc::new(|pool, pks| {
+    let rename: rustango::templates::views::BulkActionFn = Arc::new(|pool, pks| {
         let pks = pks.to_vec();
         Box::pin(async move {
             SharedKey::objects()

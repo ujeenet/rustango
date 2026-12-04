@@ -4,6 +4,24 @@
 //! contains the writers that turn the IR into a parameterized statement
 //! per dialect — Postgres, `MySQL` and `SQLite` — plus the async executor
 //! that binds and runs them. [`Pool`] is the entry point.
+//!
+//! # Choosing a backend
+//!
+//! The same models and queries emit Postgres, MySQL or SQLite SQL. You pick
+//! the backend with a Cargo feature and the `DATABASE_URL` scheme.
+//!
+//! - **Connect with [`Pool::connect`].** It reads the URL scheme and
+//!   builds the right pool. Prefer it over `sqlx::PgPool::connect(...)`, which
+//!   only exists when the `postgres` feature is on.
+//! - **[`Pool`]** is the enum every rustango API takes (`&Pool`). A
+//!   concrete `sqlx::PgPool` / `SqlitePool` / `MySqlPool` converts into it
+//!   with `From`, so you can pass either.
+//! - **Enable one backend feature** (`postgres`, `mysql`, or `sqlite`) for a
+//!   single-database app. Enable several to build one binary that serves any
+//!   of them.
+//! - Multi-tenancy works on all three: [`TenantPools`](crate::tenancy::TenantPools) is generic
+//!   over the backend. Schema-mode tenancy is Postgres-only, because it uses
+//!   `SET search_path`.
 
 /// SQLite checks `DROP`/`RENAME COLUMN` against the connection's cached schema;
 /// a schema read first reloads it. Run it in every migration DDL transaction.
@@ -11,18 +29,21 @@ pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_maste
 
 mod array;
 mod auto;
-mod backend;
+// `pub(crate)` so the hidden `__rt` module can name the derive-only traits.
+pub(crate) mod backend;
 mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
 mod dialect;
 mod error;
-mod executor;
+pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
+// The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
+mod macros;
 #[doc(hidden)]
 pub mod model_shortcuts;
 // The three dialect emitters are pure IR-to-string compilation — no
@@ -33,6 +54,8 @@ pub mod model_shortcuts;
 pub(crate) mod mysql;
 mod pool;
 mod postgres;
+/// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
+pub mod query_counter;
 mod range;
 mod reserved;
 /// Validated names for tenant database and login DDL.
@@ -47,10 +70,12 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
+// Bounds public fns, so it stays nameable; derive support, not public API.
+#[doc(hidden)]
+pub use backend::AssignAutoPkPool;
 pub use backend::{
     apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
-    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, MysqlAutoIdSet, PgReturningRow,
-    SqliteReturningRow,
+    try_get_returning_sqlite, MyReturningRow, PgReturningRow, SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
@@ -110,26 +135,32 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
-#[allow(deprecated)]
+// Derive-implemented bounds of public fns: nameable for generic code, not
+// public API. Prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
-    AtomicOptions, AtomicTx, CounterPool, DecodeModel, ExistsPool, ExplainFormat, ExplainOptions,
-    FetcherPool, FetcherTx, FkPkAccess, FlatScalar, HasPkValue, InsertReturningPool, Isolation,
-    LoadRelated, MaybeMyFromRow, MaybeMyLoadRelated, MaybeMyScalar, MaybePgFromRow, MaybePgScalar,
-    MaybeSqliteFromRow, MaybeSqliteLoadRelated, MaybeSqliteScalar, Page, PoolConn, PoolTx,
-    PooledConn, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
-    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
-    __rustango_in_batches, __rustango_one_in_list, __rustango_require_join, atomic, atomic_with,
-    bulk_insert_pool, bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool,
-    delete_tx, explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
+    AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
+    FetcherTx, FlatScalar, InsertReturningPool, Isolation, Page, PoolConn, PoolTx, PooledConn,
+    ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
+    __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
+    __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
+    bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
+    explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
     fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch_filtered,
     fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
     get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool,
     insert_returning_pool, insert_returning_tx, insert_tx, on_commit, on_commit_pending,
-    outside_atomic, raw_execute_pool, raw_execute_tx, raw_query_pool, raw_query_tx,
-    run_ddl_idempotent, select_one_row_as_json, select_one_row_pool, select_rows_as_json,
-    select_rows_pool, select_rows_pool_with_related, select_rows_tx_with_related, transaction_pool,
-    try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, update_or_create,
-    update_or_create_tx, update_pool, update_tx, write_transaction,
+    outside_atomic, own_transaction, raw_execute_pool, raw_execute_tx, raw_query_pool,
+    raw_query_tx, run_ddl_idempotent, select_one_row_as_json, select_one_row_pool,
+    select_rows_as_json, select_rows_pool, select_rows_pool_with_related,
+    select_rows_tx_with_related, transaction_pool, try_get_flat, try_get_flat_my,
+    try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
+    update_tx, write_transaction,
+};
+#[doc(hidden)]
+pub use executor::{
+    DecodeModel, FkPkAccess, HasPkValue, LoadRelated, MaybeMyFromRow, MaybeMyLoadRelated,
+    MaybeMyScalar, MaybePgFromRow, MaybePgScalar, MaybeSqliteFromRow, MaybeSqliteLoadRelated,
+    MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
 #[allow(unused_imports)]
@@ -189,10 +220,6 @@ pub(crate) use executor::bind_my;
 pub(crate) use executor::bind_pg;
 #[cfg(feature = "sqlite")]
 pub(crate) use executor::bind_sqlite;
-#[cfg(feature = "mysql")]
-pub use executor::LoadRelatedMy;
-#[cfg(feature = "sqlite")]
-pub use executor::LoadRelatedSqlite;
 /// Raw runners for a statement already checked when it was built.
 pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
 pub use foreign_key::ForeignKey;

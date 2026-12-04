@@ -14,9 +14,9 @@ sin salir del proceso.
 > **¿Hay algún término nuevo para ti aquí?** *router*, *handler*, *fixture*, *rollback* — consulta el
 > [glosario](glossary.md).
 
-> **Fuente:** `rustango::test_client` (`TestClient`, `TestResponse`) — necesita
-> la feature `admin`, porque envuelve un `axum::Router`. `rustango::test_db`
-> (`with_rollback`) no depende de ninguna feature. `rustango::test_assertions`
+> **Fuente:** `rustango::testkit::client` (`TestClient`, `TestResponse`) — necesita
+> la feature `admin`, porque envuelve un `axum::Router`. `rustango::testkit::db`
+> (`with_rollback`) no depende de ninguna feature. `rustango::testkit::assertions`
 > siempre se compila, pero sus helpers de respuesta (`assert_status_2xx`,
 > `assert_redirects`, `assert_cookie_set`, …) necesitan una feature HTTP como
 > `admin` o `manage`.
@@ -46,7 +46,7 @@ enlaza ningún socket, no se genera ninguna tarea de servidor. La petición fluy
 través de tu middleware y tus manejadores reales:
 
 ```rust
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 let client = TestClient::new(app());          // app() returns your Router
 
@@ -165,11 +165,11 @@ Esta es la prueba de [ViewSets](viewsets.md) de aquella guía — el mismo `Test
 ## Pruebas de base de datos con reversión
 
 Las pruebas que escriben en una base de datos no deben filtrar estado entre sí.
-`test_db::with_rollback` ejecuta tu prueba dentro de una transacción y **la revierte**
+`testkit::db::with_rollback` ejecuta tu prueba dentro de una transacción y **la revierte**
 al final, de modo que cada prueba parte del mismo estado limpio y nada persiste:
 
 ```rust
-use rustango::test_db::with_rollback;
+use rustango::testkit::db::with_rollback;
 
 #[tokio::test]
 async fn creating_a_post_persists_it() {
@@ -205,11 +205,11 @@ vaciado.
 
 | Módulo | Qué te da |
 |---|---|
-| `test_server::LiveServer` (`admin`) | Un socket real: `LiveServer::spawn(router)`, luego `url(path)` |
-| `test_factory` | `Sequence` (un contador que construye valores) y el trait `Factory` con `build_batch(n)` |
-| `test_data` | `setup_test_data!` / `setup_test_data_async!`: un fixture construido una vez por proceso |
-| `test_settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` devuelve `settings` dentro del future |
-| `test_filter` | `tags!("slow")` al inicio de una prueba; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` eligen qué corre |
+| `testkit::server::LiveServer` (`admin`) | Un socket real: `LiveServer::spawn(router)`, luego `url(path)` |
+| `testkit::factory` | `Sequence` (un contador que construye valores) y el trait `Factory` con `build_batch(n)` |
+| `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: un fixture construido una vez por proceso |
+| `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` devuelve `settings` dentro del future |
+| `testkit::filter` | `tags!("slow")` al inicio de una prueba; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` eligen qué corre |
 
 ---
 
@@ -227,8 +227,8 @@ ejecutado. Conviene saberlo antes de leer un resultado en verde como cobertura.
 
 | Variable | Suites | Qué necesitan |
 |---|---:|---|
-| *(ninguna)* | 234 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
-| `DATABASE_URL` | 215 | Un servidor PostgreSQL accesible. |
+| *(ninguna)* | 235 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
+| `DATABASE_URL` | 216 | Un servidor PostgreSQL accesible. |
 | `MYSQL_TEST_URL` | 145 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis accesible. |
 
@@ -288,11 +288,11 @@ conectar, que es una señal más ruidosa y más honesta que un salto.
 ## Ayudantes de aserción de respuesta
 
 Para valores `axum::Response` sin procesar (por ejemplo, de `tower::oneshot`),
-`test_assertions` ofrece comprobaciones legibles de una línea para estado, contenido,
+`testkit::assertions` ofrece comprobaciones legibles de una línea para estado, contenido,
 redirecciones y cookies:
 
 ```rust
-use rustango::test_assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
+use rustango::testkit::assertions::{assert_status_2xx, assert_redirects, assert_cookie_set};
 
 assert_status_2xx(&res);
 assert_redirects(&res, "/login?next=/dashboard");

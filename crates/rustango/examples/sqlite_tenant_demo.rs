@@ -30,8 +30,8 @@ use axum::extract::Request;
 use axum::middleware;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{DatabaseTenantContext, TenantScope};
 use rustango::sql::{sqlx, Auto, CounterPool as _};
+use rustango::tenancy::extractors::{DatabaseTenantContext, TenantScope};
 use rustango::tenancy::{
     operator_console::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     TenancyError,
@@ -61,7 +61,7 @@ impl OrgResolver for HostResolver {
         }
         Ok(Some({
             let mut o = Org::new(slug.to_owned());
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             // The pool registry handles `database_url=None` by
             // expanding the configured `{slug}` template. The demo
             // template lives in memory keyed per slug.
@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // never signs operator sessions, so that key is throwaway.
         session_secret: SessionSecret::from_env_or_random(),
         operator_secret: SessionSecret::from_bytes(
-            rustango::random::get_random_token_urlsafe(48).into_bytes(),
+            rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
         // v0.34 B.2 — the demo's registry is itself SQLite, proving
         // a pure-SQLite stack works end-to-end (no Postgres anywhere).

@@ -220,7 +220,7 @@ impl LoginPassword {
     #[cfg(feature = "_rand")]
     #[must_use]
     pub fn generate() -> Self {
-        Self(crate::random::get_random_token_urlsafe(32))
+        Self(crate::crypto::random::get_random_token_urlsafe(32))
     }
 
     /// The plain text, for the one place that needs it.

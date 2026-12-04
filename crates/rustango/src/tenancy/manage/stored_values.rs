@@ -9,9 +9,9 @@ use std::io::Write;
 
 use sqlx::Database;
 
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::{Column as _, SqlValue, TextEnum};
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::org::{BackendKind, Org, StorageMode};
 use crate::tenancy::pools::TenantPools;
 
 use super::args::{parse, Spec};
@@ -93,7 +93,7 @@ where
             SqlValue::String(s) => Some(s.as_str()),
             _ => None,
         };
-        let schema = crate::tenancy::org::effective_schema(named, &slug);
+        let schema = crate::core::tenant::effective_schema(named, &slug);
         if crate::tenancy::org_host::schema_claimed(&registry, schema, Some(*id)).await? {
             return Err(TenancyError::Validation(format!(
                 "another tenant uses schema `{schema}`; repair-tenant will not share it"

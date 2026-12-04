@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
 
 use getting_started_blog::urls;
-use rustango::jwt::{self, Claims};
+use rustango::auth::jwt::{self, Claims};
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::{json, Value};
 
 const SECRET: &str = "test-only-jwt-secret-at-least-32-bytes-long";
@@ -71,7 +71,7 @@ async fn register(c: &TestClient, username: &str) -> Value {
     r.json_value()
 }
 
-async fn login(c: &TestClient, username: &str, password: &str) -> rustango::test_client::TestResponse {
+async fn login(c: &TestClient, username: &str, password: &str) -> rustango::testkit::client::TestResponse {
     c.post("/api/login")
         .json(&json!({ "username": username, "password": password }))
         .send()
@@ -87,7 +87,7 @@ async fn signed_in(c: &TestClient) -> (i64, String) {
     (id, r.json_value()["access_token"].as_str().unwrap().to_owned())
 }
 
-async fn create_post(c: &TestClient, token: &str, body: Value) -> rustango::test_client::TestResponse {
+async fn create_post(c: &TestClient, token: &str, body: Value) -> rustango::testkit::client::TestResponse {
     c.post("/api/posts")
         .header("authorization", &format!("Bearer {token}"))
         .json(&body)
@@ -182,7 +182,7 @@ async fn repeated_failed_logins_from_one_ip_are_429() {
     let Some(c) = client().await else { return };
     // An address of its own, so other tests' logins do not count here.
     let ip: std::net::SocketAddr = "192.0.2.77:4000".parse().unwrap();
-    let limit = rustango::login_throttle::DEFAULT_IP_LIMIT as usize;
+    let limit = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize;
     let mut statuses = Vec::new();
     // The bucket refills slowly while we try, so allow a few extra attempts.
     while statuses.len() < 2 * limit && statuses.last() != Some(&429) {

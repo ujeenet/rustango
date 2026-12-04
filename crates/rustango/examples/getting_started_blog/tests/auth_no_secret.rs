@@ -5,7 +5,7 @@
 
 use getting_started_blog::urls;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 const PASSWORD: &str = "correct-Horse-battery-9";

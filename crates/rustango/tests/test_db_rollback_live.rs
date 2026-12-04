@@ -1,4 +1,4 @@
-//! Live PG integration test for [`rustango::test_db::with_rollback`].
+//! Live PG integration test for [`rustango::testkit::db::with_rollback`].
 //!
 //! Verifies the rollback semantic against a real Postgres database:
 //! rows inserted inside the closure are visible to the closure but
@@ -14,7 +14,7 @@
 #![cfg(feature = "postgres")]
 
 use rustango::sql::{raw_execute_tx, raw_query_tx, ExecError, Pool};
-use rustango::test_db::with_rollback;
+use rustango::testkit::db::with_rollback;
 use sqlx::Row as _;
 use std::sync::OnceLock;
 use tokio::sync::Mutex;

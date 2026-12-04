@@ -160,7 +160,7 @@ async fn prefetch_with_no_parents_returns_empty() {
 /// #1561: the `_on` reads ran uncounted, so any `assert_num_queries` passed.
 #[tokio::test]
 async fn on_reads_are_counted_and_stay_flat() {
-    use rustango::test_assertions::assert_num_queries;
+    use rustango::testkit::assertions::assert_num_queries;
     let _g = lock().lock().await;
     let Some(pool) = pool().await else {
         return;

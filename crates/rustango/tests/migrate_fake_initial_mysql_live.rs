@@ -263,7 +263,13 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
         let pool = pool.clone();
         async move {
             let mut out = Vec::new();
-            migrate::manage::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out).await
+            rustango::manage::migrate::run_with_writer(
+                &pool,
+                &dir,
+                ["migrate".to_owned()],
+                &mut out,
+            )
+            .await
         }
     };
     migrate("a").await.expect("first deploy");
@@ -325,8 +331,8 @@ async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
         let mut org = rustango::testkit::org_with(|o| {
             o.slug = (*slug).into();
             o.display_name = (*slug).into();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::MySql;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::MySql;
             o.database_url = Some(db.url().to_owned());
         });
         org.insert(&registry).await.unwrap();

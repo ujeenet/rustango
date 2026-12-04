@@ -178,7 +178,7 @@ Esto añade el subcomando `cargo rustango ...` de forma global. Confirma que est
 cargo rustango --help
 ```
 
-La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.73.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
+La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.80.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
 
 ---
 
@@ -531,7 +531,7 @@ El helper pone el admin detrás de un inicio de sesión. Lee sus opciones de la 
 ```rust
 use rustango::admin;
 use rustango::config::Settings;
-use rustango::session::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
+use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
 use rustango::sql::Pool;
 
 pub fn admin_router(pool: Pool, settings: &Settings) -> Result<Router, SessionSecretError> {
@@ -742,7 +742,7 @@ Primero, algunas palabras:
 - El cliente devuelve el token en cada petición, en la cabecera `Authorization: Bearer <token>`.
 - Un **middleware** es código que se ejecuta antes de tu handler. Aquí comprueba el token.
 
-`rustango::passwords` calcula hashes de contraseñas (argon2id). `rustango::jwt` firma y comprueba tokens (HS256). Ambos están activos por defecto. El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
+`rustango::auth::passwords` calcula hashes de contraseñas (argon2id). `rustango::auth::jwt` firma y comprueba tokens (HS256). Ambos están activos por defecto. El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
 
 ### 14a. Un modelo de usuario
 
@@ -805,14 +805,14 @@ use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 use rustango::core::{ModelSchema, WhereExpr};
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
-use rustango::viewset::{match_nothing, ViewSetFilter, WritePin};
+use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1092,7 +1092,7 @@ Añade las rutas de inicio de sesión a `src/blog/urls.rs`. Necesitan el pool de
 use std::time::Duration;
 
 use axum::routing::post;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 use super::auth;
@@ -1135,7 +1135,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use crate::blog::auth::{require_user_for_writes, AuthorFromToken};
 use crate::blog::models::Post;
@@ -1222,7 +1222,7 @@ Dos cosas que quizá notes al probarlo:
 
 ### 14g. Siguiente paso: tokens de refresco
 
-`rustango::jwt` emite tokens sueltos y sin estado: cuando uno caduca, el usuario vuelve a iniciar sesión, y no puedes anular un token antes de que caduque. Cuando necesites sesiones más largas o un cierre de sesión que actúe al momento, pasa al patrón completo: tokens de **acceso** de vida corta, un token de **refresco** de vida larga en una cookie HttpOnly, rotación y una lista negra de JTI para revocar. Activa la feature `tenancy` y usa `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, cuyos métodos `issue_pair_with` / `verify_access` / `refresh` gestionan el par por ti.
+`rustango::auth::jwt` emite tokens sueltos y sin estado: cuando uno caduca, el usuario vuelve a iniciar sesión, y no puedes anular un token antes de que caduque. Cuando necesites sesiones más largas o un cierre de sesión que actúe al momento, pasa al patrón completo: tokens de **acceso** de vida corta, un token de **refresco** de vida larga en una cookie HttpOnly, rotación y una lista negra de JTI para revocar. Activa la feature `tenancy` y usa `rustango::tenancy::jwt_lifecycle::JwtLifecycle`, cuyos métodos `issue_pair_with` / `verify_access` / `refresh` gestionan el par por ti.
 
 ---
 
@@ -1231,11 +1231,11 @@ Dos cosas que quizá notes al probarlo:
 El middleware envuelve cada petición para añadir comportamiento transversal. Este va en `src/main.rs`: sustituye la línea `nest_with` de `/api` del Paso 14d, para que las capas envuelvan cada ruta bajo `/api`. Aquí apilas IDs de petición, registro de acceso, límite de tasa, CORS y cabeceras de seguridad en una cadena. Cada `.method(...)` añade una capa. Consulta la [guía de Middleware](middleware.md) para el catálogo completo de capas y las reglas de ordenamiento.
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
-use rustango::cors::{CorsLayer, CorsRouterExt};
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use std::time::Duration;
 
 .nest_with("/api", |pool| urls::rest_api(pool)
@@ -1270,7 +1270,7 @@ Edita `tests/post_smoke.rs`. Las pruebas de integración viven en una crate sepa
 ```rust
 use myblog::urls;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 async fn app() -> axum::Router {

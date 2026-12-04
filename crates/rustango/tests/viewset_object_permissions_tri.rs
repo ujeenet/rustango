@@ -5,12 +5,12 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::tenancy::middleware::AuthenticatedUser;
 use rustango::tenancy::{Principal, PrincipalKind, User};
 use rustango::tri_dialect_test;
-use rustango::viewset::ViewSet;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -515,10 +515,10 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
     };
     let count = |body| {
         let app = app.clone();
-        rustango::test_assertions::QueryCounter::scope(async move {
+        rustango::testkit::assertions::QueryCounter::scope(async move {
             let (status, body) = send(&app, "POST", "/scoped", body).await;
             assert_eq!(status, StatusCode::CREATED, "{body}");
-            rustango::test_assertions::QueryCounter::current()
+            rustango::testkit::assertions::QueryCounter::current()
         })
     };
     let unlinked = count(bulk([None; 4])).await;

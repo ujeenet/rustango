@@ -13,7 +13,7 @@ las claves y autentica las peticiones `Authorization: Bearer`.
 > **¿Algún término te resulta nuevo?** *Token*, *hash*, *Bearer*, *argon2id* — el
 > [glosario](glossary.md) define los bloques de construcción.
 
-> **Fuente:** `rustango::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
+> **Fuente:** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
 > `split_token`, `ApiKeyError`) — el ayudante autónomo, tras la característica
 > `api_keys` (activada por defecto). El backend con almacenamiento es
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
@@ -57,12 +57,12 @@ hash. Es la misma disciplina de «hashea, no almacenes» que en las
 
 ## El ayudante autónomo
 
-`rustango::api_keys` es un conjunto de herramientas sin dependencias (sin base de
+`rustango::auth::api_keys` es un conjunto de herramientas sin dependencias (sin base de
 datos, sin tablas) — úsalo cuando quieras almacenar las claves en tu propio
 esquema.
 
 ```rust
-use rustango::api_keys::{generate_key, split_token, verify_key};
+use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
 // En la creación: devuelve (full_token, prefix, hash).
 let (token, prefix, hash) = generate_key()?;

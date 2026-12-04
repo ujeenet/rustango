@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
-use rustango::session::SessionSecret;
+use rustango::http::sse::{PgEventBus, Recv, Subscription};
 use rustango::sql::Pool;
-use rustango::sse::{PgEventBus, Recv, Subscription};
 
 fn secret() -> SessionSecret {
     SessionSecret::from_bytes(vec![9; 32])
@@ -155,7 +155,10 @@ async fn an_oversized_event_is_refused() {
         .await
         .unwrap();
     let err = bus.publish(&1, &"x".repeat(9000)).await.unwrap_err();
-    assert!(matches!(err, rustango::sse::BusError::TooLarge(_)), "{err}");
+    assert!(
+        matches!(err, rustango::http::sse::BusError::TooLarge(_)),
+        "{err}"
+    );
 }
 
 /// SQL that knows the channel name but not the secret, such as a tenant

@@ -29,32 +29,24 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{FromRequestParts, State};
+use axum::extract::State;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 
-use crate::api_errors::ApiError;
-use crate::extractors::MountedTenantContext;
+use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
+use crate::tenancy::extractors::MountedTenantContext;
+
+pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
 use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
-use super::permissions;
 use super::{Org, TenancyError};
+use crate::auth::permissions;
 
 // ------------------------------------------------------------------ AuthenticatedUser
-
-/// The resolved identity injected into request extensions by
-/// [`RouterAuthExt::require_auth`]. Consume via the [`CurrentUser`]
-/// extractor.
-#[derive(Debug, Clone)]
-pub struct AuthenticatedUser {
-    pub id: i64,
-    pub username: String,
-    pub is_superuser: bool,
-}
 
 impl From<AuthUser> for AuthenticatedUser {
     fn from(u: AuthUser) -> Self {
@@ -63,32 +55,6 @@ impl From<AuthUser> for AuthenticatedUser {
             username: u.username,
             is_superuser: u.is_superuser,
         }
-    }
-}
-
-// ------------------------------------------------------------------ CurrentUser extractor
-
-/// Axum extractor that reads the [`AuthenticatedUser`] injected by
-/// [`RouterAuthExt::require_auth`]. Returns `None` for anonymous requests
-/// (when the middleware is not in the stack).
-///
-/// ```ignore
-/// async fn handler(CurrentUser(user): CurrentUser) -> impl IntoResponse {
-///     match user {
-///         Some(u) => format!("hello {}", u.username).into_response(),
-///         None    => StatusCode::UNAUTHORIZED.into_response(),
-///     }
-/// }
-/// ```
-pub struct CurrentUser(pub Option<AuthenticatedUser>);
-
-impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(CurrentUser(
-            parts.extensions.get::<AuthenticatedUser>().cloned(),
-        ))
     }
 }
 
@@ -139,12 +105,12 @@ async fn tenant_pool(
         Some(Ok(Some(org))) => org,
         Some(Ok(None)) => return Err(ApiError::not_found("unknown tenant").into_response()),
         Some(Err(e)) => {
-            tracing::error!(error = %e, "require_auth: tenant resolution failed");
+            tracing::error!(target: "rustango::tenancy::middleware", error = %e, "require_auth: tenant resolution failed");
             return Err(ApiError::internal("tenant resolution failed").into_response());
         }
         None => {
             tracing::error!(
-                "require_auth ran without a tenant context in request extensions — \
+                target: "rustango::tenancy::middleware", "require_auth ran without a tenant context in request extensions — \
                  mount the tenancy layer (server::Builder::tenant_pools) ahead of it"
             );
             return Err(ApiError::internal("tenant context missing").into_response());
@@ -155,7 +121,7 @@ async fn tenant_pool(
         Some(Err(TenancyError::PoolBusy)) => Err(TenancyError::pool_busy_response()),
         Some(Err(TenancyError::Maintenance { .. })) => Err(TenancyError::maintenance_response()),
         Some(Err(e)) => {
-            tracing::error!(error = %e, slug = %org.slug, "require_auth: tenant pool failed");
+            tracing::error!(target: "rustango::tenancy::middleware", error = %e, slug = %org.slug, "require_auth: tenant pool failed");
             Err(ApiError::internal("tenant pool unavailable").into_response())
         }
         None => Err(ApiError::internal("tenant context missing").into_response()),
@@ -192,7 +158,7 @@ async fn auth_middleware(
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
     let Some(tenant) = super::TenantSlug::of(&org) else {
-        tracing::error!(slug = %org.slug, "require_auth: resolved org has no id");
+        tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
     // An outer layer already bound another tenant: never mix the two.
@@ -205,7 +171,8 @@ async fn auth_middleware(
     }
     // Scope the Basic and API-key limits to this tenant and client, for the
     // backends only: both are put back once they have run.
-    let client_ip = crate::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let client_ip =
+        crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
     let outer_tenant = parts.extensions.insert(tenant.clone());
     let outer_ip = parts.extensions.insert(client_ip);
 
@@ -242,11 +209,11 @@ async fn auth_middleware(
     }
     restore(&mut parts.extensions, outer_tenant);
     restore(&mut parts.extensions, outer_ip);
-    let sent = crate::bearer::Sent::of(&parts.headers);
+    let sent = crate::auth::bearer::Sent::of(&parts.headers);
     let mut req = Request::from_parts(parts, body);
 
     if let Some(resp) = error_response {
-        return crate::bearer::challenge(resp, sent);
+        return crate::auth::bearer::challenge(resp, sent);
     }
 
     match authenticated {
@@ -255,7 +222,7 @@ async fn auth_middleware(
             req.extensions_mut().insert(tenant);
             next.run(req).await
         }
-        None if state.required => crate::bearer::challenge(
+        None if state.required => crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
@@ -278,9 +245,9 @@ async fn perm_middleware(
 ) -> Response {
     let user = req.extensions().get::<AuthenticatedUser>().cloned();
     let Some(user) = user else {
-        return crate::bearer::challenge(
+        return crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
-            crate::bearer::Sent::of(req.headers()),
+            crate::auth::bearer::Sent::of(req.headers()),
         );
     };
     // Same tenant as the credential was checked against —
@@ -293,7 +260,8 @@ async fn perm_middleware(
     };
     let req = Request::from_parts(parts, body);
     // A failed read is an outage, not a missing permission.
-    let ok = match permissions::has_perm_pool(user.id, state.codename, &pool).await {
+    let uid = permissions::UserId::new(user.id);
+    let ok = match permissions::has_perm_pool(uid, state.codename, &pool).await {
         Ok(ok) => ok,
         Err(e) => {
             let status = StatusCode::SERVICE_UNAVAILABLE;

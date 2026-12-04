@@ -74,7 +74,7 @@ pub(crate) fn hooked_targets(
     fields: impl IntoIterator<Item = &'static FieldSchema>,
     (parts, hooks): (
         &axum::http::request::Parts,
-        crate::object_permissions::Hooks,
+        crate::auth::object_permissions::Hooks,
     ),
     extra: impl Fn(&'static FieldSchema, &'static ModelSchema) -> Vec<WhereExpr>,
 ) -> Vec<FkTarget> {

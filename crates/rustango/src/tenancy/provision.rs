@@ -66,12 +66,12 @@ use crate::sql::{Auto, FetcherPool};
 
 use super::error::TenancyError;
 use super::migrate as tenant_migrate;
-use super::org::{BackendKind, Org, StorageMode};
 use super::pools::TenantPools;
 use super::preflight;
 use super::provision_store::RunText;
 use super::secrets::{SecretsResolver, TenantSecrets};
 use super::SchemaName;
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// Everything needed to stand up one tenant.
 ///
@@ -254,6 +254,7 @@ pub enum ProvisionStep {
 
 /// How a step went.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StepStatus {
     Started,
     Ok,
@@ -266,6 +267,7 @@ pub enum StepStatus {
 
 /// Something that happened while provisioning.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProvisionEvent {
     Step {
         step: ProvisionStep,
@@ -301,6 +303,7 @@ where
 
 /// What the tenant's migration step did.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum MigrationsOutcome {
     /// The caller asked for no migrations.
     Skipped,
@@ -315,6 +318,7 @@ pub enum MigrationsOutcome {
 
 /// The result of a completed provisioning run.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProvisionOutcome {
     pub org_id: i64,
     pub slug: String,
@@ -1527,7 +1531,7 @@ pub(crate) fn validate_new_path_prefix(prefix: &str) -> Result<(), String> {
     let console = super::operator_console::CONSOLE_SEGMENTS
         .iter()
         .any(|seg| prefix.strip_prefix('/') == Some(seg));
-    if console || crate::health::PROBE_PATHS.contains(&prefix) {
+    if console || crate::http::health::PROBE_PATHS.contains(&prefix) {
         return Err(format!(
             "path prefix `{prefix}` is an operator console route on the apex, which would \
              hide the tenant — choose another"
@@ -1672,7 +1676,7 @@ async fn checked_server(
             server.name
         )));
     }
-    if server.backend_kind()? != backend {
+    if server.backend != backend {
         return Err(TenancyError::Validation(format!(
             "database server `{}` is a {} server, but the registry runs on {backend}",
             server.name, server.backend
@@ -1682,10 +1686,10 @@ async fn checked_server(
     // Before any DDL: the login rustango mints is stored only sealed,
     // whatever the registry's strictness.
     if backend != BackendKind::Sqlite {
-        if crate::aead::env_key().is_none() {
+        if crate::crypto::aead::env_key().is_none() {
             return Err(TenancyError::Validation(format!(
                 "{} is not set: the login rustango creates for a tenant is stored only sealed",
-                crate::aead::KEY_VAR
+                crate::crypto::aead::KEY_VAR
             )));
         }
         let probe = format!("{backend}://tenant:password@localhost/{slug}");
@@ -1996,7 +2000,9 @@ pub(crate) fn sqlite_file(name: &Path) -> std::path::PathBuf {
         Some(rest) => rest.find('/').map_or("", |i| &rest[i..]),
         None => uri,
     };
-    file_identity(Path::new(&crate::url_codec::percent_decode_path(path)))
+    file_identity(Path::new(&crate::http::url_codec::percent_decode_path(
+        path,
+    )))
 }
 
 /// The file `path` opens, walked as SQLite's unix VFS does: `..` pops by
@@ -2133,7 +2139,7 @@ pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
         .split('&')
         .filter(|chunk| {
             let key = chunk.split_once('=').map_or(*chunk, |(k, _)| k);
-            TLS_QUERY_KEYS.contains(&crate::url_codec::url_decode(key).as_str())
+            TLS_QUERY_KEYS.contains(&crate::http::url_codec::url_decode(key).as_str())
         })
         .collect();
     if tls.is_empty() {
@@ -2162,7 +2168,7 @@ const TLS_QUERY_KEYS: &[&str] = &[
 pub(crate) fn schema_name_for(request: &ProvisionRequest) -> Option<String> {
     match &request.storage {
         TenantStorage::Schema(name) => {
-            Some(super::org::effective_schema(name.as_deref(), &request.slug).to_owned())
+            Some(crate::core::tenant::effective_schema(name.as_deref(), &request.slug).to_owned())
         }
         TenantStorage::Database(_) => None,
     }
@@ -3504,10 +3510,8 @@ mod validation_tests {
     fn the_default_host_pattern_reads_the_apex_setting() {
         // Under the lock: another test sets RUSTANGO_APEX_DOMAIN while holding it.
         let _g = crate::tenancy::server::APEX_TEST_LOCK.blocking_lock();
-        assert!(
-            std::env::var("RUSTANGO_APEX_DOMAIN").is_err(),
-            "unset RUSTANGO_APEX_DOMAIN to run this test; env wins over the setting"
-        );
+        let mut env = crate::error::test_env::lock();
+        env.remove("RUSTANGO_APEX_DOMAIN"); // env wins over the setting
         crate::tenancy::server::reset_apex_domain_setting();
         crate::tenancy::server::set_apex_domain_setting("apex.test");
         let req = ProvisionRequest::database("acme", "postgres://h/tenant");
@@ -4063,7 +4067,8 @@ mod apex_tests {
     #[tokio::test]
     async fn the_run_server_apex_names_a_blank_host() {
         let _g = crate::tenancy::server::APEX_TEST_LOCK.lock().await;
-        std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_APEX_DOMAIN", "localhost");
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
@@ -4099,7 +4104,7 @@ mod apex_tests {
         for req in [tenant("acme"), own, pre] {
             p.provision(&req, None, None).await.unwrap();
         }
-        std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+        env.remove("RUSTANGO_APEX_DOMAIN");
         let hosts: Vec<Option<String>> = crate::query::QuerySet::<super::super::Org>::new()
             .order_by(&[("slug", false)])
             .values_list_flat("host_pattern")

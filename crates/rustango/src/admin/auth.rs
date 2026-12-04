@@ -4,7 +4,7 @@
 //! decodes to the configured credentials. Otherwise it gets a 401 with
 //! `WWW-Authenticate: Basic realm="Rustango Admin"`.
 //!
-//! Each request is admitted by [`crate::login_throttle`] (admin scope)
+//! Each request is admitted by [`crate::auth::login_throttle`] (admin scope)
 //! before the compare, and only a miss is counted; both fields are
 //! compared in constant time.
 
@@ -38,7 +38,7 @@ async fn basic_auth_middleware(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    use crate::login_throttle::{ClientIp, LoginScope};
+    use crate::auth::login_throttle::{ClientIp, LoginScope};
     let Some((user, pass)) = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -48,7 +48,7 @@ async fn basic_auth_middleware(
     };
     let ip = ClientIp::from_parts(request.extensions(), request.headers());
     // Admitted before the compare; a right one from a known client writes nothing.
-    let attempt = match crate::login_throttle::shared()
+    let attempt = match crate::auth::login_throttle::shared()
         .begin_per_request(&LoginScope::Admin, &ip, &user)
         .await
     {
@@ -56,8 +56,10 @@ async fn basic_auth_middleware(
         Err(refused) => return refused.into_response(),
     };
     // Both compares always run, so the timing does not say which field is wrong.
-    let user_ok = crate::crypto::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
-    let pass_ok = crate::crypto::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
+    let user_ok =
+        crate::crypto::internal::constant_time_compare(user.as_bytes(), creds.username.as_bytes());
+    let pass_ok =
+        crate::crypto::internal::constant_time_compare(pass.as_bytes(), creds.password.as_bytes());
     let right = user_ok & pass_ok;
     attempt.settle(right).await;
     if right {
@@ -135,13 +137,13 @@ mod tests {
     #[tokio::test]
     async fn a_parallel_burst_of_basic_guesses_is_bounded_by_the_lock() {
         let slow = std::sync::Arc::new(
-            crate::login_throttle::counting::CountingWrites::with_read_delay(
+            crate::auth::login_throttle::counting::CountingWrites::with_read_delay(
                 std::time::Duration::from_millis(100),
             ),
         );
-        let installed = crate::login_throttle::configure_shared(
-            crate::login_throttle::LoginThrottle::with_cache(
-                crate::login_throttle::LoginLimits::default(),
+        let installed = crate::auth::login_throttle::configure_shared(
+            crate::auth::login_throttle::LoginThrottle::with_cache(
+                crate::auth::login_throttle::LoginLimits::default(),
                 slow,
             ),
         );
@@ -173,7 +175,7 @@ mod tests {
             assert_ne!(status, StatusCode::OK);
             misses += usize::from(status == StatusCode::UNAUTHORIZED);
         }
-        let max = crate::account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
+        let max = crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS as usize;
         assert!(misses <= max, "{misses} wrong guesses were checked");
         // In flight, the right one may pass before the lock; it clears nothing.
         let status = right.await.unwrap();
@@ -202,11 +204,11 @@ mod tests {
     #[tokio::test]
     async fn right_basic_credentials_write_nothing_to_the_login_gate() {
         let counting =
-            std::sync::Arc::new(crate::login_throttle::counting::CountingWrites::default());
+            std::sync::Arc::new(crate::auth::login_throttle::counting::CountingWrites::default());
         let cache: crate::cache::BoxedCache = counting.clone();
-        let installed = crate::login_throttle::configure_shared(
-            crate::login_throttle::LoginThrottle::with_cache(
-                crate::login_throttle::LoginLimits::default(),
+        let installed = crate::auth::login_throttle::configure_shared(
+            crate::auth::login_throttle::LoginThrottle::with_cache(
+                crate::auth::login_throttle::LoginLimits::default(),
                 cache,
             ),
         );
@@ -221,8 +223,8 @@ mod tests {
         );
         // Other tests share the gate: count only this client's and account's keys.
         let ip = [10, 65, 0, 2];
-        let account = crate::login_throttle::counting::account_key(
-            &crate::login_throttle::LoginScope::Admin,
+        let account = crate::auth::login_throttle::counting::account_key(
+            &crate::auth::login_throttle::LoginScope::Admin,
             "basic-quiet-admin",
         );
         let writes = || counting.writes_to(&["10.65.0.2", &account]);
@@ -254,7 +256,7 @@ mod tests {
             "right",
         );
         assert_eq!(call(&app, "basic-lock-admin:right").await, StatusCode::OK);
-        for _ in 0..crate::account_lockout::DEFAULT_MAX_ATTEMPTS {
+        for _ in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
             assert_eq!(
                 call(&app, "basic-lock-admin:wrong").await,
                 StatusCode::UNAUTHORIZED

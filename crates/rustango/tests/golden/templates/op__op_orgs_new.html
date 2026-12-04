@@ -1,0 +1,1288 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8"><meta name="csrf-token" content="">
+  <meta name="console-prefix" content="/op">
+  <script nonce="NONCE">
+    function csrfToken() {
+      return document.querySelector('meta[name="csrf-token"]').content;
+    }
+    // A console path under the console's mount prefix (#2007).
+    function consoleUrl(path) {
+      return document.querySelector('meta[name="console-prefix"]').content + path;
+    }
+    // Shows a connection probe's JSON as text nodes, never as HTML (#2144).
+    async function showProbe(out, res) {
+      const p = await res.json().catch(() => null);
+      const el = document.createElement("div");
+      el.className = "probe " + (p && p.status === "ok" ? "probe-ok" : "probe-bad");
+      if (!p) {
+        el.textContent = "unexpected response: HTTP " + res.status;
+      } else {
+        if (p.endpoint) {
+          const code = document.createElement("code");
+          code.textContent = p.endpoint;
+          el.append("Reached ", code, ". ");
+        }
+        const msg = document.createElement("span");
+        msg.textContent = String(p.message || "");
+        el.append(msg);
+        // A rights report: each right, then how to fix what is missing.
+        if (Array.isArray(p.rights) && p.rights.length) {
+          const ul = document.createElement("ul");
+          ul.className = "rights";
+          for (const r of p.rights) {
+            const li = document.createElement("li");
+            li.className = "right-" + String(r.has);
+            li.textContent = String(r.label) + ": " + String(r.has);
+            ul.append(li);
+          }
+          el.append(ul);
+        }
+        for (const key of ["note", "fix"]) {
+          if (p[key]) {
+            const d = document.createElement("div");
+            d.textContent = String(p[key]);
+            el.append(d);
+          }
+        }
+        if (Array.isArray(p.fix_sql) && p.fix_sql.length) {
+          const pre = document.createElement("pre");
+          pre.className = "fix-sql";
+          pre.textContent = p.fix_sql.map(String).join("\n");
+          el.append(pre);
+        }
+        if (p.alternative) {
+          const d = document.createElement("div");
+          d.textContent = String(p.alternative);
+          el.append(d);
+        }
+      }
+      out.replaceChildren(el);
+    }
+// Delegated handlers: a strict CSP blocks inline on* attributes (#1703).
+document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
+document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.matches('select[data-nav]')){location.href=s.options[s.selectedIndex].dataset.href;}});
+  </script>
+  <link rel="icon" href="/logo.png">
+  <title>New tenant — Acme</title>
+  <script nonce="NONCE">
+  // No-flash theme application — see _theme_toggle.html for the cycle UI.
+  (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
+  </script>
+  <style nonce="NONCE">
+/* rustango theme tokens — shared by tenant admin + operator console.
+   Override any variable in a per-tenant style block to retheme without
+   touching component CSS. The data-theme attribute on <html> picks the
+   active scheme: "light" (forced light), "dark" (forced dark), or "auto"
+   / unset (follow prefers-color-scheme). */
+:root {
+  /* surfaces */
+  --color-bg: #fafafa;
+  --color-bg-surface: #ffffff;
+  --color-bg-sidebar: #f5f0eb;
+  --color-bg-input: #ffffff;
+  --color-bg-hover: rgba(0, 0, 0, 0.04);
+  --color-bg-code: #f7f4ee;
+
+  /* foreground */
+  --color-fg: #222222;
+  --color-fg-muted: #666666;
+  --color-fg-subtle: #888888;
+  --color-fg-on-accent: #ffffff;
+
+  /* border */
+  --color-border: #e0d8cc;
+  --color-border-strong: #d0d0d0;
+
+  /* link */
+  --color-link: #0a4d2c;
+  --color-link-hover: var(--color-accent);
+
+  /* accent (per-tenant override target) */
+  --color-accent: #b04a2c;
+  --color-accent-hover: #993f25;
+  --color-accent-bg-soft: #f7e9e1;
+
+  /* status */
+  --color-success-bg: #e6f4ea;
+  --color-success-fg: #1d6a30;
+  --color-error-bg: #fde7e7;
+  --color-error-fg: #b03a2e;
+  --color-error-border: #d9534f;
+  --color-warning-bg: #fff4e0;
+  --color-warning-fg: #8a5a00;
+  --color-info-bg: #e7eefb;
+  --color-info-fg: #1f3c80;
+
+  /* audit-op badges (alias to status) */
+  --color-audit-create-bg: var(--color-success-bg);
+  --color-audit-create-fg: var(--color-success-fg);
+  --color-audit-update-bg: var(--color-warning-bg);
+  --color-audit-update-fg: var(--color-warning-fg);
+  --color-audit-delete-bg: var(--color-error-bg);
+  --color-audit-delete-fg: var(--color-error-fg);
+  --color-audit-restore-bg: var(--color-success-bg);
+  --color-audit-restore-fg: var(--color-success-fg);
+  --color-audit-action-bg: var(--color-info-bg);
+  --color-audit-action-fg: var(--color-info-fg);
+
+  /* typography */
+  --font-family-base: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-family-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-base: 14px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+  --font-weight-normal: 400;
+  --font-weight-bold: 600;
+  --line-height-base: 1.45;
+
+  /* spacing scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+
+  /* radius + shadow */
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* explicit dark — set when html[data-theme="dark"] */
+[data-theme="dark"] {
+  --color-bg: #18171a;
+  --color-bg-surface: #1f1e22;
+  --color-bg-sidebar: #16151a;
+  --color-bg-input: #25232a;
+  --color-bg-hover: rgba(255, 255, 255, 0.04);
+  --color-bg-code: #25232a;
+  --color-fg: #eaeaea;
+  --color-fg-muted: #a8a8a8;
+  --color-fg-subtle: #888888;
+  --color-fg-on-accent: #ffffff;
+  --color-border: #2e2c30;
+  --color-border-strong: #3e3c40;
+  --color-link: #6fb38c;
+  --color-accent: #d97552;
+  --color-accent-hover: #e88a6a;
+  --color-accent-bg-soft: #2c1e1a;
+  --color-success-bg: #1a2e22;
+  --color-success-fg: #6fb38c;
+  --color-error-bg: #2e1a1a;
+  --color-error-fg: #e8826f;
+  --color-error-border: #c25a47;
+  --color-warning-bg: #2e2618;
+  --color-warning-fg: #d4b376;
+  --color-info-bg: #1a1f2e;
+  --color-info-fg: #8fa6d4;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* auto / unset — follow OS preference, but never override an explicit "light" */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    --color-bg: #18171a;
+    --color-bg-surface: #1f1e22;
+    --color-bg-sidebar: #16151a;
+    --color-bg-input: #25232a;
+    --color-bg-hover: rgba(255, 255, 255, 0.04);
+    --color-bg-code: #25232a;
+    --color-fg: #eaeaea;
+    --color-fg-muted: #a8a8a8;
+    --color-fg-subtle: #888888;
+    --color-fg-on-accent: #ffffff;
+    --color-border: #2e2c30;
+    --color-border-strong: #3e3c40;
+    --color-link: #6fb38c;
+    --color-accent: #d97552;
+    --color-accent-hover: #e88a6a;
+    --color-accent-bg-soft: #2c1e1a;
+    --color-success-bg: #1a2e22;
+    --color-success-fg: #6fb38c;
+    --color-error-bg: #2e1a1a;
+    --color-error-fg: #e8826f;
+    --color-error-border: #c25a47;
+    --color-warning-bg: #2e2618;
+    --color-warning-fg: #d4b376;
+    --color-info-bg: #1a1f2e;
+    --color-info-fg: #8fa6d4;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.5);
+  }
+}
+</style>
+
+  <style nonce="NONCE">
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-base);
+  color: var(--color-fg);
+  background: var(--color-bg);
+}
+.shell { display: flex; min-height: 100vh; }
+/* Carries the sidebar's colour down the whole page; the sticky aside
+   inside is only as tall as the viewport. */
+.sidebar-col {
+  flex: 0 0 220px;
+  background: var(--color-bg-sidebar);
+  border-right: 1px solid var(--color-border);
+}
+aside.sidebar {
+  width: 100%;
+  padding: var(--space-4) 0;
+  display: flex;
+  flex-direction: column;
+
+  /* Stay in view while the content scrolls. `align-self` is the part
+     that matters: a flex item stretches to the container's full height
+     by default, and an item already as tall as its container has no
+     room to stick, so the nav scrolled away with the page. Pinning it
+     to the top and giving it the viewport's height restores that room.
+     `overflow-y` covers a viewport too short for the nav itself. */
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+/* Compact header: square logo beside the name, the tier as a badge. */
+aside .brand {
+  font-weight: var(--font-weight-bold);
+  padding: 0 var(--space-4) var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  margin-bottom: var(--space-3);
+  color: var(--color-accent);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+aside .brand img.brand-logo {
+  /* Fixed box: a flex item's `min-size: auto` would otherwise grow to
+     the image's intrinsic size (#73). */
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+aside .brand .brand-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  font-size: 1.05rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+aside .brand .brand-tagline {
+  font-weight: var(--font-weight-normal);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--color-fg-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+aside nav { flex: 1; }
+aside nav a {
+  display: block;
+  padding: 0.55rem var(--space-4);
+  color: var(--color-fg);
+  text-decoration: none;
+  border-left: 3px solid transparent;
+}
+aside nav a:hover { background: var(--color-bg-hover); }
+aside nav a.active {
+  background: var(--color-accent-bg-soft);
+  border-left-color: var(--color-accent);
+  font-weight: var(--font-weight-bold);
+}
+aside .who {
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-fg-muted);
+  border-top: 1px solid var(--color-border);
+}
+aside form.logout button {
+  width: calc(100% - 2rem);
+  margin: var(--space-2) var(--space-4);
+  padding: 0.4rem 0.6rem;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font: inherit;
+  cursor: pointer;
+  color: var(--color-fg);
+}
+aside form.logout button:hover { background: var(--color-accent-bg-soft); border-color: var(--color-accent); }
+main {
+  flex: 1;
+  padding: var(--space-5) var(--space-6);
+  /* Also neutralizes the flex `min-width: auto` that would otherwise
+     let a wide table widen the whole shell: the automatic minimum size
+     applies only while overflow is `visible`. */
+  overflow-x: auto;
+}
+h1 { margin-top: 0; color: var(--color-accent); }
+table { border-collapse: collapse; width: 100%; margin-top: var(--space-4); }
+th, td {
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+th {
+  background: var(--color-bg-sidebar);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-fg-muted);
+  font-size: var(--font-size-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+tr:hover td { background: var(--color-bg-hover); }
+.empty {
+  color: var(--color-fg-muted);
+  font-style: italic;
+  padding: var(--space-4) 0;
+}
+code {
+  background: var(--color-bg-code);
+  color: var(--color-fg);
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family-mono);
+  font-size: 0.9em;
+}
+.breadcrumb {
+  font-size: var(--font-size-sm);
+  color: var(--color-fg-muted);
+  margin-bottom: var(--space-2);
+}
+.breadcrumb a { color: var(--color-fg-muted); text-decoration: none; }
+.breadcrumb a:hover { color: var(--color-accent); text-decoration: underline; }
+.breadcrumb .sep { padding: 0 0.35rem; color: var(--color-border-strong); }
+.lead {
+  color: var(--color-fg-muted);
+  max-width: 60ch;
+  font-size: 13px;
+  margin: var(--space-1) 0 var(--space-5) 0;
+}
+.alert {
+  padding: 0.6rem 0.85rem;
+  border-radius: var(--radius-md);
+  margin: var(--space-3) 0 var(--space-4) 0;
+  font-size: 13px;
+  border: 1px solid;
+}
+.alert-error  {
+  background: var(--color-error-bg);
+  border-color: var(--color-error-border);
+  color: var(--color-error-fg);
+}
+.alert-notice {
+  background: var(--color-success-bg);
+  border-color: var(--color-success-fg);
+  color: var(--color-success-fg);
+}
+/* `margin-bottom` keeps the branding sub-form clear of the
+   primary edit form's Save row when both render on the same
+   page (#70). */
+form.edit-form { max-width: 720px; margin-bottom: var(--space-6); }
+form.edit-form + form.edit-form { margin-top: var(--space-6); }
+/* A form directly under a listing. `table` carries a top margin only,
+   and `.edit-form` a bottom one, so the fieldset's border landed flush
+   against the last row and read as another row of it. */
+table + form.edit-form { margin-top: var(--space-6); }
+fieldset.section {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4) var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4) 0;
+  background: var(--color-bg-surface);
+}
+fieldset.section > legend {
+  padding: 0 var(--space-2);
+  color: var(--color-fg-muted);
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  font-weight: var(--font-weight-bold);
+}
+fieldset.section table { margin-top: 0; }
+fieldset.section th, fieldset.section td {
+  border-bottom: 0;
+  padding: 0.4rem 0.6rem 0.4rem 0;
+  vertical-align: top;
+}
+fieldset.section tr:hover td { background: transparent; }
+fieldset.section th {
+  background: transparent;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+  color: var(--color-fg);
+  width: 12rem;
+  font-family: var(--font-family-mono);
+}
+.field-helper {
+  color: var(--color-fg-muted);
+  font-size: var(--font-size-sm);
+  margin-top: var(--space-1);
+}
+.form-actions {
+  margin-top: var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+/* Links and buttons share one look: no underline, same box. */
+.btn {
+  display: inline-block;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  padding: 0.45rem var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn:hover { text-decoration: none; }
+.btn-primary {
+  background: var(--color-accent);
+  color: var(--color-fg-on-accent);
+  border-color: var(--color-accent);
+}
+.btn-primary:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
+/* #253 follow-up — secondary + danger variants synced from the
+   admin's `.btn` family so the same class names render identically
+   on both consoles. */
+.btn-secondary {
+  background: transparent;
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.btn-secondary:hover {
+  background: var(--color-accent-bg-soft);
+  color: var(--color-accent);
+}
+.btn-danger {
+  background: transparent;
+  color: var(--color-error-fg, #b04141);
+  border-color: var(--color-error-fg, #b04141);
+}
+.btn-danger:hover {
+  background: var(--color-error-fg, #b04141);
+  color: #fff;
+}
+/* #253 follow-up — synced with admin's `.btn-link` so the same
+   element renders identically on both consoles. Previously this
+   used `--color-fg-muted` (too low-contrast on the warm beige
+   sidebar surface — operators complained the link was nearly
+   invisible). Accent gives high contrast in both themes and
+   matches the rest of the chrome's link style. */
+.btn-link {
+  color: var(--color-accent);
+  text-decoration: none;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  font-weight: var(--font-weight-medium, 500);
+}
+.btn-link:hover { color: var(--color-accent-hover); text-decoration: underline; }
+/* Inline action button in tables (#75). Pill-shaped, accent-tinted,
+   doesn't compete visually with the row data. */
+.btn-row-action {
+  display: inline-block;
+  padding: 0.2rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-bg-soft);
+  color: var(--color-accent);
+  /* #253 follow-up — relative size (matches admin's `.btn-row-action`)
+     so both consoles inherit from their context uniformly. */
+  font-family: inherit;
+  font-size: 0.85em;
+  text-decoration: none;
+  border: 1px solid transparent;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.btn-row-action:hover {
+  background: var(--color-accent);
+  color: var(--color-fg-on-accent);
+  text-decoration: none;
+}
+th.actions-col, td.actions-col { text-align: right; white-space: nowrap; }
+/* Every text-like field in the console, wherever it sits. */
+main input[type="text"],
+main input[type="email"],
+main input[type="password"],
+main input[type="number"],
+main input[type="url"],
+main input[type="search"],
+main textarea,
+main select {
+  padding: 0.4rem var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  background: var(--color-bg-input);
+  color: var(--color-fg);
+}
+main input[type="text"]:focus,
+main input[type="email"]:focus,
+main input[type="password"]:focus,
+main input[type="number"]:focus,
+main input[type="url"]:focus,
+main input[type="search"]:focus,
+main textarea:focus,
+main select:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
+}
+fieldset.section input[type="text"],
+fieldset.section input[type="email"],
+fieldset.section input[type="password"],
+fieldset.section input[type="number"],
+fieldset.section input[type="url"],
+fieldset.section input[type="date"],
+fieldset.section input[type="datetime-local"],
+fieldset.section input[type="file"],
+fieldset.section textarea,
+fieldset.section select {
+  width: 100%;
+  max-width: 28rem;
+  padding: 0.4rem var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  background: var(--color-bg-input);
+  color: var(--color-fg);
+}
+fieldset.section input[type="checkbox"] { margin-right: 0.4rem; }
+fieldset.section input[readonly] {
+  background: var(--color-bg-sidebar);
+  color: var(--color-fg-muted);
+  cursor: not-allowed;
+}
+fieldset.section.locked code {
+  font-size: 13px;
+  background: transparent;
+  padding: 0;
+}
+fieldset.section.locked th { color: var(--color-fg-muted); }
+fieldset.section a { color: var(--color-accent); }
+/* A CLI command in running text should not break at its hyphen. */
+p code { white-space: nowrap; }
+fieldset.section .brand-asset-preview {
+  display: block;
+  max-height: 48px;
+  max-width: 100%;
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1);
+  background: var(--color-bg-surface);
+}
+.theme-toggle {
+  position: fixed;
+  bottom: var(--space-4);
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg-surface);
+  color: var(--color-fg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  z-index: 100;
+}
+.theme-toggle:hover { border-color: var(--color-accent); color: var(--color-accent); }
+.theme-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+/* ---- Tenant provisioning (#1322) ---- */
+
+/* The page-level call to action above the tenant list. */
+.page-actions {
+  margin: 0 0 var(--space-4) 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.page-actions .inline-form + .inline-form { margin-left: 0; }
+
+/* Result of a connection probe, under its button. Wraps rather than
+   widening a table. */
+.probe {
+  display: block;
+  max-width: 48rem;
+  margin: var(--space-2) 0 0 0;
+  padding: 0.45rem var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid;
+  font-size: var(--font-size-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.probe code { font-size: inherit; }
+.probe-ok {
+  background: var(--color-success-bg);
+  border-color: var(--color-success-fg);
+  color: var(--color-success-fg);
+}
+.probe-bad {
+  background: var(--color-error-bg);
+  border-color: var(--color-error-border);
+  color: var(--color-error-fg);
+}
+/* A rights report: one line per right, then the fix. */
+.probe ul.rights { margin: var(--space-1) 0; padding-left: 1.2rem; }
+.probe .right-no { font-weight: var(--font-weight-bold); }
+.probe pre.fix-sql {
+  margin: var(--space-1) 0;
+  padding: var(--space-2);
+  white-space: pre-wrap;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  border-radius: var(--radius-md);
+}
+/* Refusals keep their line breaks. */
+.alert-lines, td.detail, .probe > span { white-space: pre-line; }
+tr.probe-row td { border-top: 0; padding-top: 0; }
+tr.probe-row:hover td { background: transparent; }
+tr.sso-row td { border-bottom: 0; }
+tr.sso-callback-row td { padding-top: 0; }
+tr.sso-callback-row .field-helper { display: inline; }
+
+/* Per-step status in a provisioning run. `started` stays default —
+   it is the neutral "in flight" state and colouring it would compete
+   with the outcome rows that actually need attention. */
+.status-ok      { color: var(--color-success-fg); font-weight: var(--font-weight-bold); }
+.status-skipped { color: var(--color-fg-muted); }
+.status-failed  { color: #b3261e; font-weight: var(--font-weight-bold); }
+
+/* Hostname rows: several small forms sit in one actions cell, so they
+   have to sit on a line rather than stack as blocks. */
+.inline-form { display: inline; }
+.inline-form + .inline-form { margin-left: var(--space-2); }
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--color-fg-muted);
+}
+.badge-base { border-color: var(--color-accent); color: var(--color-accent); }
+
+/* A one-time secret. Loud on purpose: it is shown once and the reader
+   has to notice before navigating away. */
+.alert-secret {
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent-bg-soft);
+}
+.secret-value {
+  display: inline-block;
+  margin-left: var(--space-2);
+  padding: 2px 8px;
+  font-size: 15px;
+  user-select: all; /* one click selects the whole password */
+}
+/* The per-operator reset form is revealed by its `:target`, so the
+   table is not three rows deep per operator until one is wanted. */
+tr.reset-row { display: none; }
+tr.reset-row:target { display: table-row; }
+.inline-reset { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* The row sits outside `fieldset.section`, so it misses the shared
+   input styling and its fields rendered as raw browser defaults next
+   to everything else. */
+.inline-reset input[type="password"] {
+  padding: 0.4rem var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  background: var(--color-bg-input);
+  color: var(--color-fg);
+}
+.inline-reset input[type="password"]:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
+}
+
+/* Audit log + run history */
+td.nowrap, th.nowrap { white-space: nowrap; }
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-4);
+}
+.filter-bar label { color: var(--color-fg-muted); font-size: 13px; }
+.filter-bar input[type="text"] {
+  padding: 0.3rem var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  background: var(--color-bg-input);
+  color: var(--color-fg);
+}
+.filter-bar input[type="text"]:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
+}
+/* The JSON is the useful column and the tallest, so it opens on
+   demand rather than making every row several lines high. */
+.audit-changes {
+  margin: var(--space-2) 0 0 0;
+  padding: var(--space-2);
+  background: var(--color-bg-sidebar);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  max-width: 40rem;
+  overflow-x: auto;
+}
+tr.run-error td { border-top: 0; padding-top: 0; font-size: 13px; }
+/* A slug can be 63 characters. Without this it sets the column width
+   for every other row and pushes the table past the viewport. */
+td.wrap-anywhere { overflow-wrap: anywhere; }
+
+/* The destructive section. Tinted rather than shouty: it sits at the
+   bottom of a page an operator uses for ordinary edits. */
+fieldset.section.danger { border-color: #b3261e; max-width: 720px; }
+/* Read-only facts beside an edit form, as wide as it. */
+fieldset.section.info { max-width: 720px; }
+
+/* The one-time link and its Copy button on a run page. */
+.link-copy { display: flex; gap: var(--space-2); align-items: center; margin: var(--space-2) 0 0 0; }
+.link-copy input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-family-mono);
+  font-size: 13px;
+}
+fieldset.section.danger > legend { color: #b3261e; }
+.danger-rule { border: 0; border-top: 1px solid var(--color-border); margin: var(--space-4) 0; }
+.danger-lead { font-size: 13px; color: var(--color-fg-muted); margin: 0 0 var(--space-3) 0; }
+fieldset.section.danger form.edit-form { margin-bottom: 0; }
+
+/* Shared pager (`_op_pager.html`). */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1, 4px);
+  align-items: center;
+  margin-top: var(--space-4);
+  font-size: 13px;
+}
+.pager-page, .pager-step {
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  text-decoration: none;
+}
+.pager-page:hover, .pager-step:hover { border-color: var(--color-accent); }
+.pager-current {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+  font-weight: var(--font-weight-bold);
+}
+.pager-disabled { color: var(--color-fg-muted); border-color: transparent; }
+.pager-gap { padding: 3px 2px; color: var(--color-fg-muted); }
+/* Beside the links, not pushed right: the floating theme toggle sits
+   in that corner and covered it. */
+.pager-total { margin-left: var(--space-3); color: var(--color-fg-muted); }
+
+/* Narrow screens. 720px to match the admin's breakpoint — the two
+   consoles should not disagree about when a sidebar stops being one.
+   The sticky full-height sidebar is undone here: pinned at 100vh it
+   would fill a phone screen before the content started. */
+@media (max-width: 720px) {
+  .shell { flex-direction: column; }
+  .sidebar-col { flex: none; border-right: none; }
+  aside.sidebar {
+    width: auto;
+    position: static;
+    height: auto;
+    overflow-y: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--color-border);
+    padding-bottom: var(--space-2);
+  }
+  aside .brand { border-bottom: 0; margin-bottom: 0; padding-bottom: var(--space-2); }
+  /* A row of links rather than a column: vertical nav plus brand plus
+     sign-out is most of a phone screen before any content. */
+  aside nav { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-1, 4px); }
+  aside nav a {
+    padding: 0.35rem var(--space-3);
+    border-left: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--radius-sm);
+  }
+  aside nav a.active { border-left-color: transparent; border-bottom-color: var(--color-accent); }
+  /* `.who` and the logout form are flex items of the column above, so
+     they stack whatever their `display` says; only the chrome needs
+     adjusting. */
+  aside .who { border-top: 0; padding-bottom: 0; }
+  aside form.logout button { width: auto; margin: var(--space-2) var(--space-4); }
+  main { padding: var(--space-4); }
+  /* Label-above-field: a two-column form table leaves neither column
+     usable at this width. */
+  fieldset.section th, fieldset.section td { display: block; width: auto; }
+  fieldset.section th { padding-bottom: 0; }
+  .filter-bar, .inline-reset { flex-direction: column; align-items: stretch; }
+}
+/* Classes, not inline style attributes: a strict CSP blocks those (#1703). */
+.section-note { margin: 0 0 var(--space-3) 0; color: var(--color-fg-muted); font-size: 13px; }
+.faint { color: #aaa; }
+.issuer-url { color: #888; font-size: .85em; }
+</style>
+
+  <style nonce="NONCE">:root { :root{--x:1} }</style>
+</head>
+<body>
+  <div class="shell"><div class="sidebar-col">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-logo" src="/logo.png" alt="">
+        <span class="brand-text">
+          <span class="brand-name">Acme</span>
+          <span class="brand-tagline">Ops</span>
+        </span>
+      </div>
+      <nav>
+        <a href="/op/" class="">Home</a>
+        <a href="/op/operators" class="">Operators</a>
+        <a href="/op/orgs" class="active">Organizations</a>
+        <a href="/op/db-servers" class="">Database servers</a>
+        <a href="/op/sso-shared" class="">Shared SSO</a>
+        <a href="/op/audit" class="">Audit log</a>
+        <a href="/op/change-password" class="">Change password</a>
+        <a href="/op/account/totp" class="">Two-factor sign-in</a>
+      </nav>
+      <div class="who">Signed in as <strong>root</strong></div>
+      <form class="logout" method="post" action="/op/logout">
+        <input type="hidden" name="csrf_token" value="TOKEN">
+        <button type="submit">Sign out</button>
+      </form>
+    </aside>
+    </div>
+    <main>
+      
+<p class="breadcrumb"><a href="/op/orgs">Organizations</a><span class="sep">/</span>New tenant</p>
+<h1>New tenant</h1>
+<p class="lead">Reaches the database, registers the tenant, runs its
+migrations, and only then makes it live. Nothing is written until the
+connection check passes.</p>
+
+<div class="alert alert-error key-warning">kw</div>
+
+<div class="alert alert-error alert-lines">e</div>
+
+
+<div class="alert alert-error" id="resume-hint">An earlier create left this tenant inactive.
+  <a href="/op/orgs/provision/r1">Resume it from run #r1</a>.</div>
+
+
+<form method="post" action="/op/orgs/new" class="edit-form">
+  <input type="hidden" name="csrf_token" value="TOKEN">
+  <fieldset class="section">
+    <legend>Identity</legend>
+    <table>
+      <tr>
+        <th><label for="slug">slug label</label></th>
+        <td><input type="text" id="slug" name="slug" required autofocus
+                 value="acme"
+                 pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                 maxlength="63"
+                 title="Lowercase letters, digits and hyphens; cannot start or end with a hyphen."
+                 placeholder="acme">
+          <div class="field-helper">About <code>slug</code></div>
+        </td>
+      </tr>
+      <tr>
+        <th><label for="display_name">display_name label</label></th>
+        <td>
+          <input type="text" id="display_name" name="display_name"
+                 value="Acme"
+                 placeholder="defaults to the slug">
+          <div class="field-helper">About <code>display_name</code></div>
+        </td>
+      </tr>
+    </table>
+  </fieldset>
+
+  <fieldset class="section">
+    <legend>Storage</legend>
+    <table>
+      <tr>
+        <th><label for="storage_mode">storage_mode label</label></th>
+        <td>
+          <select id="storage_mode" name="storage_mode">
+            <option value="database" selected>database — its own database</option>
+            
+            <option value="schema" >schema — a schema in the registry database</option>
+            
+          </select>
+          <div class="field-helper mode-database">Database: the tenant's data lives in a
+          database of its own. Choose below where it comes from.</div>
+          <div class="field-helper mode-schema" hidden>Schema: the data lives in a
+          schema in the registry database. It uses the registry's login
+          (<code>DATABASE_URL</code>); tenants share it and get no login of their own.
+          Needs: that login may create schemas there (<code>CREATE</code> on the database).</div>
+          
+        </td>
+      </tr>
+      <tr>
+        <th>backend_kind label</th>
+        <td>
+          <code id="backend">sqlite</code>
+          <div class="field-helper">A tenant uses the registry's backend.</div>
+        </td>
+      </tr>
+
+      
+      
+      <tr class="mode-database">
+        <th>database</th>
+        <td>
+          <label><input type="radio" name="database_source" value="server"
+                 checked
+                 >
+            Create a new database on a saved server</label>
+          <div class="field-helper">A new file in the
+          server's directory; the app must be able to write there.</div>
+          <label><input type="radio" name="database_source" value="url"
+                 >
+            Use an existing database URL</label>
+          <div class="field-helper">Nothing is created; the database must exist. The
+          tenant uses the login in the URL. No admin rights needed.</div>
+          <label><input type="radio" name="database_source" value="registry"
+                 >
+            A database on the registry's server (uses the registry's login — not isolated)</label>
+          <div class="field-helper">Not isolated: the tenant uses the registry's login
+          (<code>DATABASE_URL</code>) and shares it. Nothing is created; the database
+          must exist.</div>
+          
+        </td>
+      </tr>
+      <tr class="mode-database source-server">
+        <th><label for="server">Server</label></th>
+        <td>
+          <select id="server" name="server">
+            
+            <option value="main" selected>main</option>
+            
+          </select>
+          <div class="field-helper">The database is named
+          <code class="slug-echo">&lt;slug&gt;</code>, and gets a login of
+          its own with a random password, granted that database only.
+          It must not exist yet.</div>
+        </td>
+      </tr>
+      <tr class="mode-database source-registry">
+        <th><label for="database_name">Database</label></th>
+        <td>
+          <input type="text" id="database_name" name="database_name"
+                 value="acme"
+                 placeholder="tenant_acme">
+          <div class="field-helper">
+            A database on the same server as the registry. Blank uses
+            <code id="database-name-default">tenant_&lt;slug&gt;</code>.
+            
+            Becomes <code id="derived-url">sqlite://x.db</code>.
+            
+          </div>
+        </td>
+      </tr>
+      <tr class="mode-database source-url">
+        <th><label for="database_url">database_url label</label></th>
+        <td><input type="password" id="database_url" name="database_url"
+                 autocomplete="off"
+                 placeholder="postgres://user:password@host/db">
+          <div class="field-helper">A database that exists, with its own
+          login. An <code>env://</code> reference works too.</div>
+        </td>
+      </tr>
+
+      
+      <tr class="mode-schema" hidden>
+        <th><label for="schema_name">schema_name label</label></th>
+        <td><input type="text" id="schema_name" name="schema_name"
+                 value=""
+                 pattern="[a-z0-9_][a-z0-9_\-]*"
+                 maxlength="63"
+                 title="Lowercase letters, digits, underscores and hyphens."
+                 placeholder="defaults to the slug">
+          <div class="field-helper">The tenant lives in the registry's
+          own database, isolated by <code>search_path</code>. There is no
+          separate connection to configure.</div>
+        </td>
+      </tr>
+      <tr>
+        <th></th>
+        <td>
+          <button type="button" class="btn btn-secondary" id="test-connection">Test connection</button>
+          <div class="field-helper">Checks the rights the chosen option needs. Creates nothing.</div>
+          <div id="probe-result"></div>
+        </td>
+      </tr>
+    </table>
+  </fieldset>
+
+  <fieldset class="section">
+    <legend>Routing</legend>
+    <table>
+      <tr>
+        <th><label for="host_pattern">host_pattern label</label></th>
+        <td><input type="text" id="host_pattern" name="host_pattern"
+                 value="*.x.com"
+                 pattern="[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?)*"
+                 maxlength="253"
+                 title="A hostname, matched exactly. No port and no wildcard — put the port in the port field."
+                 placeholder="acme.example.com">
+          <div class="field-helper">About <code>host_pattern</code></div>
+          <div class="field-helper">Blank derives
+          <code>&lt;slug&gt;.&lt;RUSTANGO_APEX_DOMAIN&gt;</code> when that
+          variable is set.</div>
+        </td>
+      </tr>
+      <tr>
+        <th><label for="path_prefix">path_prefix label</label></th>
+        <td>
+          <input type="text" id="path_prefix" name="path_prefix"
+                 value="/t"
+                 pattern="/[A-Za-z0-9_.~\-]+"
+                 title="One path segment, with its leading slash."
+                 placeholder="/acme">
+          <div class="field-helper">About <code>path_prefix</code></div>
+        </td>
+      </tr>
+      <tr>
+        <th><label for="port">port label</label></th>
+        <td><input type="number" id="port" name="port" inputmode="numeric"
+                   min="1" max="65535"
+                   value="8080">
+          <div class="field-helper">About <code>port</code></div></td>
+      </tr>
+    </table>
+  </fieldset>
+
+  <fieldset class="section">
+    <legend>Migrations</legend>
+    <table>
+      <tr>
+        <th><label for="no_migrate">skip</label></th>
+        <td>
+          <input type="checkbox" id="no_migrate" name="no_migrate" value="on"
+                 >
+          <div class="field-helper">Register the tenant without building
+          its schema. It still goes live; migrate it later.</div>
+        </td>
+      </tr>
+    </table>
+  </fieldset>
+
+  
+  <fieldset class="section">
+    <legend>First admin</legend>
+    <table>
+      <tr>
+        <th><label for="admin_email">Email</label></th>
+        <td>
+          <input type="email" id="admin_email" name="admin_email" maxlength="254"
+                 value="a@x.com"
+                 placeholder="optional">
+          <div class="field-helper">Creates a superuser who sets their own password
+          through a single-use link, mailed to this
+          address.</div>
+        </td>
+      </tr>
+      <tr>
+        <th><label for="admin_username">Username</label></th>
+        <td>
+          <input type="text" id="admin_username" name="admin_username" maxlength="64"
+                 value="adm"
+                 placeholder="defaults to the email">
+        </td>
+      </tr>
+    </table>
+  </fieldset>
+  
+
+  <p class="form-actions">
+    <button type="submit" class="btn btn-primary">Create tenant</button>
+    <a href="/op/orgs" class="btn-link">Cancel</a>
+  </p>
+</form>
+
+<script nonce="NONCE">
+  // The form shows only the fields that apply to the chosen storage
+  // mode. Everything here is presentation — the server validates
+  // regardless, so a browser with JS off gets every field and a
+  // correct answer, just a noisier one.
+  const mode = document.getElementById("storage_mode");
+  const serverPick = document.getElementById("server");
+
+  function source() {
+    const picked = document.querySelector('input[name="database_source"]:checked');
+    return picked ? picked.value : "url";
+  }
+
+  (function () {
+    const slug = document.getElementById("slug");
+    const dbName = document.getElementById("database_name");
+    const derived = document.getElementById("derived-url");
+    const nameDefault = document.getElementById("database-name-default");
+    // Captured before any edit: the server rendered it with a
+    // `tenant_<slug>` placeholder we substitute as the operator types.
+    const derivedTemplate = derived ? derived.textContent : null;
+
+    function applyMode() {
+      const schema = mode.value === "schema";
+      for (const row of document.querySelectorAll(".mode-database")) {
+        row.hidden = schema;
+      }
+      for (const row of document.querySelectorAll(".mode-schema")) {
+        row.hidden = !schema;
+      }
+      for (const kind of ["server", "url", "registry"]) {
+        for (const row of document.querySelectorAll(".source-" + kind)) {
+          row.hidden = schema || source() !== kind;
+        }
+      }
+    }
+
+    function applySlug() {
+      const s = slug.value.trim() || "<slug>";
+      for (const echo of document.querySelectorAll(".slug-echo")) {
+        echo.textContent = s;
+      }
+      const name = dbName.value.trim() || "tenant_" + s;
+      if (nameDefault) { nameDefault.textContent = "tenant_" + s; }
+      if (derived && derivedTemplate) {
+        derived.textContent = derivedTemplate.replace("tenant_<slug>", name);
+      }
+    }
+
+    mode.addEventListener("change", applyMode);
+    for (const radio of document.querySelectorAll('input[name="database_source"]')) {
+      radio.addEventListener("change", applyMode);
+    }
+    slug.addEventListener("input", applySlug);
+    dbName.addEventListener("input", applySlug);
+    applyMode();
+    applySlug();
+  })();
+
+  // Posts just the URL to the probe endpoint and shows the result in
+  // place, so an operator can check a URL without losing
+  // the rest of the form to a page reload.
+  document.getElementById("test-connection").addEventListener("click", async (e) => {
+    const out = document.getElementById("probe-result");
+    e.target.disabled = true;
+    out.textContent = "checking…";
+    try {
+      // Send whatever the operator actually supplied. When it is a
+      // database *name*, the server derives the URL the same way the
+      // submit will — so the probe tests the real target, not a
+      // different one.
+      const res = await fetch(consoleUrl("/orgs/test-connection"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-CSRF-Token": csrfToken(),
+        },
+        body: new URLSearchParams({
+          storage_mode: mode.value,
+          database_source: source(),
+          server: serverPick ? serverPick.value : "",
+          database_url: document.getElementById("database_url").value,
+          database_name: document.getElementById("database_name").value,
+          slug: document.getElementById("slug").value,
+        }),
+      });
+      await showProbe(out, res);
+    } catch (err) {
+      out.textContent = "could not reach the console: " + err;
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+</script>
+
+    </main>
+  </div>
+  <button type="button" class="theme-toggle" data-rustango-theme-toggle aria-label="Toggle theme">
+  <span data-rustango-theme-icon>🌗</span>
+  <span data-rustango-theme-label>Auto</span>
+</button>
+<script nonce="NONCE">
+// Theme toggle — cycles auto → light → dark → auto. Persists choice
+// to localStorage so it survives page navigation. Pairs with the
+// no-flash <head> script that re-applies the saved value before
+// stylesheet evaluation.
+(function () {
+  const STORAGE_KEY = 'rustango-theme';
+  const ORDER = ['auto', 'light', 'dark'];
+  const ICONS = { auto: '🌗', light: '☀️', dark: '🌙' };
+  const LABELS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
+
+  const read = () => {
+    try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
+  };
+  const write = (v) => {
+    try { localStorage.setItem(STORAGE_KEY, v); } catch (e) { /* private mode */ }
+  };
+  const apply = (mode) => {
+    document.documentElement.dataset.theme = mode;
+    document.querySelectorAll('[data-rustango-theme-icon]').forEach((el) => {
+      el.textContent = ICONS[mode] || ICONS.auto;
+    });
+    document.querySelectorAll('[data-rustango-theme-label]').forEach((el) => {
+      el.textContent = LABELS[mode] || LABELS.auto;
+    });
+  };
+
+  // Sync icon/label with whichever theme the no-flash script picked.
+  const stored = read();
+  apply(stored && ORDER.includes(stored) ? stored : (document.documentElement.dataset.theme || 'auto'));
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-rustango-theme-toggle]');
+    if (!btn) return;
+    const cur = read();
+    const idx = ORDER.indexOf(cur && ORDER.includes(cur) ? cur : 'auto');
+    const next = ORDER[(idx + 1) % ORDER.length];
+    write(next);
+    apply(next);
+  });
+})();
+</script>
+
+</body>
+</html>

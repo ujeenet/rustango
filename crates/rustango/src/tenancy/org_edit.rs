@@ -50,7 +50,7 @@ impl std::fmt::Debug for OrgPatch {
             .field("active", &self.active)
             .field(
                 "database_url",
-                &super::org::redacted_url(self.database_url.as_deref()),
+                &crate::core::tenant::redacted_url(self.database_url.as_deref()),
             )
             .finish()
     }
@@ -101,6 +101,7 @@ impl OrgPatch {
 
 /// What [`apply`] changed, so the caller can word its own message.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Applied {
     pub touched: Vec<&'static str>,
     /// True only when the URL is genuinely different from the stored one.
@@ -253,7 +254,9 @@ pub(crate) async fn apply_values_if(
             // Blank keeps the current URL; it is a credential, never cleared here.
             ("database_url", v) if blank(&v) => continue,
             // Nothing reads it in schema mode; moving storage is migrate-tenant-storage.
-            ("database_url", _) if existing.storage_mode == super::org::StorageMode::Schema => {
+            ("database_url", _)
+                if existing.storage_mode == crate::core::tenant::StorageMode::Schema =>
+            {
                 return Err(TenancyError::Validation(format!(
                     "tenant `{slug}` is in schema mode, which reads no database URL; \
                      move it to database mode first"
@@ -351,7 +354,7 @@ pub(crate) async fn apply_values_if(
         where_clause: crate::core::WhereExpr::and_predicates(filters),
     };
     let mut tx = if claims.is_empty() {
-        crate::sql::write_transaction(registry).await?
+        crate::sql::own_transaction(registry).await?
     } else {
         claim_routing(registry, &claims, Claimant::Base(existing_id))
             .await
@@ -395,7 +398,7 @@ mod tests {
         let first = "sqlite:///tmp/first.db?mode=rwc";
         let mut org = crate::testkit::org_with(|o| {
             o.slug = "cas".into();
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(first.into());
             o.host_pattern = Some("cas.localhost".into());
         });

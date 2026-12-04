@@ -87,6 +87,7 @@ impl ConfigError {
 /// A TOML syntax error without the source text: `toml`'s own error
 /// quotes the offending line, which can hold a secret (#2108).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TomlSyntaxError {
     message: String,
     line_col: Option<(usize, usize)>,
@@ -907,7 +908,7 @@ retention_days = 90
         assert_eq!(cfg.auth.lockout_threshold, Some(5));
         assert_eq!(
             cfg.auth.login_field,
-            Some(crate::login_field::LoginField::Username)
+            Some(crate::auth::login_field::LoginField::Username)
         );
         assert_eq!(cfg.auth.jwt.access_ttl_secs, Some(900));
         assert_eq!(cfg.brand.name.as_deref(), Some("Acme Operator"));

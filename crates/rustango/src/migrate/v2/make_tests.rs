@@ -347,7 +347,7 @@ fn make_data_rust_writes_the_op_the_stub_and_the_mod_line() {
 #[test]
 fn a_tenant_fk_to_a_registry_model_is_refused_under_tenancy() {
     use crate::core::Model as _;
-    let orgs = crate::tenancy::Org::SCHEMA.table;
+    let orgs = crate::core::tenant::Org::SCHEMA.table;
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
         {"name": "inv", "model": "Inv", "fields": [id(),
             field("org_id", "i64", json!({"nullable": false,

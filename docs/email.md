@@ -15,8 +15,8 @@ terminal to real SMTP with a one-line change.
 > **Source:** `rustango::email` (`Mailer`, `Email`, `ConsoleMailer`,
 > `InMemoryMailer`, `NullMailer`, `SmtpMailer`, `BoxedMailer`, `send_mail`,
 > `MailError`) — behind the `email` feature (on by default). SMTP needs the
-> `email-smtp` feature. Templates: `rustango::email_templates::EmailRenderer`.
-> Queued sending: `rustango::email_jobs`.
+> `email-smtp` feature. Templates: `rustango::email::templates::EmailRenderer`.
+> Queued sending: `rustango::email::jobs`.
 >
 > **Runnable version:** the build, send, validation and testing snippets are copied from
 > [`email_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/email_doc.rs)
@@ -317,7 +317,7 @@ load the folder once and render by name. The values come from a Tera `Context`,
 so add `tera = "1"` to `[dependencies]` in your `Cargo.toml`:
 
 ```rust
-use rustango::email_templates::EmailRenderer;
+use rustango::email::templates::EmailRenderer;
 use tera::Context;
 
 // Once, at boot. Share it with handlers as Arc<EmailRenderer>, like the mailer.
@@ -356,7 +356,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::Email;
-use rustango::email_jobs::dispatch_email;
+use rustango::email::jobs::dispatch_email;
 use rustango::jobs::{InMemoryJobQueue, JobError};
 use serde::Deserialize;
 
@@ -396,7 +396,7 @@ start the workers before `Cli` runs. Stop them in `on_shutdown`:
 ```rust
 // src/main.rs, inside run(). Add at the top of the file:
 //   use std::sync::Arc;
-//   use rustango::email_jobs::{register_email_job, EmailJobConfig};
+//   use rustango::email::jobs::{register_email_job, EmailJobConfig};
 //   use rustango::jobs::{InMemoryJobQueue, JobQueue};
 let _ = dotenvy::dotenv();
 let loaded = rustango::config::Settings::load_from_env();

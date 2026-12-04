@@ -10,13 +10,13 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
-use rustango::audit::AuditLog;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
-use rustango::extractors::TenantContext;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::template_views::{
+use rustango::templates::views::{
     DeleteView, DetailView, ListView, TenantBulkActionPoolFn, UpdateView,
 };
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
 };
@@ -102,7 +102,7 @@ fn retag_action() -> TenantBulkActionPoolFn {
 }
 
 /// [`retag_action`] in the action's transaction, on the tenant pool.
-fn retag_tx_action() -> rustango::template_views::BulkActionTxFn {
+fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
     Arc::new(|tx, pks| {
         Box::pin(async move {
             let q = rustango::core::UpdateQuery::new(
@@ -128,7 +128,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     rustango::testkit::create_tables_for::<Memo>(&pool)
         .await
         .expect("memos table");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     let (mut shown, mut hidden) = (Vec::new(), Vec::new());
@@ -149,8 +149,8 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
 
     let org = rustango::testkit::org_with(|o| {
         o.slug = "acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url);
     });
     let registry = sqlx::SqlitePool::connect("sqlite::memory:")

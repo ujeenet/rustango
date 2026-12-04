@@ -120,11 +120,11 @@ async fn setup(pool: &Pool) {
     fresh_table::<AParent>(pool).await;
     fresh_table::<AChild>(pool).await;
     fresh_table::<Item>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     for t in ["wrerr_parent", "wrerr_aparent", "wrerr_item"] {
-        rustango::audit::AuditLog::delete_where("entity_table", t, pool)
+        rustango::orm::audit::AuditLog::delete_where("entity_table", t, pool)
             .await
             .expect("clear audit rows");
     }
@@ -351,7 +351,7 @@ async fn post_recording_saves(
     p: i64,
     form: &str,
 ) -> (StatusCode, String, Vec<String>) {
-    use rustango::signals::admin::{clear_all, connect_admin_post_save};
+    use rustango::orm::signals::admin::{clear_all, connect_admin_post_save};
     use std::sync::{Arc, Mutex};
     let _guard = signal_lock().lock().await;
     clear_all();
@@ -408,7 +408,7 @@ async fn refused_inline_write_rolls_back(pool: &Pool) {
 }
 
 async fn audit_rows(pool: &Pool, table: &str) -> i64 {
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("entity_table", table)
         .count(pool)
         .await
@@ -467,7 +467,7 @@ async fn a_create_audit_records_an_unticked_box(pool: &Pool) {
         .unwrap()
         .remove(0);
     let pk = row.id.get().unwrap().to_string();
-    let entries = rustango::audit::fetch_for_entity_pool(pool, "wrerr_item", &pk)
+    let entries = rustango::orm::audit::fetch_for_entity_pool(pool, "wrerr_item", &pk)
         .await
         .unwrap();
     let changes = &entries[0].changes;
@@ -479,7 +479,7 @@ async fn a_create_audit_records_an_unticked_box(pool: &Pool) {
 async fn the_error_pages_layer_keeps_the_admin_form(pool: &Pool) {
     #[cfg(feature = "template_views")]
     {
-        use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+        use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
         let app = rustango::admin::Builder::new(pool.clone())
             .admin_prefix("")
             .build()

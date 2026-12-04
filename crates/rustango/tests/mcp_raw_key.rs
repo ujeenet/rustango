@@ -14,9 +14,9 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::mcp::verify_raw_agent_credential;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{
     create_skill_pool, create_user_key_pool, map_skill_to_permission_pool, revoke_user_key_pool,
     rotate_agent_secret_pool,
@@ -75,9 +75,14 @@ async fn raw_credential_resolves_live_rbac_scope() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "alice").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
 
     let issued = create_user_key_pool(&pool, uid, "alice's key", &[])
         .await
@@ -86,7 +91,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     // The raw show-once token authenticates directly.
     let agent = verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &issued.token,
     )
     .await
@@ -100,12 +105,17 @@ async fn raw_credential_resolves_live_rbac_scope() {
 
     // RBAC change reflects on the very next request (grants are never
     // cached), including through the argon2-skip cache-hit path.
-    set_user_perm_pool(uid, "thing.edit", false, &pool)
-        .await
-        .expect("deny perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "thing.edit",
+        false,
+        &pool,
+    )
+    .await
+    .expect("deny perm");
     let narrowed = verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &issued.token,
     )
     .await
@@ -120,9 +130,14 @@ async fn revoked_key_is_refused_immediately() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "bob").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant");
     let issued = create_user_key_pool(&pool, uid, "bob's key", &[])
         .await
         .expect("key");
@@ -131,7 +146,7 @@ async fn revoked_key_is_refused_immediately() {
     // Warm the verification cache with a successful call…
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &issued.token
     )
     .await
@@ -145,7 +160,7 @@ async fn revoked_key_is_refused_immediately() {
     assert!(
         verify_raw_agent_credential(
             &pool,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -169,9 +184,14 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "carol").await;
-    set_user_perm_pool(uid, "thing.edit", true, &pool)
-        .await
-        .expect("grant");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant");
     let issued = create_user_key_pool(&pool, uid, "carol's key", &[])
         .await
         .expect("key");
@@ -182,7 +202,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     assert!(
         verify_raw_agent_credential(
             &pool,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -198,7 +218,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     assert!(
         verify_raw_agent_credential(
             &pool,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -212,7 +232,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     assert!(
         verify_raw_agent_credential(
             &pool,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &rotated.token
         )
         .await
@@ -232,7 +252,7 @@ async fn deactivated_owner_is_refused() {
         .expect("key");
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &issued.token
     )
     .await
@@ -250,7 +270,7 @@ async fn deactivated_owner_is_refused() {
     assert!(
         verify_raw_agent_credential(
             &pool,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -271,7 +291,7 @@ async fn garbage_and_wrong_secrets_are_refused() {
     // No dot → shape gate refuses without touching the DB.
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "not-a-key"
     )
     .await
@@ -280,7 +300,7 @@ async fn garbage_and_wrong_secrets_are_refused() {
     // Empty halves.
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "."
     )
     .await
@@ -291,7 +311,7 @@ async fn garbage_and_wrong_secrets_are_refused() {
     let forged = format!("{prefix}.deadbeefdeadbeefdeadbeefdeadbeef");
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &forged
     )
     .await
@@ -301,7 +321,7 @@ async fn garbage_and_wrong_secrets_are_refused() {
     // authenticate as a raw credential either.
     assert!(verify_raw_agent_credential(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "eyJx.eyJy.sig"
     )
     .await
@@ -326,9 +346,14 @@ async fn credential_does_not_cross_tenants() {
     skill_world(&globex).await;
 
     let uid = make_user(&acme, "alice").await;
-    set_user_perm_pool(uid, "thing.edit", true, &acme)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "thing.edit",
+        true,
+        &acme,
+    )
+    .await
+    .expect("grant perm");
     let issued = create_user_key_pool(&acme, uid, "alice's key", &[])
         .await
         .expect("key");
@@ -337,7 +362,7 @@ async fn credential_does_not_cross_tenants() {
     assert!(
         verify_raw_agent_credential(
             &acme,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -351,7 +376,7 @@ async fn credential_does_not_cross_tenants() {
     assert!(
         verify_raw_agent_credential(
             &globex,
-            &rustango::tenancy::TenantSlug::new(2, "globex"),
+            &rustango::core::tenant::TenantSlug::new(2, "globex"),
             &issued.token
         )
         .await
@@ -384,7 +409,7 @@ async fn credential_does_not_cross_tenants() {
     assert!(
         verify_raw_agent_credential(
             &globex,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await
@@ -400,7 +425,7 @@ async fn credential_does_not_cross_tenants() {
     assert!(
         verify_raw_agent_credential(
             &acme,
-            &rustango::tenancy::TenantSlug::new(1, "acme"),
+            &rustango::core::tenant::TenantSlug::new(1, "acme"),
             &issued.token
         )
         .await

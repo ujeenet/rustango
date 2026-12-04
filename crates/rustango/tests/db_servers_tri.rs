@@ -52,6 +52,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -101,6 +102,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         rustango::testkit::migrate_framework(&registry)
@@ -359,6 +361,7 @@ async fn a_probe_reports_the_admin_rights(pool: &Pool) {
         }
         BackendKind::MySql => assert!(report.server_version.is_some(), "{report:?}"),
         BackendKind::Sqlite => assert!(report.can_provision(), "{:?}", report.blocker()),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -582,6 +585,32 @@ async fn new_servers_require_tls(pool: &Pool) {
     assert!(row.tls_warning().is_some(), "an old row with no mode warns");
 }
 
+/// The backend column keeps its plain text and reads back as the typed kind.
+async fn the_backend_column_stays_plain_text(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    db_server::add(&env.registry, &env.spec("plain"), None)
+        .await
+        .unwrap();
+    let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT backend FROM rustango_db_servers WHERE name = 'plain'",
+        Vec::new(),
+        &env.registry,
+    )
+    .await
+    .unwrap();
+    let want = match env.backend() {
+        BackendKind::Postgres => "postgres",
+        BackendKind::MySql => "mysql",
+        BackendKind::Sqlite => "sqlite",
+        _ => unreachable!("unhandled backend"),
+    };
+    assert_eq!(rows[0].0, want);
+    let row = db_server::get(&env.registry, "plain").await.unwrap();
+    assert_eq!(row.backend, env.backend());
+}
+
 /// `reseal-tenant-secrets` re-seals server passwords under the new key.
 async fn reseal_covers_server_passwords(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -637,9 +666,9 @@ async fn reseal_covers_operator_totp(_: &Pool) {
 #[cfg(feature = "totp")]
 async fn reseal_covers_operator_totp(pool: &Pool) {
     {
+        use rustango::auth::totp::{self, TotpSecret};
         use rustango::sql::UpdaterPool as _;
         use rustango::tenancy::OperatorTotp;
-        use rustango::totp::{self, TotpSecret};
         let _g = env_lock().lock().await;
         let old = "old-totp-key-0123456789abcdef0123456789";
         std::env::set_var("RUSTANGO_SECRET_KEY", old);
@@ -910,7 +939,7 @@ async fn body(resp: axum::response::Response) -> String {
 fn form(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
-        .map(|(k, v)| format!("{k}={}", rustango::url_codec::url_encode(v)))
+        .map(|(k, v)| format!("{k}={}", rustango::http::url_codec::url_encode(v)))
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -1036,9 +1065,9 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     assert_eq!(json["status"], if sqlite { "ok" } else { "bad" }, "{probe}");
     seen.push(probe);
 
-    let entries = rustango::audit::list(
+    let entries = rustango::orm::audit::list(
         &env.registry,
-        &rustango::audit::AuditFilter {
+        &rustango::orm::audit::AuditFilter {
             entity_table: Some("rustango_db_servers".into()),
             ..Default::default()
         },
@@ -1076,7 +1105,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
 #[cfg(feature = "admin-sso")]
 #[tokio::test]
 async fn reseal_covers_sso_client_secrets() {
-    use rustango::casts::{CastValue as _, EncryptedString};
+    use rustango::orm::casts::{CastValue as _, EncryptedString};
     let _g = env_lock().lock().await;
     let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     let env = Env::new(&pool).await;
@@ -1161,6 +1190,7 @@ tri_dialect_test! {
         an_unknown_tenant_url_blocks_removal,
         a_stale_edit_is_refused,
         new_servers_require_tls,
+        the_backend_column_stays_plain_text,
         reseal_covers_server_passwords,
         reseal_covers_operator_totp,
         a_console_post_needs_csrf,

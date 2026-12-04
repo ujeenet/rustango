@@ -324,7 +324,7 @@ que las guarde. La purga borra allí todas las áreas
 
 ## Caché de páginas completas
 
-`CachePageLayer::new(cache)` (en `rustango::cache_page`) guarda las respuestas GET en
+`CachePageLayer::new(cache)` (en `rustango::cache::page`) guarda las respuestas GET en
 cualquier `BoxedCache`; `.timeout(dur)` fija cuánto tiempo (por defecto 60 s). Es
 seguro por defecto:
 

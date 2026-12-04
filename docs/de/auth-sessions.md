@@ -9,7 +9,7 @@ Eintrag, und jede Replik sieht das Abmelden bei der nächsten Anfrage.
 
 [![Sessions in Rustango: das Cookie enthält nur eine opake ID, der SessionStore hält die Daten in Redis, und destroy() widerruft sie überall](../img/auth-sessions.png)](../img/auth-sessions.png)
 
-> **Quelle:** `rustango::sessions` (`Session`, `SessionStore`) +
+> **Quelle:** `rustango::auth::session_store` (`Session`, `SessionStore`) +
 > `rustango::cache` (`BoxedCache`, `InMemoryCache`) — hinter dem Feature
 > `sessions` (standardmäßig aktiviert; zieht `cache` nach). Für einen
 > Redis-gestützten Speicher in Produktion fügen Sie das Feature `cache-redis`
@@ -44,7 +44,7 @@ Eintrag, und jede Replik sieht das Abmelden bei der nächsten Anfrage.
 ## Schnellstart
 
 ```rust
-use rustango::sessions::{Session, SessionStore};
+use rustango::auth::session_store::{Session, SessionStore};
 use rustango::cache::{BoxedCache, RedisCache};
 use std::sync::Arc;
 
@@ -84,7 +84,7 @@ speichert sie, nachdem der Handler zurückkehrt. Das Cookie ist immer
 die TTL des Stores.
 
 ```rust
-use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
 
 let app = Router::new()
     .route("/login", post(login))

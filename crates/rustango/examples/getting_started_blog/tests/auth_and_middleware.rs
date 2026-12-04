@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-// ---- Step 14: JWT issue / verify with the standalone `rustango::jwt` ----
-use rustango::jwt::{decode, encode, Claims};
+// ---- Step 14: JWT issue / verify with the standalone `rustango::auth::jwt` ----
+use rustango::auth::jwt::{decode, encode, Claims};
 
 #[test]
 fn jwt_issue_and_verify_roundtrip() {
@@ -27,14 +27,14 @@ fn jwt_issue_and_verify_roundtrip() {
 
 // ---- Step 15: the full security-middleware stack ----
 use getting_started_blog::urls;
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::cors::{CorsLayer, CorsRouterExt};
-use rustango::health::health_router;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::request_id::{RequestIdLayer, RequestIdRouterExt};
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
+use rustango::http::health::health_router;
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 
 async fn secure_app() -> axum::Router {
     let _ = dotenvy::dotenv();

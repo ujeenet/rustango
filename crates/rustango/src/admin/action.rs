@@ -6,8 +6,8 @@ use std::sync::Arc;
 use axum::http::request::Parts;
 use axum::http::Method;
 
+use crate::auth::object_permissions::Actor;
 use crate::core::SqlValue;
-use crate::object_permissions::Actor;
 use crate::sql::PoolTx;
 
 use super::urls::AdminActionFuture;
@@ -56,7 +56,7 @@ pub struct ActionCtx<'a> {
     pks: &'a [SqlValue],
     actor: &'a Actor,
     #[cfg(feature = "tenancy")]
-    org: Option<&'a crate::tenancy::Org>,
+    org: Option<&'a crate::core::tenant::Org>,
     parts: &'a Parts,
 }
 
@@ -65,7 +65,7 @@ impl<'a> ActionCtx<'a> {
         tx: &'a mut PoolTx<'static>,
         pks: &'a [SqlValue],
         actor: &'a Actor,
-        #[cfg(feature = "tenancy")] org: Option<&'a crate::tenancy::Org>,
+        #[cfg(feature = "tenancy")] org: Option<&'a crate::core::tenant::Org>,
         parts: &'a Parts,
     ) -> Self {
         Self {
@@ -100,7 +100,7 @@ impl<'a> ActionCtx<'a> {
     /// The tenant, under the tenant admin; `None` in a bare admin.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn org(&self) -> Option<&'a crate::tenancy::Org> {
+    pub fn org(&self) -> Option<&'a crate::core::tenant::Org> {
         self.org
     }
 
@@ -119,7 +119,7 @@ impl<'a> ActionCtx<'a> {
     /// The client address, as the rate limiter sees it.
     #[must_use]
     pub fn client_ip(&self) -> Option<IpAddr> {
-        crate::real_ip::client_ip(&self.parts.extensions, &self.parts.headers)
+        crate::middleware::real_ip::client_ip(&self.parts.extensions, &self.parts.headers)
     }
 
     /// The raw request parts, cookies and `Authorization` included.

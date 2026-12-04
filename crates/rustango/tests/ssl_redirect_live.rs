@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt};
+use rustango::middleware::ssl_redirect::{SslRedirectLayer, SslRedirectRouterExt};
 use tower::ServiceExt;
 
 fn app(layer: SslRedirectLayer) -> Router {

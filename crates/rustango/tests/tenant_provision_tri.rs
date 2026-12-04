@@ -51,6 +51,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -90,6 +91,7 @@ async fn exec_text(pool: &Pool, sql: &str) {
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
         Pool::Sqlite(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -112,6 +114,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         rustango::testkit::migrate_framework(&registry)
@@ -322,7 +325,7 @@ impl Env {
                 out.push_str(&format!("{} {} {:?}\n", e.step, e.status, e.message));
             }
         }
-        let audit = rustango::audit::list(&self.registry, &Default::default(), 500, 0)
+        let audit = rustango::orm::audit::list(&self.registry, &Default::default(), 500, 0)
             .await
             .unwrap();
         out.push_str(&format!(
@@ -370,6 +373,7 @@ impl Env {
                  BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END"]
             }
             (_, false) => &["DROP TRIGGER tp_refuse"],
+            _ => unreachable!("unhandled variant"),
         };
         for s in sql {
             exec_text(&self.registry, s).await;
@@ -852,8 +856,8 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
     }
     let url = assert_provisioned(&env, &a).await;
     let tenant = Pool::connect(&url).await.expect("tenant");
-    let users: Vec<rustango::tenancy::User> = rustango::tenancy::User::objects()
-        .where_(rustango::tenancy::User::username.eq("ann".to_owned()))
+    let users: Vec<rustango::auth::User> = rustango::auth::User::objects()
+        .where_(rustango::auth::User::username.eq("ann".to_owned()))
         .fetch(&tenant)
         .await
         .unwrap();
@@ -863,7 +867,7 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
         "a set-password link needs it unset"
     );
     tenant.close().await;
-    let audit = rustango::audit::list(&env.registry, &Default::default(), 500, 0)
+    let audit = rustango::orm::audit::list(&env.registry, &Default::default(), 500, 0)
         .await
         .unwrap();
     assert!(
@@ -991,6 +995,7 @@ async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
             Some(format!("DROP USER '{weak}'@'%'"))
         }
         BackendKind::Sqlite => None,
+        _ => unreachable!("unhandled variant"),
     };
     env.add_server_as("main", Some((&weak, "weakpw"))).await;
 
@@ -1066,6 +1071,7 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             )
         }
         BackendKind::Sqlite => (vec!["cannot write files in".to_owned()], None),
+        _ => unreachable!("unhandled variant"),
     };
     if env.server_backend() {
         env.add_server_as("main", Some((&weak, "weakpw"))).await;

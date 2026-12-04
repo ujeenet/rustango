@@ -1539,6 +1539,7 @@ async fn hand_named_and_composite_fks_survive(pool: &Pool) {
                     &[b, "hand_fk", "author_id", a, "id"],
                 ),
             ],
+            _ => unreachable!("unhandled variant"),
         };
         for sql in rename {
             raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
@@ -2280,6 +2281,7 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
         }
         rustango::sql::DialectKind::Postgres => assert!(!has_x, "rolled back: {err:?}"),
         rustango::sql::DialectKind::Mysql => {}
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -2931,6 +2933,7 @@ async fn column_comment(pool: &Pool, t: &str, column: &str) -> Option<String> {
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND COLUMN_NAME = '{column}'"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
@@ -2980,6 +2983,7 @@ async fn table_comment(pool: &Pool, t: &str) -> Option<String> {
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}'"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     let got: Vec<(String,)> = rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
@@ -3433,6 +3437,7 @@ async fn fk_names(pool: &Pool, t: &str) -> Option<Vec<(String, String)>> {
              AND TABLE_NAME = '{t}' AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY 1"
         ),
         rustango::sql::DialectKind::Sqlite => return None,
+        _ => unreachable!("unhandled variant"),
     };
     Some(
         rustango::sql::raw_query_pool(&sql, Vec::new(), pool)
@@ -3794,7 +3799,7 @@ async fn empty_migration_renames_reach_the_snapshot(pool: &Pool) {
         .await
         .expect("initial");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![
         Operation::Schema(SchemaChange::RenameColumn {
             table: old_t.into(),
@@ -3860,7 +3865,7 @@ async fn renamed_field_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::migrate::manage::make_empty(chain.dir.path(), "rename_subtitle")
+    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_subtitle")
         .expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
@@ -3931,7 +3936,7 @@ async fn renamed_table_is_refused_and_keeps_its_rows(pool: &Pool) {
     }
     assert_eq!(chain.head().name, "0001_initial", "nothing was written");
 
-    let mut mig = rustango::migrate::manage::make_empty(chain.dir.path(), "rename_mad_rt_post")
+    let mut mig = rustango::manage::migrate::make_empty(chain.dir.path(), "rename_mad_rt_post")
         .expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
@@ -4037,7 +4042,7 @@ async fn renamed_table_in_a_tenant_schema() {
         .expect_err("refused in a tenant chain")
         .to_string();
     assert!(err.contains("RenameTable"), "{err}");
-    let mut mig = rustango::migrate::manage::make_empty_in_scope(
+    let mut mig = rustango::manage::migrate::make_empty_in_scope(
         dir.path(),
         "rename",
         MigrationScope::Tenant,
@@ -4546,7 +4551,7 @@ async fn undo_after_an_empty_rename(pool: &Pool) {
         .await
         .expect("initial");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
         table: t.into(),
         old_column: "a".into(),
@@ -4603,7 +4608,7 @@ async fn empty_migration_keeps_its_scope(pool: &Pool) {
     .expect("a file");
     chain.migrate(pool).await.expect("both scopes");
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     assert_eq!(mig.scope, MigrationScope::Tenant);
     assert_eq!(mig.prev, Some(first), "the tenant head");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameColumn {
@@ -4658,7 +4663,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let dir = chain.dir.path().to_owned();
         async move {
-            rustango::migrate::manage::run_with_writer(pool, &dir, args, &mut Vec::new()).await
+            rustango::manage::migrate::run_with_writer(pool, &dir, args, &mut Vec::new()).await
         }
     };
     let sql = format!("UPDATE {t} SET a = a");
@@ -4696,7 +4701,7 @@ async fn data_op_keeps_its_scope(pool: &Pool) {
 
 async fn manage(pool: &Pool, chain: &Chain, args: &[&str]) -> Result<(), String> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::migrate::manage::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
+    rustango::manage::migrate::run_with_writer(pool, chain.dir.path(), args, &mut Vec::new())
         .await
         .map_err(|e| e.to_string())
 }
@@ -4853,7 +4858,7 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
     let chain = Chain::new(pool, "th", &[old, new, post, tag]).await;
     seeded_junction(pool, &chain, post, tag, old).await;
     let mut mig =
-        rustango::migrate::manage::make_empty(chain.dir.path(), "rename").expect("--empty");
+        rustango::manage::migrate::make_empty(chain.dir.path(), "rename").expect("--empty");
     mig.forward = vec![Operation::Schema(SchemaChange::RenameTable {
         old_name: old.into(),
         new_name: new.into(),
@@ -4879,7 +4884,8 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn squash_refuses_models_ahead_of_the_files() {
-    use rustango::migrate::{file, manage};
+    use rustango::manage::migrate as manage;
+    use rustango::migrate::file;
     let run = |pool: Pool, dir: std::path::PathBuf, args: &'static [&'static str]| async move {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         manage::run_with_writer(&pool, &dir, args, &mut Vec::new()).await

@@ -217,6 +217,7 @@ impl NotificationContext {
 
 /// Per-channel outcome of one [`notify`] call.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct NotificationResult {
     pub mail: ChannelOutcome,
     pub database: ChannelOutcome,
@@ -225,6 +226,7 @@ pub struct NotificationResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ChannelOutcome {
     /// Channel was not used (no payload + skip).
     #[default]
@@ -311,7 +313,7 @@ pub async fn notify<N: Notifiable, T: Notification<N>>(
     }
     // Log
     if let Some(line) = &dispatch.log {
-        tracing::info!(notification = %line, "notifications");
+        tracing::info!(target: "rustango::notifications", notification = %line, "notifications");
         result.log = ChannelOutcome::Delivered;
     }
 

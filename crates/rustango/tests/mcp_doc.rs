@@ -42,11 +42,11 @@ struct AddInput {
     b: i64,
 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -119,7 +119,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     .unwrap();
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "calc-bot",
         "calculator",
     )
@@ -144,13 +144,14 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     let (skills, tools) = resolve_agent_grants_pool(&pool, agent_id).await.unwrap();
     assert_eq!(tools, vec!["add"]);
 
-    let jwt = Arc::new(JwtLifecycle::new(
-        b"doc-secret-at-least-32-bytes-long!!".to_vec(),
-    ));
+    let jwt = Arc::new(
+        JwtLifecycle::new(b"doc-secret-at-least-32-bytes-long!!".to_vec())
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+    );
     let token = issue_agent_token(
         &jwt,
         agent_id,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -159,9 +160,13 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     .unwrap();
 
     // The guarded endpoint verifies the token on every request (tenant-pinned).
-    let agent = verify_agent_token(&jwt, &token, &rustango::tenancy::TenantSlug::new(1, "acme"))
-        .await
-        .expect("valid agent token");
+    let agent = verify_agent_token(
+        &jwt,
+        &token,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .await
+    .expect("valid agent token");
 
     // tools/list shows ONLY the granted tool, with its JSON Schema.
     let listed = list_tools(&agent);

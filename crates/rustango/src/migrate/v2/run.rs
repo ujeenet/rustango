@@ -599,10 +599,10 @@ where
         let result = body().await;
         if write && result.is_ok() {
             if scopes.contains(&ModelScope::Registry) {
-                crate::migrate::manage::ensure_bootstrap_tables(pool).await?;
+                crate::migrate::ensure::ensure_bootstrap_tables(pool).await?;
             }
             if scopes.contains(&ModelScope::Tenant) {
-                crate::migrate::manage::ensure_tenant_bootstrap_tables(pool).await?;
+                crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool).await?;
             }
         }
         Ok(result)
@@ -882,13 +882,13 @@ async fn migrate_project(
     // Each configured database's chain, once, after this database's run.
     if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
         for db in super::load::databases(project) {
-            let Some(other) = crate::databases::get(db) else {
+            let Some(other) = crate::orm::databases::get(db) else {
                 return Err(refused(
                     Code::State,
                     db,
                     format!(
                         "database `{db}` is not configured: register it with \
-                         `rustango::databases::register(\"{db}\", pool)` before migrating"
+                         `rustango::orm::databases::register(\"{db}\", pool)` before migrating"
                     ),
                 ));
             };
@@ -1676,7 +1676,7 @@ fn cursor_value(json: &str, ty: &str) -> Result<crate::core::SqlValue, String> {
         other => crate::migrate::snapshot::field_type_from_name(other)
             .ok_or_else(|| format!("unknown key type `{other}`"))?,
     };
-    crate::migrate::manage::fixtures::json_to_sql_value_of(&v, ty)
+    crate::migrate::fixture_values::json_to_sql_value_of(&v, ty)
 }
 
 /// `next` is above `prev`: a row in `(prev, next]` puts it there in the key

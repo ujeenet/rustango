@@ -18,7 +18,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use rustango::atomic_request::AtomicRequestLayer;
+use rustango::middleware::atomic_request::AtomicRequestLayer;
 use rustango::sql::{
     atomic, atomic_with, in_atomic, on_commit, outside_atomic, raw_execute_pool, AtomicOptions,
     DialectKind, ExecError, FetcherPool as _, Pool, SqlError,
@@ -166,7 +166,7 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
                 .await
                 .unwrap();
             assert!(
-                rustango::session::deactivate::<rustango::tenancy::Operator>(p, id)
+                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
                     .await
                     .unwrap()
             );
@@ -176,7 +176,7 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
             // Stamps outside the block, then deactivates inside it.
             let id = op.base;
             assert!(
-                rustango::session::deactivate::<rustango::tenancy::Operator>(p, id)
+                rustango::auth::signed_cookie::deactivate::<rustango::tenancy::Operator>(p, id)
                     .await
                     .unwrap()
             );
@@ -337,7 +337,7 @@ async fn a_failed_commit_drops_the_response(pool: &Pool) {
 /// the retry after a failed COMMIT runs again instead of replaying.
 #[cfg(all(feature = "admin", feature = "cache"))]
 async fn a_failed_commit_is_never_replayed(pool: &Pool) {
-    use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+    use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
     if kind(pool) == DialectKind::Mysql {
         return;
     }
@@ -965,7 +965,7 @@ mod sqlite_only {
     /// the audit source it was queued under.
     #[tokio::test]
     async fn on_commit_keeps_the_audit_source() {
-        use rustango::audit::{current_source, with_source, AuditSource};
+        use rustango::orm::audit::{current_source, with_source, AuditSource};
         let dir = tempfile::tempdir().unwrap();
         let pool = journal_pool(&file(&dir), Duration::from_secs(5)).await;
         let seen = Arc::new(std::sync::Mutex::new(None));

@@ -296,7 +296,7 @@ async fn a_jobs_payload_sets_its_cap_and_wait(pool: &Pool) {
 async fn a_retry_after_sets_a_webhooks_retry_time(pool: &Pool) {
     #[cfg(feature = "webhook-delivery")]
     {
-        use rustango::webhook_delivery::WebhookSubscription;
+        use rustango::jobs::webhook_delivery::WebhookSubscription;
         let hits = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let h = hits.clone();
         let app = axum::Router::new().route(
@@ -405,8 +405,8 @@ async fn a_jobs_backoff_hook_sets_its_retry_time(pool: &Pool) {
 async fn a_db_queue_sends_with_its_registered_mailer(pool: &Pool) {
     #[cfg(feature = "email")]
     {
+        use rustango::email::jobs::{dispatch_email, register_email_job, EmailJobConfig};
         use rustango::email::{Email, InMemoryMailer};
-        use rustango::email_jobs::{dispatch_email, register_email_job, EmailJobConfig};
         let (mine, other) = (
             Arc::new(InMemoryMailer::new()),
             Arc::new(InMemoryMailer::new()),
@@ -1254,7 +1254,7 @@ impl Job for WriteNote {
 }
 
 async fn note_setup(pool: &Pool) {
-    use rustango::audit::{self, AuditLog};
+    use rustango::orm::audit::{self, AuditLog};
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     audit::ensure_table_pool(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", "jobs1229_note", pool)
@@ -1264,7 +1264,7 @@ async fn note_setup(pool: &Pool) {
 
 /// Dispatch a `WriteNote` as `user` in UTC+3, or with no scope at all.
 async fn dispatch_note(q: &PgJobQueue, pool: &Pool, tok: &str, user: Option<&str>) {
-    use rustango::audit::{with_source, AuditSource};
+    use rustango::orm::audit::{with_source, AuditSource};
     note_pools()
         .lock()
         .unwrap()
@@ -1299,7 +1299,7 @@ async fn ran_as(pool: &Pool, tok: &str) -> (String, i32) {
             .expect("fetch");
         if let Some(note) = notes.first() {
             let pk = note.id.get().expect("pk").to_string();
-            let rows = rustango::audit::fetch_for_entity_pool(pool, "jobs1229_note", &pk)
+            let rows = rustango::orm::audit::fetch_for_entity_pool(pool, "jobs1229_note", &pk)
                 .await
                 .expect("audit rows");
             if let Some(e) = rows.first() {
@@ -1415,7 +1415,7 @@ async fn a_tenant_bound_job_outside_with_tenant_is_system(pool: &Pool) {
     let _ = pool;
     #[cfg(feature = "tenancy")]
     {
-        use rustango::audit::{with_tenant_source, AuditSource};
+        use rustango::orm::audit::{with_tenant_source, AuditSource};
         note_setup(pool).await;
         let tok = token(pool, "ctx_tenant_a");
         note_pools()
@@ -1543,6 +1543,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
         rustango::sql::DialectKind::Sqlite => {
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rustango_jobs_queue_idx'"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(probe, Vec::new(), pool)
         .await

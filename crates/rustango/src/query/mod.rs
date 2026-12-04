@@ -1947,10 +1947,10 @@ impl<T: Model> QuerySet<T> {
     /// `DateTime<Utc>` column, this ANDs `<col> IS NULL` into the WHERE
     /// clause. Models without a soft-delete column get a no-op, so
     /// generic code can call `.active()` on any model. See
-    /// [`crate::soft_delete::active_filter`].
+    /// [`crate::orm::soft_delete::active_filter`].
     #[must_use]
     pub fn active(self) -> Self {
-        match crate::soft_delete::active_filter(T::SCHEMA) {
+        match crate::orm::soft_delete::active_filter(T::SCHEMA) {
             Some(expr) => self.where_raw(expr),
             None => self,
         }
@@ -1961,7 +1961,7 @@ impl<T: Model> QuerySet<T> {
     /// no soft-delete column. Eloquent `onlyTrashed`.
     #[must_use]
     pub fn only_trashed(self) -> Self {
-        match crate::soft_delete::trashed_filter(T::SCHEMA) {
+        match crate::orm::soft_delete::trashed_filter(T::SCHEMA) {
             Some(expr) => self.where_raw(expr),
             None => self,
         }
@@ -4583,6 +4583,7 @@ impl<T: Model> ValuesFlatQuerySet<T> {
 /// Truncation granularity for [`QuerySet::dates`] / [`QuerySet::datetimes`].
 /// One of year, month or day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DateKind {
     Year,
     Month,
@@ -4682,6 +4683,7 @@ impl<T: Model> QuerySet<T> {
 /// Truncation granularity for [`QuerySet::datetimes`]: year, month,
 /// day, hour, minute or second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DateTimeKind {
     Year,
     Month,
@@ -4812,6 +4814,12 @@ fn project_every_branch(
     }
     Ok(())
 }
+
+/// Shared list-endpoint query-parameter helpers — one place that owns the
+/// reserved-key skip list, `?ordering=` parsing and `?page_size=` clamping,
+/// so `viewset::handle_list` and `template_views::ListView` cannot drift
+/// apart.
+pub mod list_params;
 
 #[cfg(test)]
 mod tests {

@@ -9,8 +9,8 @@
 
 #![cfg(all(feature = "mysql", feature = "mcp", feature = "testkit"))]
 
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{
     create_skill_pool, create_user_key_pool, list_user_keys_pool, map_skill_to_permission_pool,
     resolve_user_agent_grants_pool, revoke_user_key_pool,
@@ -91,9 +91,14 @@ async fn user_key_capabilities_follow_permissions_on_mysql() {
     };
 
     let uid = make_user(&pool, "ukmy_alice").await;
-    set_user_perm_pool(uid, "ukmy.coach", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "ukmy.coach",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukmy_coach", "Coach", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -144,9 +149,14 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukmy_carol").await;
-    set_user_perm_pool(uid, "ukmy.count", true, &pool)
-        .await
-        .expect("perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "ukmy.count",
+        true,
+        &pool,
+    )
+    .await
+    .expect("perm");
     create_skill_pool(&pool, "ukmy_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");
@@ -157,11 +167,11 @@ async fn a_user_key_request_reads_each_row_once() {
         .await
         .expect("key");
     // The first call runs the hash check and fills the raw-key cache.
-    let acme = rustango::tenancy::TenantSlug::new(1, "acme");
+    let acme = rustango::core::tenant::TenantSlug::new(1, "acme");
     let verify = || rustango::mcp::verify_raw_agent_credential(&pool, &acme, &issued.token);
     verify().await.expect("verify").expect("valid");
     // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.
-    let agent = rustango::test_assertions::assert_num_queries(6, verify())
+    let agent = rustango::testkit::assertions::assert_num_queries(6, verify())
         .await
         .expect("verify")
         .expect("valid");

@@ -11,14 +11,14 @@
 
 #![cfg(feature = "tenancy")]
 
+use rustango::auth::permissions::{
+    assign_role_pool, get_or_create_role_pool, grant_role_perm_pool, set_user_perm_pool,
+    RolePermission, UserId, UserPermission, UserRole,
+};
+use rustango::auth::User;
 use rustango::core::Column as _;
 use rustango::sql::sqlx;
 use rustango::sql::Pool;
-use rustango::tenancy::permissions::{
-    assign_role_pool, get_or_create_role_pool, grant_role_perm_pool, set_user_perm_pool,
-    RolePermission, UserPermission, UserRole,
-};
-use rustango::tenancy::User;
 
 use tokio::sync::Mutex;
 
@@ -73,7 +73,7 @@ async fn fresh(pool: &sqlx::PgPool) {
         .unwrap();
 }
 
-async fn make_user(pool: &sqlx::PgPool, username_prefix: &str) -> i64 {
+async fn make_user(pool: &sqlx::PgPool, username_prefix: &str) -> UserId {
     let username = format!(
         "{username_prefix}_{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
@@ -85,7 +85,7 @@ async fn make_user(pool: &sqlx::PgPool, username_prefix: &str) -> i64 {
         ..rustango::testkit::user()
     };
     user.insert(&pool.clone().into()).await.unwrap();
-    *user.id.get().expect("PK assigned by RETURNING")
+    user.user_id().expect("PK assigned by RETURNING")
 }
 
 #[tokio::test]
@@ -112,7 +112,7 @@ async fn grant_role_perm_is_idempotent_via_on_conflict_do_nothing() {
         .unwrap();
 
     let rows: Vec<RolePermission> = RolePermission::objects()
-        .where_(RolePermission::role_id.eq(role_id))
+        .where_(RolePermission::role_id.eq(role_id.get()))
         .where_(RolePermission::codename.eq("post.add"))
         .fetch_on(&pool)
         .await
@@ -150,8 +150,8 @@ async fn assign_role_is_idempotent_via_on_conflict_do_nothing() {
         .unwrap();
 
     let rows: Vec<UserRole> = UserRole::objects()
-        .where_(UserRole::user_id.eq(user_id))
-        .where_(UserRole::role_id.eq(role_id))
+        .where_(UserRole::user_id.eq(user_id.get()))
+        .where_(UserRole::role_id.eq(role_id.get()))
         .fetch_on(&pool)
         .await
         .unwrap();
@@ -179,7 +179,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
         .await
         .unwrap();
     let rows: Vec<UserPermission> = UserPermission::objects()
-        .where_(UserPermission::user_id.eq(user_id))
+        .where_(UserPermission::user_id.eq(user_id.get()))
         .where_(UserPermission::codename.eq(codename))
         .fetch_on(&pool)
         .await
@@ -195,7 +195,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
         .await
         .unwrap();
     let rows: Vec<UserPermission> = UserPermission::objects()
-        .where_(UserPermission::user_id.eq(user_id))
+        .where_(UserPermission::user_id.eq(user_id.get()))
         .where_(UserPermission::codename.eq(codename))
         .fetch_on(&pool)
         .await

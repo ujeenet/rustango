@@ -1,20 +1,13 @@
 //! The admin's row scope: every queryset scope of a table, plus its
 //! soft-delete liveness. The scope registry moved to
-//! [`crate::object_permissions`]; its old paths stay re-exported here.
+//! [`crate::auth::object_permissions`]; its old paths stay re-exported here.
 
 use axum::http::request::Parts;
 
 use crate::core::{Filter, ModelSchema, SelectQuery, SqlValue, WhereExpr};
 
-pub use crate::object_permissions::queryset_scopes_for as for_table;
-pub use crate::object_permissions::QuerySetScopeFn as QuerySetHookFn;
-
-/// The old name of [`crate::object_permissions::QuerySetScope`].
-#[deprecated(
-    since = "0.62.0",
-    note = "use `rustango::object_permissions::QuerySetScope`"
-)]
-pub type AdminQuerySetHook = crate::object_permissions::QuerySetScope;
+pub use crate::auth::object_permissions::queryset_scopes_for as for_table;
+pub use crate::auth::object_permissions::QuerySetScopeFn as QuerySetHookFn;
 
 /// The rows of one table a request may reach: every hook's filters,
 /// ANDed. The list, by-pk reads, actions, autocomplete and facets all
@@ -34,10 +27,10 @@ impl RowScope {
 
     fn with_liveness(model: &'static ModelSchema, parts: &Parts, trashed: bool) -> Self {
         Self(
-            crate::object_permissions::Hooks::All
+            crate::auth::object_permissions::Hooks::All
                 .scope_filters(model.table, parts)
                 .into_iter()
-                .chain(crate::soft_delete::liveness_predicate(model, trashed))
+                .chain(crate::orm::soft_delete::liveness_predicate(model, trashed))
                 .collect(),
         )
     }
@@ -101,7 +94,7 @@ pub(crate) async fn hidden_fk_target(
     owner: &'static ModelSchema,
     writes: &[LinkedWrite<'_>],
 ) -> Result<Option<(usize, &'static crate::core::FieldSchema)>, crate::sql::ExecError> {
-    use crate::admin::object_permissions::{has_hook, is_allowed};
+    use crate::auth::object_permissions::{has_hook, is_allowed};
     use crate::fk_target::{first_hidden_in, FkTarget, FkWrite};
     let targets: Vec<FkTarget> = owner
         .scalar_fields()

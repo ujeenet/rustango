@@ -365,6 +365,15 @@ pub enum ExecError {
         pk: String,
     },
 
+    /// FKs to one model name different `on` columns, so a bare key cannot
+    /// say which one it holds.
+    #[error("foreign keys to `{table}` name different `on` columns ({columns}); the key cannot say which it holds")]
+    AmbiguousForeignKeyTarget {
+        table: &'static str,
+        /// Comma-separated candidate columns.
+        columns: String,
+    },
+
     /// Prefetch needs the parent column a child FK points at (`on`), and
     /// the parent's hand-written `HasPkValue` cannot read it.
     #[error("prefetch cannot read `{table}.{column}`, the column the child FK points at; derive `Model` for `{table}`")]

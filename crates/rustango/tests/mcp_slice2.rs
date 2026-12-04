@@ -110,9 +110,10 @@ async fn list_agents_returns_created() {
 // --------------------------------------------------------- token logic
 
 fn jwt() -> Arc<JwtLifecycle> {
-    Arc::new(JwtLifecycle::new(
-        b"test-secret-at-least-32-bytes-long!!".to_vec(),
-    ))
+    Arc::new(
+        JwtLifecycle::new(b"test-secret-at-least-32-bytes-long!!".to_vec())
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+    )
 }
 
 #[tokio::test]
@@ -121,7 +122,7 @@ async fn token_issue_and_verify_within_tenant() {
     let token = rustango::mcp::issue_agent_token(
         &jwt,
         42,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -131,7 +132,7 @@ async fn token_issue_and_verify_within_tenant() {
     let agent = rustango::mcp::verify_agent_token(
         &jwt,
         &token,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
     )
     .await
     .expect("verify");
@@ -146,7 +147,7 @@ async fn token_for_other_tenant_is_rejected() {
     let token = rustango::mcp::issue_agent_token(
         &jwt,
         42,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -157,7 +158,7 @@ async fn token_for_other_tenant_is_rejected() {
     assert!(rustango::mcp::verify_agent_token(
         &jwt,
         &token,
-        &rustango::tenancy::TenantSlug::new(3, "evilcorp")
+        &rustango::core::tenant::TenantSlug::new(3, "evilcorp")
     )
     .await
     .is_none());
@@ -169,7 +170,7 @@ async fn revoked_token_is_refused() {
     let token = rustango::mcp::issue_agent_token(
         &jwt,
         7,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -179,7 +180,7 @@ async fn revoked_token_is_refused() {
     assert!(rustango::mcp::verify_agent_token(
         &jwt,
         &token,
-        &rustango::tenancy::TenantSlug::new(1, "acme")
+        &rustango::core::tenant::TenantSlug::new(1, "acme")
     )
     .await
     .is_some());
@@ -190,7 +191,7 @@ async fn revoked_token_is_refused() {
     assert!(rustango::mcp::verify_agent_token(
         &jwt,
         &token,
-        &rustango::tenancy::TenantSlug::new(1, "acme")
+        &rustango::core::tenant::TenantSlug::new(1, "acme")
     )
     .await
     .is_none());
@@ -206,7 +207,7 @@ async fn non_agent_token_is_refused() {
     assert!(rustango::mcp::verify_agent_token(
         &jwt,
         &plain,
-        &rustango::tenancy::TenantSlug::new(1, "acme")
+        &rustango::core::tenant::TenantSlug::new(1, "acme")
     )
     .await
     .is_none());

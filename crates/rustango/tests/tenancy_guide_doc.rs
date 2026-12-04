@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
-use rustango::extractors::TenantScope;
 use rustango::sql::sqlx::Database;
 use rustango::sql::Auto;
 use rustango::sql::CounterPool as _;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::{TenantPoolsConfig, TenantSlug};
 use rustango::Model;
 
@@ -82,5 +82,8 @@ fn model_scopes_are_as_the_page_says() {
     use rustango::core::{Model as _, ModelScope};
     assert_eq!(BillingPlan::SCHEMA.scope, ModelScope::Registry);
     assert_eq!(Invoice::SCHEMA.scope, ModelScope::Tenant);
-    assert_eq!(rustango::tenancy::Org::SCHEMA.scope, ModelScope::Registry);
+    assert_eq!(
+        rustango::core::tenant::Org::SCHEMA.scope,
+        ModelScope::Registry
+    );
 }

@@ -25,7 +25,7 @@ est une référence pour chaque réglage.
 
 [![Un ViewSet Rustango branché sur un sérialiseur : un seul bloc #[viewset(serializer = …)] fournit une sortie JSON typée et une entrée validée sur les six routes CRUD](../img/viewsets.png)](../img/viewsets.png)
 
-> **Source :** `rustango::viewset` (`ViewSet`, `#[derive(ViewSet)]`, les
+> **Source :** `rustango::api::viewset` (`ViewSet`, `#[derive(ViewSet)]`, les
 > options `#[viewset(...)]` + le builder `for_model`) — conditionné à `admin` **ou** `tenancy`. À l'intérieur, `.serializer::<S>()` exige `serializer`, `tenant_router()` / `OwnedBy` exigent `tenancy`, et l'action QUERY exige `admin`.
 >
 > **Version exécutable :** le blog construit ici reflète l'exemple testé et compilable
@@ -65,7 +65,7 @@ Le même modèle en dessous ; ce qui diffère, c'est ce qui en ressort et qui ap
 
 | | **Vue API** — ViewSet (ici) | **Vue HTML** — [vues template](html-views.md) |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::template_views` |
+| Module | `rustango::api::viewset` | `rustango::templates::views` |
 | Renvoie | **des données JSON** | une **page HTML rendue côté serveur** |
 | Conçue pour | les SPA, le mobile, les autres services | les navigateurs, les sites rendus côté serveur, le CRUD de type admin |
 | Un « create » | `POST` JSON → `201` + l'objet | `POST` d'un formulaire → redirection `303` (Post/Redirect/Get) |
@@ -381,7 +381,7 @@ sans démarrer de serveur :
 use myblog::blog::models::Author;
 use myblog::blog::post_view_set::PostViewSet;
 use rustango::sql::Pool;
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use rustango::Auto;
 use serde_json::json;
 
@@ -512,7 +512,7 @@ let router = PostViewSet::router("/api/posts", pool);
 `.serializer::<S>()` :
 
 ```rust
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 
 let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
@@ -772,7 +772,7 @@ forme que celle de vos propres handlers :
 **Les permissions** protègent chaque action par des codenames (OU au sein d'une action) :
 
 ```rust
-use rustango::viewset::{ViewSet, ViewSetPerms};
+use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .permissions(ViewSetPerms {
@@ -885,7 +885,7 @@ l'appelant*. Nommez la colonne et montez-le.
 
 ```rust
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
-use rustango::viewset::{OwnedBy, ViewSet};
+use rustango::api::viewset::{OwnedBy, ViewSet};
 
 let auth = JwtAuth::new(Config::default()); // un seul, qui sert aussi `auth.router()`
 ViewSet::for_model(Note::SCHEMA, &["id", "body"])
@@ -942,8 +942,8 @@ use std::collections::HashMap;
 
 use axum::http::request::Parts;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
-use rustango::tenancy::Principal;
-use rustango::viewset::{match_nothing, ViewSetFilter};
+use rustango::auth::Principal;
+use rustango::api::viewset::{match_nothing, ViewSetFilter};
 
 struct OwnerFilter;
 

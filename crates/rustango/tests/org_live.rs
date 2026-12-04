@@ -7,10 +7,10 @@
 //! Slice 1 scope: insert + fetch + filter-by-slug round-trip. Resolver,
 //! TenantPools, and scoped migrations land in slices 2-3.
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::migrate;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{Org, StorageMode};
 
 use tokio::sync::Mutex;
 
@@ -49,7 +49,7 @@ async fn org_round_trip_insert_and_fetch() {
         o.slug = "acme".into();
         o.display_name = "ACME Corp".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("acme".into());
         o.host_pattern = Some("acme.app.test".into());
@@ -85,7 +85,7 @@ async fn org_filter_by_slug_returns_single_match() {
             o.slug = slug.into();
             o.display_name = slug.to_uppercase();
             o.storage_mode = StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.database_url = Some(format!("env://TENANT_{}_DB_URL", slug.to_uppercase()));
             o.schema_name = None;
             o.host_pattern = Some(format!("{slug}.app.test"));
@@ -136,7 +136,7 @@ async fn org_inactive_orgs_are_persistable_and_queryable() {
         o.slug = "frozen".into();
         o.display_name = "Frozen Tenant".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some("frozen".into());
         o.host_pattern = Some("frozen.app.test".into());

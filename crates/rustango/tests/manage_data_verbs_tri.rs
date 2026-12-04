@@ -388,6 +388,7 @@ async fn dumpdata_refuses_a_non_finite_float(pool: &Pool) {
         rustango::sql::DialectKind::Postgres => f64::NAN,
         rustango::sql::DialectKind::Sqlite => f64::INFINITY,
         rustango::sql::DialectKind::Mysql => return,
+        _ => unreachable!("unhandled variant"),
     };
     rustango::testkit::matrix::fresh_table::<Measure>(pool).await;
     let mut m = Measure {
@@ -643,7 +644,7 @@ async fn a_failed_dump_keeps_the_old_output(pool: &Pool) {
 async fn manage(pool: &Pool, args: &[&str]) -> Result<String, String> {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         pool,
         dir.path(),
         args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
@@ -1032,6 +1033,7 @@ async fn loaddata_keeps_an_orderable_fixture_inline(pool: &Pool) {
         rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Mysql => {
             format!("ALTER TABLE {table} ADD CONSTRAINT mdv_ck_left_set CHECK ({col} IS NOT NULL)")
         }
+        _ => unreachable!("unhandled variant"),
     };
     raw_execute_pool(pool, &rule, vec![]).await.expect("rule");
     let rows = serde_json::json!([
@@ -1172,7 +1174,7 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
     }
     let args = ["dumpdata", "--model", "cli2317.M2mPost", "--indent", "0"];
     // Per page: one select of posts, one of their links.
-    let dumped = rustango::test_assertions::assert_num_queries(4, manage(pool, &args)).await;
+    let dumped = rustango::testkit::assertions::assert_num_queries(4, manage(pool, &args)).await;
     rustango::testkit::matrix::drop_table(pool, "cli2317_post_tags").await;
     let dumped = dumped.expect("dumpdata");
     let rows: serde_json::Value = serde_json::from_str(dumped.trim()).expect("json");

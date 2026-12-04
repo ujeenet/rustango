@@ -29,7 +29,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustango::auth_flows::{
+use rustango::auth::flows::{
     confirm_password_reset_pool_into, confirm_password_reset_single_use_into, AuthFlowError,
     LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
@@ -158,7 +158,7 @@ async fn a_strong_password_is_still_accepted() {
 
     let stored = current_hash(&pool).await;
     assert_ne!(stored, "OLD-HASH", "the hash must have rotated");
-    assert!(rustango::passwords::verify(STRONG, &stored).unwrap());
+    assert!(rustango::auth::passwords::verify(STRONG, &stored).unwrap());
 }
 
 // ---------------------------------------------------------------- replay

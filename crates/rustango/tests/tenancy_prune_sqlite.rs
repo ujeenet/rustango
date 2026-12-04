@@ -2,7 +2,7 @@
 //! `prune` in a tenancy project runs tenant prunables on the tenants, never
 //! on the registry, and takes `--tenant` / `--registry`.
 
-use rustango::prunable::Prunable;
+use rustango::orm::prunable::Prunable;
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::TenantPools;

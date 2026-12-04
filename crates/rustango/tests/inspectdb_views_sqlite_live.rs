@@ -46,7 +46,7 @@ async fn make_pool() -> Pool {
 async fn inspectdb_walks_views_and_emits_view_marker_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
@@ -96,7 +96,7 @@ async fn inspectdb_walks_views_and_emits_view_marker_on_sqlite() {
 async fn inspectdb_table_only_run_excludes_views_on_sqlite() {
     let pool = make_pool().await;
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec![

@@ -47,6 +47,7 @@ async fn port(pool: &Pool, i: u32) -> i32 {
         rustango::sql::DialectKind::Postgres => 0,
         rustango::sql::DialectKind::Mysql => 1,
         rustango::sql::DialectKind::Sqlite => 2,
+        _ => unreachable!("unhandled variant"),
     };
     let mut p = i32::try_from(1_000 + backend * 6_000 + run * 10 + i).unwrap();
     while Org::objects()
@@ -88,7 +89,7 @@ async fn org(pool: &Pool, slug: &str) -> i64 {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
     });
     org.save(pool).await.expect("insert org");
@@ -483,7 +484,7 @@ async fn viewset_writes_clear_the_host_cache(pool: &Pool) {
     row.save(pool).await.unwrap();
     assert_eq!(resolve(pool, &host).await.as_deref(), Some(slug.as_str()));
     use rustango::core::Model as _;
-    let app = rustango::viewset::ViewSet::for_model(OrgHost::SCHEMA, &["id", "hostname"])
+    let app = rustango::api::viewset::ViewSet::for_model(OrgHost::SCHEMA, &["id", "hostname"])
         .allow_anonymous()
         .router("/hosts", pool.clone());
     let uri = format!("/hosts/{}", row.id.get().unwrap());
@@ -521,8 +522,8 @@ async fn api(
     uri: &str,
     body: serde_json::Value,
 ) -> (StatusCode, String) {
+    use rustango::api::viewset::ViewSet;
     use rustango::core::Model as _;
-    use rustango::viewset::ViewSet;
     let app = ViewSet::for_model(Org::SCHEMA, ORG_FIELDS)
         .allow_anonymous()
         .router("/orgs", pool.clone())

@@ -25,14 +25,15 @@ use sqlx::Database;
 use super::db_identity::DbIdentity;
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
-use super::org::{BackendKind, Org, StorageMode};
 use super::org_host::OrgHost;
 use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
 use super::server_admin::ServerAdmin;
 use super::server_tenant::ServerTenant;
 use super::SchemaName;
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
+use crate::sql::DialectKind;
 use crate::sql::{FetcherPool as _, UpdaterPool as _};
 
 /// Caches whose tenant keys a purge deletes.
@@ -54,11 +55,11 @@ pub fn clear_on_purge(cache: crate::cache::BoxedCache) {
 /// reach them anyway; this frees the space. Best-effort: what stays is noted
 /// in the report.
 async fn forget_slug(org: &Org, report: &mut Report) {
-    crate::contenttypes::clear_cache();
+    crate::orm::contenttypes::clear_cache();
     let Some(tenant) = super::TenantSlug::of(org) else {
         return;
     };
-    if let Err(e) = crate::login_throttle::forget_tenant(&tenant).await {
+    if let Err(e) = crate::auth::login_throttle::forget_tenant(&tenant).await {
         report
             .notes
             .push(format!("the tenant's login state was not cleared: {e}"));
@@ -88,6 +89,7 @@ async fn forget_in(
 
 /// What to do to the tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     /// `active = false`. Reversible; nothing is destroyed.
     Deactivate,
@@ -267,7 +269,7 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
         .compile()
         .map_err(crate::sql::ExecError::from)?;
     // Deactivation commits on its own, never with a caller's block.
-    let mut tx = crate::sql::write_transaction(registry).await?;
+    let mut tx = crate::sql::own_transaction(registry).await?;
     let updated = crate::sql::update_tx(&mut tx, &update).await?;
     if updated > 0 {
         let forget = super::provision_store::forget_unsucceeded_runs(id)?;
@@ -697,7 +699,7 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let id = org.id.require()?;
-    let backend = tenant.server.backend_kind()?;
+    let backend = tenant.server.backend;
     let others: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Database))
         .fetch(registry)
@@ -739,7 +741,9 @@ where
             )));
         }
         // MySQL has no per-object check: the global rights decide, before media goes.
-        if report.backend == "mysql" && !(report.can_create_database && report.can_create_user) {
+        if report.backend == DialectKind::Mysql
+            && !(report.can_create_database && report.can_create_user)
+        {
             return Err(TenancyError::Validation(format!(
                 "the admin login of server `{}` may not drop databases and logins (it needs \
                  global DROP and CREATE USER); grant them and purge again",
@@ -1356,17 +1360,17 @@ mod forget_tests {
     /// and its locks; the tenant reusing the slug keeps its own.
     #[tokio::test]
     async fn forget_in_deletes_the_tenants_keys_and_locks_only() {
-        use crate::tenancy::TenantSlug;
+        use crate::core::tenant::TenantSlug;
         let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         for t in [&old, &heir] {
-            let sid = crate::sessions::SessionStore::new(cache.clone())
+            let sid = crate::auth::session_store::SessionStore::new(cache.clone())
                 .for_tenant(t)
-                .save(&crate::sessions::Session::new())
+                .save(&crate::auth::session_store::Session::new())
                 .await
                 .unwrap();
             assert!(!sid.is_empty());
-            crate::feature_flags::FeatureFlags::new(cache.clone())
+            crate::cache::feature_flags::FeatureFlags::new(cache.clone())
                 .for_tenant(t)
                 .enable_for_user("beta", "5")
                 .await
@@ -1390,7 +1394,7 @@ mod forget_tests {
             .try_acquire("job", std::time::Duration::from_secs(1))
             .await
             .is_none());
-        let flags = |t| crate::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
+        let flags = |t| crate::cache::feature_flags::FeatureFlags::new(cache.clone()).for_tenant(t);
         assert!(!flags(&old).is_enabled_for("beta", "5").await);
         assert!(flags(&heir).is_enabled_for("beta", "5").await);
     }

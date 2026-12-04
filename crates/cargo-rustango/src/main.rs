@@ -854,7 +854,7 @@ fn validate_alias(name: &str, dep: DepName) -> Result<(), String> {
 }
 
 /// Keywords (2015–2024, strict and reserved) plus built-in crate names.
-/// Same list as `rustango::migrate::manage`; this crate links no rustango.
+/// Same list as `rustango::manage::migrate`; this crate links no rustango.
 const RESERVED_IDENTS: &[&str] = &[
     "abstract",
     "alloc",

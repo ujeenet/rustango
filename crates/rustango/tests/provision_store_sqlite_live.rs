@@ -270,7 +270,7 @@ async fn a_failed_migration_leaves_an_inactive_tenant_and_a_failed_run() {
 
     // The row exists — and does not serve.
     let registry_pool = pools.registry_pool();
-    let orgs = rustango::tenancy::Org::objects()
+    let orgs = rustango::core::tenant::Org::objects()
         .fetch(&registry_pool)
         .await
         .expect("fetch orgs");

@@ -15,7 +15,7 @@ use axum::Router;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
-use rustango::signals::request::{
+use rustango::orm::signals::request::{
     clear_all, connect_got_request_exception, connect_request_finished, RequestExceptionContext,
     RequestFinishedContext, RequestSignalsLayer,
 };

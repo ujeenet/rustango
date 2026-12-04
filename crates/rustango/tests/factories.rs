@@ -1,6 +1,6 @@
 //! Issue #432 — test-data `Factory` + `Sequence`.
 //!
-//! Verifies the `test_factory::Sequence` counter is deterministic
+//! Verifies the `testkit::factory::Sequence` counter is deterministic
 //! across `build()` calls and that `Factory::build_batch` can drive
 //! a real SQLite insert loop end-to-end.
 
@@ -8,7 +8,7 @@
 
 use rustango::core::SqlValue;
 use rustango::sql::Pool;
-use rustango::test_factory::{Factory, Sequence};
+use rustango::testkit::factory::{Factory, Sequence};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct User {

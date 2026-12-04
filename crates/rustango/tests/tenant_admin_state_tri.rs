@@ -100,7 +100,7 @@ async fn tenant(pool: &Pool, session: bool) -> Tenant {
     let host = format!("{slug}.app.test");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug;
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.backend_kind = kind.parse().unwrap();
         o.database_url = Some(url.clone());
         o.host_pattern = Some(host.clone());

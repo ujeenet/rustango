@@ -19,7 +19,7 @@ escrituras *a través* de él.
 
 [![Un serializador de Rustango: read_only, renombrado con source, un campo de método calculado, una FK anidada y un campo write_only — declarados en una sola struct](../img/serializers.png)](../img/serializers.png)
 
-> **Fuente:** `rustango::serializer` (`ModelSerializer`, `#[derive(Serializer)]`,
+> **Fuente:** `rustango::api::serializer` (`ModelSerializer`, `#[derive(Serializer)]`,
 > los atributos de campo `#[serializer(...)]`) — tras la característica `serializer`
 > (activada por defecto).
 >
@@ -52,7 +52,7 @@ y `Default` (para que los campos excluidos/opcionales puedan inicializarse).
 
 ```rust
 use rustango::Serializer;
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Post)]
@@ -374,7 +374,7 @@ así que funciona en todos los backends):
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together_pool;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
@@ -400,7 +400,7 @@ Para una forma con hipervínculos (URLs de recursos en lugar de
 ids desnudos), dos helpers post-procesan el JSON:
 
 ```rust
-use rustango::serializer::{hyperlink_url, hyperlinked_to_value};
+use rustango::api::serializer::{hyperlink_url, hyperlinked_to_value};
 use std::collections::HashMap;
 
 let base = PostSerializer::from_model(&post).to_value();

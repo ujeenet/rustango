@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use rustango::signals::auth::{
+use rustango::orm::signals::auth::{
     clear_all, connect_user_logged_in, connect_user_logged_out, connect_user_login_failed,
     disconnect_user_logged_in, receiver_count, send_user_logged_in, send_user_logged_out,
     send_user_login_failed, AuthFailureReason, AuthRequestMeta, UserLoggedInContext,
@@ -61,7 +61,7 @@ async fn user_logged_in_fires_with_full_context() {
     assert_eq!(got.request.ip_address.as_deref(), Some("1.2.3.4"));
     assert_eq!(got.request.path.as_deref(), Some("/login"));
 
-    assert!(rustango::signals::auth::disconnect_user_logged_in(id));
+    assert!(rustango::orm::signals::auth::disconnect_user_logged_in(id));
 }
 
 #[tokio::test]
@@ -203,7 +203,7 @@ async fn disconnect_removes_only_the_named_receiver() {
 #[cfg(feature = "admin")]
 #[test]
 fn meta_from_parts_ignores_forged_forwarding_headers() {
-    use rustango::signals::auth::meta_from_parts;
+    use rustango::orm::signals::auth::meta_from_parts;
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("user-agent", "test-agent/1.0".parse().unwrap());
     headers.insert("x-forwarded-for", "203.0.113.7, 10.0.0.1".parse().unwrap());
@@ -220,7 +220,7 @@ fn meta_from_parts_ignores_forged_forwarding_headers() {
     let meta = meta_from_parts(&ext, &headers, None);
     assert_eq!(meta.ip_address.as_deref(), Some("192.0.2.5"));
 
-    ext.insert(rustango::real_ip::TrustedRealIp(
+    ext.insert(rustango::middleware::real_ip::TrustedRealIp(
         "198.51.100.9".parse().unwrap(),
     ));
     let meta = meta_from_parts(&ext, &headers, None);

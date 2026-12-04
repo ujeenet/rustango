@@ -12,7 +12,7 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::contenttypes;
+use rustango::orm::contenttypes;
 use rustango::sql::sqlx;
 use rustango::sql::Auto;
 use rustango::Model;

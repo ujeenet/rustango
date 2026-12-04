@@ -14,7 +14,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
-use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _, Message, PageError};
+use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _, Message, PageError};
 use tower::ServiceExt as _;
 
 struct Project {
@@ -50,7 +50,7 @@ async fn archived() -> impl IntoResponse {
 
 /// The two example templates from the page, plus a `base.html` they extend.
 fn tera() -> Arc<tera::Tera> {
-    let mut tera = rustango::template_extensions::html_tera();
+    let mut tera = rustango::templates::extensions::html_tera();
     tera.add_raw_templates([
         (
             "base.html",
@@ -92,7 +92,7 @@ fn app() -> Router {
     Router::new()
         .route("/p/{slug}", get(project))
         .route("/archived", get(archived))
-        .fallback(rustango::errors::not_found)
+        .fallback(rustango::http::error_pages::not_found)
         .error_pages(ErrorPagesLayer::new().templates(tera.clone()))
 }
 
@@ -162,7 +162,7 @@ htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" se
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[allow(dead_code)]
 async fn builder_example() -> Result<(), Box<dyn std::error::Error>> {
-    let tera = Arc::new(rustango::template_extensions::html_tera_from_glob(
+    let tera = Arc::new(rustango::templates::extensions::html_tera_from_glob(
         "templates/**/*.html",
     )?);
     let _app = rustango::server::Builder::from_env()

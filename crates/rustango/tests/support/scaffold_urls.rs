@@ -4,8 +4,10 @@
 
 use axum::Router;
 use rustango::admin;
+use rustango::auth::signed_cookie::{
+    tier_from_env, try_load_session_secret_for_tier, SessionSecretError,
+};
 use rustango::config::Settings;
-use rustango::session::{tier_from_env, try_load_session_secret_for_tier, SessionSecretError};
 use rustango::sql::Pool;
 
 pub fn api() -> Router<()> {

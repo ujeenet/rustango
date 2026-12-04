@@ -9,9 +9,9 @@
 
 use std::collections::HashMap;
 
+use rustango::api::serializer::check_unique_together_pool;
 use rustango::core::{Model as _, SqlValue};
 use rustango::forms::ModelFormFor;
-use rustango::serializer::check_unique_together_pool;
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 

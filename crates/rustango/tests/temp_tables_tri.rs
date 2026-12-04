@@ -152,6 +152,7 @@ async fn one_conn(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -757,7 +758,7 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
 #[cfg(feature = "tenancy")]
 async fn database_tenant_round_trip<DB: rustango::sql::sqlx::Database>(
     pools: rustango::tenancy::DatabasePools<DB>,
-    kind: rustango::tenancy::BackendKind,
+    kind: rustango::core::tenant::BackendKind,
     url: &str,
 ) where
     Pool: From<rustango::sql::sqlx::Pool<DB>>,
@@ -766,7 +767,7 @@ async fn database_tenant_round_trip<DB: rustango::sql::sqlx::Database>(
     let org = rustango::testkit::org_with(|o| {
         o.slug = "ttri".to_owned();
         o.backend_kind = kind;
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.database_url = Some(url.to_owned());
     });
     let mut conn = pools.acquire(&org).await.unwrap();
@@ -787,9 +788,9 @@ async fn sqlite_database_tenant_holds_temp_tables() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Sqlite>::new(
-        rustango::tenancy::BackendKind::Sqlite,
+        rustango::core::tenant::BackendKind::Sqlite,
     );
-    database_tenant_round_trip(pools, rustango::tenancy::BackendKind::Sqlite, &url).await;
+    database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::Sqlite, &url).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "mysql"))]
@@ -801,9 +802,9 @@ async fn mysql_database_tenant_holds_temp_tables() {
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
     let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::MySql>::new(
-        rustango::tenancy::BackendKind::MySql,
+        rustango::core::tenant::BackendKind::MySql,
     );
-    database_tenant_round_trip(pools, rustango::tenancy::BackendKind::MySql, db.url()).await;
+    database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::MySql, db.url()).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
@@ -815,9 +816,14 @@ async fn pg_database_tenant_holds_temp_tables() {
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
     let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Postgres>::new(
-        rustango::tenancy::BackendKind::Postgres,
+        rustango::core::tenant::BackendKind::Postgres,
     );
-    database_tenant_round_trip(pools, rustango::tenancy::BackendKind::Postgres, db.url()).await;
+    database_tenant_round_trip(
+        pools,
+        rustango::core::tenant::BackendKind::Postgres,
+        db.url(),
+    )
+    .await;
 }
 
 /// Schema mode: with per-tenant logins, the tenant role may not create
@@ -844,7 +850,9 @@ async fn pg_schema_tenants_with_and_without_roles() {
                 schema_tenant_roles: roles,
                 ..TenantPoolsConfig::default()
             })
-            .tenant_role_secret(rustango::session::SessionSecret::from_bytes(vec![42; 32]))
+            .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+                vec![42; 32],
+            ))
     };
     let run = |pools: TenantPools<sqlx::Postgres>, args: Vec<&'static str>| {
         let (url, path) = (db.url().to_owned(), dir.path().to_owned());

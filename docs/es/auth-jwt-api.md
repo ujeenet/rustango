@@ -11,7 +11,7 @@ duración, un token de *refresco* de larga duración, rotación en el refresco, 
 
 > **Fuente:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) y `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::jti_store` (`JtiStore`, `InMemoryJtiStore`) — tras `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — tras `jwt` +
 > `tenancy`.
 >
 > **Versión ejecutable:** el motor de tokens está cubierto por el test
@@ -244,7 +244,7 @@ instalar un almacén compartido y duradero (Redis / BD) para que un cierre de
 sesión en una réplica sea respetado por todas:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
 use std::sync::Arc;
 
 let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // sustituir por Redis en prod
@@ -271,7 +271,7 @@ devuelven `JtiFuture<'_, T>` (un future en caja — el trait se usa como
 objetos dyn):
 
 ```rust
-use rustango::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore};
 
 impl JtiStore for PgJtiStore {
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
@@ -344,7 +344,7 @@ menos que uses `refresh_with`.
 
   Antes de 0.57.5 eran dos
   segmentos sin cabecera, firmados solo sobre el payload — legibles por nada más
-  que rustango, y rechazados incluso por `rustango::jwt::decode`. Si escribiste un
+  que rustango, y rechazados incluso por `rustango::auth::jwt::decode`. Si escribiste un
   verificador propio para sortearlo, puedes tirarlo.
 
   Desde 0.62.0 se rechaza un token de dos segmentos, tanto en `JwtLifecycle`

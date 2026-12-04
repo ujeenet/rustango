@@ -3,12 +3,12 @@
 Un JSON Web Token es una credencial **sin estado**: una cadena firmada y
 autónoma que el cliente envía en cada petición, y que tu servidor verifica con
 un secreto — sin consultas a base de datos ni a caché por petición. El módulo
-`rustango::jwt` de **Rustango** es el bloque mínimo: `encode` para firmar
+`rustango::auth::jwt` de **Rustango** es el bloque mínimo: `encode` para firmar
 claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 
 [![JWT independiente en Rustango: los Claims llevan campos sub/exp/personalizados, encode() firma con un secreto compartido, decode() verifica la firma + la expiración](../img/auth-jwt.png)](../img/auth-jwt.png)
 
-> **Fuente:** `rustango::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
+> **Fuente:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
 > `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (activada por
 > defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
@@ -36,7 +36,7 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 ## Inicio rápido
 
 ```rust
-use rustango::jwt::{Claims, encode, decode};
+use rustango::auth::jwt::{Claims, encode, decode};
 use std::time::Duration;
 
 // HS256 es simétrico — el mismo secreto firma y verifica. Debe tener >= 32 bytes.
@@ -56,7 +56,7 @@ let roles: Vec<String> = verified.get("roles").unwrap();
 
 ## Cuándo usar un JWT independiente
 
-Recurre a `rustango::jwt` cuando quieras un simple token firmado y vayas a
+Recurre a `rustango::auth::jwt` cuando quieras un simple token firmado y vayas a
 gestionar el ciclo de vida tú mismo:
 
 - **Enlaces mágicos / tokens de un solo uso** — unos pocos claims (id de
@@ -108,7 +108,7 @@ claim ausente o con tipo incorrecto).
 ## Verificar un token
 
 ```rust
-use rustango::jwt::{decode, JwtError};
+use rustango::auth::jwt::{decode, JwtError};
 
 match decode(&token, secret) {
     Ok(claims) => { /* confiar en claims.subject() etc. */ }
@@ -181,7 +181,7 @@ desvían, resta unos segundos mediante `decode_at`.
 elegir el secreto correcto, y luego llamar a `decode` de verdad.
 
 ```rust
-let peek = rustango::jwt::decode_unverified(&token)?;   // NO fiable
+let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NO fiable
 let kid = peek.get::<String>("kid");
 // ... busca el secreto para `kid`, luego verifica correctamente:
 let claims = decode(&token, &resolved_secret)?;

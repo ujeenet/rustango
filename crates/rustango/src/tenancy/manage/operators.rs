@@ -126,7 +126,7 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: Database>(
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    use crate::audit::{AuditOp, AuditSource, PendingEntry};
+    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     use crate::tenancy::operator_totp;
     const USAGE: &str = "reset-operator-totp <username>";
     let parsed = super::args::parse(
@@ -153,7 +153,7 @@ where
         )?;
         return Ok(());
     }
-    crate::audit::ensure_table_pool(&registry).await?;
+    crate::orm::audit::ensure_table_pool(&registry).await?;
     let entry = PendingEntry {
         entity_table: "rustango_operators",
         entity_pk: id.to_string(),
@@ -161,7 +161,7 @@ where
         source: AuditSource::Custom("cli".into()),
         changes: serde_json::json!({ "action": "totp_reset" }),
     };
-    crate::audit::emit_one(&registry, &entry).await?;
+    crate::orm::audit::emit_one(&registry, &entry).await?;
     writeln!(
         w,
         "two-factor device removed for operator `{username}`; their sessions are ended"

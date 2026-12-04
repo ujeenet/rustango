@@ -113,7 +113,7 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
         o.slug = slug.clone();
         o.display_name = "Acme Inc".into();
         o.storage_mode = StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = None;
         o.schema_name = Some(slug.clone());
         o.host_pattern = Some(format!("{slug}.app.test"));
@@ -129,8 +129,8 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
     // POST /login → cookie. Required to authenticate the upload.
     let login_form = format!(
         "username={}&password={}&next=%2F",
-        rustango::url_codec::url_encode(&username),
-        rustango::url_codec::url_encode(&password),
+        rustango::http::url_codec::url_encode(&username),
+        rustango::http::url_codec::url_encode(&password),
     );
     let login_req = Request::builder()
         .method("POST")

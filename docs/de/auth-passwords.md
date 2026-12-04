@@ -9,7 +9,7 @@ oder vergleichen den Klartext niemals.
 
 [![Passwörter in Rustango: hash() erzeugt eine gesalzene argon2id-PHC-Zeichenkette, verify() prüft einen Versuch dagegen, und verify_dummy() gleicht die Anmelde-Timing an](../img/auth-passwords.png)](../img/auth-passwords.png)
 
-> **Quelle:** `rustango::passwords` (`hash`, `verify`, `verify_dummy`, ihre
+> **Quelle:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, ihre
 > `_async`-Formen, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — hinter dem Feature `passwords`
 > (standardmäßig aktiviert). Für die in die Mandantenfähigkeit integrierten
@@ -39,7 +39,7 @@ oder vergleichen den Klartext niemals.
 ## Schnellstart
 
 ```rust
-use rustango::passwords::{hash, verify};
+use rustango::auth::passwords::{hash, verify};
 
 // Signup — store the returned PHC string, never the plaintext.
 let stored: String = hash("CorrectHorseBatteryStaple!42")?;
@@ -94,7 +94,7 @@ Zwei Eigenschaften sind für die Korrektheit wichtig:
 ## Hashen bei der Registrierung
 
 ```rust
-use rustango::passwords::{hash, strength_score};
+use rustango::auth::passwords::{hash, strength_score};
 
 fn create_user(username: &str, plaintext: &str) -> Result<String, String> {
     // Optional: nudge users away from weak choices (see below).
@@ -112,7 +112,7 @@ fn create_user(username: &str, plaintext: &str) -> Result<String, String> {
 ## Prüfen bei der Anmeldung
 
 ```rust
-use rustango::passwords::verify;
+use rustango::auth::passwords::verify;
 
 // `stored` is the PHC string you saved at signup.
 let ok = verify(attempt, &stored)?;
@@ -133,9 +133,9 @@ Das ist der `login`-Handler aus [Erste Schritte, Schritt 14](getting-started.md#
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rustango::jwt::{self, Claims};
-use rustango::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
-use rustango::passwords::{self, PasswordError};
+use rustango::auth::jwt::{self, Claims};
+use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
+use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
 use rustango::sql::Pool;
 
@@ -207,7 +207,7 @@ Konto-inaktiv) auf, damit jede Anmeldung unabhängig davon die Arbeit eines
 argon2-verify aufwendet.
 
 ```rust
-use rustango::passwords::{verify, verify_dummy};
+use rustango::auth::passwords::{verify, verify_dummy};
 
 let row = users::find_by_username(username).await?;
 let authenticated = match row {
@@ -229,7 +229,7 @@ genug". Es ist eine bewusst leichtgewichtige Heuristik, um Benutzer zu
 Deployments mit einer Prüfung gegen eine Leak-Liste (HIBP / pwned-passwords).
 
 ```rust
-use rustango::passwords::{strength_score, StrengthIssue};
+use rustango::auth::passwords::{strength_score, StrengthIssue};
 
 assert!(strength_score("Tr0ub4dor&3-CorrectBattery").is_empty());
 assert!(strength_score("password123").contains(&StrengthIssue::KnownWeak));

@@ -354,7 +354,7 @@ La petición responde `201` al momento. Con el backend de correo por defecto (la
 consola), el correo aparece en la terminal del servidor un instante después.
 
 Para enviar un `Email` que construyes en el handler no necesitas tu propio tipo de
-trabajo: `rustango::email_jobs::register_email_job` y `dispatch_email` lo hacen en
+trabajo: `rustango::email::jobs::register_email_job` y `dispatch_email` lo hacen en
 dos llamadas. Mira
 [Envíalo fuera de la petición](email.md#envíalo-fuera-de-la-petición).
 
@@ -455,7 +455,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blocks until Ctrl-C (SIGINT) *or* SIGTERM. `tokio::signal::ctrl_c()`
     // alone is SIGINT-only on Unix, so a worker waiting on it is killed
     // outright by `docker stop` / a pod eviction and drains nothing.
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
     queue.shutdown().await;                     // drain in-flight, then exit
     Ok(())
 }
@@ -769,7 +769,7 @@ use rustango::tenancy::for_each_tenant;
 
 let opts = &opts;
 let sweep = for_each_tenant(&pools, move |_org, pool| async move {
-    rustango::prunable::prune_all(&pool, opts).await
+    rustango::orm::prunable::prune_all(&pool, opts).await
 })
 .await?;
 

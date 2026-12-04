@@ -18,6 +18,7 @@ use std::process::Command;
 /// password in `argv` is visible to anyone who runs `ps aux`, so it
 /// goes to the child through `PGPASSWORD` or `MYSQL_PWD` instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DbTarget {
     /// PostgreSQL. The password goes out through `PGPASSWORD`.
     Postgres {
@@ -111,7 +112,7 @@ where
         None => (host_db, None),
     };
     // Percent-decoded as sqlx does, or `p%40ss` reaches the server as is.
-    use crate::url_codec::percent_decode_path as decode;
+    use crate::http::url_codec::percent_decode_path as decode;
     let database = database.map(|db| decode(&db));
     let (user, password) = match auth {
         None => (None, None),
@@ -145,7 +146,7 @@ fn parse_sqlite_path(rest: &str) -> String {
     if path == ":memory:" || in_memory {
         return ":memory:".to_owned();
     }
-    crate::url_codec::percent_decode_path(path)
+    crate::http::url_codec::percent_decode_path(path)
 }
 
 /// Build the call for `target` as `(program, args, env_vars)`.
@@ -286,7 +287,7 @@ fn shell_command(url: &str) -> Result<(&'static str, Command), String> {
 /// `mysql` flags for the URL options sqlx reads. Any other option
 /// is refused, so the shell never connects differently from the app.
 fn mysql_option_flags(url: &str) -> Result<Vec<OsString>, String> {
-    use crate::url_codec::url_decode as decode;
+    use crate::http::url_codec::url_decode as decode;
     let query = url.split_once('?').map_or("", |(_, q)| q);
     let query = query.split_once('#').map_or(query, |(q, _)| q);
     let safe = |v: &str, extra: &str| {
@@ -350,7 +351,7 @@ impl LibpqConn {
     /// # Errors
     /// A URL whose userinfo cannot be told apart from its query.
     pub(crate) fn new(url: &str) -> Result<Self, String> {
-        use crate::url_codec::percent_decode_path as decode;
+        use crate::http::url_codec::percent_decode_path as decode;
         let mut password = None;
         let url = match crate::sql::connect_diagnosis::split_userinfo_exact(url)? {
             Some((scheme, userinfo, host)) => match userinfo.split_once(':') {

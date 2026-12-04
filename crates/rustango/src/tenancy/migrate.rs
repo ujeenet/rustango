@@ -56,11 +56,12 @@ use crate::sql::sqlx::PgPool;
 use sqlx::Database;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::pools::TenantPools;
+use crate::core::tenant::{Org, StorageMode};
 
 /// Outcome of [`migrate_tenants`].
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct TenantMigrationReport {
     /// One entry per tenant, in the order they were processed.
     pub tenants: Vec<TenantMigrationOutcome>,
@@ -68,7 +69,7 @@ pub struct TenantMigrationReport {
 
 impl TenantMigrationReport {
     /// A report that starts with one failed outcome per row the sweep could not read.
-    fn unreadable(rows: Vec<super::org::BadOrgRow>) -> Self {
+    fn unreadable(rows: Vec<crate::core::tenant::BadOrgRow>) -> Self {
         let tenants = rows
             .into_iter()
             .map(|row| TenantMigrationOutcome {
@@ -103,6 +104,7 @@ impl TenantMigrationReport {
 /// twice in one tenant's run**. Without this a watcher sees the same
 /// name land twice and concludes something re-ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Chain {
     /// The framework's own tables, applied first — the project's
     /// migrations may FK into them (#1171).
@@ -113,6 +115,7 @@ pub enum Chain {
 
 /// Something that happened while migrating a set of tenants.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TenantMigrationEvent {
     /// The active-tenant set has been read. Emitted once, up front.
     Planned {
@@ -186,6 +189,7 @@ fn chain_observer<'a>(
 
 /// Per-tenant migration outcome.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TenantMigrationOutcome {
     pub slug: String,
     /// Migrations newly applied to this tenant.
@@ -370,13 +374,13 @@ pub async fn migrate_registry_pool(
 /// What the registry gets after its chains run, whichever way they ran.
 async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), TenancyError> {
     // Tenancy's `migrate` never reaches the single-database path (#2360).
-    crate::migrate::manage::ensure_bootstrap_tables(registry).await?;
+    crate::migrate::ensure::ensure_bootstrap_tables(registry).await?;
     // (#89) Auto-seed the `rustango_content_types` registry-side
     // catalog — the operator console's audit log + permissions UI
     // consult it to resolve `entity_table` strings back to a stable
     // per-model identifier. Bi-dialect via
     // `contenttypes::ensure_seeded` (v0.34 slice 1).
-    if let Err(e) = crate::contenttypes::ensure_seeded(registry).await {
+    if let Err(e) = crate::orm::contenttypes::ensure_seeded(registry).await {
         tracing::warn!(
             target: "rustango::tenancy",
             error = %e,
@@ -849,13 +853,13 @@ where
         },
     )
     .await?;
-    crate::migrate::manage::ensure_tenant_bootstrap_tables(&inner_pool).await?;
+    crate::migrate::ensure::ensure_tenant_bootstrap_tables(&inner_pool).await?;
     // Data seeders (rows, not DDL — kept): the CRUD permission codenames
     // for every registered model (#61) + the content-type catalog (#89).
-    if let Err(e) = super::permissions::auto_create_permissions_pool(&inner_pool).await {
+    if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&inner_pool).await {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
     }
-    if let Err(e) = crate::contenttypes::ensure_seeded(&inner_pool).await {
+    if let Err(e) = crate::orm::contenttypes::ensure_seeded(&inner_pool).await {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
     }
     // #1464 — see the registry seam. SQLite tenancy is
@@ -968,7 +972,7 @@ async fn warn_hidden_public_passkeys(registry: &crate::sql::Pool, slug: &str, sc
     if !existed_here(registry, PASSKEY_TABLE).await {
         return;
     }
-    let rows = crate::passkey::WebauthnCredential::objects()
+    let rows = crate::auth::passkey::WebauthnCredential::objects()
         .count(registry)
         .await
         .unwrap_or(0);
@@ -1037,7 +1041,7 @@ async fn run_for_one_tenant(
                 )
                 .await?;
                 // Lands in the tenant schema, not `public` (#2364).
-                crate::migrate::manage::ensure_tenant_bootstrap_tables(&dbpool).await?;
+                crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
                 Ok::<_, TenancyError>(applied)
             }
             .await;
@@ -1070,10 +1074,10 @@ async fn run_for_one_tenant(
             // Data seeders (rows, not DDL — kept): CRUD permission
             // codenames for every registered model (#61) + the
             // content-type catalog (#89). Idempotent.
-            if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
+            if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for schema-mode tenant");
             }
-            if let Err(e) = crate::contenttypes::ensure_seeded(&dbpool).await {
+            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for schema-mode tenant");
             }
             // #1464 — schema mode is PG-only, so the sweep is a no-op
@@ -1088,7 +1092,16 @@ async fn run_for_one_tenant(
         StorageMode::Database => {
             let tenant_pool = pools.pool_for_org(org).await?;
             // System-app migrations before user migrations (issue #1171).
-            let dbpool: crate::sql::Pool = tenant_pool.pool().clone().into();
+            let dbpool: crate::sql::Pool = tenant_pool
+                .database()
+                .ok_or_else(|| {
+                    TenancyError::Validation(format!(
+                        "org `{}` is database-mode but resolved to a schema pool",
+                        org.slug
+                    ))
+                })?
+                .clone()
+                .into();
             let applied = migrate_with_system(
                 &dbpool,
                 chain,
@@ -1109,12 +1122,12 @@ async fn run_for_one_tenant(
                 },
             )
             .await?;
-            crate::migrate::manage::ensure_tenant_bootstrap_tables(&dbpool).await?;
+            crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
             // Data seeders (rows, not DDL — kept): #61 + #89.
-            if let Err(e) = super::permissions::auto_create_permissions_pool(&dbpool).await {
+            if let Err(e) = crate::auth::permissions::auto_create_permissions_pool(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions_pool failed for database-mode tenant");
             }
-            if let Err(e) = crate::contenttypes::ensure_seeded(&dbpool).await {
+            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
                 tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
             }
             // #1464 — database mode on a non-PG backend is exactly the

@@ -163,7 +163,7 @@ async fn timezone_falls_back_to_header_then_utc() {
 // One `.security_headers(..)` call hardens every response. `strict()` is the
 // production preset; `.csp(..)` attaches a Content-Security-Policy.
 
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 
 #[tokio::test]
 async fn security_headers_harden_every_response() {

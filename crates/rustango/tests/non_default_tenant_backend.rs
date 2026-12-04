@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request};
 use axum::Router;
-use rustango::extractors::{DatabaseTenantContext, TenantContext};
 use rustango::sql::{sqlx, Pool};
+use rustango::tenancy::extractors::{DatabaseTenantContext, TenantContext};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
     BackendKind, ChainResolver, DatabasePools, Org, OrgResolver, TenancyError, TenantPools,
@@ -69,8 +69,8 @@ async fn boot() -> Env {
     .expect("migrate-registry");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(tenant_url.clone());
         o.host_pattern = Some("acme.app.test".into());
     });
@@ -134,9 +134,9 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
 /// deferred `pool_conn()` both reach the tenant's database (#1802).
 #[tokio::test]
 async fn tenant_extractor_reads_the_database_tenant_context() {
-    use rustango::extractors::Tenant;
+    use rustango::auth::User;
     use rustango::sql::CounterPool as _;
-    use rustango::tenancy::User;
+    use rustango::tenancy::extractors::Tenant;
 
     let _g = SUITE.lock().await;
     let env = boot().await;
@@ -350,10 +350,10 @@ async fn assert_unauthorized_json(r: axum::response::Response, what: &str) {
 async fn member_sso_router_serves_a_non_default_backend() {
     use axum::routing::{get, post};
     use axum::Json;
+    use rustango::auth::sso::SsoProvider;
+    use rustango::auth::User;
     use rustango::sql::{Auto, FetcherPool as _};
-    use rustango::sso::SsoProvider;
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
-    use rustango::tenancy::User;
 
     let _g = SUITE.lock().await;
     // A fake OIDC IdP on loopback, which outbound calls allow only when listed.
@@ -394,7 +394,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
     rustango::testkit::create_tables_for::<SsoProvider>(&env.tenant)
         .await
         .unwrap();
-    rustango::sso::link::ensure_table(&env.tenant)
+    rustango::auth::sso::link::ensure_table(&env.tenant)
         .await
         .unwrap();
     let mut provider = SsoProvider {
@@ -404,7 +404,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
         kind: "oidc".into(),
         issuer_url: Some(issuer.clone()),
         client_id: "cid".into(),
-        client_secret: rustango::casts::Cast::new("csecret".into()),
+        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
         enabled: true,
         sort_order: 0,
         scopes: None,

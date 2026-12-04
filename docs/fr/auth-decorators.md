@@ -8,7 +8,7 @@ répondues par 401/403 (flux API) — avant même d'atteindre le handler.
 
 [![Décorateurs d'accès : login_required redirige par 302 les navigateurs anonymes vers /login?next=, la famille _or_403 renvoie 401/403 pour les API, superuser_required verrouille par rôle](../img/auth-decorators.png)](../img/auth-decorators.png)
 
-> **Source :** `rustango::auth_decorators` (`login_required`, `login_required_or_401`,
+> **Source :** `rustango::auth::decorators` (`login_required`, `login_required_or_401`,
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + les variantes `_or_403` ; `safe_next`, `extract_next`) —
 > les verrous sont derrière la fonctionnalité `tenancy` et ne fonctionnent que
@@ -48,7 +48,7 @@ répondues par 401/403 (flux API) — avant même d'atteindre le handler.
 ## Démarrage rapide
 
 ```rust
-use rustango::auth_decorators::login_required;
+use rustango::auth::decorators::login_required;
 
 // Scope the gate to a sub-router (the idiomatic shape):
 let private = Router::new()
@@ -111,7 +111,7 @@ sous-routeur.
 que vous pouvez verrouiller sur n'importe quel champ :
 
 ```rust
-use rustango::auth_decorators::{user_passes_test, superuser_required_or_403};
+use rustango::auth::decorators::{user_passes_test, superuser_required_or_403};
 
 // Staff-only sub-router (browser):
 let staff = Router::new()
@@ -139,8 +139,8 @@ Il résout en plus l'extracteur `Tenant`, si bien que les routes qui l'utilisent
 doivent être montées sous le contexte du locataire :
 
 ```rust
-use rustango::auth_decorators::permission_required;
-use rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME;
+use rustango::auth::decorators::permission_required;
+use rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
 
 let admin = Router::new()
     .route("/admin", get(dashboard))
@@ -158,7 +158,7 @@ est un trou de redirection ouverte (hameçonnage) classique. `safe_next` est le
 garde-fou :
 
 ```rust
-use rustango::auth_decorators::{extract_next, safe_next};
+use rustango::auth::decorators::{extract_next, safe_next};
 
 async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Response {
     // … verify credentials, set the session …

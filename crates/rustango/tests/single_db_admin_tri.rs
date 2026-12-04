@@ -14,7 +14,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
-use rustango::audit::AuditLog;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -39,7 +39,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::add_missing_columns::<AdminUser>(pool)
         .await
         .expect("admin user columns");
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     #[cfg(feature = "totp")]
@@ -78,7 +78,9 @@ async fn reload(pool: &Pool, username: &str) -> AdminUser {
 fn app(pool: &Pool) -> Router {
     rustango::admin::Builder::new(pool.clone())
         .admin_prefix("")
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build()
 }
 
@@ -127,7 +129,7 @@ async fn login(app: &Router, user: &AdminUser) -> String {
 async fn manage(pool: &Pool, args: &[&str]) -> Result<String, rustango::migrate::MigrateError> {
     let mut out = Vec::new();
     let args = args.iter().map(|s| (*s).to_owned());
-    rustango::migrate::manage::run_with_writer(pool, Path::new("./migrations"), args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut out)
         .await?;
     Ok(String::from_utf8(out).unwrap())
 }
@@ -208,7 +210,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .expect("reset-password");
     assert!(out.contains("password reset"), "{out}");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::passwords::verify("Reset-pw-0001", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify("Reset-pw-0001", &after.password_hash).unwrap());
 
     let wrong = manage(
         pool,
@@ -237,7 +239,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
     .await
     .expect("change-password");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::passwords::verify("Change-pw-0002", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify("Change-pw-0002", &after.password_hash).unwrap());
     let pk = admin_id(&me).to_string();
     assert_eq!(
         audit_sources(pool, "rustango_admin_users", &pk).await,
@@ -320,7 +322,7 @@ async fn audit_cleanup_trims_old_entries(pool: &Pool) {
 #[cfg(feature = "totp")]
 async fn totp_off_by_code_and_by_cli(pool: &Pool) {
     use rustango::admin::totp_store;
-    use rustango::totp::{self, TotpSecret};
+    use rustango::auth::totp::{self, TotpSecret};
     let me = seed(pool, "totp").await;
     let uid = admin_id(&me);
     let app = app(pool);

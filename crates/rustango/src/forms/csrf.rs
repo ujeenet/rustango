@@ -11,7 +11,7 @@
 //! The cookie is `HttpOnly = false` (the SPA / form code MUST be
 //! able to read it) and `SameSite = Lax`. `Secure` comes from
 //! [`CsrfConfig::secure`] on the middleware and CBV paths (default `true`)
-//! and from [`crate::session::secure_cookies`] in [`ensure_token`]; no
+//! and from [`crate::auth::signed_cookie::secure_cookies`] in [`ensure_token`]; no
 //! path inspects the request's URL scheme. Token is 32 bytes of
 //! `OsRng` rendered as URL-safe base64 (no padding).
 //!
@@ -71,7 +71,7 @@ pub const CSRF_FORM_FIELD: &str = "_csrf";
 /// off (the SPA must read the cookie). Override via [`CsrfConfig`]
 /// + [`with_config`].
 ///
-/// Its cookie's `Secure` flag follows [`crate::session::secure_cookies`].
+/// Its cookie's `Secure` flag follows [`crate::auth::signed_cookie::secure_cookies`].
 pub fn layer() -> CsrfLayer {
     layer_with_session_policy(CsrfConfig::default())
 }
@@ -169,13 +169,13 @@ pub struct CsrfConfig {
     ///   as safe + idempotent; mount only read-only handlers on it (a
     ///   mutation on QUERY would have no token check under the default).
     /// - **`QUERY` is never added to the method-override allow-list**
-    ///   ([`crate::method_override`], default `[PUT, PATCH, DELETE]`).
+    ///   ([`crate::middleware::method_override`], default `[PUT, PATCH, DELETE]`).
     ///   Allowing a form POST to be rewritten to QUERY would manufacture
     ///   the ambient-credential request the exemption assumes can't exist.
     ///
     /// If you can't guarantee both, set this to `true`.
     pub require_csrf_on_query: bool,
-    /// Exact paths of [`crate::security_headers::csp_report_router`]
+    /// Exact paths of [`crate::middleware::security_headers::csp_report_router`]
     /// endpoints. There, and only there, a browser report body needs no
     /// token. Default `["/__csp-report"]`.
     pub report_paths: Vec<String>,
@@ -422,8 +422,8 @@ fn origin_allowed_in(
 /// that reads as flaky rather than as a config problem (#1529).
 fn wildcard_matches(authority: &str, wild: &str) -> bool {
     let (Some((host, _)), Some((wild_host, _))) = (
-        crate::urls::split_host_port(authority),
-        crate::urls::split_host_port(wild),
+        crate::http::urls::split_host_port(authority),
+        crate::http::urls::split_host_port(wild),
     ) else {
         return false;
     };
@@ -483,7 +483,7 @@ impl CsrfCookieSpec {
     fn session_policy(name: &str) -> Self {
         Self {
             name: name.to_owned(),
-            secure: crate::session::secure_cookies(),
+            secure: crate::auth::signed_cookie::secure_cookies(),
         }
     }
 
@@ -532,7 +532,7 @@ impl Rejection {
         match self {
             Self::Text => forbid_response(failure.detail()),
             Self::Json => {
-                axum::response::IntoResponse::into_response(crate::api_errors::ApiError::new(
+                axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::new(
                     StatusCode::FORBIDDEN,
                     "csrf_failed",
                     failure.detail(),
@@ -573,7 +573,7 @@ impl CsrfLayer {
         }
     }
 
-    /// Check tokens against the session's; [`crate::sessions::SessionLayer`] wraps it.
+    /// Check tokens against the session's; [`crate::auth::session_store::SessionLayer`] wraps it.
     #[cfg(feature = "sessions")]
     pub(crate) fn session_bound(cfg: CsrfConfig) -> Self {
         Self {
@@ -582,7 +582,7 @@ impl CsrfLayer {
         }
     }
 
-    /// Refuse with the JSON error shape of [`crate::api_errors::ApiError`]
+    /// Refuse with the JSON error shape of [`crate::http::api_errors::ApiError`]
     /// (`403`, code `csrf_failed`), for API routes.
     #[must_use]
     pub fn json_rejection(mut self) -> Self {
@@ -661,8 +661,10 @@ where
                         let report = is_browser_report(&req, &cfg.report_paths);
                         let expected = req
                             .extensions()
-                            .get::<crate::sessions::CurrentSession>()
-                            .and_then(crate::sessions::CurrentSession::existing_csrf_token);
+                            .get::<crate::auth::session_store::CurrentSession>()
+                            .and_then(
+                                crate::auth::session_store::CurrentSession::existing_csrf_token,
+                            );
                         match check_request(req, &cfg, expected.as_deref(), report, &reject).await {
                             Ok(req) => req,
                             Err(refused) => return Ok(refused),
@@ -785,7 +787,7 @@ fn is_enforced(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
 fn is_token_api_call(req: &Request<Body>, cfg: &CsrfConfig) -> bool {
     path_is_exempt(req.uri().path(), &cfg.token_api_prefixes)
         && !has_cookie_besides(req.headers(), &cfg.cookie_name)
-        && (crate::bearer::token(req.headers()).is_some()
+        && (crate::auth::bearer::token(req.headers()).is_some()
             || media_type(req).is_some_and(|m| m == "application/json" || m.ends_with("+json")))
 }
 
@@ -866,7 +868,7 @@ const UNBOUNDED_FORM_CAP: usize = 2 * 1024 * 1024;
 fn cap_an_unbounded_read(req: &mut Request) {
     use axum::RequestExt as _;
     #[cfg(feature = "_http_layers")]
-    if crate::body_limit::stream_capped(req.extensions()) {
+    if crate::middleware::body_limit::stream_capped(req.extensions()) {
         return;
     }
     // axum keeps the limit private: read it as the bound it puts on an unsized body.
@@ -887,7 +889,7 @@ fn cap_an_unbounded_read(req: &mut Request) {
 fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
     prefixes
         .iter()
-        .any(|p| crate::urls::path_under_prefix(path, p))
+        .any(|p| crate::http::urls::path_under_prefix(path, p))
 }
 
 /// Whether `m` is exempt from CSRF token enforcement: a safe method. The
@@ -896,7 +898,7 @@ fn path_is_exempt(path: &str, prefixes: &[String]) -> bool {
 fn method_is_csrf_exempt(m: &Method, cfg: &CsrfConfig) -> bool {
     match m.as_str() {
         "QUERY" => !cfg.require_csrf_on_query,
-        name => crate::urls::is_safe_method(name),
+        name => crate::http::urls::is_safe_method(name),
     }
 }
 
@@ -934,7 +936,7 @@ fn read_csrf_cookie(req: &Request<Body>, name: &str) -> Option<String> {
 }
 
 fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    crate::cookies::cookie_from_headers(headers, name).map(str::to_owned)
+    crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
 /// `true` when the request body is `application/x-www-form-urlencoded`
@@ -991,7 +993,7 @@ fn read_form_field(body: &[u8], name: &str) -> Option<String> {
     None
 }
 
-use crate::url_codec::url_decode_strict;
+use crate::http::url_codec::url_decode_strict;
 
 /// Generate a fresh 32-byte token, base64url-encoded (no padding).
 pub(crate) fn mint_token() -> String {
@@ -1140,7 +1142,7 @@ fn verify_form_token_named(
 fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     match (cookie, submitted) {
         (Some(c), Some(s)) if !c.is_empty() => {
-            crate::crypto::constant_time_compare(c.as_bytes(), s.as_bytes())
+            crate::crypto::internal::constant_time_compare(c.as_bytes(), s.as_bytes())
         }
         _ => false,
     }
@@ -1182,7 +1184,7 @@ use crate::text::html_escape as html_escape_attr;
 /// the response when a fresh token was minted (so the first GET
 /// doesn't render an empty token).
 ///
-/// Public counterpart of the private helper used by [`crate::template_views`]
+/// Public counterpart of the private helper used by [`crate::templates::views`]
 /// — promoted so users with hand-rolled handlers don't re-implement
 /// the cookie-mint dance. Uses [`CSRF_COOKIE`]; with a custom
 /// [`CsrfConfig::cookie_name`] call [`stamp_named_into_context`].
@@ -1464,10 +1466,16 @@ mod tests {
 
     #[test]
     fn ct_eq_matches_eq() {
-        assert!(crate::crypto::constant_time_compare(b"abc", b"abc"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abd"));
-        assert!(!crate::crypto::constant_time_compare(b"abc", b"abcd"));
-        assert!(crate::crypto::constant_time_compare(b"", b""));
+        assert!(crate::crypto::internal::constant_time_compare(
+            b"abc", b"abc"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abd"
+        ));
+        assert!(!crate::crypto::internal::constant_time_compare(
+            b"abc", b"abcd"
+        ));
+        assert!(crate::crypto::internal::constant_time_compare(b"", b""));
     }
 
     #[test]
@@ -1509,8 +1517,8 @@ mod tests {
         // each test in its own process, so this is ours to set. If
         // something did get there first, only assert when the policy it
         // chose is the one this test is about.
-        let ours = crate::session::set_secure_cookies(true);
-        if !ours && !crate::session::secure_cookies() {
+        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
+        if !ours && !crate::auth::signed_cookie::secure_cookies() {
             return;
         }
         let headers = axum::http::HeaderMap::new();
@@ -1926,7 +1934,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_form_over_2_mib_passes_under_a_raised_body_limit() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2011,7 +2019,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn a_stricter_outer_default_limit_caps_the_csrf_read() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))
@@ -2045,7 +2053,7 @@ mod tests {
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn nested_body_limits_keep_the_smaller_cap() {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
         use tower::ServiceExt as _;
         let app = axum::Router::new()
             .route("/save", axum::routing::post(form_handler))

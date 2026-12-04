@@ -13,8 +13,8 @@ use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
-use rustango::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
-use rustango::session::SessionSecret;
+use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::{sqlx, Pool};
 use tower::ServiceExt as _;
 
@@ -249,7 +249,7 @@ async fn a_wrong_totp_code_counts_as_a_failure() {
         .unwrap()
         .id;
     let id = *id.get().unwrap();
-    let secret = rustango::totp::TotpSecret::generate();
+    let secret = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
@@ -289,7 +289,7 @@ async fn the_totp_prompt_spends_no_limit_tokens() {
         .unwrap()
         .id;
     let id = *id.get().unwrap();
-    let secret = rustango::totp::TotpSecret::generate();
+    let secret = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
@@ -315,12 +315,12 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
     let mut u = AdminUser::new_with_password("thr_hank", "right-pass", true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
-    let secret = rustango::totp::TotpSecret::generate();
+    let secret = rustango::auth::totp::TotpSecret::generate();
     totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
     totp_store::confirm(&pool, id).await.unwrap();
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
     let a = login_code(&app, "10.70.0.1", "thr_hank", "right-pass", &code).await;
     let session = a.cookie.expect("session");
 
@@ -352,7 +352,7 @@ async fn wrong_enrollment_codes_lock_the_account() {
     let id = *u.id.get().unwrap();
     let a = login(&app, "10.71.0.1", "thr_ivy", "right-pass").await;
     let session = a.cookie.expect("session");
-    totp_store::start_enrollment(&pool, id, &rustango::totp::TotpSecret::generate())
+    totp_store::start_enrollment(&pool, id, &rustango::auth::totp::TotpSecret::generate())
         .await
         .unwrap();
 
@@ -394,7 +394,10 @@ async fn post_totp(app: &axum::Router, session: &str, ip: &str, code: &str) -> S
 
 /// A superuser with a session and a known pending enrollment secret.
 #[cfg(feature = "totp")]
-async fn enrolling(name: &str, ip: &str) -> (axum::Router, String, rustango::totp::TotpSecret) {
+async fn enrolling(
+    name: &str,
+    ip: &str,
+) -> (axum::Router, String, rustango::auth::totp::TotpSecret) {
     let (app, pool) = app_with(&[]).await;
     let mut u = AdminUser::new_with_password(name, "right-pass", true).unwrap();
     u.insert(&pool).await.unwrap();
@@ -403,7 +406,7 @@ async fn enrolling(name: &str, ip: &str) -> (axum::Router, String, rustango::tot
         .await
         .cookie
         .expect("session");
-    let secret = rustango::totp::TotpSecret::generate();
+    let secret = rustango::auth::totp::TotpSecret::generate();
     rustango::admin::totp_store::start_enrollment(&pool, id, &secret)
         .await
         .unwrap();
@@ -432,7 +435,7 @@ async fn a_right_enrollment_code_clears_the_count() {
         let status = post_totp(&app, &session, &format!("10.73.1.{n}"), "abcdef").await;
         assert_eq!(status, StatusCode::OK);
     }
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
     assert_eq!(
         post_totp(&app, &session, "10.73.2.1", &code).await,
         StatusCode::OK

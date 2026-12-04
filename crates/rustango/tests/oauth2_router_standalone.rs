@@ -28,8 +28,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::{IntoResponse as _, Redirect};
-use rustango::oauth2::router::{oauth2_router, OnAuthSuccess};
-use rustango::oauth2::{providers, OAuth2Registry};
+use rustango::auth::oauth2::router::{oauth2_router, OnAuthSuccess};
+use rustango::auth::oauth2::{providers, OAuth2Registry};
 use tower::ServiceExt;
 
 fn dummy_success() -> OnAuthSuccess {

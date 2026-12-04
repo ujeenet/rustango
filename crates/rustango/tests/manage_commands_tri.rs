@@ -55,6 +55,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -106,6 +107,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite:{}", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         Self {
@@ -204,6 +206,7 @@ impl Env {
                 "sqlite://{}?mode=rwc",
                 self.tmp.path().join(format!("{slug}.db")).display()
             ),
+            _ => unreachable!("unhandled variant"),
         }
     }
 }
@@ -274,7 +277,7 @@ pub struct CheckItem {
 
 async fn manage_out(pool: &Pool, dir: &std::path::Path, argv: &[&str]) -> String {
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, dir, args(argv), &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args(argv), &mut out)
         .await
         .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
     String::from_utf8(out).unwrap()
@@ -363,7 +366,7 @@ async fn migrate_target_names_each_direction(backend: &Pool) {
         let (pool, dir) = (env.registry.clone(), dir.clone());
         async move {
             let mut out = Vec::new();
-            rustango::migrate::manage::run_with_writer(&pool, &dir, args(argv), &mut out)
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args(argv), &mut out)
                 .await
                 .expect_err("refused")
                 .to_string()
@@ -455,7 +458,7 @@ async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
 async fn cache_verb(pool: &Pool, verb: &str, table: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         pool,
         dir.path(),
         args(&[verb, "--table", table]),
@@ -555,6 +558,7 @@ async fn clearsessions_on_a_schema_qualified_table(pool: &Pool) {
                     .unwrap();
             rows[0].0.clone()
         }
+        _ => unreachable!("unhandled variant"),
     };
     let table = cache_table("cc_qualified");
     let name = format!("{schema}.{table}");

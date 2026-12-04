@@ -19,12 +19,12 @@ use tera::Context;
 
 use super::flash::{redirect, Flash};
 use super::{inject_op_brand, render, urlencoding_lite, ConsoleState};
-use crate::sql::LoginPassword;
+use crate::core::tenant::BackendKind;
+use crate::sql::{DialectKind, LoginPassword};
 use crate::tenancy::auth;
 use crate::tenancy::db_server::{
     self, DbServer, DbServerError, DbServerSpec, PasswordChange, TlsMode,
 };
-use crate::tenancy::BackendKind;
 
 const TABLE: &str = "rustango_db_servers";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,7 +59,7 @@ fn registry_backend(state: &ConsoleState) -> BackendKind {
 fn view(s: &DbServer) -> serde_json::Value {
     serde_json::json!({
         "name": s.name,
-        "backend": s.backend,
+        "backend": s.backend.as_str(),
         "host": s.host,
         "port": s.port,
         "admin_user": s.admin_user,
@@ -92,7 +92,7 @@ fn base_ctx(state: &ConsoleState, op: &auth::Operator) -> Context {
 
 /// What a missing or short `RUSTANGO_SECRET_KEY` disables. Never the key.
 pub(super) fn key_warning() -> Option<&'static str> {
-    use crate::aead::{key_status, KeyStatus};
+    use crate::crypto::aead::{key_status, KeyStatus};
     match key_status() {
         KeyStatus::Missing => Some(
             "RUSTANGO_SECRET_KEY is not set, so server passwords cannot be saved and new \
@@ -455,8 +455,8 @@ impl ServerProbe {
             login: r.logged_in(),
             server_version: r.server_version().map(ToOwned::to_owned),
             can_create_database: yes(AdminRight::CreateDatabase),
-            can_create_user: yes(AdminRight::CreateLogin) || r.backend() == "sqlite",
-            can_grant: yes(AdminRight::Grant) || r.backend() == "sqlite",
+            can_create_user: yes(AdminRight::CreateLogin) || r.backend() == DialectKind::Sqlite,
+            can_grant: yes(AdminRight::Grant) || r.backend() == DialectKind::Sqlite,
             blocker: problem,
             rights: r
                 .checks()

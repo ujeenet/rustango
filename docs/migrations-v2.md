@@ -77,7 +77,7 @@ A file's `target` picks where it runs. `tenant` runs on the single database or o
 on the tenancy registry. `every_database` runs once per physical database, before the tenant chain: the single or
 registry database and each database-mode tenant database (schema-mode tenants share the registry's). Use it for
 extensions a database-mode tenant needs. `database` runs once on the configured database named by `"database"`:
-register it with `rustango::databases::register` before migrating; an app's files name one database.
+register it with `rustango::orm::databases::register` before migrating; an app's files name one database.
 
 Under tenancy `make` writes `scope = "registry"` models to a `registry` file and the other models to a `tenant` file. A
 table never moves between the two: `make` and `check` refuse a chain that has a table whose model now has the other

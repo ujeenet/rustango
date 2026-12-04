@@ -77,7 +77,7 @@ Das `target` einer Datei bestimmt, wo sie läuft. `tenant` läuft auf der einzel
 einmal auf der Tenancy-Registry. `every_database` läuft einmal pro physischer Datenbank, vor der Tenant-Kette: die einzelne oder
 die Registry-Datenbank und jede Tenant-Datenbank im Datenbankmodus (Tenants im Schemamodus teilen die der Registry). Nutze es für
 Erweiterungen, die ein Tenant im Datenbankmodus braucht. `database` läuft einmal auf der konfigurierten Datenbank, die `"database"` nennt:
-registriere sie vor dem Migrieren mit `rustango::databases::register`; die Dateien einer App nennen eine Datenbank.
+registriere sie vor dem Migrieren mit `rustango::orm::databases::register`; die Dateien einer App nennen eine Datenbank.
 
 Unter Tenancy schreibt `make` Modelle mit `scope = "registry"` in eine `registry`-Datei und die anderen in eine
 `tenant`-Datei. Eine Tabelle wechselt nie zwischen beiden: `make` und `check` lehnen eine Kette ab, die eine Tabelle hat,

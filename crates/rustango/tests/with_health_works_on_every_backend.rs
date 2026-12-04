@@ -61,7 +61,7 @@ fn code_only(src: &str) -> String {
 /// anchoring on a `cfg` is what made v3 blind to the path nested inside
 /// one. The receiver is not part of the anchor.
 fn fn_body(name: &str) -> String {
-    let src = include_str!("../src/manage.rs");
+    let src = include_str!("../src/manage/cli.rs");
     let start = ["(", "<"]
         .iter()
         .find_map(|open| src.find(&format!("async fn {name}{open}")))
@@ -111,7 +111,7 @@ fn every_serving_path_goes_through_one_assembly() {
 /// putting the drift back.
 #[test]
 fn the_health_merge_is_not_duplicated_across_arms() {
-    let src = code_only(include_str!("../src/manage.rs"));
+    let src = code_only(include_str!("../src/manage/cli.rs"));
     let merges = src.matches("health::health_router(").count();
     assert_eq!(
         merges, 1,
@@ -133,7 +133,7 @@ fn the_health_merge_is_not_duplicated_across_arms() {
 
 async fn health_app() -> axum::Router {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::health::health_router(pool)
+    rustango::http::health::health_router(pool)
 }
 
 #[tokio::test]

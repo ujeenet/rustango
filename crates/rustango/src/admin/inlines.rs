@@ -44,11 +44,11 @@
 //! A parent can have several inlines. Each registration becomes its
 //! own panel, in registration order.
 
+use crate::auth::object_permissions::cascade::Cascaded;
 use crate::core::{
     FieldSchema, Filter, ModelEntry, ModelSchema, NullsOrder, Op, OrderItem, SelectQuery, SqlValue,
     WhereExpr, WriteKind,
 };
-use crate::object_permissions::cascade::Cascaded;
 use crate::sql::{select_rows_as_json, ExecError, Pool};
 use std::collections::{HashMap, HashSet};
 
@@ -67,6 +67,7 @@ use axum::http::request::Parts;
 /// * [`InlineKind::Stacked`]: one `<fieldset>` per child, each field
 ///   on its own line. Good for long or multi-line rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InlineKind {
     /// Table-row layout: one row per child.
     Tabular,
@@ -395,7 +396,7 @@ pub(crate) async fn render_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
                     "cells": cells,
                 })
             })
@@ -557,7 +558,7 @@ pub(crate) async fn render_generic_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
                     "cells": cells,
                 })
             })
@@ -621,7 +622,7 @@ async fn resolve_ct_id_for_schema(
     let app = entry.resolved_app_label().unwrap_or("project");
     let name = schema.name.to_ascii_lowercase();
     // Cached per database, like every other content-type lookup.
-    let ct = crate::contenttypes::ContentType::get_by_natural_key(pool, app, &name).await?;
+    let ct = crate::orm::contenttypes::ContentType::get_by_natural_key(pool, app, &name).await?;
     Ok(ct.and_then(|c| c.id.get().copied()))
 }
 
@@ -1145,7 +1146,7 @@ async fn visible_child_rows(
     let mut rows = select_rows_as_json(pool, &query, &fields).await?;
     let fetched = rows.len();
     rows.retain(|row| {
-        crate::admin::object_permissions::is_allowed(child.table, "view", parts, Some(row))
+        crate::auth::object_permissions::is_allowed(child.table, "view", parts, Some(row))
     });
     Ok((rows, fetched))
 }
@@ -1204,7 +1205,7 @@ fn inline_locks(
     pins: &[&str],
     state: Option<&AppState>,
 ) -> Vec<&'static str> {
-    use super::object_permissions::{superuser_fields, AdminWrite};
+    use crate::auth::object_permissions::{superuser_fields, AdminWrite};
     let mut out: Vec<&'static str> = child
         .scalar_fields()
         .filter(|f| pins.contains(&f.column))
@@ -1259,7 +1260,7 @@ impl InlineTarget {
         let pins = scope.columns();
         // An inline row may be added or changed: lock for both.
         let locked = inline_locks(child, inline_readonly, &pins, Some(state));
-        let add = state.locked_fields(child, super::object_permissions::AdminWrite::Add);
+        let add = state.locked_fields(child, crate::auth::object_permissions::AdminWrite::Add);
         let secrets = display
             .iter()
             .filter(|f| is_secret_field(&cfg, f))
@@ -1338,7 +1339,7 @@ impl InlineTarget {
             ..SelectQuery::new(self.child)
         };
         for row in select_rows_as_json(pool, &query, &fields).await? {
-            let visible = crate::admin::object_permissions::is_allowed(
+            let visible = crate::auth::object_permissions::is_allowed(
                 self.child.table,
                 "view",
                 parts,
@@ -1516,7 +1517,7 @@ pub(crate) enum ChildSignal {
 impl ChildSignal {
     /// `admin_pre_*` when `pre`, else `admin_post_*`.
     pub(crate) async fn send(self, pre: bool, state: &AppState) {
-        use crate::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
+        use crate::orm::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
         let tenant = state.config.tenant.clone();
         match self {
             Self::Save { table, pk, change } => {
@@ -1625,15 +1626,16 @@ impl InlineRemove {
         let Self::Hard { query, denied } = self else {
             return Ok(None);
         };
-        let at = (parts, crate::object_permissions::Hooks::All);
+        let at = (parts, crate::auth::object_permissions::Hooks::All);
         let rows = query.where_clause.clone();
-        crate::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied).await
+        crate::auth::object_permissions::cascade::cascade_refusal(tx, at, query.model, rows, denied)
+            .await
     }
 
-    fn op(&self) -> crate::audit::AuditOp {
+    fn op(&self) -> crate::orm::audit::AuditOp {
         match self {
-            Self::Hard { .. } => crate::audit::AuditOp::Delete,
-            Self::Soft(_) => crate::audit::AuditOp::SoftDelete,
+            Self::Hard { .. } => crate::orm::audit::AuditOp::Delete,
+            Self::Soft(_) => crate::orm::audit::AuditOp::SoftDelete,
         }
     }
 
@@ -1852,7 +1854,7 @@ async fn plan_target(
                 if !state.can_add(table) {
                     return Err(read_only().into());
                 }
-                if !crate::admin::object_permissions::is_allowed(table, "add", parts, None) {
+                if !crate::auth::object_permissions::is_allowed(table, "add", parts, None) {
                     return Err(refused("add").into());
                 }
                 let mut values = target.values(&row, false).map_err(|e| bad_row(idx, e))?;
@@ -1866,7 +1868,7 @@ async fn plan_target(
                         crate::forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
                     values.push((pk.column, value));
                 }
-                super::object_permissions::default_locked_flags(
+                crate::auth::object_permissions::default_locked_flags(
                     target.child,
                     &target.add_locked,
                     &mut values,
@@ -1934,7 +1936,7 @@ async fn plan_target(
                 let Some(before) = own.get(target.child, &pk, &raw_pk)? else {
                     continue;
                 };
-                if !crate::admin::object_permissions::is_allowed(
+                if !crate::auth::object_permissions::is_allowed(
                     table,
                     "delete",
                     parts,
@@ -1984,8 +1986,7 @@ async fn plan_target(
             if state.is_read_only(table) {
                 return Err(read_only().into());
             }
-            if !crate::admin::object_permissions::is_allowed(table, "change", parts, Some(&before))
-            {
+            if !crate::auth::object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
             }
             links.push(PendingLink {
@@ -2037,7 +2038,8 @@ async fn plan_target(
     // `max_num` caps the rows a POST that adds any may leave (#1717):
     // every live row of the parent, not only those the hooks show.
     if let Some(max) = target.max_num.filter(|_| !out.inserts.is_empty()) {
-        let live = crate::soft_delete::compose_with_active(target.child, target.scope.all_where());
+        let live =
+            crate::orm::soft_delete::compose_with_active(target.child, target.scope.all_where());
         let count = crate::core::CountQuery {
             model: target.child,
             where_clause: live.clone(),
@@ -2097,7 +2099,7 @@ pub(crate) async fn apply_plan_tx(
     plan: InlinePlan,
 ) -> Result<InlineApplied, InlineApplyError> {
     use super::views::Written;
-    use crate::audit::{AuditOp, DiffEmit, RowDiffWrite};
+    use crate::orm::audit::{AuditOp, DiffEmit, RowDiffWrite};
     let mut after_commit = Vec::new();
     // The rows written, for `admin_post_*` after the commit.
     let mut written_rows = Vec::new();
@@ -2134,7 +2136,7 @@ pub(crate) async fn apply_plan_tx(
             }),
             ..SelectQuery::new(child)
         };
-        let mut entries: Vec<crate::audit::PendingEntry> = Vec::new();
+        let mut entries: Vec<crate::orm::audit::PendingEntry> = Vec::new();
         for write in target.existing {
             match write {
                 InlineWrite::Update {
@@ -2145,14 +2147,14 @@ pub(crate) async fn apply_plan_tx(
                     claims,
                 } => {
                     // `change` judged again on the row locked here, as the parent's edit.
-                    if crate::object_permissions::Hooks::All.judges(table, Some("change"))
+                    if crate::auth::object_permissions::Hooks::All.judges(table, Some("change"))
                         && lock_judged_row(tx, parts, locked(&query.where_clause), "change")
                             .await?
                             .is_none()
                     {
                         continue;
                     }
-                    let written = crate::audit::update_one_with_row_diff_tx(
+                    let written = crate::orm::audit::update_one_with_row_diff_tx(
                         tx,
                         &query,
                         locked(&query.where_clause),
@@ -2228,7 +2230,7 @@ pub(crate) async fn apply_plan_tx(
             }
         }
         for insert in &target.inserts {
-            let (pk, entry) = crate::audit::insert_one_with_entry_tx(
+            let (pk, entry) = crate::orm::audit::insert_one_with_entry_tx(
                 tx,
                 &insert.query,
                 target.pk,
@@ -2255,7 +2257,7 @@ pub(crate) async fn apply_plan_tx(
         // else best-effort after the commit.
         match DiffEmit::for_model(child) {
             DiffEmit::InTx if !entries.is_empty() => {
-                crate::audit::emit_in_tx(tx, &entries)
+                crate::orm::audit::emit_in_tx(tx, &entries)
                     .await
                     .map_err(refused)?;
             }
@@ -2273,7 +2275,7 @@ pub(crate) async fn apply_plan_tx(
 /// the best-effort audit entries of children without `audit(...)`.
 pub(crate) struct InlineApplied {
     pub(crate) signals: Vec<ChildSignal>,
-    pub(crate) audit: Vec<crate::audit::PendingEntry>,
+    pub(crate) audit: Vec<crate::orm::audit::PendingEntry>,
 }
 
 /// An extra host written inline is checked as on its own page.
@@ -2299,7 +2301,7 @@ async fn lock_judged_row(
     action: &'static str,
 ) -> Result<Option<serde_json::Value>, InlineApplyError> {
     let child = select.model;
-    let judged = crate::object_permissions::Hooks::All
+    let judged = crate::auth::object_permissions::Hooks::All
         .judge_locked_rows(tx, parts, select, Some(action))
         .await
         .map_err(|error| InlineApplyError::Write { child, error })?;
@@ -2506,16 +2508,18 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        crate::contenttypes::ensure_seeded(&pool).await.unwrap();
+        crate::orm::contenttypes::ensure_seeded(&pool)
+            .await
+            .unwrap();
         let first = resolve_ct_id_for_schema(&pool, CtParent::SCHEMA)
             .await
             .unwrap();
         assert!(first.is_some());
-        let (again, queries) = crate::test_assertions::QueryCounter::scope(async {
+        let (again, queries) = crate::testkit::assertions::QueryCounter::scope(async {
             let id = resolve_ct_id_for_schema(&pool, CtParent::SCHEMA)
                 .await
                 .unwrap();
-            (id, crate::test_assertions::QueryCounter::current())
+            (id, crate::testkit::assertions::QueryCounter::current())
         })
         .await;
         assert_eq!((again, queries), (first, 0));
