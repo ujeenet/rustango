@@ -7,12 +7,10 @@
 use std::sync::OnceLock;
 
 /// The bundled templates, built on first use.
-fn templates() -> &'static tera::Tera {
+pub(crate) fn templates() -> &'static tera::Tera {
     static T: OnceLock<tera::Tera> = OnceLock::new();
     T.get_or_init(|| {
-        let mut tera = crate::templates::extensions::html_tera();
-        crate::templates::extensions::register_help_filter(&mut tera);
-        tera.add_raw_templates([
+        crate::templates::extensions::builtin_html_tera([
             (
                 "_theme_tokens.html",
                 include_str!("../styles/theme_tokens.html"),
@@ -51,8 +49,7 @@ fn templates() -> &'static tera::Tera {
                 include_str!("templates/totp_enroll.html"),
             ),
         ])
-        .expect("admin templates compile");
-        tera
+        .expect("admin templates compile")
     })
 }
 

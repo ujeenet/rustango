@@ -241,6 +241,6 @@ pub fn error_words(status: axum::http::StatusCode) -> (&'static str, &'static st
 }
 
 #[cfg(feature = "template_views")]
-mod layer;
+pub(crate) mod layer;
 #[cfg(feature = "template_views")]
 pub use layer::{ErrorPagesLayer, ErrorPagesRouterExt};

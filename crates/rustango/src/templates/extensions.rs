@@ -118,6 +118,23 @@ pub fn help_html(text: &str) -> String {
     out
 }
 
+/// The built-in templates' Tera: [`html_tera`] with every filter they use
+/// registered, then `templates` loaded. Registration comes first because
+/// Tera 2 checks filter names while loading; Tera 1 does not care, so a
+/// wrong order would only show after the upgrade.
+///
+/// # Errors
+/// The Tera error when a template does not parse.
+pub(crate) fn builtin_html_tera<'a>(
+    templates: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> tera::Result<Tera> {
+    let mut tera = html_tera();
+    // Keep this before the load: Tera 2 rejects an unknown filter at load.
+    register_help_filter(&mut tera);
+    tera.add_raw_templates(templates)?;
+    Ok(tera)
+}
+
 /// Register [`help_html`] as the `help_html` filter; its output is safe markup.
 pub fn register_help_filter(tera: &mut Tera) {
     tera.register_filter(
@@ -132,6 +149,9 @@ pub fn register_help_filter(tera: &mut Tera) {
 
 /// [`html_tera`] loaded from `glob`, e.g. `"templates/**/*"`. A template
 /// saved with a UTF-8 BOM is re-read without it, so the BOM is not rendered.
+///
+/// Tera 1 loads the glob before any filter can be registered, so call
+/// [`apply_to_tera`] on the result. The Tera 2 loader registers first.
 ///
 /// # Errors
 /// The Tera error when a template does not parse or the glob is bad.

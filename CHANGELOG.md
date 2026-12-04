@@ -10,6 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- The built-in admin, operator-console, tenant-login and error-page templates register their filters before loading, and `_op_sso_shared_form.html` indexes with `k[0]`: both are ready for Tera 2 and render the same today. Golden HTML tests (`RUSTANGO_BLESS=1` to update) pin every built-in template.
 - Every public enum and the output-only structs (reports, outcomes, events, observer contexts) are `#[non_exhaustive]`; adding a variant or field is no longer a breaking change. The guard test lists the few enums that stay closed.
 - `PrivilegeReport::backend`, `RequiredRights::rights` and `RightsReport::backend` take a `DialectKind`, and `DbServer::backend` is a `BackendKind`, instead of backend strings. Stored values and printed labels are unchanged.
 - A ViewSet JSON write body and `ModelFormFor::from_json` keep each value's JSON type to the column: a number, bool, array or object that does not fit its field (`true` or `5` on a string field, `1` on a bool) is refused (a ViewSet 400, a `from_json` field error) instead of being stored as text. JSON strings and form posts read as before.

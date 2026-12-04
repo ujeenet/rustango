@@ -1,0 +1,314 @@
+//! Operator-console and tenant-admin templates, rendered from fixed contexts.
+
+use serde_json::{json, Map, Value};
+
+/// `label.<k>` / `help.<k>` maps for the form pages.
+fn labelled(keys: &[&str]) -> Value {
+    let label: Map<String, Value> = keys
+        .iter()
+        .map(|k| ((*k).into(), json!(format!("{k} label"))))
+        .collect();
+    let help: Map<String, Value> = keys
+        .iter()
+        .map(|k| ((*k).into(), json!(format!("About `{k}`"))))
+        .collect();
+    json!({"label": label, "help": help})
+}
+
+fn merge(mut base: Value, extra: Value) -> Value {
+    for (k, v) in extra.as_object().expect("object") {
+        base[k] = v.clone();
+    }
+    base
+}
+
+/// Chrome the console views add to every page.
+fn console() -> Value {
+    json!({
+        "csp_nonce": "NONCE", "console_prefix": "/op", "console_home": "/op/",
+        "csrf_input": "<input type=\"hidden\" name=\"csrf_token\" value=\"TOKEN\">",
+        "operator_username": "root", "section": "orgs", "nav_db_servers": true,
+        "sso_console": true, "totp_console": true,
+        "brand_name": "Acme", "brand_tagline": "Ops", "brand_logo_url": "/logo.png",
+        "brand_css": ":root{--x:1}",
+        "password_min_length": 12,
+        "total_pages": 3, "page": 2, "has_prev": true, "has_next": true,
+        "page_marks": [{"number": 1}, {"ellipsis": true}, {"number": 2}, {"number": 3}],
+        "pager_base": "?p=", "query_suffix": "&q=x", "total": 25, "rows": true,
+    })
+}
+
+fn console_with(extra: Value) -> Value {
+    merge(console(), extra)
+}
+
+fn callback() -> Value {
+    json!({"pattern": "https://{tenant}.example.com/cb", "example": "https://acme.example.com/cb",
+           "example_tenant": "acme", "example_error": "no tenant"})
+}
+
+fn sso_form_ctx() -> Value {
+    let keys = [
+        "slug",
+        "label",
+        "kind",
+        "issuer_url",
+        "client_id",
+        "client_secret",
+        "scopes",
+        "sort_order",
+        "enabled",
+        "allow_email_link",
+        "allowed_email_domains",
+        "blocked_email_domains",
+        "allowed_idp_tenants",
+        "allowed_hosted_domains",
+        "required_claims",
+        "sso_only",
+        "auto_deactivate_after_days",
+        "session_ttl_secs",
+        "superuser_session_ttl_secs",
+    ];
+    let f = json!({"slug": "corp", "label": "Corp", "kind": "oidc", "issuer_url": "https://idp.example.com",
+        "client_id": "cid", "scopes": "openid", "sort_order": "1", "enabled": "on",
+        "allow_email_link": "on", "allowed_email_domains": "a.com", "blocked_email_domains": "",
+        "allowed_idp_tenants": "", "allowed_hosted_domains": "", "required_claims": "",
+        "sso_only": "on", "auto_deactivate_after_days": "30", "session_ttl_secs": "3600",
+        "superuser_session_ttl_secs": "600"});
+    merge(
+        labelled(&keys),
+        json!({"f": f, "kinds": [["oidc", "OpenID Connect"], ["google", "Google"]], "creating": false,
+               "slug_mark": "*", "callback": callback()}),
+    )
+}
+
+fn server_ctx() -> Value {
+    let keys = [
+        "name",
+        "backend",
+        "sqlite_dir",
+        "host",
+        "port",
+        "admin_user",
+        "admin_password",
+        "tls_mode",
+        "maintenance_db",
+        "active",
+    ];
+    merge(
+        labelled(&keys),
+        json!({
+            "tls_modes": ["require", "disable"], "backend": "postgres", "is_sqlite": false,
+            "prefill": {"name": "main", "host": "db", "port": "5432", "admin_user": "pg", "tls_mode": "require",
+                        "maintenance_db": "postgres", "active": true},
+        }),
+    )
+}
+
+fn cases() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "op_login.html",
+            console_with(json!({"theme_mode": "auto", "error": "Bad", "next": "/op/"})),
+        ),
+        (
+            "op_login_totp.html",
+            console_with(
+                json!({"theme_mode": "auto", "enroll": true, "error": "Bad code",
+            "secret_base32": "ABCDEF", "otpauth_url": "otpauth://totp/x?secret=ABCDEF", "next": "/op/"}),
+            ),
+        ),
+        ("op_welcome.html", console_with(json!({"section": "home"}))),
+        (
+            "op_totp.html",
+            console_with(
+                json!({"section": "totp", "error": "e", "success": "s", "enabled": false,
+            "required": false, "secret_base32": "ABCDEF", "otpauth_url": "otpauth://totp/x"}),
+            ),
+        ),
+        (
+            "op_change_password.html",
+            console_with(json!({"section": "change_password", "error": "e", "success": "s"})),
+        ),
+        (
+            "op_audit.html",
+            console_with(json!({"section": "audit", "filter_entity_table": "org",
+            "filter_entity_pk": "1", "filter_operation": "update",
+            "entries": [{"occurred_at": "2026-01-02", "who": "root", "what": "update", "entity_table": "org",
+                         "record_query": "?pk=1", "entity_pk": "1", "changes": "name"}]})),
+        ),
+        (
+            "op_orgs.html",
+            console_with(json!({"error": "e", "notice": "n", "maintenance": ["acme"],
+            "bad_orgs": [{"slug": "bad", "column": "host", "value": "x"}],
+            "provisioning_enabled": true, "edit_enabled": true,
+            "orgs": [{"slug": "acme", "display_name": "Acme", "storage_mode": "database", "host_pattern": "*.x.com",
+                      "active": true, "created_at": "2026-01-02"}]})),
+        ),
+        (
+            "op_orgs_edit.html",
+            merge(
+                console_with(json!({"slug": "acme", "error": "e", "notice": "n",
+            "resume_run": "r1", "provisioning_enabled": true, "rotatable": true,
+            "managed": {"server_name": "main", "database_name": "acme_db", "login_name": "acme", "created": true},
+            "locked_rows": [{"label": "Slug", "value": "acme"}],
+            "editable_rows": [{"name": "display_name", "label": "Name", "input": "<input name=\"display_name\">",
+                               "help": "A `name`", "helper": "Shown"}],
+            "logo_url": "/l.png", "favicon_url": "/f.ico", "impersonate_enabled": true})),
+                json!({}),
+            ),
+        ),
+        (
+            "op_org_hosts.html",
+            merge(
+                console_with(json!({"slug": "acme", "error": "e", "notice": "n",
+            "hosts": [{"hostname": "acme.x.com", "is_base": true, "enabled": true},
+                      {"hostname": "app.acme.com", "is_base": false, "enabled": false}]})),
+                labelled(&["hostname", "enabled"]),
+            ),
+        ),
+        (
+            "op_operators.html",
+            merge(
+                console_with(json!({"section": "operators", "error": "e", "notice": "n",
+            "new_password": "pw123", "new_username": "bob", "manage_enabled": true, "totp_reset": true,
+            "operators": [{"id": 1, "username": "root", "is_self": true, "active": true, "created_at": "2026-01-02",
+                           "password_changed_at": "2026-01-03", "last_active": false},
+                          {"id": 2, "username": "bob", "is_self": false, "active": true, "created_at": "2026-01-02",
+                           "last_active": true}]})),
+                labelled(&["username"]),
+            ),
+        ),
+        (
+            "op_sso_shared.html",
+            merge(
+                console_with(json!({"section": "sso", "error": "e", "notice": "n",
+            "edit_enabled": true,
+            "providers": [{"id": 1, "slug": "corp", "label": "Corp", "kind": "oidc", "issuer_url": "https://idp",
+                           "client_id": "cid", "unreadable": false, "enabled": true, "allow_email_link": true,
+                           "sort_order": 1, "callback": callback()}]})),
+                sso_form_ctx(),
+            ),
+        ),
+        (
+            "op_sso_shared_edit.html",
+            merge(
+                console_with(json!({"section": "sso", "error": "e", "id": 1})),
+                sso_form_ctx(),
+            ),
+        ),
+        (
+            "op_db_servers.html",
+            merge(
+                merge(
+                    console_with(json!({"section": "db_servers", "key_warning": "kw",
+            "error": "e", "notice": "n",
+            "servers": [{"name": "main", "host": "db", "port": 5432, "sqlite_dir": "", "admin_user": "pg",
+                         "tls_mode": "require", "has_password": true, "active": true}]})),
+                    server_ctx(),
+                ),
+                json!({}),
+            ),
+        ),
+        (
+            "op_db_server_edit.html",
+            merge(
+                merge(
+                    console_with(json!({"section": "db_servers", "key_warning": "kw",
+            "error": "e", "notice": "n", "prefill": Value::Null,
+            "server": {"name": "main", "backend": "postgres", "has_password": true, "tls_mode": "require"}})),
+                    server_ctx(),
+                ),
+                json!({"prefill": {"host": "db", "port": "5432", "admin_user": "pg",
+            "tls_mode": "require", "maintenance_db": "postgres", "active": true, "version": "3"}}),
+            ),
+        ),
+        (
+            "op_orgs_new.html",
+            merge(
+                console_with(
+                    json!({"key_warning": "kw", "error": "e", "resume_run": "r1",
+            "schema_mode_available": true, "backend": "sqlite", "default_source": "server", "servers": ["main"],
+            "derived_url_example": "sqlite://x.db", "first_admin": "mail",
+            "prefill": {"slug": "acme", "display_name": "Acme", "storage_mode": "database", "server": "main",
+                        "database_name": "acme", "host_pattern": "*.x.com", "path_prefix": "/t", "port": "8080",
+                        "admin_email": "a@x.com", "admin_username": "adm"},
+            "tdb_label": {"server_name": "Server", "database_name": "Database"},
+            "user_label": {"email": "Email", "username": "Username"}}),
+                ),
+                labelled(&[
+                    "slug",
+                    "display_name",
+                    "storage_mode",
+                    "backend_kind",
+                    "database_url",
+                    "schema_name",
+                    "host_pattern",
+                    "path_prefix",
+                    "port",
+                ]),
+            ),
+        ),
+        (
+            "op_provision_run.html",
+            console_with(
+                json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
+            "state": "failed", "terminal": false, "error": "e", "first_admin": "mail",
+            "user_label": {"email": "Email", "username": "Username"},
+            "handover": {"mailed_to": "a@x.com", "username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": true},
+            "events": [{"seq": 1, "step": "create", "status": "ok", "parts": [{"code": true, "text": "CREATE"}, {"code": false, "text": "done"}]}],
+            "resume_error": "re", "resume": true}),
+            ),
+        ),
+        (
+            "op_provision_runs.html",
+            console_with(json!({"page": 2, "query_suffix": "",
+            "runs": [{"id": "r1", "slug": "acme", "is_migrate": false, "failed": true, "state": "failed",
+                      "took": "3s", "storage_mode": "database", "backend_kind": "sqlite", "requested_by": "root",
+                      "started_at": "2026-01-02", "error": "boom"}]})),
+        ),
+    ]
+}
+
+#[test]
+fn operator_console_templates_match_golden_files() {
+    let tera = crate::tenancy::operator_console::operator_tera();
+    for (name, ctx) in cases() {
+        super::check_render("op", &tera, name, ctx);
+    }
+}
+
+#[test]
+fn tenant_admin_templates_match_golden_files() {
+    let tera = crate::tenancy::admin::tenant_tera();
+    let base = json!({
+        "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
+        "brand_name": "Acme", "brand_favicon_url": "/f.ico", "brand_css": ":root{--x:1}",
+        "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__",
+        "csrf_token": "TOKEN", "error": "e", "next": "/", "password_min_length": 12,
+    });
+    super::check_render(
+        "tenant",
+        &tera,
+        "tenant_login.html",
+        merge(
+            base.clone(),
+            json!({
+                "login_url": "/__login", "sso_notice": "n", "sso_denied_note": "d", "password_form": true,
+                "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+            }),
+        ),
+    );
+    super::check_render(
+        "tenant",
+        &tera,
+        "tenant_change_password.html",
+        merge(
+            base,
+            json!({
+                "set_password": false, "form_action": "/__change-password", "success": "s", "done": false,
+                "dead": false, "login_url": "/login", "admin_url": "/__admin",
+            }),
+        ),
+    );
+}

@@ -52,3 +52,6 @@ pub mod syndication;
 /// to you.
 #[cfg(feature = "_axum")]
 pub mod flatpages;
+
+#[cfg(all(test, feature = "_tera"))]
+mod golden;
