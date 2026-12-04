@@ -423,6 +423,11 @@ fn read_ident(s: &[u8], i: usize) -> Option<&str> {
     (j > i).then(|| std::str::from_utf8(&s[i..j]).expect("ascii"))
 }
 
+/// `f` is a skipped test-only file, or sits below a skipped module directory.
+fn is_skipped(skipped: &BTreeSet<PathBuf>, f: &std::path::Path) -> bool {
+    skipped.iter().any(|s| f == s || f.starts_with(s))
+}
+
 /// Is this attribute body (between `#[cfg(` and `)]`) test-only?
 fn test_only_cfg(cfg: &str) -> bool {
     let cfg = cfg.trim();
@@ -827,14 +832,15 @@ fn edges(src: &Path) -> (BTreeSet<String>, BTreeMap<(String, String), Vec<String
         };
         for m in test_mods {
             skipped.insert(child_dir.join(format!("{m}.rs")));
-            skipped.insert(child_dir.join(&m).join("mod.rs"));
+            // A directory module: its `mod.rs` and every file below it.
+            skipped.insert(child_dir.join(&m));
         }
         let refs = root_refs(&text, depth, group, &tree);
         scanned.push((f, unit, rel.display().to_string(), refs));
     }
     let mut out: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for (f, unit, rel, refs) in scanned {
-        if skipped.contains(&f) {
+        if is_skipped(&skipped, &f) {
             continue;
         }
         for (to, line) in refs {
@@ -1025,6 +1031,15 @@ mod parser_tests {
             refs("mod inner { use super::super::tenancy::T; }", 1),
             ["tenancy"]
         );
+    }
+
+    #[test]
+    fn files_below_a_test_only_module_dir_are_skipped() {
+        let skipped: BTreeSet<PathBuf> = [PathBuf::from("src/templates/golden")].into();
+        assert!(is_skipped(&skipped, std::path::Path::new("src/templates/golden/mod.rs")));
+        assert!(is_skipped(&skipped, std::path::Path::new("src/templates/golden/admin.rs")));
+        assert!(!is_skipped(&skipped, std::path::Path::new("src/templates/goldenrod.rs")));
+        assert!(!is_skipped(&skipped, std::path::Path::new("src/templates/mod.rs")));
     }
 
     #[test]

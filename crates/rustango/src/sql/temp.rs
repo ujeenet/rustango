@@ -421,7 +421,8 @@ impl<C: TempHost> Drop for TempConn<C> {
                 );
                 conn.close_on_drop();
             }
-            conn.temps = Held::default();
+            // Reset before the connection goes back to the pool.
+            drop(std::mem::take(&mut conn.temps));
         });
     }
 }
