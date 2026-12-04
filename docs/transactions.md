@@ -429,8 +429,8 @@ forms there.
 - **PostgreSQL and SQLite:** DDL runs in the block's transaction and rolls back
   with it.
 - **MySQL:** DDL commits the transaction. `run_ddl_idempotent` (and the
-  `ensure_table` helpers built on it) refuses inside a block with an
-  `sqlx::Error::Protocol` whose message starts `DDL on MySQL is refused inside
+  `ensure_table` helpers built on it) refuses inside a block with
+  `ExecError::InAtomic`, whose message reads `DDL on MySQL is refused inside
   an atomic block on its pool`. Raw DDL through `raw_execute_pool` runs, commits
   the work so far, and the block returns `ExecError::AtomicEndedEarly`.
 - **Any backend:** a migration with `"atomic": false` returns

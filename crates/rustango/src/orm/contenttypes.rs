@@ -979,7 +979,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 ///
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
-pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::sqlx::Error> {
+pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
     use crate::core::Model as _;
     let dialect = pool.dialect();
     // v0.34 — route the table DDL through the same emitter the
@@ -1039,7 +1039,7 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::sql
 /// Driver / query failures from the SELECT-or-INSERT loop or the
 /// table bootstrap.
 pub async fn ensure_seeded(pool: &crate::sql::Pool) -> Result<usize, ExecError> {
-    ensure_table(pool).await.map_err(ExecError::Driver)?;
+    ensure_table(pool).await?;
     let mut inserted = 0_usize;
     for entry in inventory::iter::<ModelEntry> {
         let table = entry.schema.table;

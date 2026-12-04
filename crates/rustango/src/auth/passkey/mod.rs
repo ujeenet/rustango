@@ -118,7 +118,7 @@ pub struct WebauthnCredential {
 /// # Errors
 /// Driver / SQL failures (other than the duplicate-object errors this
 /// swallows to stay idempotent).
-pub async fn ensure_table(pool: &Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?;
     Ok(())
 }

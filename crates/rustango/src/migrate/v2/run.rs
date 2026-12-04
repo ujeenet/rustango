@@ -1732,7 +1732,7 @@ async fn session_timeouts(
     tx.execute_unprepared(&sql)
         .await
         .map_err(MigrateError::Driver)?;
-    tx.commit().await.map_err(MigrateError::Driver)?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -3508,7 +3508,11 @@ impl Runner<'_> {
     }
 
     /// Test failpoint: report a commit that went through as lost.
-    fn lose_ack(&self, batched: bool, r: Result<(), sqlx::Error>) -> Result<(), sqlx::Error> {
+    fn lose_ack(
+        &self,
+        batched: bool,
+        r: Result<(), crate::sql::ExecError>,
+    ) -> Result<(), crate::sql::ExecError> {
         #[cfg(test)]
         if r.is_ok()
             && self.opts.crash
@@ -3518,9 +3522,7 @@ impl Runner<'_> {
                     Crash::LostUnitAck(self.units_run)
                 })
         {
-            return Err(sqlx::Error::Protocol(
-                "test: the commit's answer was lost".into(),
-            ));
+            return Err(sqlx::Error::Protocol("test: the commit's answer was lost".into()).into());
         }
         let _ = batched;
         r
@@ -3645,7 +3647,7 @@ impl Runner<'_> {
         n: i64,
         r: Result<(), MigrateError>,
     ) -> Result<(), RunError> {
-        let r = r.and_then(|()| self.lose_ack(false, Ok(())).map_err(MigrateError::Driver));
+        let r = r.and_then(|()| self.lose_ack(false, Ok(())).map_err(MigrateError::from));
         let Err(e) = r else {
             return Ok(());
         };
@@ -3703,7 +3705,7 @@ impl Runner<'_> {
                 .expect_err("not one row")
                 .into());
         }
-        let r = tx.commit().await.map_err(MigrateError::Driver);
+        let r = tx.commit().await.map_err(MigrateError::from);
         self.commit_outcome(k, n, r).await
     }
 

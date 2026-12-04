@@ -157,6 +157,7 @@ untouched.
 
 - Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
 - `rustango-orm-macros` is deprecated and 0.90 is its last release: drop the dependency and write `use rustango::{Form, Model};` (same macros).
+- The `ensure_table*` helpers, `orm::audit::{list, count, facet_counts, emit_one, emit_many, fetch_for_entity_pool, cleanup_*}`, `PgJobQueue::reclaim_stuck_jobs*`, `run_ddl_idempotent`, `user_roles_qs_pool` and `PoolTx::commit` / `rollback` return `ExecError` (was `sqlx::Error`). `?` into `ExecError` keeps working; a match on the driver error becomes `ExecError::Driver(e)`. Prefer `e.is_not_found()` over matching `Driver(RowNotFound)` and `e.db_code()` over reading the driver's code.
 
 ---
 

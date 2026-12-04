@@ -318,10 +318,10 @@ pub fn key_sha256(issuer: &str, subject: &str) -> String {
 ///
 /// # Errors
 /// Driver failures other than "already exists".
-pub async fn ensure_table(pool: &Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     use crate::core::Model as _;
     let snapshot = crate::migrate::SchemaSnapshot::from_models(&[SsoLink::SCHEMA]);
-    crate::migrate::apply_idempotent(pool, &snapshot).await
+    Ok(crate::migrate::apply_idempotent(pool, &snapshot).await?)
 }
 
 /// The link for `(key, subject)`, if any. Issuer and subject are compared

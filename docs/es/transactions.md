@@ -444,7 +444,7 @@ auditoría. Usa ahí las formas de pool.
   revierte con ella.
 - **MySQL:** el DDL confirma la transacción. `run_ddl_idempotent` (y los
   helpers `ensure_table` construidos sobre él) se niega dentro de un bloque con
-  un `sqlx::Error::Protocol` cuyo mensaje empieza por `DDL on MySQL is refused
+  un `ExecError::InAtomic` cuyo mensaje empieza por `DDL on MySQL is refused
   inside an atomic block on its pool`. El DDL crudo vía `raw_execute_pool` corre,
   confirma el trabajo hecho hasta entonces, y el bloque devuelve
   `ExecError::AtomicEndedEarly`.

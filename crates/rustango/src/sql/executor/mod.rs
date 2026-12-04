@@ -1642,13 +1642,11 @@ pub(crate) async fn raw_execute_stmt_tx(
 /// second run succeeds. Everything else is returned.
 ///
 /// # Errors
-/// The driver's [`sqlx::Error`], except for the already-exists cases.
-/// Non-driver `ExecError` variants map to `sqlx::Error::Protocol`. Inside an
-/// [`atomic`] block on a MySQL pool that is the [`ExecError::InAtomic`] refusal:
+/// The driver error, except for the already-exists cases. Inside an
+/// [`atomic`] block on a MySQL pool, the [`ExecError::InAtomic`] refusal:
 /// MySQL would commit the block on DDL.
-pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), sqlx::Error> {
-    refuse_ddl_in_block(pool, Ddl::Transactional)
-        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), ExecError> {
+    refuse_ddl_in_block(pool, Ddl::Transactional)?;
     for stmt in ddl.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         // A caught "already exists" must not abort the block on PG.
         let run = pool_exec(pool, atomic::Stmt::Plain, stmt, BindParams::default());
@@ -1667,10 +1665,10 @@ pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), sqlx::Erro
                 if !crate::sql::is_mysql_dup_index_error(&err)
                     && !crate::sql::is_pg_dup_object_error(&err)
                 {
-                    return Err(err);
+                    return Err(err.into());
                 }
             }
-            Err(other) => return Err(sqlx::Error::Protocol(format!("{other}"))),
+            Err(other) => return Err(other),
         }
     }
     Ok(())

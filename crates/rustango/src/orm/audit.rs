@@ -31,6 +31,7 @@ use serde_json::{Map, Value};
 pub(crate) mod cascade;
 
 use crate::sql::sqlx;
+use crate::sql::ExecError;
 
 /// Source of the change recorded in the audit log.
 ///
@@ -626,7 +627,7 @@ fn cutoff_before(days: i64) -> chrono::DateTime<chrono::Utc> {
 ///
 /// # Errors
 /// Driver / SQL failures, other than the ignored duplicate-index ones.
-pub async fn ensure_table_pool(pool: &crate::sql::Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_table_pool(pool: &crate::sql::Pool) -> Result<(), ExecError> {
     // Render the table and its indexes from `AuditLog::SCHEMA` through the
     // migration path, so this cannot drift from the model. The table is
     // shared per database, so this stays as a defensive helper next to the
@@ -714,18 +715,18 @@ where
 ///
 /// # Errors
 /// As [`emit_one`].
-pub async fn emit_one(pool: &crate::sql::Pool, entry: &PendingEntry) -> Result<(), sqlx::Error> {
+pub async fn emit_one(pool: &crate::sql::Pool, entry: &PendingEntry) -> Result<(), ExecError> {
     // Inside a block the entry joins it, so it rolls back with the block.
     if crate::sql::in_block(pool) {
         return emit_many(pool, std::slice::from_ref(entry)).await;
     }
     match pool {
         #[cfg(feature = "postgres")]
-        crate::sql::Pool::Postgres(pg) => emit_one_pg(pg, entry, Via::Pool(pool)).await,
+        crate::sql::Pool::Postgres(pg) => Ok(emit_one_pg(pg, entry, Via::Pool(pool)).await?),
         #[cfg(feature = "mysql")]
-        crate::sql::Pool::Mysql(my) => emit_one_my_via(my, entry, Via::Pool(pool)).await,
+        crate::sql::Pool::Mysql(my) => Ok(emit_one_my_via(my, entry, Via::Pool(pool)).await?),
         #[cfg(feature = "sqlite")]
-        crate::sql::Pool::Sqlite(sq) => emit_one_sqlite_via(sq, entry, Via::Pool(pool)).await,
+        crate::sql::Pool::Sqlite(sq) => Ok(emit_one_sqlite_via(sq, entry, Via::Pool(pool)).await?),
     }
 }
 
@@ -739,7 +740,7 @@ pub async fn emit_one(pool: &crate::sql::Pool, entry: &PendingEntry) -> Result<(
 pub(crate) async fn emit_security(
     pool: &crate::sql::Pool,
     entry: &PendingEntry,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), ExecError> {
     let (pool, entry) = (pool.clone(), entry.clone());
     crate::sql::outside_atomic(async move { emit_one(&pool, &entry).await }).await?;
     Ok(())
@@ -843,7 +844,7 @@ pub async fn list(
     filter: &AuditFilter,
     page_size: i64,
     offset: i64,
-) -> Result<Vec<AuditEntry>, sqlx::Error> {
+) -> Result<Vec<AuditEntry>, ExecError> {
     list_in(pool, filter, None, page_size, offset).await
 }
 
@@ -873,7 +874,7 @@ pub(crate) async fn list_in(
     tables: Option<&[String]>,
     page_size: i64,
     offset: i64,
-) -> Result<Vec<AuditEntry>, sqlx::Error> {
+) -> Result<Vec<AuditEntry>, ExecError> {
     use crate::sql::FetcherPool as _;
     if tables.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
@@ -883,12 +884,11 @@ pub(crate) async fn list_in(
         .limit(page_size)
         .offset(offset)
         .fetch(pool)
-        .await
-        .map_err(exec_to_sqlx)?;
+        .await?;
     rows.into_iter()
         .map(AuditEntry::try_from)
         .collect::<Result<_, _>>()
-        .map_err(|e: crate::sql::UnsavedRow| exec_to_sqlx(e.into()))
+        .map_err(ExecError::from)
 }
 
 /// Total row count for the audit-log pager, using the same
@@ -896,7 +896,7 @@ pub(crate) async fn list_in(
 ///
 /// # Errors
 /// Driver / SQL failures from the SELECT COUNT(*).
-pub async fn count(pool: &crate::sql::Pool, filter: &AuditFilter) -> Result<i64, sqlx::Error> {
+pub async fn count(pool: &crate::sql::Pool, filter: &AuditFilter) -> Result<i64, ExecError> {
     count_in(pool, filter, None).await
 }
 
@@ -905,15 +905,12 @@ pub(crate) async fn count_in(
     pool: &crate::sql::Pool,
     filter: &AuditFilter,
     tables: Option<&[String]>,
-) -> Result<i64, sqlx::Error> {
+) -> Result<i64, ExecError> {
     use crate::sql::CounterPool as _;
     if tables.is_some_and(<[String]>::is_empty) {
         return Ok(0);
     }
-    audit_scope(filter, tables)
-        .count(pool)
-        .await
-        .map_err(exec_to_sqlx)
+    audit_scope(filter, tables).count(pool).await
 }
 
 /// `(value, count)` facets for the audit-log side panel, ordered by count
@@ -926,37 +923,26 @@ pub(crate) async fn count_in(
 pub async fn facet_counts(
     pool: &crate::sql::Pool,
     column: &str,
-) -> Result<Vec<(String, i64)>, sqlx::Error> {
+) -> Result<Vec<(String, i64)>, ExecError> {
     use crate::core::{AggregateExpr, SqlValue};
     let col: &'static str = match column {
         "entity_table" => "entity_table",
         "operation" => "operation",
         "source" => "source",
-        _ => return Err(sqlx::Error::ColumnNotFound(column.to_owned())),
+        _ => return Err(sqlx::Error::ColumnNotFound(column.to_owned()).into()),
     };
     let rows = AuditLog::objects()
         .values(&[col])
         .annotate("facet_count", AggregateExpr::Count(None))
         .order_by(&[("facet_count", true), (col, false)])
         .fetch(pool)
-        .await
-        .map_err(exec_to_sqlx)?;
+        .await?;
     rows.into_iter()
         .map(|mut r| match (r.remove(col), r.remove("facet_count")) {
             (Some(SqlValue::String(v)), Some(SqlValue::I64(n))) => Ok((v, n)),
-            _ => Err(sqlx::Error::Protocol(
-                "audit facet: unexpected column type".into(),
-            )),
+            _ => Err(sqlx::Error::Protocol("audit facet: unexpected column type".into()).into()),
         })
         .collect()
-}
-
-/// Driver errors as-is; anything else travels as its message.
-fn exec_to_sqlx(e: crate::sql::ExecError) -> sqlx::Error {
-    match e {
-        crate::sql::ExecError::Driver(err) => err,
-        other => sqlx::Error::Protocol(other.to_string()),
-    }
 }
 
 /// Batched audit emit on any backend: chunked multi-row INSERTs, all in
@@ -966,16 +952,13 @@ fn exec_to_sqlx(e: crate::sql::ExecError) -> sqlx::Error {
 ///
 /// # Errors
 /// Driver / SQL failures from the INSERT(s) or the transaction.
-pub async fn emit_many(
-    pool: &crate::sql::Pool,
-    entries: &[PendingEntry],
-) -> Result<(), sqlx::Error> {
+pub async fn emit_many(pool: &crate::sql::Pool, entries: &[PendingEntry]) -> Result<(), ExecError> {
     if entries.is_empty() {
         return Ok(());
     }
-    let mut tx = crate::sql::write_tx(pool).await.map_err(exec_to_sqlx)?;
-    emit_many_tx(&mut tx, entries).await.map_err(exec_to_sqlx)?;
-    tx.commit().await.map_err(exec_to_sqlx)
+    let mut tx = crate::sql::write_tx(pool).await?;
+    emit_many_tx(&mut tx, entries).await?;
+    tx.commit().await
 }
 
 /// The audit entries of one row, on every backend.
@@ -991,19 +974,18 @@ pub async fn fetch_for_entity_pool(
     pool: &crate::sql::Pool,
     entity_table: &str,
     entity_pk: &str,
-) -> Result<Vec<AuditEntry>, sqlx::Error> {
+) -> Result<Vec<AuditEntry>, ExecError> {
     use crate::sql::FetcherPool as _;
     let rows = AuditLog::objects()
         .filter("entity_table", entity_table.to_owned())
         .filter("entity_pk", entity_pk.to_owned())
         .order_by(&[("occurred_at", true), ("id", true)])
         .fetch(pool)
-        .await
-        .map_err(exec_to_sqlx)?;
+        .await?;
     rows.into_iter()
         .map(AuditEntry::try_from)
         .collect::<Result<_, _>>()
-        .map_err(|e: crate::sql::UnsavedRow| exec_to_sqlx(e.into()))
+        .map_err(ExecError::from)
 }
 
 /// Delete audit entries older than a cutoff, on every backend.
@@ -1026,7 +1008,7 @@ pub async fn fetch_for_entity_pool(
 pub async fn cleanup_older_than_pool(
     pool: &crate::sql::Pool,
     cutoff_days: i64,
-) -> Result<u64, sqlx::Error> {
+) -> Result<u64, ExecError> {
     use crate::core::SqlValue;
     let cutoff_ts = cutoff_before(cutoff_days);
     let sql = audit_cleanup_older_than_sql(pool.dialect());
@@ -1038,9 +1020,7 @@ pub async fn cleanup_older_than_pool(
     if pool.dialect().kind() == crate::sql::DialectKind::Sqlite {
         binds.push(SqlValue::DateTime(cutoff_ts));
     }
-    crate::sql::raw_execute_pool(pool, &sql, binds)
-        .await
-        .map_err(exec_to_sqlx)
+    crate::sql::raw_execute_pool(pool, &sql, binds).await
 }
 
 /// Keep only the newest `keep` audit entries per row, on every backend.
@@ -1057,13 +1037,11 @@ pub async fn cleanup_older_than_pool(
 pub async fn cleanup_keep_last_n_pool(
     pool: &crate::sql::Pool,
     keep: i64,
-) -> Result<u64, sqlx::Error> {
+) -> Result<u64, ExecError> {
     use crate::core::SqlValue;
     let keep = keep.max(0);
     let sql = audit_cleanup_keep_last_n_sql(pool.dialect());
-    crate::sql::raw_execute_pool(pool, &sql, vec![SqlValue::I64(keep)])
-        .await
-        .map_err(exec_to_sqlx)
+    crate::sql::raw_execute_pool(pool, &sql, vec![SqlValue::I64(keep)]).await
 }
 
 /// One `audit-cleanup` rule, shared by the single-database and tenancy verbs.
@@ -1113,7 +1091,7 @@ impl Retention {
     }
 
     /// Apply the rule to the audit log `pool` points at.
-    pub(crate) async fn prune(self, pool: &crate::sql::Pool) -> Result<u64, sqlx::Error> {
+    pub(crate) async fn prune(self, pool: &crate::sql::Pool) -> Result<u64, ExecError> {
         match self {
             Self::OlderThanDays(n) => cleanup_older_than_pool(pool, n).await,
             Self::KeepLast(n) => cleanup_keep_last_n_pool(pool, n).await,

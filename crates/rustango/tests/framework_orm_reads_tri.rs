@@ -127,7 +127,9 @@ async fn audit_facets_count_and_order(pool: &Pool) {
         .all(|w| w[0].1 > w[1].1 || (w[0].1 == w[1].1 && w[0].0 <= w[1].0)));
     assert!(matches!(
         audit::facet_counts(pool, "changes").await,
-        Err(rustango::sql::sqlx::Error::ColumnNotFound(_))
+        Err(rustango::sql::ExecError::Driver(
+            rustango::sql::sqlx::Error::ColumnNotFound(_)
+        ))
     ));
 }
 

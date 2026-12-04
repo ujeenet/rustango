@@ -531,6 +531,29 @@ impl ExecError {
         self.refusal() == Some(Refusal::Unique)
     }
 
+    /// No row matched: `get`, `save` on a gone row, `fetch_one` on nothing.
+    /// Use this instead of matching the driver's `RowNotFound`.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Driver(sqlx::Error::RowNotFound))
+    }
+
+    /// The database's own error code: SQLSTATE on PostgreSQL and MySQL,
+    /// the extended result code on SQLite. `None` when no database answered.
+    #[must_use]
+    pub fn db_code(&self) -> Option<String> {
+        let db = match self {
+            Self::Driver(sqlx::Error::Database(db)) => db,
+            Self::TruncateReferenced {
+                source: sqlx::Error::Database(db),
+                ..
+            } => db,
+            Self::AuditWrite { source, .. } => return source.db_code(),
+            _ => return None,
+        };
+        db.code().map(std::borrow::Cow::into_owned)
+    }
+
     /// The referencing table of an FK refusal, where the driver names it (PG).
     #[cfg(feature = "admin")]
     pub(crate) fn fk_referencing_table(&self) -> Option<&str> {

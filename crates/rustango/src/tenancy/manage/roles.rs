@@ -304,9 +304,7 @@ where
     // The server's key, loaded only: a key made here would match no server.
     let (mac_key, source) = auth_backends::existing_api_key_secret()?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
-    auth_backends::ensure_api_keys_table_pool(&pool)
-        .await
-        .map_err(TenancyError::Driver)?;
+    auth_backends::ensure_api_keys_table_pool(&pool).await?;
     let user_id = user_id_by_username(&username, &pool).await?;
     let token =
         auth_backends::create_api_key_signed(mac_key, user_id.get(), &label, expires_at, &pool)
@@ -401,13 +399,9 @@ where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
     let pool = pools.operator_pool_dyn(org).await?.0;
-    permissions::ensure_tables_pool(&pool)
-        .await
-        .map_err(TenancyError::Driver)?;
+    permissions::ensure_tables_pool(&pool).await?;
     // The one path that recreates `rustango_api_keys` or its FK without minting a key (#1731).
-    auth_backends::ensure_api_keys_table_pool(&pool)
-        .await
-        .map_err(TenancyError::Driver)?;
+    auth_backends::ensure_api_keys_table_pool(&pool).await?;
     permissions::auto_create_permissions_pool(&pool).await?;
     Ok(())
 }

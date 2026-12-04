@@ -90,7 +90,9 @@ impl DeviceTable for OperatorTotp {
         (bytes.len() >= crate::auth::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
     }
 
-    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send {
+    fn upgrade(
+        pool: &Pool,
+    ) -> impl std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send {
         ensure_table(pool)
     }
 }
@@ -110,8 +112,8 @@ pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// Driver or SQL failures.
-pub async fn ensure_table(pool: &Pool) -> Result<(), sqlx::Error> {
-    crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await
+pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    Ok(crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?)
 }
 
 /// The table as [`ensure_table`] creates it.
