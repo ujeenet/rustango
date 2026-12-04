@@ -797,12 +797,20 @@ impl AuditPerm {
 /// optional; `None` means the column is not constrained. [`list`] and
 /// [`count`] turn this into a WHERE clause.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct AuditFilter {
     pub entity_table: Option<String>,
     pub entity_pk: Option<String>,
     pub operation: Option<String>,
     pub source: Option<String>,
 }
+
+with_setters!(AuditFilter {
+    with_entity_table => entity_table: Option<String>,
+    with_entity_pk => entity_pk: Option<String>,
+    with_operation => operation: Option<String>,
+    with_source => source: Option<String>,
+});
 
 impl AuditFilter {
     /// Collect the active filters as `(column, value)` pairs. The order is

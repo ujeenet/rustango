@@ -10,10 +10,7 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn allowed_origins_applies_a_cors_layer() {
-    let settings = McpSettings {
-        allowed_origins: vec!["https://app.example".into()],
-        ..Default::default()
-    };
+    let settings = McpSettings::default().with_allowed_origins(vec!["https://app.example".into()]);
     let app = rustango::mcp::secure_tenant_router_from_settings(&settings);
     // A well-known GET needs no TenantContext; assert the CORS layer echoes
     // the allowed origin back.
@@ -50,10 +47,7 @@ async fn cors_layer_absent_when_no_origins_configured() {
 
 #[tokio::test]
 async fn enable_sse_false_drops_the_get_stream() {
-    let settings = McpSettings {
-        enable_sse: Some(false),
-        ..Default::default()
-    };
+    let settings = McpSettings::default().with_enable_sse(Some(false));
     let app = rustango::mcp::secure_tenant_router_from_settings(&settings);
     // GET `/` with SSE disabled → only POST is registered → 405 (routing-layer,
     // before any extractor, so no TenantContext needed).
@@ -93,10 +87,7 @@ fn well_known() -> Request<Body> {
 /// #2299 — `rate_limit_per_minute = 0` means unlimited, not "refuse all".
 #[tokio::test]
 async fn rate_limit_zero_is_unlimited() {
-    let settings = McpSettings {
-        rate_limit_per_minute: Some(0),
-        ..Default::default()
-    };
+    let settings = McpSettings::default().with_rate_limit_per_minute(Some(0));
     let app = rustango::mcp::secure_tenant_router_from_settings(&settings);
     for _ in 0..3 {
         let resp = app.clone().oneshot(well_known()).await.unwrap();
@@ -106,10 +97,7 @@ async fn rate_limit_zero_is_unlimited() {
 
 #[tokio::test]
 async fn rate_limit_nonzero_still_limits() {
-    let settings = McpSettings {
-        rate_limit_per_minute: Some(1),
-        ..Default::default()
-    };
+    let settings = McpSettings::default().with_rate_limit_per_minute(Some(1));
     let app = rustango::mcp::secure_tenant_router_from_settings(&settings);
     let first = app.clone().oneshot(well_known()).await.unwrap();
     assert_eq!(first.status(), StatusCode::OK);

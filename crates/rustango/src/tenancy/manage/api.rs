@@ -32,6 +32,7 @@ use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 /// default is `"{slug}.{RUSTANGO_APEX_DOMAIN}"` (read from env at
 /// provisioning time); with a `path_prefix` the tenant gets no host and is
 /// served at `<apex>/<prefix>/` — same convention the CLI verb uses.
+#[non_exhaustive]
 pub struct CreateTenantOpts {
     pub mode: StorageMode,
     /// `None` takes the registry's; anything else must equal it.
@@ -50,6 +51,20 @@ pub struct CreateTenantOpts {
     /// set-password link with [`crate::tenancy::first_admin::hand_over_user`].
     pub first_admin: Option<crate::tenancy::FirstAdmin>,
 }
+
+with_setters!(CreateTenantOpts {
+    with_mode => mode: StorageMode,
+    with_backend => backend: Option<crate::core::tenant::BackendKind>,
+    with_display_name => display_name: Option<String>,
+    with_schema_name => schema_name: Option<String>,
+    with_database_url => database_url: Option<String>,
+    with_database_server => database_server: Option<String>,
+    with_host_pattern => host_pattern: Option<String>,
+    with_port => port: Option<i32>,
+    with_path_prefix => path_prefix: Option<String>,
+    with_no_migrate => no_migrate: bool,
+    with_first_admin => first_admin: Option<crate::tenancy::FirstAdmin>,
+});
 
 impl Default for CreateTenantOpts {
     fn default() -> Self {

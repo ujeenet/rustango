@@ -50,6 +50,7 @@ use crate::core::tenant::{Org, StorageMode};
 
 /// Configuration for [`TenantPools`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TenantPoolsConfig {
     /// Maximum number of database-mode pools cached simultaneously.
     /// Past it the most idle tenant is evicted and reconnects on its
@@ -178,6 +179,23 @@ pub struct TenantPoolsConfig {
     /// as before 0.66.0. Postgres only. Default: `true`.
     pub schema_tenant_roles: bool,
 }
+
+with_setters!(TenantPoolsConfig {
+    with_max_cached_database_pools => max_cached_database_pools: usize,
+    with_database_pool_max_connections => database_pool_max_connections: u32,
+    with_database_pool_min_connections => database_pool_min_connections: u32,
+    with_database_pool_acquire_timeout => database_pool_acquire_timeout: std::time::Duration,
+    with_database_pool_idle_timeout => database_pool_idle_timeout: Option<std::time::Duration>,
+    with_database_pool_max_lifetime => database_pool_max_lifetime: Option<std::time::Duration>,
+    with_prewarm_active_tenants => prewarm_active_tenants: bool,
+    with_max_cached_scoped_pools => max_cached_scoped_pools: usize,
+    with_scoped_pool_max_connections => scoped_pool_max_connections: u32,
+    with_scoped_held_pool_max_connections => scoped_held_pool_max_connections: u32,
+    with_max_concurrent_pool_builds => max_concurrent_pool_builds: usize,
+    with_max_pool_builds_per_minute => max_pool_builds_per_minute: u32,
+    with_media_storage => media_storage: Option<crate::storage::StorageRegistry>,
+    with_schema_tenant_roles => schema_tenant_roles: bool,
+});
 
 #[cfg(feature = "postgres")]
 impl TenantPoolsConfig {

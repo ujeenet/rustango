@@ -221,6 +221,7 @@ pub enum SessionError {
 /// to keep the cookie short (browsers truncate aggressively).
 /// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SessionPayload {
     /// Operator id (from `rustango_operators.id`).
     pub oid: i64,
@@ -236,6 +237,13 @@ pub struct SessionPayload {
     #[serde(default)]
     pub pwf: PasswordFingerprint,
 }
+
+with_setters!(SessionPayload {
+    with_oid => oid: i64,
+    with_exp => exp: i64,
+    with_iat => iat: i64,
+    with_pwf => pwf: PasswordFingerprint,
+});
 
 impl SessionPayload {
     /// `pwf` is the [`PasswordFingerprint`] of the operator's current hash.

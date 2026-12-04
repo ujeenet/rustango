@@ -178,6 +178,7 @@ pub(crate) const MAX_FLOW_AGE_SECS: u64 = 600;
 /// `complete()`. Round-trip via signed cookie, server-side cache, or DB.
 /// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OAuth2Flow {
     pub state: String,
     pub pkce_verifier: String,
@@ -188,6 +189,32 @@ pub struct OAuth2Flow {
     /// Where to land after the callback, set by the caller before sealing.
     #[serde(default)]
     pub next: Option<String>,
+}
+
+with_setters!(OAuth2Flow {
+    with_state => state: String,
+    with_pkce_verifier => pkce_verifier: String,
+    with_created_at => created_at: u64,
+    with_nonce => nonce: Option<String>,
+    with_next => next: Option<String>,
+});
+
+impl OAuth2Flow {
+    /// A flow with no nonce and no post-login redirect.
+    #[must_use]
+    pub fn new(
+        state: impl Into<String>,
+        pkce_verifier: impl Into<String>,
+        created_at: u64,
+    ) -> Self {
+        Self {
+            state: state.into(),
+            pkce_verifier: pkce_verifier.into(),
+            created_at,
+            nonce: None,
+            next: None,
+        }
+    }
 }
 
 /// Redacted: state and verifier are what a callback replay needs.

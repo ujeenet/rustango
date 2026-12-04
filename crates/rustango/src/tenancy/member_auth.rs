@@ -100,6 +100,7 @@ const FLOW_TTL_SECS: i64 = 600;
 /// collide) is still refused.
 /// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MemberSessionPayload {
     /// `rustango_users.id` in the tenant's storage.
     pub uid: i64,
@@ -119,6 +120,16 @@ pub struct MemberSessionPayload {
     #[serde(default)]
     pub pwf: PasswordFingerprint,
 }
+
+with_setters!(MemberSessionPayload {
+    with_uid => uid: i64,
+    with_slug => slug: String,
+    with_org => org: i64,
+    with_exp => exp: i64,
+    with_iat => iat: i64,
+    with_aud => aud: String,
+    with_pwf => pwf: PasswordFingerprint,
+});
 
 impl MemberSessionPayload {
     /// Mint a fresh member payload. `aud` is fixed to `"member"`; `iat`
@@ -403,6 +414,7 @@ fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
 
 /// Configuration for the member SSO router.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct MemberAuthConfig {
     /// Path the SSO routes hang off — buttons link to
     /// `{login_base}/sso/{slug}`. Default `"/auth"`.
@@ -419,6 +431,13 @@ pub struct MemberAuthConfig {
     /// Member session lifetime in seconds. Default `604800` (7 days).
     pub session_ttl: i64,
 }
+
+with_setters!(MemberAuthConfig {
+    with_login_base => login_base: String,
+    with_landing_url => landing_url: String,
+    with_auto_provision => auto_provision: bool,
+    with_session_ttl => session_ttl: i64,
+});
 
 impl Default for MemberAuthConfig {
     fn default() -> Self {

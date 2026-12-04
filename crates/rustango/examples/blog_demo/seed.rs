@@ -40,11 +40,9 @@ pub async fn run(
         &registry_url,
         migrations_dir,
         TENANT_SLUG,
-        CreateTenantOpts {
-            mode: StorageMode::Schema,
-            display_name: Some("ACME Blog".into()),
-            ..Default::default()
-        },
+        CreateTenantOpts::default()
+            .with_mode(StorageMode::Schema)
+            .with_display_name(Some("ACME Blog".into())),
     )
     .await?;
 

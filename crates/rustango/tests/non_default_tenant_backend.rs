@@ -432,10 +432,9 @@ async fn member_sso_router_serves_a_non_default_backend() {
     };
     provider.insert(&env.tenant).await.unwrap();
     let app = env.mount(
-        member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-            auto_provision: true,
-            ..MemberAuthConfig::default()
-        })
+        member_sso_router_for::<sqlx::Sqlite>(
+            MemberAuthConfig::default().with_auto_provision(true),
+        )
         .route(
             "/whoami",
             get(|m: CurrentMember| async move { m.0.map(|u| u.username).unwrap_or_default() }),

@@ -1232,33 +1232,27 @@ async fn api_create_tenant_checks_the_host() {
         .await
         .expect("claim prefix and port");
     let dir = tempfile::tempdir().unwrap();
-    let opts = |host: &str| CreateTenantOpts {
-        mode: StorageMode::Database,
-        backend: Some(BackendKind::Sqlite),
-        database_url: Some(format!(
-            "sqlite://{}?mode=rwc",
-            dir.path().join("new.db").display()
-        )),
-        host_pattern: Some(host.to_owned()),
-        no_migrate: true,
-        ..CreateTenantOpts::default()
+    let opts = |host: &str| {
+        CreateTenantOpts::default()
+            .with_mode(StorageMode::Database)
+            .with_backend(Some(BackendKind::Sqlite))
+            .with_database_url(Some(format!(
+                "sqlite://{}?mode=rwc",
+                dir.path().join("new.db").display()
+            )))
+            .with_host_pattern(Some(host.to_owned()))
+            .with_no_migrate(true)
     };
     let reg = "sqlite::memory:";
     let cases = [
         (opts(&env.host), "already used by another tenant"),
         (opts("bad host!"), "host"),
         (
-            CreateTenantOpts {
-                path_prefix: Some("/taken".into()),
-                ..opts("p.app.test")
-            },
+            opts("p.app.test").with_path_prefix(Some("/taken".into())),
             "path prefix `/taken` is already used",
         ),
         (
-            CreateTenantOpts {
-                port: Some(8443),
-                ..opts("q.app.test")
-            },
+            opts("q.app.test").with_port(Some(8443)),
             "port 8443 is already used",
         ),
     ];

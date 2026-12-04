@@ -114,11 +114,30 @@ impl<'de> serde::Deserialize<'de> for Level {
 /// the class derived from the level.
 /// Stored format: additive; an unknown level drops the cookie.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Message {
     pub level: Level,
     pub body: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tags: String,
+}
+
+with_setters!(Message {
+    with_level => level: Level,
+    with_body => body: String,
+    with_tags => tags: String,
+});
+
+impl Message {
+    /// A message with no extra tags.
+    #[must_use]
+    pub fn new(level: Level, body: impl Into<String>) -> Self {
+        Self {
+            level,
+            body: body.into(),
+            tags: String::new(),
+        }
+    }
 }
 
 /// Cookie name this module reads and writes. Separate from the

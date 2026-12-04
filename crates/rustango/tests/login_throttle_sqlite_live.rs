@@ -24,10 +24,7 @@ static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Small per-IP limit so the test stays fast; same for every test here.
 fn limits() {
-    let _ = configure_shared(LoginThrottle::new(LoginLimits {
-        ip_limit: 3,
-        ..LoginLimits::default()
-    }));
+    let _ = configure_shared(LoginThrottle::new(LoginLimits::default().with_ip_limit(3)));
 }
 
 async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {

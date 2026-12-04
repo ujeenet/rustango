@@ -239,6 +239,7 @@ impl TlsMode {
 
 /// What a server is, without its password. Input to [`add`] and [`update`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DbServerSpec {
     pub name: String,
     pub backend: BackendKind,
@@ -251,6 +252,18 @@ pub struct DbServerSpec {
     pub sqlite_dir: Option<String>,
     pub active: bool,
 }
+
+with_setters!(DbServerSpec {
+    with_name => name: String,
+    with_backend => backend: BackendKind,
+    with_host => host: Option<String>,
+    with_port => port: Option<u16>,
+    with_admin_user => admin_user: Option<String>,
+    with_tls => tls: Option<TlsMode>,
+    with_maintenance_db => maintenance_db: Option<String>,
+    with_sqlite_dir => sqlite_dir: Option<String>,
+    with_active => active: bool,
+});
 
 /// What [`update`] does with the saved password.
 #[derive(Debug, Clone)]

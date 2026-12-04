@@ -165,10 +165,7 @@ async fn purge_deletes_the_tenants_media_objects() {
     let refused = |slug: String, what: &'static str| {
         let (reg, try_purge, with) = (reg.clone(), &try_purge, storage.clone());
         async move {
-            let config = TenantPoolsConfig {
-                media_storage: Some(with),
-                ..TenantPoolsConfig::default()
-            };
+            let config = TenantPoolsConfig::default().with_media_storage(Some(with));
             let err = try_purge(slug.clone(), config).await.expect_err("refused");
             assert!(err.to_string().contains(what), "{err}");
             let row = Org::objects()
@@ -178,10 +175,7 @@ async fn purge_deletes_the_tenants_media_objects() {
             rustango::sql::delete_pool(&reg, &row).await.unwrap();
         }
     };
-    let with_storage = || TenantPoolsConfig {
-        media_storage: Some(storage.clone()),
-        ..TenantPoolsConfig::default()
-    };
+    let with_storage = || TenantPoolsConfig::default().with_media_storage(Some(storage.clone()));
     let all_exist = |keys: Vec<String>| {
         let disk = disk.clone();
         async move {
@@ -278,10 +272,8 @@ async fn mysql_purge_sees_through_a_host_alias() {
             .unwrap();
     }
     let (disk, storage) = media_disk();
-    let pools = TenantPools::new(my.clone()).config(TenantPoolsConfig {
-        media_storage: Some(storage.clone()),
-        ..TenantPoolsConfig::default()
-    });
+    let pools = TenantPools::new(my.clone())
+        .config(TenantPoolsConfig::default().with_media_storage(Some(storage.clone())));
     let org_on = |tag: &str, url: String| {
         let (pool, slug) = (pool.clone(), format!("purge-my-{tag}-{pid}"));
         async move {
@@ -469,16 +461,13 @@ async fn upload_with(
     let mut keys = Vec::new();
     for file in ["a.txt", "b.txt"] {
         let m = mgr
-            .save_bytes(SaveOpts {
-                disk: "default".into(),
-                key_prefix: "docs".into(),
-                bytes: b"secret".to_vec(),
-                mime: "text/plain".into(),
-                original_filename: file.into(),
-                uploaded_by_id: None,
-                collection_id: None,
-                metadata: serde_json::json!({}),
-            })
+            .save_bytes(
+                SaveOpts::new("default", b"secret".to_vec(), "text/plain", file)
+                    .with_key_prefix("docs".into())
+                    .with_uploaded_by_id(None)
+                    .with_collection_id(None)
+                    .with_metadata(serde_json::json!({})),
+            )
             .await
             .unwrap();
         keys.push(m.storage_key);
@@ -504,10 +493,8 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
         unreachable!()
     };
     let (disk, storage) = media_disk();
-    let pools = TenantPools::new(pg.clone()).config(TenantPoolsConfig {
-        media_storage: Some(storage.clone()),
-        ..TenantPoolsConfig::default()
-    });
+    let pools = TenantPools::new(pg.clone())
+        .config(TenantPoolsConfig::default().with_media_storage(Some(storage.clone())));
     let public_keys = upload(&pool, &storage).await;
     let schema_org = |tag: &str| {
         let slug = format!("purge_media_{tag}_{}", std::process::id());
@@ -584,10 +571,8 @@ async fn database_purge_deletes_the_tenants_media() {
         .unwrap();
     let keys = upload(&tenant, &storage).await;
     tenant.close().await;
-    let pools = TenantPools::new(pg.clone()).config(TenantPoolsConfig {
-        media_storage: Some(storage),
-        ..TenantPoolsConfig::default()
-    });
+    let pools = TenantPools::new(pg.clone())
+        .config(TenantPoolsConfig::default().with_media_storage(Some(storage)));
     let action = Action::Purge {
         purge_database: true,
     };

@@ -58,10 +58,7 @@ async fn boot_with(policy: UrlPolicy) -> Booted {
     .expect("migrate-registry");
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
-    let config = WebhookConfig {
-        url_policy: policy,
-        ..WebhookConfig::new(SECRET.to_vec(), "")
-    };
+    let config = WebhookConfig::new(SECRET.to_vec(), "").with_url_policy(policy);
     let app = router(
         "/hooks/provision",
         WebhookState {
@@ -144,13 +141,11 @@ async fn the_server_policy_creates_the_database() {
     let b = boot_with(UrlPolicy::Server("files".to_owned())).await;
     let dir = b.tmp.path().join("tenants");
     std::fs::create_dir_all(&dir).unwrap();
-    let spec = rustango::tenancy::DbServerSpec {
-        name: "files".into(),
-        backend: rustango::core::tenant::BackendKind::Sqlite,
-        sqlite_dir: Some(dir.display().to_string()),
-        active: true,
-        ..Default::default()
-    };
+    let spec = rustango::tenancy::DbServerSpec::default()
+        .with_name("files".into())
+        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_sqlite_dir(Some(dir.display().to_string()))
+        .with_active(true);
     rustango::tenancy::db_server::add(&b.pools.registry_pool(), &spec, None)
         .await
         .expect("save the server");
@@ -895,10 +890,7 @@ async fn the_console_cannot_activate_a_half_made_tenant() {
     let slug = unique("activated");
     half_made(&b, &holder, &slug, "evt-activated", true).await;
     let registry = b.pools.registry_pool();
-    let patch = OrgPatch {
-        active: Some(true),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default().with_active(Some(true));
     let err = apply(&registry, &slug, &patch)
         .await
         .expect_err("activating a half-made tenant");
@@ -917,10 +909,7 @@ async fn a_retry_does_not_revive_a_tenant_edited_while_active() {
     let org_id = half_made(&b, &holder, &slug, "evt-edited", true).await;
     let registry = b.pools.registry_pool();
     set_active_raw(&b, org_id, true).await;
-    let patch = OrgPatch {
-        display_name: Some("Renamed".into()),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default().with_display_name(Some("Renamed".into()));
     apply(&registry, &slug, &patch).await.expect("console edit");
     set_active_raw(&b, org_id, false).await;
 

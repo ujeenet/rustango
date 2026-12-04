@@ -269,11 +269,9 @@ use rustango::sql::sqlx::Database;
 use rustango::tenancy::TenantPoolsConfig;
 
 fn sized<DB: Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
-    b.tenant_pools(TenantPoolsConfig {
-        max_cached_database_pools: 200,
-        database_pool_max_connections: 4,
-        ..Default::default()
-    })
+    b.tenant_pools(TenantPoolsConfig::default()
+        .with_max_cached_database_pools(200)
+        .with_database_pool_max_connections(4))
 }
 ```
 

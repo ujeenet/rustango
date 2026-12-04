@@ -53,6 +53,8 @@ pub fn client() -> Client {
 fn install_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // ring on purpose (no aws-lc in the tree); rustls 0.23.48 deprecates it for lacking post-quantum kx.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

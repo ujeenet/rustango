@@ -99,6 +99,7 @@ enum SecureFrom {
 /// Configuration for the CSRF layer. All fields have sensible
 /// defaults; override only what diverges.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CsrfConfig {
     /// Cookie name. Default `"rustango_csrf"`.
     pub cookie_name: String,
@@ -180,6 +181,17 @@ pub struct CsrfConfig {
     /// token. Default `["/__csp-report"]`.
     pub report_paths: Vec<String>,
 }
+
+with_setters!(CsrfConfig {
+    with_cookie_name => cookie_name: String,
+    with_header_name => header_name: String,
+    with_secure => secure: bool,
+    with_exempt_prefixes => exempt_prefixes: Vec<String>,
+    with_exempt_paths => exempt_paths: Vec<String>,
+    with_token_api_prefixes => token_api_prefixes: Vec<String>,
+    with_require_csrf_on_query => require_csrf_on_query: bool,
+    with_report_paths => report_paths: Vec<String>,
+});
 
 impl Default for CsrfConfig {
     fn default() -> Self {

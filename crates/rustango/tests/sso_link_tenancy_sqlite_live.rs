@@ -1783,10 +1783,9 @@ async fn member_domain_rule_refuses_before_provisioning() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let member = |sub: &'static str, email: &'static str| {
         let app = app.clone();
@@ -2615,10 +2614,9 @@ async fn member_callback_signs_in_by_link_only() {
             .any(|c| c.starts_with(&format!("{MEMBER_COOKIE}="))),
         "default config provisioned a stranger"
     );
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let member = |sub: &'static str, email: &'static str| {
         let app = app.clone();
@@ -2683,10 +2681,9 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let begin = send(
         &app,
@@ -2835,10 +2832,9 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         take(),
         ["failed:member_sso:InvalidCredentials:new@example.com:acme"]
     );
-    let open = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let open = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     handshake(&open, &host, "/auth", "corp").await;
     assert_eq!(take(), ["in:member_sso:new:acme"]);
@@ -3380,10 +3376,9 @@ async fn the_member_session_ttl_is_the_shortest() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-new", "new@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
@@ -3852,10 +3847,9 @@ async fn the_member_landing_is_sealed_at_begin() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-m", "m@example.com");
     let host = &env.tenants[0].host;
@@ -3953,10 +3947,9 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let members = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let members = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-m", "m@example.com");
     let member_session = |r: &axum::response::Response| {
@@ -4525,10 +4518,9 @@ async fn member_sso_ignores_the_landing_rules() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-mem", "mem@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
@@ -4557,11 +4549,8 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
-    .layer(axum::Extension(ctx));
+    let app = member_sso_router(MemberAuthConfig::default().with_auto_provision(true))
+        .layer(axum::Extension(ctx));
     env.idp.assert("sub-dflt", "dflt@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
     assert!(

@@ -117,10 +117,7 @@ async fn edit_refuses_a_host_claimed_meanwhile(pool: &Pool) {
     let slug = name("edit-b");
     org(pool, &slug).await;
     let host = format!("{}.example.test", name("edit"));
-    let patch = OrgPatch {
-        host_pattern: Some(host.clone()),
-        ..OrgPatch::default()
-    };
+    let patch = OrgPatch::default().with_host_pattern(Some(host.clone()));
     let (p, s) = (pool.clone(), slug.clone());
     let r = racing_an_extra_host(
         pool,
@@ -139,14 +136,12 @@ async fn create_refuses_a_host_claimed_meanwhile(pool: &Pool) {
     let host = format!("{}.example.test", name("create"));
     // A database of the registry's backend: another backend's URL is refused.
     let (backend, database_url, _scratch) = tenant_db(pool).await;
-    let opts = CreateTenantOpts {
-        mode: StorageMode::Database,
-        backend: Some(backend),
-        database_url: Some(database_url),
-        host_pattern: Some(host.clone()),
-        no_migrate: true,
-        ..CreateTenantOpts::default()
-    };
+    let opts = CreateTenantOpts::default()
+        .with_mode(StorageMode::Database)
+        .with_backend(Some(backend))
+        .with_database_url(Some(database_url))
+        .with_host_pattern(Some(host.clone()))
+        .with_no_migrate(true);
     let (p, s) = (pool.clone(), slug.clone());
     let create = async move {
         let dir = std::path::Path::new("no-migrations");
@@ -201,10 +196,8 @@ async fn two_base_claims_at_once_one_wins(pool: &Pool) {
     org(pool, &a).await;
     org(pool, &b).await;
     for i in 0..5 {
-        let patch = OrgPatch {
-            host_pattern: Some(format!("{}-{i}.example.test", name("base"))),
-            ..OrgPatch::default()
-        };
+        let patch = OrgPatch::default()
+            .with_host_pattern(Some(format!("{}-{i}.example.test", name("base"))));
         let (ra, rb) = tokio::join!(apply(pool, &a, &patch), apply(pool, &b, &patch));
         one_wins(
             &ra,
@@ -244,9 +237,8 @@ async fn two_edits_at_once_one_wins(pool: &Pool, tag: &str, patch: impl Fn(usize
 /// Two tenants take one free path prefix at once: only one gets it.
 async fn two_prefix_claims_at_once_one_wins(pool: &Pool) {
     let tag = name("pfx");
-    two_edits_at_once_one_wins(pool, "pfx", |i| OrgPatch {
-        path_prefix: Some(format!("/{tag}-{i}")),
-        ..OrgPatch::default()
+    two_edits_at_once_one_wins(pool, "pfx", |i| {
+        OrgPatch::default().with_path_prefix(Some(format!("/{tag}-{i}")))
     })
     .await;
 }
@@ -260,9 +252,8 @@ async fn two_port_claims_at_once_one_wins(pool: &Pool) {
         .subsec_micros()
         % 1_000;
     let base = 20_000 + run * 10 + port_offset(pool);
-    two_edits_at_once_one_wins(pool, "port", |i| OrgPatch {
-        port: Some((base as usize + i).to_string()),
-        ..OrgPatch::default()
+    two_edits_at_once_one_wins(pool, "port", |i| {
+        OrgPatch::default().with_port(Some((base as usize + i).to_string()))
     })
     .await;
 }

@@ -628,11 +628,9 @@ impl Cli {
     ///
     /// rustango::manage::Cli::new()
     ///     .tenancy()
-    ///     .with_tenant_pools(TenantPoolsConfig {
-    ///         database_pool_max_connections: 4,
-    ///         max_cached_database_pools: 200,
-    ///         ..Default::default()
-    ///     });
+    ///     .with_tenant_pools(TenantPoolsConfig::default()
+    ///         .with_database_pool_max_connections(4)
+    ///         .with_max_cached_database_pools(200));
     /// ```
     ///
     /// Past `max_cached_database_pools` the most idle tenant is
@@ -781,10 +779,7 @@ impl Cli {
     /// ```ignore
     /// rustango::manage::Cli::new()
     ///     .api(urls::api())
-    ///     .with_csrf_config(rustango::forms::csrf::CsrfConfig {
-    ///         secure: true,
-    ///         ..Default::default()
-    ///     })
+    ///     .with_csrf_config(rustango::forms::csrf::CsrfConfig::default().with_secure(true))
     ///     .run().await
     /// ```
     #[cfg(feature = "csrf")]

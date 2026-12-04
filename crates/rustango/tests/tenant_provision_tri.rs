@@ -170,21 +170,16 @@ impl Env {
 
     /// [`Self::add_server`] logging in as `user` / `password` instead.
     async fn add_server_as(&self, name: &str, login: Option<(&str, &str)>) {
-        let base = DbServerSpec {
-            name: name.into(),
-            backend: self.backend(),
-            active: true,
-            ..DbServerSpec::default()
-        };
+        let base = DbServerSpec::default()
+            .with_name(name.into())
+            .with_backend(self.backend())
+            .with_active(true);
         if !self.server_backend() {
             let dir = match login {
                 Some(_) => self.tmp.path().join("no-such-dir"),
                 None => self.dir("tenants"),
             };
-            let spec = DbServerSpec {
-                sqlite_dir: Some(dir.display().to_string()),
-                ..base
-            };
+            let spec = base.with_sqlite_dir(Some(dir.display().to_string()));
             db_server::add(&self.registry, &spec, None)
                 .await
                 .expect("add server");
@@ -196,18 +191,16 @@ impl Env {
         let (user, pw) = login.unwrap_or((admin, admin_pw));
         let authority = rest.split(['/', '?']).next().unwrap();
         let (host, port) = authority.rsplit_once(':').unwrap();
-        let spec = DbServerSpec {
-            host: Some(host.into()),
-            port: Some(port.parse().unwrap()),
-            admin_user: Some(user.into()),
+        let spec = base
+            .with_host(Some(host.into()))
+            .with_port(Some(port.parse().unwrap()))
+            .with_admin_user(Some(user.into()))
             // CI Postgres has no TLS; a new MySQL login signs in over TLS only (no RSA).
-            tls: Some(if self.backend() == BackendKind::MySql {
+            .with_tls(Some(if self.backend() == BackendKind::MySql {
                 TlsMode::Prefer
             } else {
                 TlsMode::Disable
-            }),
-            ..base
-        };
+            }));
         let pw = LoginPassword::new(pw).unwrap();
         db_server::add(&self.registry, &spec, Some(&pw))
             .await
@@ -845,10 +838,7 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
     let admin =
         |name: &str| rustango::tenancy::FirstAdmin::new("ann@acme.test", Some(name)).unwrap();
 
-    let req = ProvisionRequest {
-        first_admin: Some(admin("taken")),
-        ..ProvisionRequest::on_server(&a, "main")
-    };
+    let req = ProvisionRequest::on_server(&a, "main").with_first_admin(Some(admin("taken")));
     let err = env
         .provision(&env.dir("taken"), &req)
         .await
@@ -865,10 +855,7 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
     assert!(steps.iter().any(|s| s == "rollback:ok"), "{steps:?}");
     assert!(!steps.iter().any(|s| s == "activate:ok"), "{steps:?}");
 
-    let req = ProvisionRequest {
-        first_admin: Some(admin("ann")),
-        ..ProvisionRequest::on_server(&a, "main")
-    };
+    let req = ProvisionRequest::on_server(&a, "main").with_first_admin(Some(admin("ann")));
     if let Err(e) = env.provision(&env.dir("good"), &req).await {
         panic!("retry: {e}: {:?}", env.steps(&a).await);
     }
@@ -1105,13 +1092,11 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
-        let spec = DbServerSpec {
-            name: "main".into(),
-            backend: BackendKind::Sqlite,
-            active: true,
-            sqlite_dir: Some(ro.display().to_string()),
-            ..DbServerSpec::default()
-        };
+        let spec = DbServerSpec::default()
+            .with_name("main".into())
+            .with_backend(BackendKind::Sqlite)
+            .with_active(true)
+            .with_sqlite_dir(Some(ro.display().to_string()));
         db_server::add(&env.registry, &spec, None).await.unwrap();
     }
     let has_all = |text: &str| {
@@ -1391,15 +1376,12 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
     env.clean(&[&a]).await;
     env.add_server("main").await;
     let good = env.dir("good");
-    let opts = || CreateTenantOpts {
-        mode: StorageMode::Database,
-        database_server: Some("main".into()),
-        ..CreateTenantOpts::default()
+    let opts = || {
+        CreateTenantOpts::default()
+            .with_mode(StorageMode::Database)
+            .with_database_server(Some("main".into()))
     };
-    let both = CreateTenantOpts {
-        database_url: Some("x".into()),
-        ..opts()
-    };
+    let both = opts().with_database_url(Some("x".into()));
     let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, rustango::testkit::routed_opts(&a, both)).await)
         .expect_err("both sources");
     assert!(err.to_string().contains("not both"), "{err}");
@@ -1408,10 +1390,7 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
     } else {
         BackendKind::Postgres
     };
-    let wrong = CreateTenantOpts {
-        backend: Some(other),
-        ..opts()
-    };
+    let wrong = opts().with_backend(Some(other));
     let err = typed!(env.registry, p => create_tenant(&p, &env.url, &good, &a, rustango::testkit::routed_opts(&a, wrong)).await)
         .expect_err("another backend");
     assert!(err.to_string().contains("registry runs on"), "{err}");
@@ -1700,11 +1679,9 @@ async fn the_api_runs_the_engine_steps(pool: &Pool) {
     let a = slug("apisteps");
     env.clean(&[&a]).await;
     env.add_server("main").await;
-    let opts = CreateTenantOpts {
-        mode: StorageMode::Database,
-        database_server: Some("main".into()),
-        ..CreateTenantOpts::default()
-    };
+    let opts = CreateTenantOpts::default()
+        .with_mode(StorageMode::Database)
+        .with_database_server(Some("main".into()));
     let root = project_root(&env);
     typed!(env.registry, p => create_tenant(&p, &env.url, &root, &a, rustango::testkit::routed_opts(&a, opts)).await).expect("created");
     let url = assert_provisioned(&env, &a).await;

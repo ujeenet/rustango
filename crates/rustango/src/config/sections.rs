@@ -11,6 +11,7 @@ use serde::Deserialize;
 /// `config/{env}_settings.toml`, then `RUSTANGO__*` env vars.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct Settings {
     /// `[database]`: connection URL, pool sizing, TLS.
     pub database: DatabaseSettings,
@@ -72,6 +73,27 @@ pub struct Settings {
     /// `[migrate]`: engine v2 migrate behaviour.
     pub migrate: MigrateSettings,
 }
+
+with_setters!(Settings {
+    with_database => database: DatabaseSettings,
+    with_admin => admin: AdminSettings,
+    with_tenancy => tenancy: TenancySettings,
+    with_cache => cache: CacheSettings,
+    with_jobs => jobs: JobsSettings,
+    with_mail => mail: MailSettings,
+    with_server => server: ServerSettings,
+    with_auth => auth: AuthSettings,
+    with_brand => brand: BrandSettings,
+    with_security => security: SecuritySettings,
+    with_routes => routes: RoutesSettings,
+    with_audit => audit: AuditSettings,
+    with_logging => logging: LoggingSettings,
+    with_i18n => i18n: I18nSettings,
+    with_mcp => mcp: McpSettings,
+    with_storage => storage: StorageSettings,
+    with_errors => errors: ErrorsSettings,
+    with_migrate => migrate: MigrateSettings,
+});
 
 impl Settings {
     /// The cargo features compiled into this build. Handy on version
@@ -150,6 +172,7 @@ impl Settings {
 /// ```
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct McpSettings {
     /// Where you nest the MCP router. Default `/mcp`. `Cli` exempts the MCP
     /// endpoints under it from CSRF; the router itself does not read it.
@@ -168,6 +191,16 @@ pub struct McpSettings {
     /// it when a tool takes inline data, such as base64 uploads.
     pub max_body_bytes: Option<usize>,
 }
+
+with_setters!(McpSettings {
+    with_prefix => prefix: Option<String>,
+    with_token_ttl_secs => token_ttl_secs: Option<i64>,
+    with_enable_sse => enable_sse: Option<bool>,
+    with_allowed_origins => allowed_origins: Vec<String>,
+    with_rate_limit_per_minute => rate_limit_per_minute: Option<u32>,
+    with_max_tools_listed => max_tools_listed: Option<usize>,
+    with_max_body_bytes => max_body_bytes: Option<usize>,
+});
 
 impl McpSettings {
     /// Mount prefix, defaulting to `/mcp`.
@@ -331,6 +364,7 @@ fn canonicalize_backend(raw: &str) -> &'static str {
 /// field that is not `None`. Builder calls made after that still win.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct AdminSettings {
     /// Tables the admin shows. Empty means every registered model.
     pub allowed_tables: Vec<String>,
@@ -357,16 +391,31 @@ pub struct AdminSettings {
     pub url_prefix: Option<String>,
 }
 
+with_setters!(AdminSettings {
+    with_allowed_tables => allowed_tables: Vec<String>,
+    with_read_only_tables => read_only_tables: Vec<String>,
+    with_title => title: Option<String>,
+    with_subtitle => subtitle: Option<String>,
+    with_logo_url => logo_url: Option<String>,
+    with_theme_mode => theme_mode: Option<String>,
+    with_url_prefix => url_prefix: Option<String>,
+});
+
 /// Host-wide tenancy settings. Per-tenant resolver config lives on
 /// the `Org` row in the registry.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct TenancySettings {
     /// Apex domain for subdomain-based tenant resolution. Applied by
     /// `Cli::with_settings`; the `RUSTANGO_APEX_DOMAIN` env var wins
     /// over it, as `RUSTANGO_BIND` does over `[server] bind`.
     pub apex_domain: Option<String>,
 }
+
+with_setters!(TenancySettings {
+    with_apex_domain => apex_domain: Option<String>,
+});
 
 /// Which cache backend to build. User-wired: the framework builds no
 /// cache from it; pass it to [`crate::cache::from_settings_async`].
@@ -406,6 +455,7 @@ pub struct CacheSettings {
 /// pass it to `jobs::inmemory_from_settings` yourself.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JobsSettings {
     /// Which queue to use. Only `jobs::inmemory_from_settings` reads
     /// this, and it builds an in-memory queue whatever the value, so
@@ -416,10 +466,16 @@ pub struct JobsSettings {
     pub concurrency: Option<u32>,
 }
 
+with_setters!(JobsSettings {
+    with_backend => backend: Option<String>,
+    with_concurrency => concurrency: Option<u32>,
+});
+
 /// Mailer. User-wired: read by `email::from_settings`, which you call,
 /// and by the `sendtestemail` verb. No framework mail path builds one.
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct MailSettings {
     /// `"smtp"`, `"console"` (the dev default) or `"memory"` (tests).
     pub backend: Option<String>,
@@ -468,6 +524,22 @@ pub struct MailSettings {
     /// resolver returns an error.
     pub file_email_dir: Option<std::path::PathBuf>,
 }
+
+with_setters!(MailSettings {
+    with_backend => backend: Option<String>,
+    with_smtp_host => smtp_host: Option<String>,
+    with_smtp_port => smtp_port: Option<u16>,
+    with_smtp_username => smtp_username: Option<String>,
+    with_smtp_password => smtp_password: Option<String>,
+    with_smtp_tls => smtp_tls: Option<String>,
+    with_smtp_timeout_secs => smtp_timeout_secs: Option<u64>,
+    with_from_address => from_address: Option<String>,
+    with_server_email => server_email: Option<String>,
+    with_email_subject_prefix => email_subject_prefix: Option<String>,
+    with_admins => admins: Vec<String>,
+    with_managers => managers: Vec<String>,
+    with_file_email_dir => file_email_dir: Option<std::path::PathBuf>,
+});
 
 /// Named storage disks, built into a registry by
 /// `storage::StorageRegistry::from_settings`.
@@ -605,6 +677,7 @@ impl ServerSettings {
 /// an upgrade changes nothing on its own.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct AuthSettings {
     /// JWT lifetimes. User-wired: only
     /// `auth_routes::Config::with_jwt_settings` reads it, which you call.
@@ -643,10 +716,26 @@ pub struct AuthSettings {
     pub login_field: Option<crate::auth::login_field::LoginField>,
 }
 
+with_setters!(AuthSettings {
+    with_jwt => jwt: JwtSettings,
+    with_argon2_memory_kib => argon2_memory_kib: Option<u32>,
+    with_argon2_iterations => argon2_iterations: Option<u32>,
+    with_argon2_parallelism => argon2_parallelism: Option<u32>,
+    with_lockout_threshold => lockout_threshold: Option<u32>,
+    with_lockout_duration_secs => lockout_duration_secs: Option<u64>,
+    with_login_ip_limit => login_ip_limit: Option<u32>,
+    with_login_ip_window_secs => login_ip_window_secs: Option<u64>,
+    with_login_global_limit => login_global_limit: Option<u32>,
+    with_login_global_window_secs => login_global_window_secs: Option<u64>,
+    with_hash_wait_ms => hash_wait_ms: Option<u64>,
+    with_login_field => login_field: Option<crate::auth::login_field::LoginField>,
+});
+
 /// JWT lifetimes. The defaults match
 /// `rustango::tenancy::auth_routes::Config::default()`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JwtSettings {
     /// Access-token TTL in seconds. Default `900` (15 min).
     pub access_ttl_secs: Option<u64>,
@@ -654,12 +743,18 @@ pub struct JwtSettings {
     pub refresh_ttl_secs: Option<u64>,
 }
 
+with_setters!(JwtSettings {
+    with_access_ttl_secs => access_ttl_secs: Option<u64>,
+    with_refresh_ttl_secs => refresh_ttl_secs: Option<u64>,
+});
+
 /// Display strings for the operator console, and the plain admin's
 /// fallback. These also come from `RUSTANGO_OPERATOR_*` env vars;
 /// putting them in TOML makes per-tier branding easier, such as a
 /// different logo in staging. Per-tenant branding stays on the `Org` row.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct BrandSettings {
     /// Name shown in the operator console and admin, such as
     /// `"Acme Operator"`. Default `"Rustango"`.
@@ -682,6 +777,15 @@ pub struct BrandSettings {
     pub theme_mode: Option<String>,
 }
 
+with_setters!(BrandSettings {
+    with_name => name: Option<String>,
+    with_tagline => tagline: Option<String>,
+    with_logo_url => logo_url: Option<String>,
+    with_logo_path => logo_path: Option<std::path::PathBuf>,
+    with_primary_color => primary_color: Option<String>,
+    with_theme_mode => theme_mode: Option<String>,
+});
+
 /// `[errors]`: HTML pages for 4xx/5xx responses. Read by `Cli` and
 /// `rustango::http::error_pages::ErrorPagesLayer::from_settings`.
 ///
@@ -693,6 +797,7 @@ pub struct BrandSettings {
 /// ```
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ErrorsSettings {
     /// Turn the error pages on. Default `false`.
     pub enabled: Option<bool>,
@@ -702,11 +807,18 @@ pub struct ErrorsSettings {
     pub htmx_target: Option<String>,
 }
 
+with_setters!(ErrorsSettings {
+    with_enabled => enabled: Option<bool>,
+    with_templates => templates: Option<String>,
+    with_htmx_target => htmx_target: Option<String>,
+});
+
 /// Security headers, CSP and CORS. The defaults match
 /// `SecurityHeadersLayer::strict()`. Override single fields in dev or
 /// staging, for example to allow inline scripts locally.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SecuritySettings {
     /// `"strict"` (default), `"relaxed"`, `"dev"`, `"none"`. Picks
     /// the [`SecurityHeadersLayer`](crate::middleware::security_headers::SecurityHeadersLayer)
@@ -764,6 +876,22 @@ pub struct SecuritySettings {
     pub secure_cookies: Option<bool>,
 }
 
+with_setters!(SecuritySettings {
+    with_headers_preset => headers_preset: Option<String>,
+    with_csp => csp: Option<String>,
+    with_hsts_max_age_secs => hsts_max_age_secs: Option<u64>,
+    with_cors_allowed_origins => cors_allowed_origins: Vec<String>,
+    with_cors_allowed_headers => cors_allowed_headers: Vec<String>,
+    with_cors_expose_headers => cors_expose_headers: Vec<String>,
+    with_cors_allow_credentials => cors_allow_credentials: Option<bool>,
+    with_allowed_hosts => allowed_hosts: Vec<String>,
+    with_csrf_trusted_origins => csrf_trusted_origins: Vec<String>,
+    with_secure_ssl_redirect => secure_ssl_redirect: Option<bool>,
+    with_secure_redirect_exempt => secure_redirect_exempt: Vec<String>,
+    with_secure_proxy_ssl_header => secure_proxy_ssl_header: Vec<String>,
+    with_secure_cookies => secure_cookies: Option<bool>,
+});
+
 /// URL prefixes for the framework's built-in routes, so the admin
 /// path can move without a code change.
 ///
@@ -773,6 +901,7 @@ pub struct SecuritySettings {
 /// without listing each field.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct RoutesSettings {
     /// `true` applies `RouteConfig::legacy()`, the `__`-prefixed
     /// names, before the per-field overrides below. Default `false`.
@@ -795,9 +924,22 @@ pub struct RoutesSettings {
     pub impersonation_handoff_url: Option<String>,
 }
 
+with_setters!(RoutesSettings {
+    with_legacy_preset => legacy_preset: Option<bool>,
+    with_login_url => login_url: Option<String>,
+    with_logout_url => logout_url: Option<String>,
+    with_admin_url => admin_url: Option<String>,
+    with_audit_url => audit_url: Option<String>,
+    with_static_url => static_url: Option<String>,
+    with_brand_url => brand_url: Option<String>,
+    with_change_password_url => change_password_url: Option<String>,
+    with_impersonation_handoff_url => impersonation_handoff_url: Option<String>,
+});
+
 /// How long audit rows are kept, and what is redacted.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct AuditSettings {
     /// Retention in days: what `manage audit-cleanup` prunes to when given
     /// neither `--days` nor `--keep-last`. Schedule that verb; nothing
@@ -808,6 +950,11 @@ pub struct AuditSettings {
     /// `api_key`, `access_token`, `refresh_token` and `signature`.
     pub redact_query_params: Vec<String>,
 }
+
+with_setters!(AuditSettings {
+    with_retention_days => retention_days: Option<u32>,
+    with_redact_query_params => redact_query_params: Vec<String>,
+});
 
 /// Logging: level, format and an optional rolling file. Feeds
 /// [`crate::logging::Setup::from_settings`], the same builder you
@@ -895,6 +1042,7 @@ pub struct LoggingSettings {
 /// `Translator::new(Locale::new("en"))` still works at runtime.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct I18nSettings {
     /// The locale used when nothing else picks one: no URL prefix,
     /// cookie or Accept-Language match. `None` means `"en"`.
@@ -920,6 +1068,13 @@ pub struct I18nSettings {
     /// "fr-CA, then fr, then pt, then en".
     pub fallback_chain: Vec<String>,
 }
+
+with_setters!(I18nSettings {
+    with_default_locale => default_locale: Option<String>,
+    with_languages => languages: Vec<String>,
+    with_locale_paths => locale_paths: Vec<String>,
+    with_fallback_chain => fallback_chain: Vec<String>,
+});
 
 /// `Some("<redacted>")` for a set secret: `{:?}` of the settings must not print it.
 fn redacted(v: &Option<String>) -> Option<&'static str> {

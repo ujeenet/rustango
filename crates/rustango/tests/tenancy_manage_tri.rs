@@ -105,13 +105,11 @@ impl Env {
     /// registry's own database is refused (#2320).
     async fn tenant_opts(&mut self, tag: &str) -> CreateTenantOpts {
         let org = self.own_tenant(tag).await;
-        CreateTenantOpts {
-            mode: org.storage_mode,
-            backend: Some(self.backend()),
-            database_url: org.database_url,
-            schema_name: org.schema_name,
-            ..CreateTenantOpts::default()
-        }
+        CreateTenantOpts::default()
+            .with_mode(org.storage_mode)
+            .with_backend(Some(self.backend()))
+            .with_database_url(org.database_url)
+            .with_schema_name(org.schema_name)
     }
 
     /// An unsaved, active tenant with a ledger of its own: a PG schema, a
@@ -235,10 +233,9 @@ impl Env {
     }
 
     fn db_request(&self, slug: &str, url: &str) -> ProvisionRequest {
-        rustango::testkit::routed(ProvisionRequest {
-            backend: Some(self.backend()),
-            ..ProvisionRequest::database(slug, url)
-        })
+        rustango::testkit::routed(
+            ProvisionRequest::database(slug, url).with_backend(Some(self.backend())),
+        )
     }
 
     async fn provision(
@@ -600,26 +597,22 @@ async fn schema_exists(pool: &Pool, schema: &str) -> bool {
 }
 
 fn schema_opts(backend: BackendKind, schema: &str) -> CreateTenantOpts {
-    CreateTenantOpts {
-        mode: StorageMode::Schema,
-        backend: Some(backend),
-        schema_name: Some(schema.to_owned()),
-        no_migrate: true,
-        ..CreateTenantOpts::default()
-    }
+    CreateTenantOpts::default()
+        .with_mode(StorageMode::Schema)
+        .with_backend(Some(backend))
+        .with_schema_name(Some(schema.to_owned()))
+        .with_no_migrate(true)
 }
 
 #[cfg(feature = "postgres")]
 fn schema_request(slug: &str, schema: &str, host: Option<String>) -> ProvisionRequest {
-    ProvisionRequest {
-        backend: Some(BackendKind::Postgres),
-        host_pattern: host.or_else(|| Some(format!("{slug}.localhost"))),
-        run_migrations: false,
-        ..ProvisionRequest::new(
-            slug,
-            rustango::tenancy::provision::TenantStorage::Schema(Some(schema.to_owned())),
-        )
-    }
+    ProvisionRequest::new(
+        slug,
+        rustango::tenancy::provision::TenantStorage::Schema(Some(schema.to_owned())),
+    )
+    .with_backend(Some(BackendKind::Postgres))
+    .with_host_pattern(host.or_else(|| Some(format!("{slug}.localhost"))))
+    .with_run_migrations(false)
 }
 
 /// #2394 — a schema-mode tenant does not adopt a schema that exists. Off
@@ -788,10 +781,8 @@ async fn create_tenant_releases_its_schema_on_a_failed_insert(pool: &Pool) {
     #[cfg(feature = "postgres")]
     {
         let host = "race.example.test";
-        let opts = CreateTenantOpts {
-            host_pattern: Some(host.to_owned()),
-            ..schema_opts(BackendKind::Postgres, "race")
-        };
+        let opts =
+            schema_opts(BackendKind::Postgres, "race").with_host_pattern(Some(host.to_owned()));
         let (registry, url) = (env.registry.clone(), env.url.clone());
         let r = losing_the_insert(&env, host, "race", async move {
             typed!(registry, p => create_tenant(&p, &url, Path::new("none"), "race", opts).await)
@@ -877,10 +868,7 @@ async fn concurrent_creates_never_share_a_schema(pool: &Pool) {
         };
         let api = async {
             barrier.wait().await;
-            let opts = CreateTenantOpts {
-                schema_name: api_schema,
-                ..schema_opts(BackendKind::Postgres, "unused")
-            };
+            let opts = schema_opts(BackendKind::Postgres, "unused").with_schema_name(api_schema);
             env.create(Path::new("none"), &api_slug, opts)
                 .await
                 .map(drop)
@@ -1068,12 +1056,10 @@ async fn provision_resolves_an_env_reference(pool: &Pool) {
 /// `api::create_tenant` probes before it writes, like the provisioner.
 async fn create_tenant_probes_before_writing(pool: &Pool) {
     let env = Env::new(pool).await;
-    let opts = CreateTenantOpts {
-        mode: StorageMode::Database,
-        backend: Some(env.backend()),
-        database_url: Some(env.unreachable_url()),
-        ..CreateTenantOpts::default()
-    };
+    let opts = CreateTenantOpts::default()
+        .with_mode(StorageMode::Database)
+        .with_backend(Some(env.backend()))
+        .with_database_url(Some(env.unreachable_url()));
     let err = env
         .create(&env.dir("migrations"), "unreach", opts)
         .await
@@ -1254,10 +1240,7 @@ async fn the_registry_under_an_alias_is_refused(pool: &Pool) {
         alias, env.url,
         "the URL names neither localhost nor 127.0.0.1"
     );
-    let request = ProvisionRequest {
-        run_migrations: false,
-        ..env.db_request("alias", &alias)
-    };
+    let request = env.db_request("alias", &alias).with_run_migrations(false);
     let dir = env.dir("migrations");
     let err = typed!(env.registry, p => rustango::tenancy::provision::provision_tenant_recorded(
         &p, &env.url, &dir, &request, None, None, None,
@@ -2157,11 +2140,11 @@ fn port_routing_lock() -> &'static tokio::sync::Mutex<()> {
 async fn create_port_only(pool: &Pool, tag: &str, on: bool) -> (Env, Result<Org, TenancyError>) {
     let mut env = Env::new(pool).await;
     let dir = env.dir("migrations");
-    let opts = CreateTenantOpts {
-        port: Some(8443),
-        no_migrate: true,
-        ..env.tenant_opts(tag).await
-    };
+    let opts = env
+        .tenant_opts(tag)
+        .await
+        .with_port(Some(8443))
+        .with_no_migrate(true);
     let _g = port_routing_lock().lock().await;
     if on {
         std::env::set_var("RUSTANGO_TENANT_PORT_ROUTING", "1");

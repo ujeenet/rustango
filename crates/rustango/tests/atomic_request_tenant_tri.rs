@@ -139,13 +139,11 @@ fn org(slug: &str, storage: &str, backend: &str, url: Option<String>) -> Org {
 
 /// A cache of one pool per kind, so one lookup for another tenant evicts.
 fn cap_one() -> TenantPoolsConfig {
-    TenantPoolsConfig {
-        max_cached_database_pools: 1,
-        max_cached_scoped_pools: 1,
-        scoped_pool_max_connections: 8,
-        schema_tenant_roles: false,
-        ..TenantPoolsConfig::default()
-    }
+    TenantPoolsConfig::default()
+        .with_max_cached_database_pools(1)
+        .with_max_cached_scoped_pools(1)
+        .with_scoped_pool_max_connections(8)
+        .with_schema_tenant_roles(false)
 }
 
 async fn migrate_registry<DB: sqlx::Database>(pools: &TenantPools<DB>, url: &str)
@@ -238,10 +236,7 @@ async fn refuses_an_uncached_pool<DB: sqlx::Database>(registry: sqlx::Pool<DB>, 
 where
     Pool: From<sqlx::Pool<DB>>,
 {
-    let cfg = TenantPoolsConfig {
-        max_cached_database_pools: 0,
-        ..cap_one()
-    };
+    let cfg = cap_one().with_max_cached_database_pools(0);
     let built = rustango::server::Builder::from_pool(registry, url, "localhost")
         .tenant_pools(cfg)
         .atomic_requests(AtomicRequests::new())

@@ -60,7 +60,8 @@ How you build an object depends on what it needs. There are a few standard shape
 |---|---|---|
 | `T::new()` | Minimal — no required dependencies | `InMemoryCache::new()`, `Validator::new()` |
 | `T::new(arg)` | One required dependency | `EnvSecrets::with_prefix(s)`, `RedisCache::new(url)` |
-| `T::with_X(arg)` | Builder-style override after `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s).with_access_ttl(60)` |
+| `T::with_X(arg)` | Builder-style override after `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s)
+    .with_access_ttl(60)` |
 | `T::from_X(arg)` | Convert FROM Y | `TotpSecret::from_base32(s)`, `Locale::new(s)` (sometimes `from_str`) |
 | `T::for_Y(arg)` | Build T scoped to a specific Y | `ViewSet::for_model(schema, &fields)` |
 
@@ -242,12 +243,11 @@ Use when:
 ### Config struct: set fields directly, fall back to `Default`
 
 ```rust
-let e = Email {
-    to: vec!["ada@example.com".into()],
-    subject: "Welcome".into(),
-    body: "Hello".into(),
-    ..Default::default()
-};
+let mut e = Email::default()
+    .with_to(vec!["ada@example.com".into()])
+    .with_subject("Welcome".into())
+    .with_body("Hello".into());
+e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
 Use when:

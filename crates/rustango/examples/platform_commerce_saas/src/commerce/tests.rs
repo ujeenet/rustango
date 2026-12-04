@@ -200,8 +200,8 @@ impl rustango::tenancy::OrgResolver for OneTenant {
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
-    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};
 
@@ -219,10 +219,7 @@ async fn api_app(url: &str, backend: &str) -> axum::Router {
         session_secret: SessionSecret::from_bytes(vec![1; 32]),
         operator_secret: SessionSecret::from_bytes(vec![2; 32]),
     });
-    let auth = JwtAuth::new(Config {
-        session_secret: Some(vec![3; 32]),
-        ..Config::default()
-    });
+    let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![3; 32])));
     let state = super::urls::AppState {
         queues: std::sync::Arc::default(),
         fail_ratio_pct: 0,
@@ -313,8 +310,8 @@ async fn anonymous_api_writes_are_refused() {
 async fn order_writes_need_the_change_codename() {
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
-    use rustango::core::Model as _;
     use rustango::auth::permissions;
+    use rustango::core::Model as _;
     use tower::ServiceExt as _;
 
     let Some((url, backend)) = tenant_db("perm") else {

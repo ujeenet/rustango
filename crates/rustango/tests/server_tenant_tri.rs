@@ -164,17 +164,12 @@ impl Env {
 
     /// Save server `name` as `login`, else the live admin; a directory on SQLite.
     async fn add_server_as(&self, name: &str, login: Option<(&str, &str)>) {
-        let base = DbServerSpec {
-            name: name.into(),
-            backend: self.backend(),
-            active: true,
-            ..DbServerSpec::default()
-        };
+        let base = DbServerSpec::default()
+            .with_name(name.into())
+            .with_backend(self.backend())
+            .with_active(true);
         if !self.server_backend() {
-            let spec = DbServerSpec {
-                sqlite_dir: Some(self.dir("tenants").display().to_string()),
-                ..base
-            };
+            let spec = base.with_sqlite_dir(Some(self.dir("tenants").display().to_string()));
             db_server::add(&self.registry, &spec, None)
                 .await
                 .expect("add server");
@@ -182,18 +177,16 @@ impl Env {
         }
         let (admin, admin_pw, host, port) = self.admin_parts();
         let (user, pw) = login.unwrap_or((&admin, &admin_pw));
-        let spec = DbServerSpec {
-            host: Some(host),
-            port: Some(port),
-            admin_user: Some(user.into()),
-            // No RSA in the driver: a new MySQL login signs in over TLS only.
-            tls: Some(if self.backend() == BackendKind::MySql {
+        let spec = base
+            .with_host(Some(host))
+            .with_port(Some(port))
+            .with_admin_user(Some(user.into()))
+            // CI Postgres has no TLS; a new MySQL login signs in over TLS only (no RSA).
+            .with_tls(Some(if self.backend() == BackendKind::MySql {
                 TlsMode::Prefer
             } else {
                 TlsMode::Disable
-            }),
-            ..base
-        };
+            }));
         let pw = LoginPassword::new(pw).unwrap();
         db_server::add(&self.registry, &spec, Some(&pw))
             .await

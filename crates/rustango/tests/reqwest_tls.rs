@@ -16,6 +16,7 @@ const ROOT: &[u8] = include_bytes!("fixtures/tls/ca.pem");
 const KEY: &[u8] = include_bytes!("fixtures/tls/leaf.key.pem");
 
 /// Answers every request with `ok` over TLS on 127.0.0.1.
+#[allow(deprecated)] // ring, as the framework uses; deprecated in rustls 0.23.48
 async fn tls_server() -> std::net::SocketAddr {
     let certs = rustls_pemfile_certs(CERT);
     let key = tokio_rustls::rustls::pki_types::PrivateKeyDer::try_from(pem_body(KEY)).unwrap();

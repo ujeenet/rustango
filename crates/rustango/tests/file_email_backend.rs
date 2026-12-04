@@ -108,12 +108,10 @@ async fn file_mailer_rejects_invalid_email_without_writing() {
 #[tokio::test]
 async fn from_settings_file_backend_writes_to_configured_dir() {
     let dir = unique_tmp_dir("settings");
-    let s = MailSettings {
-        backend: Some("file".into()),
-        from_address: Some("noreply@example.com".into()),
-        file_email_dir: Some(dir.clone()),
-        ..Default::default()
-    };
+    let s = MailSettings::default()
+        .with_backend(Some("file".into()))
+        .with_from_address(Some("noreply@example.com".into()))
+        .with_file_email_dir(Some(dir.clone()));
     let mailer: Arc<dyn Mailer> = from_settings(&s).expect("mailer");
     let email = Email::new()
         .to("ops@example.com")
@@ -134,11 +132,9 @@ async fn from_settings_file_backend_writes_to_configured_dir() {
 /// No directory is a config error, not a console that logs the mail (#1948).
 #[test]
 fn from_settings_file_backend_without_dir_is_an_error() {
-    let s = MailSettings {
-        backend: Some("file".into()),
-        from_address: Some("noreply@example.com".into()),
-        file_email_dir: None,
-        ..Default::default()
-    };
+    let s = MailSettings::default()
+        .with_backend(Some("file".into()))
+        .with_from_address(Some("noreply@example.com".into()))
+        .with_file_email_dir(None);
     assert!(from_settings(&s).is_err());
 }

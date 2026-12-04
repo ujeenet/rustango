@@ -775,13 +775,12 @@ forme que celle de vos propres handlers :
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-    .permissions(ViewSetPerms {
-        list:     vec!["posts.view".into()],
-        retrieve: vec!["posts.view".into()],
-        create:   vec!["posts.add".into()],
-        update:   vec!["posts.change".into()],
-        destroy:  vec!["posts.delete".into()],
-    })
+    .permissions(ViewSetPerms::default()
+        .with_list(vec!["posts.view".into()])
+        .with_retrieve(vec!["posts.view".into()])
+        .with_create(vec!["posts.add".into()])
+        .with_update(vec!["posts.change".into()])
+        .with_destroy(vec!["posts.delete".into()]))
     .tenant_router("/api/posts");
 ```
 

@@ -95,10 +95,7 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
         "sqlite:{}/{{slug}}.db?mode=rwc",
         dir.path().to_string_lossy()
     );
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_database_pools: 2,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
     let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite)
         .with_url_template(&template)
         .config(cfg);

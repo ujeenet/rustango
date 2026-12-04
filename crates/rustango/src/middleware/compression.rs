@@ -70,6 +70,7 @@ impl Encoding {
 
 /// Compression middleware configuration.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct CompressionLayer {
     /// Minimum response body size to bother compressing. Default: 1024.
     pub min_size_bytes: usize,
@@ -81,6 +82,13 @@ pub struct CompressionLayer {
     /// Compression level 0..=9. Default: 4. Higher costs more CPU.
     pub level: u32,
 }
+
+with_setters!(CompressionLayer {
+    with_min_size_bytes => min_size_bytes: usize,
+    with_max_body_bytes => max_body_bytes: usize,
+    with_encodings => encodings: Vec<Encoding>,
+    with_level => level: u32,
+});
 
 impl Default for CompressionLayer {
     fn default() -> Self {

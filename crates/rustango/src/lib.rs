@@ -126,6 +126,24 @@ macro_rules! redacted_debug {
     };
 }
 
+/// `with_*` consuming setters for the public fields of a `#[non_exhaustive]`
+/// config struct, so downstream code builds it as `Foo::default().with_x(..)`.
+#[allow(unused_macros)]
+macro_rules! with_setters {
+    ($ty:ident { $($setter:ident => $field:ident : $fty:ty),* $(,)? }) => {
+        impl $ty {
+            $(
+                #[doc = concat!("Set `", stringify!($field), "`.")]
+                #[must_use]
+                pub fn $setter(mut self, $field: $fty) -> Self {
+                    self.$field = $field;
+                    self
+                }
+            )*
+        }
+    };
+}
+
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
 pub(crate) mod cli_verbs;

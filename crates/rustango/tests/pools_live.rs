@@ -425,10 +425,10 @@ async fn a_second_held_conn_times_out_with_a_clear_error() {
         None,
     )
     .await;
-    let pools = TenantPools::new(pool.clone()).config(rustango::tenancy::TenantPoolsConfig {
-        database_pool_acquire_timeout: std::time::Duration::from_millis(500),
-        ..Default::default()
-    });
+    let pools = TenantPools::new(pool.clone()).config(
+        rustango::tenancy::TenantPoolsConfig::default()
+            .with_database_pool_acquire_timeout(std::time::Duration::from_millis(500)),
+    );
     let first = pools.acquire(&acme).await.expect("first held conn");
     let second = tokio::time::timeout(std::time::Duration::from_secs(10), pools.acquire(&acme))
         .await
@@ -698,10 +698,7 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     // Cap of 1: the second tenant evicts the first. Exceeding the cap
     // must never error. The budget half is pinned by
     // `scoped_pool_over_cap_holds_the_connection_budget`.
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 1,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
     let a = pools.scoped_pool(&acme).await.unwrap();
@@ -768,10 +765,7 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     )
     .await;
 
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 1,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
     // Hold the handle so eviction does not close its connections
@@ -864,11 +858,9 @@ async fn a_tenant_takes_its_connection_on_first_use() {
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        scoped_pool_max_connections: 2,
-        database_pool_acquire_timeout: std::time::Duration::from_secs(2),
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_scoped_pool_max_connections(2)
+        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(2));
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
     let mut held = Vec::new();
     for _ in 0..6 {
@@ -904,10 +896,8 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        database_pool_acquire_timeout: std::time::Duration::from_secs(3),
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(3));
     let n = cfg.scoped_pool_max_connections as usize;
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
     // Every request holds its `Tenant` before any of them queries the pool.
@@ -959,11 +949,9 @@ async fn database_mode_tenants_using_pool_do_not_starve_it() {
         return;
     };
     let registry = pool().await.unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        database_pool_max_connections: 2,
-        database_pool_acquire_timeout: std::time::Duration::from_secs(3),
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_database_pool_max_connections(2)
+        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(3));
     let n = cfg.database_pool_max_connections as usize;
     let pools = Arc::new(TenantPools::new(registry).config(cfg));
     let org = rustango::testkit::org_with(|o| {
@@ -1015,11 +1003,9 @@ async fn tenant_scope_holds_no_connection() {
         return;
     };
     create_schema(&admin, "acme_tp_scope").await;
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        scoped_pool_max_connections: 1,
-        database_pool_acquire_timeout: std::time::Duration::from_secs(2),
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_scoped_pool_max_connections(1)
+        .with_database_pool_acquire_timeout(std::time::Duration::from_secs(2));
     let pools = TenantPools::new(admin.clone()).config(cfg);
     let mut parts = tenant_parts(std::sync::Arc::new(pools), schema_org("acme_tp_scope"));
     let first = TenantScope::from_request_parts(&mut parts, &())
@@ -1058,12 +1044,10 @@ async fn a_busy_schema_tenant_does_not_block_other_tenants() {
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        scoped_pool_max_connections: 2,
-        scoped_held_pool_max_connections: 2,
-        database_pool_acquire_timeout: Duration::from_secs(2),
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_scoped_pool_max_connections(2)
+        .with_scoped_held_pool_max_connections(2)
+        .with_database_pool_acquire_timeout(Duration::from_secs(2));
     let pools = Arc::new(TenantPools::new(registry.clone()).config(cfg));
     let tenant = |schema: &str| {
         let mut parts = tenant_parts(pools.clone(), schema_org(schema));
@@ -1128,11 +1112,9 @@ async fn uncached_schema_tenant_holds_a_registry_connection() {
         .await
         .unwrap();
     // A tenant role logs in on its own, so only the shared login borrows.
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 0,
-        schema_tenant_roles: false,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_max_cached_scoped_pools(0)
+        .with_schema_tenant_roles(false);
     let pools = TenantPools::new(registry.clone()).config(cfg);
     let org = schema_org("acme_tp_nocache");
     {
@@ -1173,11 +1155,9 @@ async fn uncached_schema_tenant_leaves_no_session_state() {
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 0,
-        schema_tenant_roles: false,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default()
+        .with_max_cached_scoped_pools(0)
+        .with_schema_tenant_roles(false);
     let pools = TenantPools::new(registry.clone()).config(cfg);
     {
         let mut conn = pools.acquire(&schema_org("acme_tp_state")).await.unwrap();
@@ -1237,10 +1217,7 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
         .connect(&url)
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_scoped_pools: 0,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(0);
     let pools = TenantPools::new(registry.clone()).config(cfg);
     for schema in ["acme_tp_stmt", "globex_tp_stmt", "acme_tp_stmt"] {
         let mut conn = pools.acquire(&schema_org(schema)).await.unwrap();
@@ -1286,10 +1263,8 @@ async fn schema_tenant_migrate_lock_is_its_own() {
         .await
         .unwrap();
     // Migrations run as the registry login: tenant roles cannot change tables.
-    let pools = TenantPools::new(admin.clone()).config(rustango::tenancy::TenantPoolsConfig {
-        schema_tenant_roles: false,
-        ..Default::default()
-    });
+    let pools = TenantPools::new(admin.clone())
+        .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false));
     let tenant: rustango::sql::Pool = pools.scoped_pool(&schema_org(schema)).await.unwrap().into();
     let limit = Duration::from_secs(2);
     let ran = with_lock_timeout(

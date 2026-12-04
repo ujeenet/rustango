@@ -32,10 +32,16 @@
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServerConfig {
     pub bind: String,
     pub apex_domain: String,
 }
+
+with_setters!(ServerConfig {
+    with_bind => bind: String,
+    with_apex_domain => apex_domain: String,
+});
 
 impl Default for ServerConfig {
     fn default() -> Self {

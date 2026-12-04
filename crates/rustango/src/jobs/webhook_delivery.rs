@@ -116,6 +116,7 @@ pub static USER_AGENT: &str = concat!("rustango-webhook/", env!("CARGO_PKG_VERSI
 /// Stored format: additive; reads the pre-signing shape too.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "QueuedEvent")]
+#[non_exhaustive]
 pub struct WebhookEvent {
     pub id: String,
     pub event: String,
@@ -132,6 +133,42 @@ pub struct WebhookEvent {
     /// Allow loopback, private and link-local targets. Off by default.
     #[serde(default)]
     pub allow_private_targets: bool,
+}
+
+with_setters!(WebhookEvent {
+    with_id => id: String,
+    with_event => event: String,
+    with_target_url => target_url: String,
+    with_body => body: String,
+    with_signature => signature: String,
+    with_headers => headers: HashMap<String, String>,
+    with_timeout_secs => timeout_secs: u64,
+    with_retry_status_codes => retry_status_codes: Vec<u16>,
+    with_allow_private_targets => allow_private_targets: bool,
+});
+
+impl WebhookEvent {
+    /// An event with no extra headers, a 10 s timeout and no retry statuses.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        event: impl Into<String>,
+        target_url: impl Into<String>,
+        body: impl Into<String>,
+        signature: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            event: event.into(),
+            target_url: target_url.into(),
+            body: body.into(),
+            signature: signature.into(),
+            headers: HashMap::new(),
+            timeout_secs: 10,
+            retry_status_codes: Vec::new(),
+            allow_private_targets: false,
+        }
+    }
 }
 
 /// A queued row in either shape: rows queued before the body was signed at

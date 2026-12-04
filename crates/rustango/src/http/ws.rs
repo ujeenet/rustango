@@ -76,6 +76,7 @@ pub struct WsHub<T: Clone + Send + 'static> {
 
 /// Per-connection tuning knobs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct WsConfig {
     /// How often to send a `Ping` frame, busy or idle. A peer silent for a
     /// whole interval after a ping is closed. A send may take the larger of
@@ -90,6 +91,12 @@ pub struct WsConfig {
     /// message is buffered; a bare `on_upgrade` checks it afterwards.
     pub max_message_bytes: usize,
 }
+
+with_setters!(WsConfig {
+    with_keepalive => keepalive: Duration,
+    with_on_message => on_message: Option<fn(&str) -> Option<String>>,
+    with_max_message_bytes => max_message_bytes: usize,
+});
 
 impl Default for WsConfig {
     fn default() -> Self {

@@ -24,16 +24,11 @@
 //! let manager = MediaManager::new(pool.clone(), registry);
 //!
 //! // Server-side save (small files):
-//! let media = manager.save_bytes(SaveOpts {
-//!     disk: "avatars".into(),
-//!     key_prefix: "users/".into(),
-//!     bytes: png_bytes.clone(),
-//!     mime: "image/png".into(),
-//!     original_filename: "alice.png".into(),
-//!     uploaded_by_id: Some(42),
-//!     collection_id: None,
-//!     metadata: serde_json::json!({}),
-//! }).await?;
+//! let media = manager.save_bytes(
+//!     SaveOpts::new("avatars", png_bytes.clone(), "image/png", "alice.png")
+//!         .with_key_prefix("users/".into())
+//!         .with_uploaded_by_id(Some(42)),
+//! ).await?;
 //!
 //! // Read:
 //! let url = manager.url(&media);                  // CDN-aware
@@ -284,6 +279,7 @@ impl From<crate::sql::UnsavedRow> for MediaError {
 
 /// Arguments to [`MediaManager::save_bytes`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SaveOpts {
     /// Disk name to write to. Must be registered in the
     /// [`StorageRegistry`].
@@ -307,8 +303,42 @@ pub struct SaveOpts {
     pub metadata: Value,
 }
 
+impl SaveOpts {
+    /// The required parts; the rest start empty (`metadata` is `{}`).
+    #[must_use]
+    pub fn new(
+        disk: impl Into<String>,
+        bytes: Vec<u8>,
+        mime: impl Into<String>,
+        original_filename: impl Into<String>,
+    ) -> Self {
+        Self {
+            disk: disk.into(),
+            key_prefix: String::new(),
+            bytes,
+            mime: mime.into(),
+            original_filename: original_filename.into(),
+            uploaded_by_id: None,
+            collection_id: None,
+            metadata: serde_json::json!({}),
+        }
+    }
+}
+
+with_setters!(SaveOpts {
+    with_disk => disk: String,
+    with_key_prefix => key_prefix: String,
+    with_bytes => bytes: Vec<u8>,
+    with_mime => mime: String,
+    with_original_filename => original_filename: String,
+    with_uploaded_by_id => uploaded_by_id: Option<i64>,
+    with_collection_id => collection_id: Option<i64>,
+    with_metadata => metadata: Value,
+});
+
 /// Arguments to [`MediaManager::begin_upload`] (direct browser flow).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UploadIntent {
     pub disk: String,
     pub key_prefix: String,
@@ -321,6 +351,17 @@ pub struct UploadIntent {
     /// `purge_pending` may delete the row before the URL expires.
     pub ttl: Duration,
 }
+
+with_setters!(UploadIntent {
+    with_disk => disk: String,
+    with_key_prefix => key_prefix: String,
+    with_mime => mime: String,
+    with_original_filename => original_filename: String,
+    with_size_bytes => size_bytes: i64,
+    with_uploaded_by_id => uploaded_by_id: Option<i64>,
+    with_collection_id => collection_id: Option<i64>,
+    with_ttl => ttl: Duration,
+});
 
 impl UploadIntent {
     pub fn new(
