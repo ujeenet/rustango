@@ -642,7 +642,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// them, binding `(catalog table, column, schema)`: one row per key column,
     /// in key order, of `(schema, table, name, column, referenced schema,
     /// referenced table, referenced column, ON DELETE, ON UPDATE, MATCH clause,
-    /// trailing options)`. A schema is NULL for the migrating one. What a key
+    /// trailing options, the JSON array of columns `ON DELETE SET NULL (..)`
+    /// names or NULL)`. A schema is NULL for the migrating one. What a key
     /// change that the FKs refuse drops and adds back; `None` where none does.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         None
