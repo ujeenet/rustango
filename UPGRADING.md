@@ -201,7 +201,7 @@ Removed (each was `#[deprecated]`):
 
 ### Module moves in 0.80.0
 
-Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
+Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. The old modules are `#[deprecated]`: rustc warns on `use rustango::<old>::*` and `use rustango::<old>;`, but not on a path to an item inside (`rustango::<old>::Item`), so check your code against the table. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
 
 | old path | new path |
 |---|---|

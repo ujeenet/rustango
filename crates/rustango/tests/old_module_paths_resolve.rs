@@ -1,7 +1,7 @@
 //! Old root paths of moved modules still resolve downstream: a plain
 //! item, a glob, a path through a submodule and a trait impl. Compile
 //! check only; the aliases live in `src/moved_modules.rs`.
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, deprecated)]
 
 mod testkit {
     use rustango::test_factory::*;

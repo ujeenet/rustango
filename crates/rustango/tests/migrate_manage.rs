@@ -11,8 +11,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rustango::manage::migrate as manage;
 use rustango::migrate::{
-    self, append_data_op, file, make_data_migration, manage, MigrateError, Migration, Operation,
+    self, append_data_op, file, make_data_migration, MigrateError, Migration, Operation,
     SchemaChange, SchemaSnapshot, TableSnapshot,
 };
 use rustango::sql::sqlx::{self, PgPool, Row};

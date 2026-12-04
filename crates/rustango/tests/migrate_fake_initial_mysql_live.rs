@@ -263,7 +263,13 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
         let pool = pool.clone();
         async move {
             let mut out = Vec::new();
-            migrate::manage::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out).await
+            rustango::manage::migrate::run_with_writer(
+                &pool,
+                &dir,
+                ["migrate".to_owned()],
+                &mut out,
+            )
+            .await
         }
     };
     migrate("a").await.expect("first deploy");

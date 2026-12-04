@@ -167,7 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **API**: [`migrate::make`](../../src/migrate/make.rs)
 
-**Recipe**: forwarded by `Cli::run()` to `migrate::manage::run`. `cargo run -- makemigrations [<name>]`. `--empty <name>` emits a stub for hand-written `Operation::Data` work (e.g. `RenameTable`).
+**Recipe**: forwarded by `Cli::run()` to `manage::migrate::run`. `cargo run -- makemigrations [<name>]`. `--empty <name>` emits a stub for hand-written `Operation::Data` work (e.g. `RenameTable`).
 
 **Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
@@ -179,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **When**: CI gate before running tests.
 
-**API**: [`migrate::manage::run`](../../src/migrate/manage/mod.rs) `check` arm.
+**API**: [`manage::migrate::run`](../../src/manage/migrate/mod.rs) `check` arm.
 
 **Recipe**: `cargo run -- check` — runs the bundled checks (system warnings, unapplied migrations).
 
@@ -266,9 +266,9 @@ either idempotent or refuses on conflict.
 | `seed-permissions [--slug <s>]` | Re-run `auto_create_permissions` against one (`--slug`) or every active tenant. Idempotent — `UNIQUE (content_type_id, codename)` makes re-running on a populated catalog a no-op. Useful after adding `#[rustango(permissions)]` to a model without a fresh migrate cycle. |
 
 **API**:
-[`migrate::manage::make_api_routes_cmd`](../../src/migrate/manage/generate.rs),
-[`migrate::manage::forget_pending_cmd`](../../src/migrate/manage/showmigrations.rs),
-[`migrate::manage::migrate_squash`](../../src/migrate/manage/migrate.rs),
+[`manage::migrate::make_api_routes_cmd`](../../src/manage/migrate/generate.rs),
+[`manage::migrate::forget_pending_cmd`](../../src/manage/migrate/showmigrations.rs),
+[`manage::migrate::migrate_squash`](../../src/manage/migrate/migrate.rs),
 [`tenancy::manage::roles::seed_permissions_cmd`](../../src/tenancy/manage/roles.rs).
 
 **Recipe**:
