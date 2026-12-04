@@ -2,6 +2,16 @@
 
 use serde_json::json;
 
+const CASES: [&str; 2] = ["error.html", "partial.html"];
+
+/// The golden file every case renders to.
+pub(super) fn golden_names() -> Vec<String> {
+    CASES
+        .into_iter()
+        .map(|case| super::golden_name("errors", case))
+        .collect()
+}
+
 #[test]
 fn error_templates_match_golden_files() {
     let tera = crate::http::error_pages::layer::builtin_tera();
@@ -10,6 +20,7 @@ fn error_templates_match_golden_files() {
         "message": "No such page", "path": "/missing", "csp_nonce": "NONCE",
         "brand_name": "Acme", "brand_logo_url": "/logo.png", "brand_css": ":root{--x:1}",
     });
-    super::check_render("errors", tera, "error.html", page.clone());
-    super::check_render("errors", tera, "partial.html", page);
+    for case in CASES {
+        super::check_render("errors", tera, case, page.clone());
+    }
 }

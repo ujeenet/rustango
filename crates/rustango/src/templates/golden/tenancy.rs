@@ -105,6 +105,32 @@ fn server_ctx() -> Value {
     )
 }
 
+fn orgs_new_ctx() -> Value {
+    merge(
+        console_with(
+            json!({"key_warning": "kw", "error": "e", "resume_run": "r1",
+    "schema_mode_available": true, "backend": "sqlite", "default_source": "server", "servers": ["main"],
+    "derived_url_example": "sqlite://x.db", "first_admin": "mail",
+    "prefill": {"slug": "acme", "display_name": "Acme", "storage_mode": "database", "server": "main",
+        "database_name": "acme", "host_pattern": "*.x.com", "path_prefix": "/t", "port": "8080",
+        "admin_email": "a@x.com", "admin_username": "adm"},
+    "tdb_label": {"server_name": "Server", "database_name": "Database"},
+    "user_label": {"email": "Email", "username": "Username"}}),
+        ),
+        labelled(&[
+            "slug",
+            "display_name",
+            "storage_mode",
+            "backend_kind",
+            "database_url",
+            "schema_name",
+            "host_pattern",
+            "path_prefix",
+            "port",
+        ]),
+    )
+}
+
 fn cases() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -118,6 +144,10 @@ fn cases() -> Vec<(&'static str, Value)> {
             "secret_base32": "ABCDEF", "otpauth_url": "otpauth://totp/x?secret=ABCDEF", "next": "/op/"}),
             ),
         ),
+        (
+            "op_login_totp.html#verify",
+            console_with(json!({"theme_mode": "auto", "enroll": false, "next": "/op/"})),
+        ),
         ("op_welcome.html", console_with(json!({"section": "home"}))),
         (
             "op_totp.html",
@@ -125,6 +155,14 @@ fn cases() -> Vec<(&'static str, Value)> {
                 json!({"section": "totp", "error": "e", "success": "s", "enabled": false,
             "required": false, "secret_base32": "ABCDEF", "otpauth_url": "otpauth://totp/x"}),
             ),
+        ),
+        (
+            "op_totp.html#enabled",
+            console_with(json!({"section": "totp", "enabled": true, "required": true})),
+        ),
+        (
+            "op_totp.html#key_missing",
+            console_with(json!({"section": "totp", "enabled": false, "key_missing": true})),
         ),
         (
             "op_change_password.html",
@@ -224,29 +262,25 @@ fn cases() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
-            "op_orgs_new.html",
+            "op_db_server_edit.html#sqlite",
             merge(
-                console_with(
-                    json!({"key_warning": "kw", "error": "e", "resume_run": "r1",
-            "schema_mode_available": true, "backend": "sqlite", "default_source": "server", "servers": ["main"],
-            "derived_url_example": "sqlite://x.db", "first_admin": "mail",
-            "prefill": {"slug": "acme", "display_name": "Acme", "storage_mode": "database", "server": "main",
-                        "database_name": "acme", "host_pattern": "*.x.com", "path_prefix": "/t", "port": "8080",
-                        "admin_email": "a@x.com", "admin_username": "adm"},
-            "tdb_label": {"server_name": "Server", "database_name": "Database"},
-            "user_label": {"email": "Email", "username": "Username"}}),
+                merge(
+                    console_with(json!({"section": "db_servers",
+            "server": {"name": "local", "backend": "sqlite", "has_password": false, "tls_mode": ""}})),
+                    server_ctx(),
                 ),
-                labelled(&[
-                    "slug",
-                    "display_name",
-                    "storage_mode",
-                    "backend_kind",
-                    "database_url",
-                    "schema_name",
-                    "host_pattern",
-                    "path_prefix",
-                    "port",
-                ]),
+                json!({"is_sqlite": true, "backend": "sqlite", "prefill": Value::Null}),
+            ),
+        ),
+        ("op_orgs_new.html", orgs_new_ctx()),
+        (
+            "op_orgs_new.html#schema",
+            merge(
+                orgs_new_ctx(),
+                json!({"key_warning": "", "error": "", "resume_run": "",
+            "schema_mode_available": false, "backend": "postgres", "default_source": "url",
+            "servers": [], "derived_url_example": "", "first_admin": "",
+            "prefill": {"slug": "acme", "storage_mode": "schema", "no_migrate": true}}),
             ),
         ),
         (
@@ -261,6 +295,15 @@ fn cases() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "op_provision_run.html#done",
+            console_with(
+                json!({"verb": "Provisioning", "slug": "acme", "run_id": "r1",
+            "state": "done", "terminal": true, "first_admin": "",
+            "handover": {"username": "adm", "hours": 24, "link": "https://x/set", "mail_failed": false},
+            "events": [{"seq": 1, "step": "create", "status": "info", "parts": [{"code": false, "text": "done"}]}]}),
+            ),
+        ),
+        (
             "op_provision_runs.html",
             console_with(json!({"page": 2, "query_suffix": "",
             "runs": [{"id": "r1", "slug": "acme", "is_migrate": false, "failed": true, "state": "failed",
@@ -270,45 +313,96 @@ fn cases() -> Vec<(&'static str, Value)> {
     ]
 }
 
-#[test]
-fn operator_console_templates_match_golden_files() {
-    let tera = crate::tenancy::operator_console::operator_tera();
-    for (name, ctx) in cases() {
-        super::check_render("op", &tera, name, ctx);
-    }
-}
-
-#[test]
-fn tenant_admin_templates_match_golden_files() {
-    let tera = crate::tenancy::admin::tenant_tera();
+/// The tenant-admin pages, on their own Tera.
+fn tenant_cases() -> Vec<(&'static str, Value)> {
     let base = json!({
         "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
         "brand_name": "Acme", "brand_favicon_url": "/f.ico", "brand_css": ":root{--x:1}",
         "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__",
         "csrf_token": "TOKEN", "error": "e", "next": "/", "password_min_length": 12,
     });
-    super::check_render(
-        "tenant",
-        &tera,
-        "tenant_login.html",
-        merge(
-            base.clone(),
-            json!({
-                "login_url": "/__login", "sso_notice": "n", "sso_denied_note": "d", "password_form": true,
-                "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
-            }),
+    // The second arms: no brand, error or CSRF token.
+    let bare = json!({
+        "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
+        "static_url": "/__static__", "next": "/", "password_min_length": 12,
+    });
+    vec![
+        (
+            "tenant_login.html",
+            merge(
+                base.clone(),
+                json!({
+                    "login_url": "/__login", "sso_notice": "n", "sso_denied_note": "d", "password_form": true,
+                    "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+                }),
+            ),
         ),
-    );
-    super::check_render(
-        "tenant",
-        &tera,
-        "tenant_change_password.html",
-        merge(
-            base,
-            json!({
-                "set_password": false, "form_action": "/__change-password", "success": "s", "done": false,
-                "dead": false, "login_url": "/login", "admin_url": "/__admin",
-            }),
+        (
+            "tenant_login.html#sso_only",
+            merge(
+                bare.clone(),
+                json!({
+                    "login_url": "/__login", "password_form": false,
+                    "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+                }),
+            ),
         ),
-    );
+        (
+            "tenant_change_password.html",
+            merge(
+                base.clone(),
+                json!({
+                    "set_password": false, "form_action": "/__change-password", "success": "s", "done": false,
+                    "dead": false, "login_url": "/login", "admin_url": "/__admin",
+                }),
+            ),
+        ),
+        (
+            "tenant_change_password.html#set_done",
+            merge(
+                bare.clone(),
+                json!({
+                    "set_password": true, "form_action": "/__set-password", "done": true,
+                    "login_url": "/login", "admin_url": "/__admin",
+                }),
+            ),
+        ),
+        (
+            "tenant_change_password.html#dead",
+            merge(
+                bare,
+                json!({
+                    "set_password": true, "form_action": "/__set-password", "dead": true,
+                    "login_url": "/login", "admin_url": "/__admin",
+                }),
+            ),
+        ),
+    ]
+}
+
+/// The golden file every case renders to.
+pub(super) fn golden_names() -> Vec<String> {
+    let op = cases()
+        .into_iter()
+        .map(|(case, _)| super::golden_name("op", case));
+    let tenant = tenant_cases()
+        .into_iter()
+        .map(|(case, _)| super::golden_name("tenant", case));
+    op.chain(tenant).collect()
+}
+
+#[test]
+fn operator_console_templates_match_golden_files() {
+    let tera = crate::tenancy::operator_console::operator_tera();
+    for (case, ctx) in cases() {
+        super::check_render("op", &tera, case, ctx);
+    }
+}
+
+#[test]
+fn tenant_admin_templates_match_golden_files() {
+    let tera = crate::tenancy::admin::tenant_tera();
+    for (case, ctx) in tenant_cases() {
+        super::check_render("tenant", &tera, case, ctx);
+    }
 }
