@@ -15,6 +15,7 @@ use rustango::sql::CounterPool as _;
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
+#[cfg(feature = "sqlite")]
 use tera::Tera;
 use tower::ServiceExt as _;
 
