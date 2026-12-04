@@ -29,6 +29,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The admin login gate sent a signed-out visit to a nested admin root back to `{prefix}/`, which 404s; it now returns to the prefix.
 - An admin create that left out a required column now names it in the error, and the admin logs a warning at boot for a form that omits a required column with no default.
 - The examples' committed system migration chains are regenerated and match the framework models.
+- Migrations engine v2: a ledger row whose plan a newer release wrote no longer breaks an older pod's boot or status mid-deploy; only resuming or rolling back that row is refused, naming the release to upgrade to.
 
 ### Deprecated
 

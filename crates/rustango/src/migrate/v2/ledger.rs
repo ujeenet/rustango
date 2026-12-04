@@ -50,14 +50,69 @@ pub(crate) struct Row {
     pub(crate) checksum: String,
     pub(crate) applied_body: String,
     pub(crate) state: RowState,
-    pub(crate) unit_plan: Vec<Unit>,
+    /// Undecoded: only resume and rollback read it ([`Row::units`]).
+    pub(crate) unit_plan: Stored,
     pub(crate) pos: i64,
     pub(crate) started_unit: Option<i64>,
     pub(crate) run_id: String,
     /// Why the row failed (class only); `stopped` for a planned stop.
     pub(crate) error_class: Option<String>,
-    /// The DDL session of `started_unit`, reaped before its probe (6.5).
-    pub(crate) session: Option<super::session::Session>,
+    /// The DDL session of `started_unit`, reaped before its probe (6.5);
+    /// undecoded like the plan ([`Row::ddl_session`]).
+    pub(crate) session: Option<Stored>,
+    /// The release that last wrote `unit_plan`.
+    pub(crate) engine_version: String,
+}
+
+/// A row's JSON column as stored: an older release reads past what a
+/// newer one wrote, and only fails where it must decode it.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored(String);
+
+impl Stored {
+    /// The JSON of `units`, as the ledger stores a plan.
+    #[cfg(test)]
+    pub(crate) fn plan(units: &[Unit]) -> Self {
+        Self(serde_json::to_string(units).expect("a plan serializes"))
+    }
+}
+
+impl Row {
+    /// The frozen unit plan.
+    ///
+    /// # Errors
+    /// A plan a newer release wrote, naming that release.
+    pub(crate) fn units(&self) -> Result<Vec<Unit>, MigrateError> {
+        self.decode("plan", &self.unit_plan)
+    }
+
+    /// The DDL session of `started_unit`, if one was recorded.
+    ///
+    /// # Errors
+    /// A session a newer release wrote, naming that release.
+    pub(crate) fn ddl_session(&self) -> Result<Option<super::session::Session>, MigrateError> {
+        self.session
+            .as_ref()
+            .map(|s| self.decode("DDL session", s))
+            .transpose()
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(
+        &self,
+        what: &str,
+        json: &Stored,
+    ) -> Result<T, MigrateError> {
+        serde_json::from_str(&json.0).map_err(|e| {
+            MigrateError::Validation(format!(
+                "the ledger's {what} of `{}:{}` was written by rustango {}, which rustango {} \
+                 cannot read ({e}); upgrade rustango to resume or roll back this migration",
+                self.app,
+                self.id,
+                self.engine_version,
+                env!("CARGO_PKG_VERSION"),
+            ))
+        })
+    }
 }
 
 /// A ledger row's key, checksum and state ([`Ledger::applied`]).
@@ -1108,10 +1163,10 @@ impl Ledger {
             .collect()
     }
 
-    /// Every row.
+    /// Every row; plans and sessions stay undecoded until read.
     ///
     /// # Errors
-    /// Driver failures, or a row that does not decode.
+    /// Driver failures, or a row with an unknown state.
     pub(crate) async fn rows(&self, pool: &Pool) -> Result<Vec<Row>, MigrateError> {
         if !self.present(pool).await? {
             return Ok(Vec::new());
@@ -1128,10 +1183,11 @@ impl Ledger {
             String,
             Option<String>,
             Option<String>,
+            String,
         );
         let sql = format!(
             "SELECT app, id, checksum, applied_body, state, unit_plan, pos, started_unit, run_id, \
-             error_class, session FROM {} ORDER BY seq",
+             error_class, session, engine_version FROM {} ORDER BY seq",
             self.qt(pool)
         );
         let raw: Vec<Raw> = raw_query_pool(&sql, Vec::new(), pool).await?;
@@ -1149,9 +1205,10 @@ impl Ledger {
                     run_id,
                     error_class,
                     session,
+                    engine_version,
                 )| {
                     Ok(Row {
-                        unit_plan: serde_json::from_str(&plan)?,
+                        unit_plan: Stored(plan),
                         state: RowState::parse(&state)?,
                         app,
                         id,
@@ -1161,7 +1218,8 @@ impl Ledger {
                         started_unit,
                         run_id,
                         error_class,
-                        session: session.as_deref().map(serde_json::from_str).transpose()?,
+                        session: session.map(Stored),
+                        engine_version,
                     })
                 },
             )
@@ -1479,8 +1537,9 @@ impl Ledger {
         pos: i64,
     ) -> Result<(), MigrateError> {
         let sql = format!(
-            "UPDATE {} SET state = {}, unit_plan = {}, pos = {}, started_unit = NULL, \
-             session = NULL, run_id = {} WHERE app = {} AND id = {} AND run_id = {}",
+            "UPDATE {} SET state = {}, unit_plan = {}, engine_version = {}, pos = {}, \
+             started_unit = NULL, session = NULL, run_id = {} WHERE app = {} AND id = {} \
+             AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
             p(pool, 2),
@@ -1489,6 +1548,7 @@ impl Ledger {
             p(pool, 5),
             p(pool, 6),
             p(pool, 7),
+            p(pool, 8),
         );
         let n = raw_execute_pool(
             pool,
@@ -1496,6 +1556,8 @@ impl Ledger {
             vec![
                 s(state.as_str()),
                 s(serde_json::to_string(plan)?),
+                // The plan's writer, named when an older release cannot read it.
+                s(env!("CARGO_PKG_VERSION")),
                 SqlValue::I64(pos),
                 s(runs.1),
                 s(key.0),

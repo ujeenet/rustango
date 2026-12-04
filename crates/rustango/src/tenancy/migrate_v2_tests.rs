@@ -1584,7 +1584,7 @@ async fn no_system_ddl(pool: &Pool) {
     assert!(!rows.is_empty(), "no system rows");
     let ran: Vec<String> = rows
         .iter()
-        .filter(|r| !r.unit_plan.is_empty())
+        .filter(|r| !r.units().unwrap().is_empty())
         .map(|r| r.app.clone())
         .collect();
     assert!(ran.is_empty(), "system apps ran DDL: {ran:?}");
