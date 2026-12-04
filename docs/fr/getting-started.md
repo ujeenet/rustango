@@ -37,12 +37,12 @@ passez-le, l'étape tient debout toute seule. Là où un terme joue un vrai rôl
 
 | Outil | Pourquoi | Installation |
 |---|---|---|
-| Rust 1.88+ | Compilateur | <https://rustup.rs> |
+| Rust 1.94+ | Compilateur | <https://rustup.rs> |
 | Une base de données | Ce guide utilise Postgres | voir [Choisir une base de données](#choisir-une-base-de-données) ci-dessous |
 | `psql` (optionnel) | Inspecter la BDD | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 ### Choisir une base de données

@@ -31,12 +31,12 @@ is doing real work, the [glossary](glossary.md) defines it in plain language.
 
 | Tool | Why | Install |
 |---|---|---|
-| Rust 1.88+ | Compiler | <https://rustup.rs> |
+| Rust 1.94+ | Compiler | <https://rustup.rs> |
 | A database | This guide uses Postgres | see [Choosing a database](#choosing-a-database) below |
 | `psql` (optional) | Inspect DB | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 On an older toolchain a fresh `Cargo.lock` can pick a dependency release

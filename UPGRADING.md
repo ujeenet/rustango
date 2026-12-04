@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
+
 ---
 
 ## 0.80.0

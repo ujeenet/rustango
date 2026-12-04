@@ -11,6 +11,12 @@ Public signature changes ship only in a minor release (`0.X.0`). The
 it blocks a break on `main` and on `release/**` PRs, and labels any other
 PR `semver:breaking` so it waits for the next minor.
 
+## MSRV
+
+The minimum Rust version (`rust-version` in the root `Cargo.toml`, and
+`rust-toolchain.toml`) is raised only in a minor release, and never to a
+version newer than N-2 stable. A bump is listed in UPGRADING.md and CHANGELOG.md.
+
 ## 1. The bump PR — `release/vX.Y.Z` → `develop`
 
 Use the script — it does every step below and verifies the result:

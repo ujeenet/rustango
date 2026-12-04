@@ -26,7 +26,7 @@
 # needs the repo root as context and an `APP` switch; keeping it here
 # rather than editing theirs keeps each example copy-pasteable.
 
-FROM public.ecr.aws/docker/library/rust:1.88-bookworm AS builder
+FROM public.ecr.aws/docker/library/rust:1.94-bookworm AS builder
 ARG APP=platform_commerce
 ARG FEATURES=postgres,mysql,sqlite
 WORKDIR /src
