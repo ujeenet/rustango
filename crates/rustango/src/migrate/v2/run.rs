@@ -2223,8 +2223,9 @@ impl Runner<'_> {
                             ))
                         }
                         RowState::Running | RowState::Failed if self.opts.dry_run => {
+                            let units = row.units()?;
                             let from = usize::try_from(row.pos + 1).unwrap_or(0);
-                            self.plan(&f.file.id, &row.unit_plan[from.min(row.unit_plan.len())..]);
+                            self.plan(&f.file.id, &units[from.min(units.len())..]);
                         }
                         RowState::Running | RowState::Failed => {
                             self.resume(f, row).await?;
@@ -2814,7 +2815,7 @@ impl Runner<'_> {
             .await?
             .and_then(|r| r.parse().ok())
             .ok_or_else(|| refused(Code::State, &f.at, "no record of where this rollback began"))?;
-        let back = &row.unit_plan;
+        let back = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0).min(back.len());
         let mut touched: Vec<usize> = back[..done].iter().map(|u| u.op).collect();
         if let Some(next) = back.get(done) {
@@ -2868,7 +2869,8 @@ impl Runner<'_> {
     async fn resume(&mut self, f: &Loaded, row: &Row) -> Result<(), RunError> {
         let k = key(&f.file);
         // Decide before taking the row: a refusal leaves the ledger untouched.
-        let at = self.resume_point(row, &f.at).await?;
+        let units = row.units()?;
+        let at = self.resume_point(row, &units, &f.at).await?;
         if row.run_id != self.run_id {
             self.ledger
                 .claim(self.pool, k, &row.run_id, self.run_id)
@@ -2884,23 +2886,26 @@ impl Runner<'_> {
                 None,
             )
             .await?;
-        let units = &row.unit_plan;
         let from = self.take_resume(k, at).await?;
-        self.finish(f, units, from).await
+        self.finish(f, &units, from).await
     }
 
     /// Where a crashed row goes on: after its last unit, or, for an
     /// autocommit unit cut off after it started, what its probe says. Ends
     /// the unit's dead DDL session first; writes nothing to the ledger.
-    async fn resume_point(&self, row: &Row, at: &str) -> Result<ResumeAt, RunError> {
-        let units = &row.unit_plan;
+    async fn resume_point(
+        &self,
+        row: &Row,
+        units: &[Unit],
+        at: &str,
+    ) -> Result<ResumeAt, RunError> {
         let from = usize::try_from(row.pos + 1).unwrap_or(0);
         let Some(started) = row.started_unit else {
             return Ok(ResumeAt::Unit(from));
         };
         let unit = usize::try_from(started).unwrap_or(0);
         // A dead client's DDL keeps running: end it before probing (6.5).
-        if let Some(s) = &row.session {
+        if let Some(s) = &row.ddl_session()? {
             let reaped = super::session::reap(
                 self.pool,
                 s,
@@ -4057,20 +4062,21 @@ impl Runner<'_> {
             apply_file(&mut after, &file, &at, &self.ctx())?;
             let (mut units, _) = render_plan(&after, &down, &at, &self.ctx(), self.b)?;
             // A batched reverse walks down the progress its forward unit
-            // left; an undo restore reads that unit's undo rows.
+            // left; an undo restore reads that unit's undo rows. Only those
+            // read the forward plan.
+            let reads_fwd = |u: &Unit| u.batch.is_some() || u.step.as_ref().is_some_and(|s| s.undo);
+            let fwd = if units.iter().any(reads_fwd) {
+                row.units()?
+            } else {
+                Vec::new()
+            };
             for u in &mut units {
                 let fwd_op = of[u.op];
                 if let Some(bp) = u.batch.as_mut() {
-                    bp.down_of = row
-                        .unit_plan
-                        .iter()
-                        .position(|f| f.op == fwd_op && f.batch.is_some());
+                    bp.down_of = fwd.iter().position(|f| f.op == fwd_op && f.batch.is_some());
                 }
                 if let Some(sr) = u.step.as_mut().filter(|s| s.undo) {
-                    sr.undo_of = row
-                        .unit_plan
-                        .iter()
-                        .position(|f| f.op == fwd_op && f.step.is_some());
+                    sr.undo_of = fwd.iter().position(|f| f.op == fwd_op && f.step.is_some());
                 }
                 // From here on a reverse unit names the forward op it undoes.
                 u.op = fwd_op;
@@ -4129,7 +4135,7 @@ impl Runner<'_> {
         // `--plan`: every blocker above was checked; nothing runs.
         if self.opts.dry_run {
             for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-                self.plan(&row.id, &row.unit_plan);
+                self.plan(&row.id, &row.units()?);
             }
             for (row, units) in &plan {
                 self.plan(&row.id, units);
@@ -4139,7 +4145,7 @@ impl Runner<'_> {
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.unit_plan, None, &[]).await?;
+            self.finish_rollback(row, &row.units()?, None, &[]).await?;
             done.push(row.id.clone());
         }
         for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
@@ -4190,7 +4196,7 @@ impl Runner<'_> {
             Some(n) => ResumeAt::Unit(n),
             None => {
                 let at = format!("ledger:{}:{}", row.app, row.id);
-                self.resume_point(row, &at).await?
+                self.resume_point(row, units, &at).await?
             }
         };
         if row.run_id != self.run_id {
@@ -4335,7 +4341,7 @@ impl Runner<'_> {
                  roll back",
             ));
         }
-        let units = &row.unit_plan;
+        let units = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0);
         let mut ops = units[..done.min(units.len())]
             .iter()

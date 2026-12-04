@@ -1079,7 +1079,7 @@ async fn adopt_table_verifies_or_creates(b: B) {
         ["0001_adopt"]
     );
     let row = Ledger::default_names().rows(pool).await.unwrap().remove(0);
-    assert!(row.unit_plan.is_empty(), "{:?}", row.unit_plan);
+    assert!(row.units().unwrap().is_empty(), "{:?}", row.unit_plan);
     // Rolling it back forgets it: the table stays.
     downgrade(pool, &adopt, 1, &opts()).await.unwrap();
     assert_eq!(columns(pool, "at_t").await, ["id", "code"]);
@@ -1856,6 +1856,78 @@ async fn a_resumed_failed_row_runs(b: B) {
         .unwrap();
     assert_eq!(row.state, RowState::Running, "{b:?}");
     assert_eq!(row.error_class, None);
+}
+
+/// Rewrite `id`'s row as a newer release would: a plan (and, with
+/// `session`, a DDL session) holding a variant this release lacks.
+async fn from_a_newer_release(pool: &Pool, id: &str, state: Option<&str>, session: bool) {
+    let t = pool.dialect().quote_ident(&Ledger::default_names().table);
+    let mut set = String::from(
+        "unit_plan = '[{\"op\":0,\"kind\":\"from_the_future\",\"sql\":[],\"probe\":null}]', \
+         engine_version = '9.9.0'",
+    );
+    if session {
+        set.push_str(", session = '{\"backend\":\"from_the_future\"}'");
+    }
+    if let Some(st) = state {
+        set.push_str(&format!(", state = '{st}'"));
+    }
+    raw_execute_pool(
+        pool,
+        &format!("UPDATE {t} SET {set} WHERE id = '{id}'"),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+}
+
+/// The clear refusal a newer row's plan earns, not a raw serde error.
+fn names_the_newer_release(e: &RunError) {
+    let m = e.to_string();
+    assert!(
+        m.contains("project:0002_bio") && m.contains("9.9.0") && m.contains("upgrade"),
+        "{m}"
+    );
+}
+
+/// A rolling deploy: a newer release's plan leaves boot, status and a
+/// plain rollback (which renders from the body) working on an older pod.
+async fn a_newer_plan_leaves_boot_and_status_working(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    from_a_newer_release(pool, "0002_bio", None, true).await;
+    let boot = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(boot.applied.is_empty(), "{b:?}");
+    let project = super::super::load::load_project(&dir).unwrap();
+    let lines = super::super::cli::status_lines(pool, &project, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(lines.iter().any(|l| l.contains("0002_bio")), "{lines:?}");
+    assert_eq!(
+        downgrade(pool, &dir, 1, &opts()).await.unwrap().rolled_back,
+        ["0002_bio"]
+    );
+}
+
+/// Resuming or finishing the rollback of a newer release's row needs its
+/// plan: refused with the release that wrote it.
+async fn a_newer_plan_refuses_resume_and_rollback(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    crashed_bio(pool, &dir).await;
+    from_a_newer_release(pool, "0002_bio", None, false).await;
+    let project = super::super::load::load_project(&dir).unwrap();
+    super::super::cli::status_lines(pool, &project, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    names_the_newer_release(&migrate(pool, &dir, &opts()).await.unwrap_err());
+    from_a_newer_release(pool, "0002_bio", Some("rolling_back"), false).await;
+    names_the_newer_release(&downgrade(pool, &dir, 1, &opts()).await.unwrap_err());
 }
 
 /// Forgetting a rolled-back row is all or nothing: a crash after its
@@ -3706,11 +3778,16 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
     assert!(e.to_string().contains(grant), "{e}");
     let after = ledger_row(admin, "0003_ix").await;
     assert_eq!(
-        (after.pos, after.started_unit, &after.session, &after.run_id),
+        (
+            after.pos,
+            after.started_unit,
+            after.ddl_session().unwrap(),
+            &after.run_id
+        ),
         (
             before.pos,
             before.started_unit,
-            &before.session,
+            before.ddl_session().unwrap(),
             &before.run_id
         )
     );
@@ -4384,7 +4461,11 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
         ..Options::default()
     };
     migrate(pool, &dir, &crashing).await.expect_err("cut off");
-    let recorded = ledger_row(pool, "0002_ix").await.session.unwrap();
+    let recorded = ledger_row(pool, "0002_ix")
+        .await
+        .ddl_session()
+        .unwrap()
+        .unwrap();
     // A bystander connection, busy with something else.
     let bystander_pool = Pool::connect(&db.url).await.unwrap();
     let bystander = tokio::spawn(async move {
@@ -5217,7 +5298,11 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
             server_started,
             user,
             statement,
-        } = ledger_row(pool, "0002_ix").await.session.unwrap()
+        } = ledger_row(pool, "0002_ix")
+            .await
+            .ddl_session()
+            .unwrap()
+            .unwrap()
         else {
             panic!("a MySQL session");
         };
@@ -5455,6 +5540,8 @@ per_backend!(
     a_cut_before_rollback_begins_keeps_its_count,
     a_crash_while_forgetting_keeps_the_row,
     a_resumed_failed_row_runs,
+    a_newer_plan_leaves_boot_and_status_working,
+    a_newer_plan_refuses_resume_and_rollback,
     rollback_is_planned_up_front,
     custom_ledgers_keep_their_names,
     an_invalid_index_left_by_a_drop_is_dropped_again,
@@ -6034,7 +6121,7 @@ async fn squash_a_thirty_file_chain(b: B) {
         .into_iter()
         .find(|r| r.id == "0030_squash")
         .unwrap();
-    assert!(row.unit_plan.is_empty(), "{:?}", row.unit_plan);
+    assert!(row.units().unwrap().is_empty(), "{:?}", row.unit_plan);
     // A fresh database: the checkpoint installs the same catalog and the seed.
     let installed = fresh(b).await.unwrap();
     assert_eq!(
@@ -6816,7 +6903,7 @@ async fn adopt_column_verifies_adds_or_refuses(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let rows = Ledger::default_names().rows(&with.pool).await.unwrap();
     assert!(
-        rows.iter().all(|r| r.unit_plan.is_empty()),
+        rows.iter().all(|r| r.units().unwrap().is_empty()),
         "{b:?}: {rows:?}"
     );
     // Absent: added.
@@ -6932,7 +7019,7 @@ async fn adopt_column_indexes_verify_or_create(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let rows = Ledger::default_names().rows(&with.pool).await.unwrap();
     assert!(
-        rows.iter().all(|r| r.unit_plan.is_empty()),
+        rows.iter().all(|r| r.units().unwrap().is_empty()),
         "{b:?}: {rows:?}"
     );
     // Absent: created; rolling the side app back forgets it.
@@ -7162,7 +7249,7 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
             .await
             .unwrap()
             .into_iter()
-            .filter(|r| !r.unit_plan.is_empty())
+            .filter(|r| !r.units().unwrap().is_empty())
             .map(|r| r.app)
             .collect();
         // Only the email columns this build compiles have a system app.
@@ -7184,7 +7271,7 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
         assert!(
             project
                 .iter()
-                .flat_map(|r| &r.unit_plan)
+                .flat_map(|r| r.units().unwrap())
                 .all(|u| b == B::My && u.sql.iter().all(|s| s.contains("DROP CHECK"))),
             "{b:?}: {project:?}"
         );
