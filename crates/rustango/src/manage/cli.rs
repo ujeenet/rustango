@@ -446,7 +446,8 @@ impl Cli {
 
     /// Mount the user's stateless API router. The pool is injected as
     /// `axum::Extension<rustango::sql::Pool>` on every backend, so handlers
-    /// can pull it without managing state themselves.
+    /// can pull it without managing state themselves. On Postgres the
+    /// deprecated `Extension<sqlx::PgPool>` is injected too, until 0.90.0.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;
@@ -1596,6 +1597,13 @@ impl Cli {
                 use crate::middleware::real_ip::RealIpRouterExt as _;
                 api.real_ip(layer)
             }
+            None => api,
+        };
+        // Deprecated: the sqlx pool as well, so `Extension<sqlx::PgPool>` handlers keep
+        // working through 0.80.x; removed in 0.90.0.
+        #[cfg(feature = "postgres")]
+        let api = match pool.as_postgres() {
+            Some(pg) => api.layer(axum::Extension(pg.clone())),
             None => api,
         };
         Ok(api.layer(axum::Extension(pool)))
@@ -4588,6 +4596,27 @@ mod assemble_app_tests {
              and it reaches every serving path because they all assemble here"
         );
         assert_eq!(status(&app, "/ready").await, StatusCode::OK);
+    }
+
+    /// `Cli::api` handlers still get the deprecated `Extension<sqlx::PgPool>`
+    /// beside `Extension<sql::Pool>` on a Postgres pool.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn api_handlers_get_the_pg_pool_too() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect_lazy("postgres://u@127.0.0.1:1/none").expect("lazy");
+        let api = Router::new()
+            .route(
+                "/pg",
+                axum::routing::get(|_: axum::Extension<sqlx::PgPool>| async { "ok" }),
+            )
+            .route(
+                "/any",
+                axum::routing::get(|_: axum::Extension<crate::sql::Pool>| async { "ok" }),
+            );
+        let app = Cli::new().api(api).assemble_app(pool).expect("app");
+        assert_eq!(status(&app, "/pg").await, StatusCode::OK);
+        assert_eq!(status(&app, "/any").await, StatusCode::OK);
     }
 
     /// The other direction. Without this, the test above would pass even

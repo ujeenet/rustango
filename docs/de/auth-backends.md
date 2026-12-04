@@ -95,11 +95,11 @@ weist dessen Refresh-Token zurück — beide sind bis auf `typ` auf der Leitung
 identisch, ein als Bearer vorgelegter Refresh-Token wäre also ein
 Zugangsnachweis mit Tagen statt Minuten Lebensdauer.
 
-**Widerruf ist optional und standardmäßig aus.** Ein einfaches `JwtBackend`
-konsultiert nie eine Sperrliste, ein von `/api/auth/logout` widerrufener Token
-authentifiziert sich über dieses Backend also weiter, bis er von selbst
-abläuft. Teilen Sie einen Speicher zwischen Lifecycle und Backend, damit Logout
-wirksam wird:
+**Widerruf ist standardmäßig an.** Wie ein standardmäßiges `JwtLifecycle` prüft
+`JwtBackend` die Registry des Tenant-Kontexts der Anfrage (ein indiziertes `EXISTS`
+pro Token mit `jti`), ein von `/api/auth/logout` widerrufener Token wird also sofort
+abgelehnt. Außerhalb einer Tenant-Anfrage wird jeder Token mit `jti` abgelehnt, bis
+Sie einen Speicher übergeben, und zwar denselben wie der Lifecycle:
 
 ```rust
 use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};

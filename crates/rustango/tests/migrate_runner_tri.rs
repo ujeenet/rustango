@@ -2006,6 +2006,82 @@ async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
     }
 }
 
+/// A composite FK the rename of its FK column moves off, dropped later in
+/// the same migration, stays dropped and the drop is no error.
+async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
+    let (p, c) = ("mr_rc_org", "mr_rc_member");
+    let ledger = "mr_rc_ledger";
+    let dir = fresh(pool, &[c, p], ledger).await;
+    let with = |org: &str, composite: bool| {
+        let f = |name: &str| {
+            json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+                "primary_key": name == "id"})
+        };
+        let mut fk = f(org);
+        fk["fk"] = json!({"kind": "fk", "to": p, "on": "id"});
+        let mut child = table(c, vec![f("id"), fk, f("b")]);
+        if composite {
+            child["composite_fks"] =
+                json!([{"name": "ob", "to": p, "from": [org, "b"], "on": ["id", "b"]}]);
+        }
+        let mut s = json!({"tables": [table(p, vec![f("id"), f("b")]), child]});
+        s["indexes"] =
+            json!([{"name": "mr_rc_key", "table": p, "columns": ["id", "b"], "unique": true}]);
+        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+    };
+    let initial = make_migrations_from(dir.path(), &with("org", true), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let name = pool.dialect().name();
+    assert_eq!(fk_count(pool, c).await, 2, "both FKs on {name}");
+    let mig = Migration {
+        name: "0002_rename".into(),
+        prev: Some(initial.name.clone()),
+        snapshot: with("organization", false),
+        forward: vec![
+            Operation::Schema(SchemaChange::RenameColumn {
+                table: c.into(),
+                old_column: "org".into(),
+                new_column: "organization".into(),
+            }),
+            Operation::Schema(SchemaChange::DropCompositeFk {
+                table: c.into(),
+                name: "ob".into(),
+            }),
+        ],
+        ..initial
+    };
+    write(dir.path(), &mig);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("rename and drop on {name}: {e}"));
+    assert_eq!(fk_count(pool, c).await, 1, "only the renamed FK on {name}");
+    exec(pool, &format!("INSERT INTO {p} (id, b) VALUES (1, 1)"))
+        .await
+        .unwrap();
+    exec(
+        pool,
+        &format!("INSERT INTO {c} (id, organization, b) VALUES (1, 1, 2)"),
+    )
+    .await
+    .expect("the composite FK is gone");
+    assert!(
+        exec(
+            pool,
+            &format!("INSERT INTO {c} (id, organization, b) VALUES (2, 9, 1)")
+        )
+        .await
+        .is_err(),
+        "the renamed FK holds on {name}"
+    );
+    for t in [c, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
 /// PG's `TYPE TEXT` before a string column's retype rewrites nothing:
 /// VARCHAR(n) to TEXT keeps the table's file.
 async fn pg_varchar_to_text_keeps_its_file(pool: &Pool) {
@@ -2687,5 +2763,6 @@ tri_dialect_test!(
         resized_fk_column_keeps_unmanaged_fks,
         renamed_fk_column_keeps_unmanaged_fks,
         moved_composite_fk_dropped_later_stays_dropped,
+        renamed_fk_column_drops_its_composite_fk,
     ]
 );

@@ -92,11 +92,11 @@ tokens de refresco — ambos son idénticos en el cable salvo por `typ`, así qu
 token de refresco presentado como bearer sería una credencial de acceso con días
 de vida en lugar de minutos.
 
-**La revocación es opcional y está desactivada por defecto.** Un `JwtBackend`
-sin más nunca consulta una lista negra, de modo que un token revocado por
-`/api/auth/logout` sigue autenticando a través de este backend hasta que expire
-por su cuenta. Comparte un almacén entre el ciclo de vida y el backend para que
-el cierre de sesión surta efecto:
+**La revocación está activada por defecto.** Como un `JwtLifecycle` por defecto,
+`JwtBackend` consulta el registro del contexto de tenant de la petición (un `EXISTS`
+indexado por token con `jti`), así que un token revocado por `/api/auth/logout` se
+rechaza al instante. Fuera de una petición de tenant, todo token con `jti` se rechaza
+hasta que pases un almacén, que debe ser el mismo del ciclo de vida:
 
 ```rust
 use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};

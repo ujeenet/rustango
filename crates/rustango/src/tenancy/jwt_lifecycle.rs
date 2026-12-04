@@ -210,13 +210,36 @@ pub struct JwtLifecycle {
     revocations: Revocations,
 }
 
-/// Where a lifecycle's spent token ids live.
-enum Revocations {
+/// Where a lifecycle's or `JwtBackend`'s spent token ids live.
+pub(crate) enum Revocations {
     /// The registry of the first request's tenant context; every token is
     /// refused until a request binds it.
     Registry(std::sync::OnceLock<Arc<dyn JtiStore>>),
     /// Set with [`JwtLifecycle::with_jti_store`].
     Given(Arc<dyn JtiStore>),
+}
+
+impl Revocations {
+    /// The registry default, unbound until a request binds it.
+    pub(crate) fn registry() -> Self {
+        Self::Registry(std::sync::OnceLock::new())
+    }
+
+    /// Bind the default store to `registry`. The first binding wins; a
+    /// given store is kept.
+    pub(crate) fn bind_registry(&self, registry: &crate::sql::Pool) {
+        if let Self::Registry(cell) = self {
+            cell.get_or_init(|| super::used_jti::default_store(registry.clone()));
+        }
+    }
+
+    /// The store; an unbound default refuses every token.
+    pub(crate) fn store(&self) -> &dyn JtiStore {
+        match self {
+            Self::Given(store) => &**store,
+            Self::Registry(cell) => cell.get().map_or(&Unbound, |store| &**store),
+        }
+    }
 }
 
 /// The store of a lifecycle no request has bound: refuses every token.
@@ -228,7 +251,7 @@ impl Unbound {
         WARNED.call_once(|| {
             tracing::error!(
                 target: "rustango::tenancy",
-                "JwtLifecycle used outside a tenant request has no revocation store; \
+                "JWT revocation store used outside a tenant request is unbound; \
                  refusing tokens. Call `with_jti_store`"
             );
         });
@@ -279,7 +302,7 @@ impl JwtLifecycle {
             secret: SigningKey::Lazy(std::sync::OnceLock::new(), load),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
-            revocations: Revocations::Registry(std::sync::OnceLock::new()),
+            revocations: Revocations::registry(),
         }
     }
 
@@ -312,7 +335,7 @@ impl JwtLifecycle {
             secret: SigningKey::Ready(secret),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
-            revocations: Revocations::Registry(std::sync::OnceLock::new()),
+            revocations: Revocations::registry(),
         }
     }
 
@@ -339,9 +362,7 @@ impl JwtLifecycle {
     /// Bind the default store to `registry`. The first binding wins; a
     /// store set with [`Self::with_jti_store`] is kept.
     pub(crate) fn bind_registry(&self, registry: &crate::sql::Pool) {
-        if let Revocations::Registry(cell) = &self.revocations {
-            cell.get_or_init(|| super::used_jti::default_store(registry.clone()));
-        }
+        self.revocations.bind_registry(registry);
     }
 
     /// `true` when revocations live in this process only.
@@ -626,10 +647,7 @@ impl JwtLifecycle {
 
     /// The store revocations and refresh families live in.
     pub(crate) fn jti_store(&self) -> &dyn JtiStore {
-        match &self.revocations {
-            Revocations::Given(store) => &**store,
-            Revocations::Registry(cell) => cell.get().map_or(&Unbound, |store| &**store),
-        }
+        self.revocations.store()
     }
 
     /// Signature and expiry, no store lookup. Expiry comes first, so an

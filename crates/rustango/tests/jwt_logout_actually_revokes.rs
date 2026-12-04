@@ -36,6 +36,13 @@ fn secret() -> Vec<u8> {
     vec![7u8; 32]
 }
 
+/// A backend with no registry: revocations kept in this process.
+fn backend() -> JwtBackend {
+    JwtBackend::new(secret()).with_jti_store(std::sync::Arc::new(
+        rustango::auth::jti_store::InMemoryJtiStore::new(),
+    ))
+}
+
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
     JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
@@ -101,7 +108,7 @@ async fn auth_on(
 async fn the_backend_accepts_a_lifecycle_access_token() {
     let pool = pool().await;
     let life = in_memory();
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
     let pair = life.issue_pair(42);
 
     assert_eq!(pair.access.split('.').count(), 3, "a JWT is three segments");
@@ -121,7 +128,7 @@ async fn the_backend_accepts_a_lifecycle_access_token() {
 async fn a_refresh_token_is_refused_as_a_bearer() {
     let pool = pool().await;
     let life = in_memory();
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
     let pair = life.issue_pair(42);
 
     assert_eq!(
@@ -159,25 +166,19 @@ async fn a_revoked_access_token_stops_authenticating() {
     );
 }
 
-/// Revocation is opt-in, and the default is unchanged.
-///
-/// Pinned deliberately: turning enforcement on silently would change what
-/// an existing deployment's live tokens do, which is not a patch-release
-/// thing to do. A backend with no store behaves exactly as before.
+/// Revocation is on by default: a backend given no store checks the
+/// request's registry, and outside a tenant request it fails closed.
 #[tokio::test]
-async fn without_a_store_the_old_behaviour_is_unchanged() {
+async fn without_a_store_or_a_tenant_request_tokens_are_refused() {
     let pool = pool().await;
-    let store = Arc::new(InMemoryJtiStore::new());
-    let life = JwtLifecycle::new(secret()).with_jti_store(store);
-    let backend = JwtBackend::new(secret()); // no store wired
+    let life = in_memory();
+    let backend = JwtBackend::new(secret()); // no store wired, no tenant context
     let pair = life.issue_pair(42);
-
-    life.revoke(&pair.access).await;
 
     assert_eq!(
         auth(&backend, &pool, &pair.access).await,
-        Some(42),
-        "no store means no enforcement — unchanged, and documented as such"
+        None,
+        "an unbound default store refuses every token with a jti"
     );
 }
 
@@ -238,7 +239,7 @@ async fn a_revoked_refresh_token_cannot_mint_new_access_tokens() {
 #[tokio::test]
 async fn the_backends_own_tokens_still_authenticate() {
     let pool = pool().await;
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
     let token = backend.issue(42);
 
     assert_eq!(token.split('.').count(), 3, "issue() emits a standard JWT");
@@ -257,7 +258,7 @@ fn claims(pairs: &[(&str, &str)]) -> serde_json::Map<String, serde_json::Value> 
 async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let pool = pool().await;
     let life = in_memory();
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
     let mut bound = claims(&[("tenant", "acme")]);
     bound.insert("org_id".into(), 1.into());
     let token = life.issue_access_with(42, bound).unwrap();
@@ -282,7 +283,7 @@ async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
 #[tokio::test]
 async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     let pool = pool().await;
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
 
     assert_eq!(
         auth_on(&backend, &pool, &backend.issue(42), Some("acme")).await,
@@ -301,7 +302,7 @@ async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
 async fn an_agent_token_is_not_a_user_token() {
     let pool = pool().await;
     let life = in_memory();
-    let backend = JwtBackend::new(secret());
+    let backend = backend();
     let token = life
         .issue_access_with(42, claims(&[("tenant", "acme"), ("kind", "agent")]))
         .unwrap();

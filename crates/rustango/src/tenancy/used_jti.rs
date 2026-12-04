@@ -92,6 +92,8 @@ impl DbJtiStore {
 }
 
 impl JtiStore for DbJtiStore {
+    // Cost: one primary-key EXISTS on the registry per authenticated request; no cache,
+    // as a cached "not spent" would let a revoked token through.
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
         Box::pin(async move {
             UsedJti::objects()
