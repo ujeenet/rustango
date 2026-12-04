@@ -801,7 +801,8 @@ impl Dialect for MySql {
         )
     }
 
-    /// The derived table binds each parameter once, in text order.
+    /// The derived table binds each parameter once, in text order. It sits
+    /// inside the `EXISTS`: MariaDB 11.4 rejects an outer derived table there.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(NULL AS CHAR), CAST(k.TABLE_NAME AS CHAR), CAST(k.CONSTRAINT_NAME AS CHAR), \
@@ -812,9 +813,9 @@ impl Dialect for MySql {
              JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
              AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             JOIN (SELECT ? AS t, ? AS c, ? AS s) p \
              WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() \
              AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
+             JOIN (SELECT ? AS t, ? AS c, ? AS s) p \
              WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
              AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
              AND ((m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
