@@ -10,7 +10,7 @@ use std::path::Path;
 use super::format::{File, Kind, Op, OpEnvelope, Phase};
 use super::history::History;
 use super::invert::{invert, Allow};
-use super::ledger::{Ledger, Row, RowState};
+use super::ledger::{Ledger, ReadState, Row, RowState};
 use super::load::{load_project, Loaded, Project};
 use super::probe::{drift, probe, Verdict};
 use super::render::{render_plan, Unit, UnitKind};
@@ -1426,7 +1426,8 @@ async fn step_changes(
                 "data step `{}:{id}` changed since it ran in `{}`",
                 f.file.app, f.file.id
             );
-            if row.state == RowState::Applied {
+            // A row this run never resumes: a warning, not a refusal.
+            if row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_)) {
                 tracing::warn!(target: "rustango::migrate", "{what}");
                 warnings.push(what);
                 continue;
@@ -2034,15 +2035,56 @@ impl Runner<'_> {
         stopping(self.opts)
     }
 
-    /// Rows this binary has no file for: a newer one migrated the database
-    /// (7.8). With nothing pending it is ahead: warn and go on. With files
-    /// pending, they would run on a schema this binary cannot replay.
+    /// Rows this binary has no file for, or in a state it does not know: a
+    /// newer one migrated the database (7.8). With nothing pending it is
+    /// ahead: warn and go on, never touching them. With work pending, it
+    /// would run on a schema this binary cannot replay.
     fn refuse_unknown_rows(
         &mut self,
         project: &Project,
         order: &[usize],
         rows: &HashMap<(String, String), Row>,
     ) -> Result<(), RunError> {
+        let mut newer: Vec<(&Row, &str)> = rows
+            .values()
+            .filter_map(|r| match &r.state {
+                ReadState::Newer(raw) => Some((r, raw.as_str())),
+                ReadState::Known(_) => None,
+            })
+            .collect();
+        if !newer.is_empty() {
+            newer.sort_by(|a, b| (&a.0.app, &a.0.id).cmp(&(&b.0.app, &b.0.id)));
+            // Files with no row, or rows this run would resume or roll on.
+            let work: Vec<String> = order
+                .iter()
+                .map(|&i| &project.files[i].file)
+                .filter(|f| {
+                    rows.get(&(f.app.clone(), f.id.clone())).is_none_or(
+                        |r| matches!(r.state, ReadState::Known(s) if s != RowState::Applied),
+                    )
+                })
+                .map(|f| format!("{}:{}", f.app, f.id))
+                .collect();
+            let (row, raw) = newer[0];
+            if !work.is_empty() {
+                return Err(refused(
+                    Code::State,
+                    "ledger",
+                    format!(
+                        "{}; {} would run past it",
+                        row.newer(&format!("state `{raw}`")),
+                        work.join(", ")
+                    ),
+                ));
+            }
+            for (r, raw) in newer {
+                self.warnings.push(format!(
+                    "`{}:{}` is in state `{raw}`, written by rustango {}: this binary leaves it \
+                     alone",
+                    r.app, r.id, r.engine_version
+                ));
+            }
+        }
         let known: std::collections::HashSet<(&str, &str)> = project
             .files
             .iter()
@@ -2209,12 +2251,13 @@ impl Runner<'_> {
                         ));
                     }
                     match row.state {
-                        RowState::Applied => {}
-                        RowState::RollingBack if self.opts.resume_forward => {
+                        // A newer state: nothing here runs past it (checked above).
+                        ReadState::Known(RowState::Applied) | ReadState::Newer(_) => {}
+                        ReadState::Known(RowState::RollingBack) if self.opts.resume_forward => {
                             self.resume_forward(f, row, &state).await?;
                             applied.push(f.file.id.clone());
                         }
-                        RowState::RollingBack => {
+                        ReadState::Known(RowState::RollingBack) => {
                             return Err(refused(
                                 Code::State,
                                 &f.at,
@@ -2222,12 +2265,14 @@ impl Runner<'_> {
                                  down` first, or `apply --resume-forward` to go forward again",
                             ))
                         }
-                        RowState::Running | RowState::Failed if self.opts.dry_run => {
+                        ReadState::Known(RowState::Running | RowState::Failed)
+                            if self.opts.dry_run =>
+                        {
                             let units = row.units()?;
                             let from = usize::try_from(row.pos + 1).unwrap_or(0);
                             self.plan(&f.file.id, &units[from.min(units.len())..]);
                         }
-                        RowState::Running | RowState::Failed => {
+                        ReadState::Known(RowState::Running | RowState::Failed) => {
                             self.resume(f, row).await?;
                             applied.push(f.file.id.clone());
                         }
@@ -4330,7 +4375,7 @@ impl Runner<'_> {
     /// one the ops its committed units cover, plus a batched op whose
     /// batches began. A cut inside any other multi-unit op is refused.
     async fn in_effect(&self, row: &Row, file: File, at: &str) -> Result<File, RunError> {
-        if row.state == RowState::Applied {
+        if row.known_state()? == RowState::Applied {
             return Ok(file);
         }
         if row.started_unit.is_some() {

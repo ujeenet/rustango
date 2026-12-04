@@ -170,7 +170,7 @@ async fn rows(pool: &Pool) -> Vec<(String, RowState)> {
         .await
         .unwrap()
         .into_iter()
-        .map(|r| (r.id, r.state))
+        .map(|r| (r.id.clone(), r.known_state().unwrap()))
         .collect()
 }
 
@@ -892,7 +892,7 @@ async fn stop_mid_run_then_resume(b: B) {
         .pop()
         .unwrap();
     assert_eq!(
-        (row.state, row.error_class.as_deref()),
+        (row.known_state().unwrap(), row.error_class.as_deref()),
         (RowState::Failed, Some("stopped"))
     );
     let kinds = Ledger::default_names()
@@ -926,7 +926,7 @@ async fn cli_apply_stops_on_a_shutdown(b: B) {
         .pop()
         .unwrap();
     assert_eq!(
-        (row.state, row.error_class.as_deref()),
+        (row.known_state().unwrap(), row.error_class.as_deref()),
         (RowState::Failed, Some("stopped"))
     );
     let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1414,7 +1414,7 @@ async fn a_failure_after_the_data_write_rolls_back(b: B) {
         .find(|r| r.id == "0002_locale")
         .unwrap();
     assert_eq!(
-        (row.state, row.pos),
+        (row.known_state().unwrap(), row.pos),
         (RowState::Failed, 0),
         "the add_column unit only"
     );
@@ -1703,7 +1703,7 @@ async fn ledger_snapshot(pool: &Pool) -> Vec<(String, RowState, i64, Vec<String>
     let mut out = Vec::new();
     for r in l.rows(pool).await.unwrap() {
         let kinds = l.event_kinds(pool, (&r.app, &r.id)).await.unwrap();
-        out.push((r.id, r.state, r.pos, kinds));
+        out.push((r.id.clone(), r.known_state().unwrap(), r.pos, kinds));
     }
     out
 }
@@ -1888,6 +1888,78 @@ fn names_the_newer_release(e: &RunError) {
         m.contains("project:0002_bio") && m.contains("9.9.0") && m.contains("upgrade"),
         "{m}"
     );
+}
+
+/// Rewrite `id`'s row with a state only a newer release knows.
+async fn in_a_newer_state(pool: &Pool, id: &str) {
+    let t = pool.dialect().quote_ident(&Ledger::default_names().table);
+    raw_execute_pool(
+        pool,
+        &format!(
+            "UPDATE {t} SET state = 'from_the_future', engine_version = '9.9.0' WHERE id = '{id}'"
+        ),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+}
+
+/// A ledger state a newer release added: boot leaves the row alone with a
+/// warning and status shows it; rolling it back, pruning over it or running
+/// files of this release past it is refused, naming that release.
+async fn a_newer_state_is_left_alone_and_refused(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    super::super::squash::squash(&dir, &dir, "project", "0001_author", "0002_bio").unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    in_a_newer_state(pool, "0002_bio").await;
+    in_a_newer_state(pool, "0002_squash").await;
+    let boot = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(boot.applied.is_empty(), "{b:?}");
+    assert!(
+        boot.warnings
+            .iter()
+            .any(|w| w.contains("project:0002_bio") && w.contains("9.9.0")),
+        "{boot:?}"
+    );
+    let project = super::super::load::load_project(&dir).unwrap();
+    let lines = super::super::cli::status_lines(pool, &project, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(
+        lines
+            .iter()
+            // The checkpoint stands for the files it replaces.
+            .any(|l| l.starts_with("[?] project:0002_squash") && l.contains("from_the_future")),
+        "{lines:?}"
+    );
+    let e = downgrade(pool, &dir, 1, &opts())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("9.9.0") && e.contains("upgrade"), "{e}");
+    let mut out = Vec::new();
+    let args = ["dbmigrate", "squash", "--prune", "0002_squash"].map(String::from);
+    let e = crate::manage::migrate::run_with_writer(pool, &dir, args.to_vec(), &mut out)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("project:0002_squash") && e.contains("9.9.0"),
+        "{e}"
+    );
+    assert!(dir.join("0001_author.json").exists(), "pruned over it");
+    // A file of this release still to run: refused, nothing runs.
+    let nick = json!([{"op": "add_column", "v": 1, "table": "rv_author",
+        "column": {"column": "nick", "ty": "string", "max_length": 20, "nullable": true}}]);
+    put(&dir, "0003_nick", &v2("0003_nick", &["0002_bio"], nick));
+    let e = migrate(pool, &dir, &opts()).await.unwrap_err().to_string();
+    assert!(e.contains("project:0002_bio") && e.contains("9.9.0"), "{e}");
+    assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
 }
 
 /// A rolling deploy: a newer release's plan leaves boot, status and a
@@ -5542,6 +5614,7 @@ per_backend!(
     a_resumed_failed_row_runs,
     a_newer_plan_leaves_boot_and_status_working,
     a_newer_plan_refuses_resume_and_rollback,
+    a_newer_state_is_left_alone_and_refused,
     rollback_is_planned_up_front,
     custom_ledgers_keep_their_names,
     an_invalid_index_left_by_a_drop_is_dropped_again,

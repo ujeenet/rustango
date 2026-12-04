@@ -262,7 +262,7 @@ mod tests {
             id: id.into(),
             checksum: String::new(),
             applied_body: body.to_string(),
-            state: super::super::ledger::RowState::Applied,
+            state: super::super::ledger::ReadState::Known(super::super::ledger::RowState::Applied),
             unit_plan: super::super::ledger::Stored::plan(&[]),
             pos: 0,
             started_unit: None,
