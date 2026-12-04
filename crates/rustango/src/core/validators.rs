@@ -711,7 +711,7 @@ pub fn validate_creditcard_luhn(s: &str) -> Result<(), ValidationError> {
         sum += d;
         double = !double;
     }
-    if sum % 10 != 0 {
+    if !sum.is_multiple_of(10) {
         return Err(err::invalid_card_number());
     }
     Ok(())
@@ -763,7 +763,7 @@ fn validate_isbn_10(s: &str) -> Result<(), ValidationError> {
         // Weight = (i + 1) per the ISBN-10 spec.
         sum += digit * (u32::try_from(i).unwrap_or(0) + 1);
     }
-    if sum % 11 != 0 {
+    if !sum.is_multiple_of(11) {
         return Err(err::invalid_isbn());
     }
     Ok(())
@@ -780,7 +780,7 @@ fn validate_isbn_13(s: &str) -> Result<(), ValidationError> {
         let weight = if i.is_multiple_of(2) { 1 } else { 3 };
         sum += d * weight;
     }
-    if sum % 10 != 0 {
+    if !sum.is_multiple_of(10) {
         return Err(err::invalid_isbn());
     }
     Ok(())

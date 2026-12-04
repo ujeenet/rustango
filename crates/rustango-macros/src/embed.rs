@@ -408,7 +408,7 @@ mod embed_migrations_tests {
 /// cannot depend on.
 pub(crate) fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
     fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, String> {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return Err("odd-length UTF-16".into());
         }
         let units = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]]));

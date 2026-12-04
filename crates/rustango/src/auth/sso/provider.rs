@@ -831,7 +831,10 @@ mod tests {
             ("blocked_email_domains", SqlValue::Bool(true)),
             ("required_claims", SqlValue::Null),
         ] {
-            assert!(policy_of_row(&row(&[bad.clone()])).is_err(), "{bad:?}");
+            assert!(
+                policy_of_row(&row(std::slice::from_ref(&bad))).is_err(),
+                "{bad:?}"
+            );
         }
         let mut gone = row(&[]);
         gone.remove("allowed_idp_tenants");

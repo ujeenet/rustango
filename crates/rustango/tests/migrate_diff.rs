@@ -1190,7 +1190,7 @@ fn case_insensitive_change_is_a_type_change() {
         from: "string".into(),
         to: "string".into(),
     };
-    assert_eq!(detect_changes(&plain, &ci), [change.clone()]);
+    assert_eq!(detect_changes(&plain, &ci), std::slice::from_ref(&change));
     assert_eq!(detect_changes(&ci, &plain), [change]);
     // The whole string type, so turning it off keeps VARCHAR(32).
     let off = render_changes(&detect_changes(&ci, &plain), &plain).unwrap();

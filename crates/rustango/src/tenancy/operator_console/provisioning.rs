@@ -1026,7 +1026,7 @@ fn step_rows(events: &[store::ProvisioningEvent]) -> Vec<StepRow<'_>> {
 fn message_parts(message: &str) -> Vec<serde_json::Value> {
     let pieces: Vec<&str> = message.split('`').collect();
     // An odd number of backticks is not markup: show it as written.
-    if pieces.len() % 2 == 0 {
+    if pieces.len().is_multiple_of(2) {
         return vec![serde_json::json!({ "text": message, "code": false })];
     }
     pieces

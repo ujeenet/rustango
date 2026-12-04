@@ -1877,7 +1877,7 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     assert!(loaded.lifecycle.sso_only);
     assert!(loaded.email_link_off && !loaded.email_link_staff_off);
     assert_eq!(loaded.signup_mode, Some(SignupMode::Closed));
-    assert_eq!(loaded.allowed_roles.names(), [viewer.clone()]);
+    assert_eq!(loaded.allowed_roles.names(), std::slice::from_ref(&viewer));
     let policy = p.effective_policy().shared_override(Ok(Some(loaded)));
     assert_eq!(policy.session_ttl(3600, false), 60);
     assert_eq!(

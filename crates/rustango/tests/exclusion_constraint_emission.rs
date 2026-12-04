@@ -208,7 +208,7 @@ fn invert_drop_exclusion_rebuilds_it_from_the_snapshot() {
         name: "n".into(),
         table: "t".into(),
     });
-    let msg = invert(&[drop.clone()], &SchemaSnapshot::default())
+    let msg = invert(std::slice::from_ref(&drop), &SchemaSnapshot::default())
         .unwrap_err()
         .to_string();
     assert!(msg.contains("predecessor snapshot"), "{msg}");

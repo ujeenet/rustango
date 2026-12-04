@@ -3881,9 +3881,10 @@ async fn coerce_selected_pks(
         .map(|s| {
             crate::forms::parse_pk_string(pk_field, s)
                 .map(|k| (k, s.as_str()))
-                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
+                .map_err(|e| e.to_string())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e).into_response())?;
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())

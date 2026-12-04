@@ -86,7 +86,9 @@ policy_enum!(
 
 policy_enum!(
     /// Where a new user's username comes from.
+    #[derive(Default)]
     UsernameFrom {
+        #[default]
         EmailLocal = "email_local",
         Email = "email",
         PreferredUsername = "preferred_username",
@@ -95,7 +97,9 @@ policy_enum!(
 
 policy_enum!(
     /// What a taken username does on sign-up.
+    #[derive(Default)]
     UsernameClash {
+        #[default]
         Suffix = "suffix",
         Refuse = "refuse",
     }

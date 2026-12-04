@@ -171,7 +171,7 @@ async fn audited_upserts_are_refused(pool: &Pool) {
         id: 1,
         label: "a".into(),
     };
-    let up = Audited::bulk_upsert_on(&[row.clone()], &["id"], &["label"], pool).await;
+    let up = Audited::bulk_upsert_on(std::slice::from_ref(&row), &["id"], &["label"], pool).await;
     assert!(
         matches!(up, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
         "got {up:?}"

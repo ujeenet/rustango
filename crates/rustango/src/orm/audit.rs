@@ -38,11 +38,14 @@ use crate::sql::sqlx;
 /// `User { id }` is for request flows; admin handlers set it from the
 /// session at request entry. `Custom` holds a project label such as
 /// `"webhook:stripe"` or `"cli:backfill"`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub enum AuditSource {
+    #[default]
     System,
-    User { id: String },
+    User {
+        id: String,
+    },
     Custom(String),
 }
 
@@ -56,12 +59,6 @@ impl AuditSource {
             Self::User { id } => format!("user:{id}"),
             Self::Custom(s) => s.clone(),
         }
-    }
-}
-
-impl Default for AuditSource {
-    fn default() -> Self {
-        Self::System
     }
 }
 
