@@ -31,14 +31,14 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use cookbook_blog::apps::blog::models::Author;
 use http_body_util::BodyExt;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::tenancy::extractors::TenantContext;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     self, operator_console::SessionSecret, ChainResolver, HeaderResolver, TenantPools,
 };
-use rustango::api::viewset::ViewSet;
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -101,9 +101,11 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
     // both must be dropped.
     let _ = rmig::drop_all_pool(&pool.clone().into()).await;
     for ledger in [rmig::LEDGER_TABLE, "__rustango_system_migrations__"] {
-        let _ = sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
-            .execute(&pool)
-            .await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#
+        )))
+        .execute(&pool)
+        .await;
     }
     let pools_for_init = TenantPools::new(pool.clone());
     let dir = std::env::temp_dir().join(format!("cookbook_ch9d_{}", uuid::Uuid::new_v4().simple()));

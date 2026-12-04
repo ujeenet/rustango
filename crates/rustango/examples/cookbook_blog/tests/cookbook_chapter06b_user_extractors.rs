@@ -64,17 +64,19 @@ async fn reset_db() {
         .expect("connect to admin db");
     // Kick off any lingering connections from a previous failed run
     // before DROP — otherwise Postgres rejects with 55006.
-    let _ = sqlx::query(&format!(
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
          WHERE datname = '{DB_NAME}' AND pid <> pg_backend_pid()"
-    ))
+    )))
     .execute(&admin_pool)
     .await;
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {DB_NAME}"))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {DB_NAME}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {DB_NAME}"
+    )))
+    .execute(&admin_pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {DB_NAME}")))
         .execute(&admin_pool)
         .await
         .unwrap();

@@ -46,9 +46,11 @@ async fn provision_two_tenants_then_resolve_and_lazy_pool() {
         "__rustango_migrations__",
         "__rustango_system_migrations__",
     ] {
-        let _ = sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#))
-            .execute(&registry)
-            .await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#
+        )))
+        .execute(&registry)
+        .await;
     }
 
     let pools = TenantPools::new(registry.clone());
@@ -156,9 +158,11 @@ async fn provision_two_tenants_then_resolve_and_lazy_pool() {
 
 async fn cleanup_tenants(registry: &sqlx::PgPool, slugs: &[&str]) {
     for slug in slugs {
-        let _ = sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{slug}" CASCADE"#))
-            .execute(registry)
-            .await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"DROP SCHEMA IF EXISTS "{slug}" CASCADE"#
+        )))
+        .execute(registry)
+        .await;
         let _ = sqlx::query("DELETE FROM rustango_orgs WHERE slug = $1")
             .bind(slug)
             .execute(registry)

@@ -39,17 +39,19 @@ async fn reset_db() {
     // Terminate any lingering connections to the test DB before DROP,
     // otherwise Postgres rejects with 55006 ("being accessed by other
     // users"). Matches chapter06b's reset_db.
-    let _ = sqlx::query(&format!(
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
          WHERE datname = '{DB_NAME}' AND pid <> pg_backend_pid()"
-    ))
+    )))
     .execute(&admin_pool)
     .await;
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {DB_NAME}"))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {DB_NAME}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {DB_NAME}"
+    )))
+    .execute(&admin_pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {DB_NAME}")))
         .execute(&admin_pool)
         .await
         .unwrap();
@@ -141,7 +143,13 @@ async fn admin_form_creates_then_viewset_isolates_per_tenant() {
     }
     let m = manage(
         "create-user",
-        &["acme", "alice", "--password", "tenant-pw-Correct-7", "--superuser"],
+        &[
+            "acme",
+            "alice",
+            "--password",
+            "tenant-pw-Correct-7",
+            "--superuser",
+        ],
         &db,
     );
     assert!(
