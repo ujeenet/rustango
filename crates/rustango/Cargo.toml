@@ -36,13 +36,17 @@ rustdoc-args = ["--cfg", "docsrs"]
 workspace = true
 
 [features]
-# Out of the box: ORM + auto-admin + Postgres + layered config +
-# public forms framework. Opt in to multi-tenancy with
-# `features = ["tenancy"]`. Drop `default-features` for the bare
-# ORM (core + query + sql + migrate).
-default = ["postgres", "batteries"]
+# Out of the box: Postgres, the ORM, auto-admin (with forms, passwords, cache,
+# signals, csrf), layered config, serializers, `manage`/`runserver`, template
+# views and email. 275 unique crates (`cargo tree -e normal --prefix none`).
+# Left out: HTTP client, OAuth2, S3/Azure, websocket/SSE, jobs, media/uploads,
+# openapi, TOTP/JWT/HMAC, API keys, scheduler, secrets. Add
+# `features = ["batteries"]` for them. `tenancy` stays opt-in.
+# `default-features = false, features = ["postgres","admin"]` is 259 crates.
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "template_views", "email"]
 
-# Everything `default` gives you **except** the database backend (#1211).
+# Every optional battery (the pre-0.90 `default` set) **except** the database
+# backend (#1211): 329 crates with `postgres`, against 275 for `default`.
 #
 # A downstream project cannot use `default` and still choose its backend:
 # `#[derive(Model)]` gates its `FromRow` / `LoadRelated` emissions on the

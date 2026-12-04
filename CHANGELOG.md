@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Templates render with Tera 2.4 (was 1.20); `rustango::templates::tera` re-exports it. User filters keep their signature through a JSON adapter. See UPGRADING.md for the template syntax changes.
 - `html_tera()` registers every rustango filter and function and the `register_template_filter!` extensions, since Tera 2 checks names when templates load.
+- The `default` feature set is slimmer: `postgres` plus `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email`. `batteries` keeps the full old set, and the Cargo.toml comments give the measured crate counts.
 - The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
 - The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.
 

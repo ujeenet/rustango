@@ -253,10 +253,18 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<
 
 /// `axum::extract::Path`, with a NUL byte in any segment refused as a 400
 /// before it reaches a query (Postgres would 500).
-#[cfg(any(feature = "admin", feature = "template_views"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin-sso",
+    all(feature = "admin", feature = "media")
+))]
 pub(crate) struct NulFreePath<T>(pub T);
 
-#[cfg(any(feature = "admin", feature = "template_views"))]
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin-sso",
+    all(feature = "admin", feature = "media")
+))]
 impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> axum::extract::FromRequestParts<S>
     for NulFreePath<T>
 {

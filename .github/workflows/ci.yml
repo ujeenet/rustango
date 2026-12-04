@@ -1120,6 +1120,11 @@ jobs:
           - postgres,testkit,tenancy,media
           # Single-variant `Pool`: test let-else on it warned here.
           - sqlite,admin,tenancy
+          # Slim `default` (0.90): admin on its own, and the full set.
+          - postgres,admin
+          - postgres,batteries
+          # Spelled out: `default` itself (rows pass --no-default-features).
+          - postgres,manage,admin,config,serializer,runserver,template_views,email
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
