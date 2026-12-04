@@ -754,7 +754,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
         Some(Arc::new(move |b: reqwest::ClientBuilder| {
             c.fetch_add(1, Ordering::SeqCst);
             b
-        }) as rustango::auth::oauth2::ClientConfig)
+        }) as rustango::http::reqwest::ClientConfig)
     });
 
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));

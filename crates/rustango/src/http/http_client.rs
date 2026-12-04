@@ -1,7 +1,7 @@
 //! HTTP client: a `reqwest` wrapper with sane timeouts, backoff retries
 //! and a default `User-Agent`.
 //!
-//! Use `reqwest::Client` for one-off calls. Use [`HttpClient`] when many
+//! Use a plain reqwest client for one-off calls. Use [`HttpClient`] when many
 //! call sites need the same retry and timeout behavior.
 //!
 //! ## Quick start
@@ -41,8 +41,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
-use reqwest::{Method, Response, StatusCode, Url};
+use ::reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
+use ::reqwest::{Method, Response, StatusCode, Url};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -56,10 +56,23 @@ pub enum HttpError {
     Url(String),
 }
 
-impl From<reqwest::Error> for HttpError {
-    fn from(e: reqwest::Error) -> Self {
+impl HttpError {
+    fn transport(e: ::reqwest::Error) -> Self {
         // A URL can hold credentials or a token; callers name the target.
-        Self::Reqwest(e.without_url().to_string())
+        Self::Reqwest(crate::http::reqwest::chain(&e.without_url()))
+    }
+}
+
+/// The semver-exempt reqwest hooks, next to the client they adjust.
+pub use super::reqwest;
+
+/// Wraps an existing client with the default retry policy.
+impl reqwest::FromReqwest for HttpClient {
+    fn from_reqwest(client: ::reqwest::Client) -> Self {
+        Self {
+            inner: client,
+            policy: Arc::new(RetryPolicy::default()),
+        }
     }
 }
 
@@ -105,7 +118,7 @@ impl RetryPolicy {
 /// HTTP client with built-in retry behavior. Cheap to clone.
 #[derive(Clone)]
 pub struct HttpClient {
-    inner: reqwest::Client,
+    inner: ::reqwest::Client,
     policy: Arc<RetryPolicy>,
 }
 
@@ -113,16 +126,6 @@ impl HttpClient {
     #[must_use]
     pub fn builder() -> HttpClientBuilder {
         HttpClientBuilder::default()
-    }
-
-    /// Wrap an existing `reqwest::Client` with the default retry policy.
-    /// Use this when the client already has custom TLS or proxy settings.
-    #[must_use]
-    pub fn from_reqwest(client: reqwest::Client) -> Self {
-        Self {
-            inner: client,
-            policy: Arc::new(RetryPolicy::default()),
-        }
     }
 
     #[must_use]
@@ -268,11 +271,12 @@ impl HttpClientBuilder {
             HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?,
         );
 
-        let client = reqwest::Client::builder()
+        let client = reqwest::client_builder()
             .timeout(timeout)
             .connect_timeout(connect)
             .default_headers(headers)
-            .build()?;
+            .build()
+            .map_err(HttpError::transport)?;
         Ok(HttpClient {
             inner: client,
             policy: Arc::new(self.policy.unwrap_or_default()),
@@ -285,7 +289,7 @@ impl HttpClientBuilder {
 // =====================================================================
 
 pub struct RequestBuilder {
-    client: reqwest::Client,
+    client: ::reqwest::Client,
     policy: Arc<RetryPolicy>,
     method: Method,
     url: Result<Url, HttpError>,
@@ -381,7 +385,7 @@ impl RequestBuilder {
                         tokio::time::sleep(backoff).await;
                         continue;
                     }
-                    return Err(e.into());
+                    return Err(HttpError::transport(e));
                 }
             }
         }
@@ -397,7 +401,7 @@ fn is_status_retryable(s: StatusCode) -> bool {
     matches!(s.as_u16(), 408 | 429) || s.is_server_error()
 }
 
-fn is_transport_retryable(e: &reqwest::Error) -> bool {
+fn is_transport_retryable(e: &::reqwest::Error) -> bool {
     e.is_timeout() || e.is_connect() || e.is_request()
 }
 

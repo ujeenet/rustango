@@ -405,6 +405,7 @@ jobs:
             --test macro_internals_stays_internal \
             --test module_moves \
             --test macro_no_backend_cfg \
+            --test no_aws_lc \
             --test no_orphaned_doc_comments \
             --test one_redirect_sanitizer \
             --test one_html_escaper \
@@ -1320,6 +1321,7 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,template_views --test template_view
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test locale_middleware
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,notifications,http-client --test slack_notification
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,http-client --test reqwest_tls
 
   # Per-dialect SQLite live suite: every `*_sqlite_live` and `*_tri`
   # target, by glob, on every feature but the PG/MySQL backends. That is

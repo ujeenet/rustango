@@ -158,6 +158,11 @@ untouched.
 - Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
 - `rustango-orm-macros` is deprecated and 0.90 is its last release: drop the dependency and write `use rustango::{Form, Model};` (same macros).
 
+- reqwest is 0.13, and rustango builds its clients on rustls with ring and the webpki roots. A client you build yourself (`reqwest::Client::new()` or `builder()`) panics unless a rustls crypto provider is installed: start from `rustango::http::reqwest::client_builder()` or install ring first. Roots you add with `tls_certs_merge` join the pinned ones.
+- `HttpClient::from_reqwest`, `S3Storage::with_http`, `AzureBlobStorage::with_http` and `OAuth2Provider::with_client_config` are now trait methods: `use rustango::http::reqwest::{FromReqwest, WithHttp, WithClientConfig};`. That module is exempt from semver; `oauth2::ClientConfig` is a deprecated alias of `http::reqwest::ClientConfig`.
+- `From<reqwest::Error>` for `OAuthError` and `HttpError`, and `From<reqwest::Response>` for `ByteStream`, are gone. `Egress::public()` and `public_or_allowed()` return `Result<_, TargetError>` (match arms on `TargetError` need `_` for the new `Client` variant), and `CheckedTarget::url()` returns `&str`.
+- Enable `query` or `form` on your own reqwest dependency if you call `.query()` or `.form()`: reqwest 0.13 made them opt-in.
+
 ---
 
 ## 0.80.0

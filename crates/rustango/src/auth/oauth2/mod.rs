@@ -112,9 +112,9 @@ pub enum OAuthError {
 }
 
 #[cfg(feature = "oauth2")]
-impl From<reqwest::Error> for OAuthError {
-    fn from(e: reqwest::Error) -> Self {
-        Self::Http(e.to_string())
+impl OAuthError {
+    fn transport(e: &reqwest::Error) -> Self {
+        Self::Http(crate::http::reqwest::chain(e))
     }
 }
 
@@ -210,9 +210,10 @@ pub type UserMapper = Arc<
         + Sync,
 >;
 
-/// Changes the HTTP client builder, e.g. to add a root CA or an mTLS
-/// identity. Redirect, proxy and address checks are set after it runs.
-pub type ClientConfig = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
+/// Moved to [`crate::http::reqwest::ClientConfig`], which is exempt from semver.
+#[cfg(feature = "oauth2")]
+#[deprecated = "moved to rustango::http::reqwest::ClientConfig"]
+pub type ClientConfig = crate::http::reqwest::ClientConfig;
 
 /// Configuration for one OAuth2/OIDC provider.
 ///
@@ -236,7 +237,7 @@ pub struct OAuth2Provider {
     pub user_mapper: UserMapper,
     /// Fetched after userinfo into `raw["emails"]` (GitHub `/user/emails`).
     emails_url: Option<String>,
-    client_config: Option<ClientConfig>,
+    client_config: Option<crate::http::reqwest::ClientConfig>,
     http: EgressCache,
     /// Fixed egress policy; `None` reads the operator allowlist per call.
     egress: Option<TargetPolicy>,
@@ -417,21 +418,6 @@ impl OAuth2Provider {
         self
     }
 
-    /// Adjust the token and userinfo HTTP client, e.g. a private root CA.
-    /// It runs once per provider and the client is reused; call this again
-    /// to pick up a rotated cert. Any proxy it sets is dropped (use
-    /// `RUSTANGO_OUTBOUND_PROXY`); a `.resolve` override skips the
-    /// connect-time address check.
-    #[must_use]
-    pub fn with_client_config(
-        mut self,
-        f: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
-    ) -> Self {
-        self.client_config = Some(Arc::new(f));
-        self.http = EgressCache::default();
-        self
-    }
-
     /// Load endpoints from `.well-known/openid-configuration` and return
     /// a configured provider. Pass the **issuer** URL — the discovery URL
     /// is appended for you (with or without a trailing slash).
@@ -446,7 +432,7 @@ impl OAuth2Provider {
         p.discover(issuer.as_ref(), &TargetPolicy::from_env()).await
     }
 
-    /// [`Self::from_discovery`] with a [`ClientConfig`] used for discovery
+    /// [`Self::from_discovery`] with a [`crate::http::reqwest::ClientConfig`] used for discovery
     /// and every later call.
     pub async fn from_discovery_with(
         name: impl Into<String>,
@@ -454,7 +440,7 @@ impl OAuth2Provider {
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
-        config: ClientConfig,
+        config: crate::http::reqwest::ClientConfig,
     ) -> Result<Self, OAuthError> {
         let mut p = Self::new(name, client_id, client_secret, redirect_uri, "", "");
         p.client_config = Some(config);
@@ -620,7 +606,8 @@ impl OAuth2Provider {
             .header("Accept", "application/json")
             .form(&body)
             .send()
-            .await?;
+            .await
+            .map_err(|e| OAuthError::transport(&e))?;
         let tokens = decode_or_error::<TokenResponse>(resp).await?;
 
         let userinfo_url = self
@@ -634,7 +621,8 @@ impl OAuth2Provider {
             .bearer_auth(&tokens.access_token)
             .header("Accept", "application/json")
             .send()
-            .await?;
+            .await
+            .map_err(|e| OAuthError::transport(&e))?;
         let mut raw: serde_json::Value = decode_or_error(resp).await?;
         if let Some(url) = self.emails_url.as_deref() {
             let resp = self
@@ -643,7 +631,8 @@ impl OAuth2Provider {
                 .bearer_auth(&tokens.access_token)
                 .header("Accept", "application/json")
                 .send()
-                .await?;
+                .await
+                .map_err(|e| OAuthError::transport(&e))?;
             // No `user:email` grant (403) or endpoint (404): no verified email, not a failure.
             let denied = matches!(
                 resp.status(),
@@ -695,6 +684,17 @@ const SUCCESS_BODY_MAX: usize = 1 << 20;
 /// Timeout for discovery, token and userinfo calls.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
+impl crate::http::reqwest::WithClientConfig for OAuth2Provider {
+    fn with_client_config(
+        mut self,
+        f: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.client_config = Some(Arc::new(f));
+        self.http = EgressCache::default();
+        self
+    }
+}
+
 impl OAuth2Provider {
     /// Check `url`: a tenant can set the issuer, so discovered endpoints
     /// may point anywhere (#1716). Clients are reused across calls (#1792).
@@ -707,12 +707,17 @@ impl OAuth2Provider {
         // The hook may set its own timeout, so only the shared client gets one per request.
         let (egress, timeout) = match &self.client_config {
             Some(config) => (
-                self.http.get(policy.clone(), || {
-                    config(reqwest::Client::builder().timeout(HTTP_TIMEOUT))
-                })?,
+                self.http
+                    .get(policy.clone(), || {
+                        config(crate::http::reqwest::client_builder().timeout(HTTP_TIMEOUT))
+                    })
+                    .map_err(|e| OAuthError::Http(e.to_string()))?,
                 None,
             ),
-            None => (outbound::shared(policy.clone())?, Some(HTTP_TIMEOUT)),
+            None => (
+                outbound::shared(policy.clone()).map_err(|e| OAuthError::Http(e.to_string()))?,
+                Some(HTTP_TIMEOUT),
+            ),
         };
         let target = egress
             .check(url)
@@ -740,7 +745,8 @@ impl OAuth2Provider {
             .await?
             .header("Accept", "application/json")
             .send()
-            .await?;
+            .await
+            .map_err(|e| OAuthError::transport(&e))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(OAuthError::BadStatus {
@@ -789,7 +795,7 @@ async fn decode_or_error<T: serde::de::DeserializeOwned>(
     let bytes = capped_body(resp, SUCCESS_BODY_MAX)
         .await
         .map_err(|e| match e {
-            BodyError::Read(e) => OAuthError::from(e),
+            BodyError::Read(e) => OAuthError::transport(&e),
             too_large => OAuthError::BadResponse(too_large.to_string()),
         })?;
     // Neither the body nor serde's message (it quotes values): both can hold tokens.
@@ -1017,6 +1023,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::reqwest::WithClientConfig;
 
     /// Microsoft's /common and /organizations docs name a `{tenantid}`
     /// template; only those accept it, and then the token's `tid` decides.
@@ -1619,7 +1626,11 @@ mod tests {
                 });
             }
         });
-        let resp = reqwest::get(format!("{base}/x")).await.unwrap();
+        let resp = crate::http::reqwest::client()
+            .get(format!("{base}/x"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(resp.content_length(), None, "the body must be streamed");
         let p = OAuth2Provider::new("t", "c", "s", "https://app/cb", "", format!("{base}/token"));
         let (_, flow) = p.begin();

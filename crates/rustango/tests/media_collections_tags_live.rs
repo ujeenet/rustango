@@ -644,7 +644,7 @@ async fn router_begin_then_finalize_upload_via_axum() {
     assert_eq!(v["content_type"], "image/png");
 
     // 2. Browser PUTs to the presigned URL.
-    let put = reqwest::Client::new()
+    let put = rustango::http::reqwest::client()
         .put(&upload_url)
         .header("Content-Type", "image/png")
         .header(

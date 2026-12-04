@@ -48,7 +48,13 @@ async fn temporary_keys_need_their_session_token() {
         .presigned_get_url(&key, Duration::from_secs(60))
         .await
         .expect("GET url");
-    assert!(reqwest::get(&url).await.unwrap().status().is_success());
+    assert!(rustango::http::reqwest::client()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
 
     assert!(
         no_token.load(&key).await.is_err(),
@@ -58,7 +64,13 @@ async fn temporary_keys_need_their_session_token() {
         .presigned_get_url(&key, Duration::from_secs(60))
         .await
         .expect("GET url");
-    assert!(!reqwest::get(&url).await.unwrap().status().is_success());
+    assert!(!rustango::http::reqwest::client()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
     storage.delete(&key).await.expect("delete");
 }
 
@@ -100,7 +112,7 @@ async fn presigned_put_then_get_round_trip() {
     println!("[presign] PUT URL: {put_url}");
 
     // 2. Browser-side: upload directly with the matching Content-Type.
-    let client = reqwest::Client::new();
+    let client = rustango::http::reqwest::client();
     let resp = client
         .put(&put_url)
         .header("Content-Type", "image/png")
@@ -152,7 +164,7 @@ async fn presigned_put_rejects_wrong_content_type() {
         )
         .await
         .expect("PUT url");
-    let client = reqwest::Client::new();
+    let client = rustango::http::reqwest::client();
     let resp = client
         .put(&put_url)
         .header("Content-Type", "text/plain")
@@ -190,7 +202,11 @@ async fn presigned_get_rejects_after_ttl_expires() {
         .await
         .expect("GET url");
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let resp = reqwest::get(&url).await.expect("GET");
+    let resp = rustango::http::reqwest::client()
+        .get(&url)
+        .send()
+        .await
+        .expect("GET");
     assert!(
         !resp.status().is_success(),
         "URL should be rejected after TTL; got {}",
@@ -216,7 +232,7 @@ async fn presigned_put_refuses_another_size_and_metadata_reports_the_object() {
         return;
     };
     let key = format!("presign-size/{}.png", uuid::Uuid::new_v4());
-    let client = reqwest::Client::new();
+    let client = rustango::http::reqwest::client();
     let put = |body: &'static [u8]| {
         let (storage, key, client) = (&storage, &key, &client);
         async move {
@@ -266,13 +282,16 @@ async fn presigned_put_create_only_refuses_a_replay() {
         .await
         .expect("PUT url");
     let send = |body: &'static [u8]| {
-        let mut req = reqwest::Client::new().put(&url).body(body);
+        let mut req = rustango::http::reqwest::client().put(&url).body(body);
         for (k, v) in put.headers() {
             req = req.header(k, v);
         }
         req.send()
     };
-    let bare = reqwest::Client::new().put(&url).body(&b"bare"[..]).send();
+    let bare = rustango::http::reqwest::client()
+        .put(&url)
+        .body(&b"bare"[..])
+        .send();
     assert!(
         !bare.await.expect("PUT").status().is_success(),
         "PUT without If-None-Match accepted"
@@ -347,7 +366,11 @@ async fn presigned_delete_removes_the_object() {
         .presigned_delete_url(&key, Duration::from_secs(60))
         .await
         .expect("DELETE url");
-    let resp = reqwest::Client::new().delete(&url).send().await.unwrap();
+    let resp = rustango::http::reqwest::client()
+        .delete(&url)
+        .send()
+        .await
+        .unwrap();
     assert!(resp.status().is_success(), "{}", resp.status());
     assert!(!s.exists(&key).await.expect("exists"));
 }

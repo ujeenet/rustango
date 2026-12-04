@@ -138,7 +138,7 @@ async fn begin_then_finalize_upload_flips_pending_to_ready() {
 
     // Browser: PUT directly to the presigned URL.
     let payload = b"-direct-upload-payload-";
-    let resp = reqwest::Client::new()
+    let resp = rustango::http::reqwest::client()
         .put(&ticket.upload_url)
         .header("Content-Type", "image/png")
         .header("If-None-Match", "*")
@@ -202,7 +202,7 @@ async fn direct_upload_stores_a_safe_type_and_the_signed_size() {
     let ticket = manager.begin_upload(intent).await.expect("begin");
     assert_eq!(ticket.content_type, "application/octet-stream");
     let put = |ct: &'static str, body: Vec<u8>| {
-        reqwest::Client::new()
+        rustango::http::reqwest::client()
             .put(&ticket.upload_url)
             .header("Content-Type", ct)
             .header("If-None-Match", "*")
@@ -241,7 +241,9 @@ async fn upload_url_is_create_only() {
         Some("*")
     );
     let put = |body: &'static [u8], headers: bool| {
-        let mut req = reqwest::Client::new().put(&ticket.upload_url).body(body);
+        let mut req = rustango::http::reqwest::client()
+            .put(&ticket.upload_url)
+            .body(body);
         if headers {
             for (k, v) in &ticket.headers {
                 req = req.header(k, v);

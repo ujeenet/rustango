@@ -9,6 +9,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
 - The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.
 
+- reqwest is 0.13. TLS stays rustls on ring with pinned webpki roots (no aws-lc, no OS trust store); `deny.toml` bans `aws-lc-sys` and `aws-lc-rs`, and a guard test reads the lockfile.
+- The reqwest hooks live in the semver-exempt `rustango::http::reqwest` (also `http_client::reqwest`): `client_builder()`, `client()`, `ClientConfig` and the `FromReqwest`, `WithHttp` and `WithClientConfig` traits.
+- No public error type converts from `reqwest::Error` any more; `Egress::public()` and `public_or_allowed()` return `TargetError` (new `Client` variant) and `CheckedTarget::url()` returns `&str`.
+
 ### Fixed
 
 - The admin login gate sent a signed-out visit to a nested admin root back to `{prefix}/`, which 404s; it now returns to the prefix.
@@ -17,6 +21,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Deprecated
 
+- `oauth2::ClientConfig`: use `rustango::http::reqwest::ClientConfig`.
 - `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.
 
 ## [0.80.0] — 2026-12-04

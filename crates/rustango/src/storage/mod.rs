@@ -218,14 +218,10 @@ impl From<axum::body::Body> for ByteStream {
     }
 }
 
-/// The response body. Check the status first: this streams any body.
-#[cfg(any(
-    feature = "storage-s3",
-    feature = "storage-azure",
-    feature = "http-client"
-))]
-impl From<reqwest::Response> for ByteStream {
-    fn from(resp: reqwest::Response) -> Self {
+#[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
+impl ByteStream {
+    /// The response body. Check the status first: this streams any body.
+    pub(crate) fn from_response(resp: reqwest::Response) -> Self {
         Self::new(futures_util::stream::try_unfold(resp, |mut r| async move {
             match r.chunk().await {
                 Ok(Some(b)) => Ok(Some((b, r))),

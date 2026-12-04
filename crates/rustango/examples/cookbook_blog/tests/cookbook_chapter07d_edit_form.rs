@@ -58,7 +58,7 @@ fn spawn_server(db: &str) -> Child {
 async fn wait_ready() {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if reqwest::Client::new()
+        if rustango::http::reqwest::client()
             .get(format!("http://{BIND}/login"))
             .send().await.is_ok() { return; }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -71,7 +71,7 @@ const PASS: &str = "editor-pass-123";
 
 /// A browser-like client: keeps cookies, does not follow redirects.
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    rustango::http::reqwest::client_builder()
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .build().unwrap()
