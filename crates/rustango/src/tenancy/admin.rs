@@ -108,6 +108,27 @@ struct TenantSessionConfig {
     link_apex: super::server::LinkApex,
 }
 
+/// The tenant admin's login and change-password pages.
+pub(crate) fn tenant_tera() -> Tera {
+    // `tenant_login.html` includes `_theme_tokens.html`, so the partial
+    // must be in the same registry or the login page comes out blank.
+    crate::templates::extensions::builtin_html_tera([
+        (
+            "_theme_tokens.html",
+            include_str!("../styles/theme_tokens.html"),
+        ),
+        (
+            "tenant_login.html",
+            include_str!("templates/tenant_login.html"),
+        ),
+        (
+            "tenant_change_password.html",
+            include_str!("templates/tenant_change_password.html"),
+        ),
+    ])
+    .expect("tenant admin templates parse")
+}
+
 impl<DB: Database> TenantAdminBuilder<DB> {
     /// Build a tenant-aware admin handler.
     ///
@@ -263,26 +284,7 @@ where
     /// demos and trusted intranets only.
     #[must_use]
     pub fn with_session(mut self, secret: tenant_console::SessionSecret) -> Self {
-        let mut tera = crate::templates::extensions::html_tera();
-        // `tenant_login.html` includes `_theme_tokens.html`, so the
-        // partial must be in the same Tera registry or the render
-        // fails and the login page comes out blank.
-        tera.add_raw_template(
-            "_theme_tokens.html",
-            include_str!("../styles/theme_tokens.html"),
-        )
-        .expect("_theme_tokens.html parses");
-        tera.add_raw_template(
-            "tenant_login.html",
-            include_str!("templates/tenant_login.html"),
-        )
-        .expect("tenant_login.html parses");
-        // v0.28.2 (#77) — self-serve change-password page.
-        tera.add_raw_template(
-            "tenant_change_password.html",
-            include_str!("templates/tenant_change_password.html"),
-        )
-        .expect("tenant_change_password.html parses");
+        let tera = tenant_tera();
         self.session = Some(TenantSessionConfig {
             secret,
             tera,

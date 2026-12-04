@@ -494,11 +494,10 @@ fn render(
     (html, None)
 }
 
-fn builtin_tera() -> &'static Tera {
+pub(crate) fn builtin_tera() -> &'static Tera {
     static TERA: OnceLock<Tera> = OnceLock::new();
     TERA.get_or_init(|| {
-        let mut tera = crate::templates::extensions::html_tera();
-        tera.add_raw_templates([
+        crate::templates::extensions::builtin_html_tera([
             (
                 "_theme_tokens.html",
                 include_str!("../../styles/theme_tokens.html"),
@@ -506,8 +505,7 @@ fn builtin_tera() -> &'static Tera {
             ("error.html", include_str!("error.html")),
             ("partial.html", include_str!("partial.html")),
         ])
-        .expect("built-in error pages parse");
-        tera
+        .expect("built-in error pages parse")
     })
 }
 

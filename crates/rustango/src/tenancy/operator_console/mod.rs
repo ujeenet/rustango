@@ -686,21 +686,9 @@ pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLaye
         .redact_additional("token")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn router_unlogged(
-    registry: crate::sql::Pool,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-    tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-    tenant_login_url: String,
-    operator_session_ttl: std::time::Duration,
-) -> Router {
-    let mut tera = crate::templates::extensions::html_tera();
-    crate::templates::extensions::register_help_filter(&mut tera);
-    tera.add_raw_templates([
+/// The operator console's bundled templates.
+pub(crate) fn operator_tera() -> Tera {
+    crate::templates::extensions::builtin_html_tera([
         (
             "_theme_tokens.html",
             include_str!("../../styles/theme_tokens.html"),
@@ -782,7 +770,22 @@ fn router_unlogged(
         ),
         ("op_totp.html", include_str!("../templates/op_totp.html")),
     ])
-    .expect("operator-console templates parse");
+    .expect("operator-console templates parse")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn router_unlogged(
+    registry: crate::sql::Pool,
+    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
+    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
+    secret: SessionSecret,
+    brand_storage: BoxedStorage,
+    tenant_session_secret: Option<SessionSecret>,
+    tenant_handoff_url: String,
+    tenant_login_url: String,
+    operator_session_ttl: std::time::Duration,
+) -> Router {
+    let tera = operator_tera();
     let edit_enabled = pools.is_some();
     let impersonation_enabled = tenant_session_secret.is_some() && pools.is_some();
     let provisioning_enabled = provisioner.is_some();
