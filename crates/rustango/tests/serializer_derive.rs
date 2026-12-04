@@ -700,6 +700,7 @@ mod declarative_validators {
         pub tag: Option<String>,
     }
 
+    #[cfg(feature = "openapi")]
     #[derive(Serializer, serde::Deserialize, Default)]
     #[serializer(model = DvPost)]
     struct DvPostSer {

@@ -264,8 +264,10 @@ let e = Email {
 Une *feature* est un flag de build Cargo (le `[features]` de `Cargo.toml`) qui active ou désactive un pan du crate — la liste des briques installées de votre application, mais résolue à la compilation. Chaque module qui tire une dépendance supplémentaire se trouve derrière l'une d'elles. L'ensemble par défaut, c'est « vous en voulez presque certainement » :
 
 ```toml
-default = ["postgres", "batteries"]
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
+           "template_views", "email"]
 
+# every optional battery, without the backend; the old `default`
 batteries = [
     "manage", "admin", "config", "forms", "serializer", "cache", "signals",
     "email", "storage", "scheduler", "secrets", "totp", "webhook",

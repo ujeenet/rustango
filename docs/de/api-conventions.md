@@ -264,8 +264,10 @@ Verwenden, wenn:
 Ein *Feature* ist ein Cargo-Build-Flag (das `[features]` von `Cargo.toml`), das einen Teil des Crates ein- oder ausschaltet — die Liste der installierten Bestandteile Ihrer Anwendung, aber zur Kompilierzeit aufgelöst. Jedes Modul, das eine zusätzliche Abhängigkeit hereinzieht, sitzt hinter einem. Der Standardsatz lautet „die wollen Sie mit ziemlicher Sicherheit“:
 
 ```toml
-default = ["postgres", "batteries"]
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
+           "template_views", "email"]
 
+# every optional battery, without the backend; the old `default`
 batteries = [
     "manage", "admin", "config", "forms", "serializer", "cache", "signals",
     "email", "storage", "scheduler", "secrets", "totp", "webhook",
@@ -281,7 +283,7 @@ Die Indirektion ist Absicht: `batteries` ist ein einziger Name, den ein
 nachgelagertes Crate abschalten kann — `default-features = false, features = ["postgres"]` —
 ohne die Liste neu aufzuschreiben. Es erlaubt auch, alles zu behalten und ein
 anderes Backend zu wählen: `default-features = false, features = ["batteries", "sqlite"]`. Die Alternative, alle achtunddreißig in
-`default` zu schreiben, hieße, dass jeder, der sich abmeldet, alle achtunddreißig kennen muss.
+eine Liste zu schreiben, hieße, dass jeder, der sie einschalten will, alle achtunddreißig kennen muss.
 
 **Standardmäßig aus:** Features, die schwere Abhängigkeiten oder externe Dienste hereinziehen:
 - `tenancy` — fügt `argon2`, `hmac`, `sha2`, `cookie`, `tower` hinzu (die meisten Anwendungen brauchen es nicht)

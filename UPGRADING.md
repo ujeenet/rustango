@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- `default` shrank to `postgres`, `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email` (275 crates, was 329). Left out: `http-client`, `oauth2`, `storage`/`storage-s3`/`storage-azure`, `websocket`, `sse`, `jobs`, `webhook-delivery`, `media`, `uploads`, `compression`, `openapi`, `notifications`, `scheduler`, `secrets`, `totp`, `jwt`, `hmac-auth`, `api_keys`, `sessions`, `casts`, `csp-nonce`, `auth_flows`, `signed_url`, `webhook`. Add `features = ["batteries"]` to get the old set; `cargo rustango new` projects already name it.
 - Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
 - `rustango-orm-macros` is deprecated and 0.90 is its last release: drop the dependency and write `use rustango::{Form, Model};` (same macros).
 
