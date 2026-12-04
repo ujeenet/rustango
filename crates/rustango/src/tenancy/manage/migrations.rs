@@ -4,24 +4,20 @@
 use std::io::Write;
 use std::path::Path;
 
-use sqlx::Database;
-
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::migrate as tenant_migrate;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 // ---------- migrate-tenants ----------
 
-pub(super) async fn migrate_tenants_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn migrate_tenants_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // No `--dry-run` here: refusing it beats migrating every tenant (#1909).
     super::args::parse(
         args,
@@ -37,15 +33,12 @@ where
 }
 
 /// Tenant-scoped files of `dir`'s project across active tenants, then the report.
-async fn migrate_tenants_in<W: Write + Send, DB: Database>(
+async fn migrate_tenants_in<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Progress goes to the same writer the report does, so `manage
     // migrate-tenants` shows each migration as it lands instead of
     // sitting silent for the length of the run.
@@ -62,14 +55,11 @@ where
 }
 
 /// Registry-scoped files of `dir`'s project, then what was applied.
-async fn migrate_registry_in<W: Write, DB: Database>(
+async fn migrate_registry_in<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let applied = tenant_migrate::migrate_registry(pools, dir).await?;
     if applied.is_empty() {
         writeln!(w, "registry: nothing to migrate (already up to date)")?;
@@ -210,13 +200,10 @@ fn write_tenant_report<W: Write>(
 /// Every tenant's names in each of `ledgers`, inactive tenants included,
 /// opening each tenant pool once. A tenant that can't be read fails the
 /// whole call, so nothing is assumed.
-pub(super) async fn tenant_ledgers<DB: Database, const N: usize>(
+pub(super) async fn tenant_ledgers<DB: TenantDb, const N: usize>(
     pools: &TenantPools<DB>,
     ledgers: [&str; N],
-) -> Result<[TenantLedger; N], rustango::migrate::MigrateError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<[TenantLedger; N], rustango::migrate::MigrateError> {
     use crate::sql::FetcherPool as _;
     use rustango::migrate::MigrateError;
 
@@ -241,14 +228,11 @@ where
 }
 
 /// `org`'s names in each of `ledgers`, through a pool closed or uncached after.
-async fn org_ledgers<DB: Database, const N: usize>(
+async fn org_ledgers<DB: TenantDb, const N: usize>(
     pools: &TenantPools<DB>,
     org: &crate::core::tenant::Org,
     ledgers: [&str; N],
-) -> Result<[std::collections::HashSet<String>; N], String>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<[std::collections::HashSet<String>; N], String> {
     let (pool, own) = pools
         .operator_pool_dyn(org)
         .await
@@ -282,12 +266,9 @@ const CHECK_TENANT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// Every active tenant's project and system ledgers, or why they could not be
 /// read: what `check` compares the tenant-scoped files with. One bad tenant spoils no other.
-pub(super) async fn active_tenant_ledgers<DB: Database>(
+pub(super) async fn active_tenant_ledgers<DB: TenantDb>(
     pools: &TenantPools<DB>,
-) -> Result<rustango::manage::migrate::TenantApplied, String>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<rustango::manage::migrate::TenantApplied, String> {
     use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -327,14 +308,11 @@ pub(super) type TenantLedger = Vec<(String, std::collections::HashSet<String>)>;
 
 /// `showmigrations`: registry-scoped files from the registry ledger,
 /// tenant-scoped ones, framework steps too, from every tenant's.
-pub(super) async fn showmigrations_cmd<W: Write, DB: Database>(
+pub(super) async fn showmigrations_cmd<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use rustango::migrate::{LEDGER_TABLE, SYSTEM_LEDGER_TABLE};
     let [project, system] = tenant_ledgers(pools, [LEDGER_TABLE, SYSTEM_LEDGER_TABLE])
         .await
@@ -365,15 +343,12 @@ pub(super) fn tenant_failures(failed: usize, total: usize) -> Result<(), Tenancy
 
 // ---------- migrate-registry ----------
 
-pub(super) async fn migrate_registry_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn migrate_registry_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let parsed = super::args::parse(
         args,
         &super::args::Spec {
@@ -392,16 +367,13 @@ where
 
 // ---------- migrate (scope-aware) ----------
 
-pub(super) async fn migrate_all_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Pass any flags / args (e.g. `--dry-run`, `--help`, target name)
     // through to the registry-side runner. The single-tenant manage
     // runner doesn't know about scopes, so for now we let the
@@ -518,15 +490,12 @@ where
 /// Run the single-tenant `migrate` runner with `args` against the registry,
 /// over the registry-scoped migrations only: the whole dir would put
 /// tenant tables in the registry (#1909).
-async fn run_registry_scoped<W: Write + Send, DB: Database>(
+async fn run_registry_scoped<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use rustango::migrate::MigrationScope;
     let target = args.iter().find(|a| !a.starts_with('-'));
     if target.is_none() && args.iter().any(|a| a == "--dry-run") {
@@ -637,15 +606,12 @@ const DOWNGRADE_USAGE: &str =
 /// `--all-tenants` on the tenant ledgers, over that scope's files only.
 /// Tenants can sit at different versions, so `--all-tenants` shows each
 /// one's plan and runs it only with `--yes`.
-pub(super) async fn downgrade_cmd<W: Write, DB: Database>(
+pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::migrate::Rollback;
@@ -849,14 +815,11 @@ pub(super) fn init_tenancy_cmd_with<W: Write>(
 /// Each `name` is validated against the migration directory before
 /// the row lands so operators can't backfill a typo. The ledger
 /// schema is created if missing (same shape as `ensure_ledger`).
-async fn fake_apply_to_registry<W: Write, DB: Database>(
+async fn fake_apply_to_registry<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     names: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let registry = pools.registry_pool();
     fake_apply_to_pool(
         &registry,
@@ -876,15 +839,12 @@ where
 /// aborting the rest — the same failure-isolation policy
 /// [`crate::tenancy::migrate::migrate_tenants`] uses, so one broken tenant
 /// can't leave the others unrepaired.
-async fn fake_apply_across_tenants<W: Write, DB: Database>(
+async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
     ledger: &str,
     names: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use crate::core::tenant::Org;
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;

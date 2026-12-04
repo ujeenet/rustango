@@ -17,6 +17,7 @@ use axum::Router;
 use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{in_atomic, raw_execute_pool, raw_query_pool, sqlx, ExecError, Pool};
 use rustango::tenancy::extractors::{Tenant, TenantScope};
+use rustango::tenancy::TenantDb;
 use rustango::tenancy::{Org, TenancyError, TenantPools, TenantPoolsConfig};
 use tower::ServiceExt as _;
 
@@ -62,15 +63,12 @@ async fn write(scope: TenantScope, Query(op): Query<Op>) -> Response {
 /// Inside the layer, before the extractors: with `?evict=true`, look up the
 /// other tenant's pool, which evicts this one from a cache of one, and
 /// report whether a fresh lookup of this tenant's pool is still the block's.
-async fn evict<DB: sqlx::Database>(
+async fn evict<DB: TenantDb>(
     pools: Arc<TenantPools<DB>>,
     orgs: Arc<Vec<Org>>,
     req: Request<Body>,
     next: axum::middleware::Next,
-) -> Response
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+) -> Response {
     if !req.uri().query().unwrap_or("").contains("evict=true") {
         return next.run(req).await;
     }
@@ -146,10 +144,7 @@ fn cap_one() -> TenantPoolsConfig {
         .with_schema_tenant_roles(false)
 }
 
-async fn migrate_registry<DB: sqlx::Database>(pools: &TenantPools<DB>, url: &str)
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+async fn migrate_registry<DB: TenantDb>(pools: &TenantPools<DB>, url: &str) {
     let migrations = tempfile::tempdir().unwrap();
     let mut buf: Vec<u8> = Vec::new();
     rustango::tenancy::manage::run_with_writer(
@@ -232,10 +227,7 @@ async fn scenario(app: &Router, a: &str, tenant: &Pool, table: &str) {
 }
 
 /// A tenant pool cache of 0 is refused at boot under `atomic_requests`.
-async fn refuses_an_uncached_pool<DB: sqlx::Database>(registry: sqlx::Pool<DB>, url: &str)
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+async fn refuses_an_uncached_pool<DB: TenantDb>(registry: sqlx::Pool<DB>, url: &str) {
     let cfg = cap_one().with_max_cached_database_pools(0);
     let built = rustango::server::Builder::from_pool(registry, url, "localhost")
         .tenant_pools(cfg)

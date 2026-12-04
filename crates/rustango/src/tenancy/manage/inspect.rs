@@ -10,11 +10,10 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision_store;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
@@ -74,14 +73,11 @@ fn clip(s: &str, n: usize) -> String {
     format!("{head}…")
 }
 
-pub(super) async fn list_runs<W: Write + Send, DB: Database>(
+pub(super) async fn list_runs<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut limit = DEFAULT_LIMIT;
     let mut kind: Option<String> = None;
     let mut state: Option<String> = None;
@@ -146,14 +142,11 @@ where
     Ok(())
 }
 
-pub(super) async fn show_run<W: Write + Send, DB: Database>(
+pub(super) async fn show_run<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let raw = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -217,14 +210,11 @@ where
     Ok(())
 }
 
-pub(super) async fn audit_log<W: Write + Send, DB: Database>(
+pub(super) async fn audit_log<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut limit = DEFAULT_LIMIT;
     let mut filter = crate::orm::audit::AuditFilter {
         entity_table: None,

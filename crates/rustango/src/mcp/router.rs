@@ -19,9 +19,9 @@ use axum::extract::FromRequestParts;
 use axum::routing::{get, post};
 use axum::Router;
 
-use crate::sql::sqlx::Database;
 use crate::tenancy::extractors::{Tenant, TenantArg, TenantScope};
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
+use crate::tenancy::TenantDb;
 
 use super::auth::{agent_token, default_jwt, post_authed};
 use super::transport::{post_handler, sse_handler};
@@ -126,7 +126,7 @@ pub fn secure_tenant_router() -> Router {
 #[must_use]
 pub fn secure_tenant_router_for<DB>() -> Router
 where
-    DB: Database,
+    DB: TenantDb,
     Tenant<DB>: FromRequestParts<AuthedMcpState> + Send,
 {
     tenant_router_authed_for::<DB>(default_jwt())
@@ -150,7 +150,7 @@ pub fn secure_tenant_router_from_settings(settings: &crate::config::McpSettings)
 #[must_use]
 pub fn secure_tenant_router_from_settings_for<DB>(settings: &crate::config::McpSettings) -> Router
 where
-    DB: Database,
+    DB: TenantDb,
     Tenant<DB>: FromRequestParts<AuthedMcpState> + Send,
 {
     secure_router_from_settings::<Tenant<DB>>(settings)
@@ -209,7 +209,7 @@ pub fn tenant_router_authed(jwt: Arc<JwtLifecycle>) -> Router {
 #[must_use]
 pub fn tenant_router_authed_for<DB>(jwt: Arc<JwtLifecycle>) -> Router
 where
-    DB: Database,
+    DB: TenantDb,
     Tenant<DB>: FromRequestParts<AuthedMcpState> + Send,
 {
     authed_routes::<Tenant<DB>>(authed_state(jwt), true)

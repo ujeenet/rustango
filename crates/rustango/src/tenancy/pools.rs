@@ -286,8 +286,8 @@ pub struct PrewarmReport {
 ///
 /// Generic over the backend (`DB = sqlx::Postgres` by default — keeps
 /// existing call sites compiling unchanged). The `Schema` variant
-/// always carries a `PgPool` and is only constructed by
-/// `impl TenantPools<sqlx::Postgres>::pool_for_org`. The `Database`
+/// carries [`TenantDb::SchemaPool`], which has no value off Postgres,
+/// and is only constructed by `TenantPools::pool_for_org`. The `Database`
 /// variant uses `Arc<sqlx::Pool<DB>>` so a sqlite-only or MySQL-only
 /// stack can use this enum without any Postgres dependency at the
 /// field level.
@@ -302,45 +302,96 @@ pub type DefaultTenantDb = sqlx::Sqlite;
 #[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
 pub type DefaultTenantDb = sqlx::MySql;
 
-/// A registry backend opened with the framework's pool setup: `[database]`
-/// tuning, the checkout ping and, on SQLite, WAL and a created file.
-// Without postgres, only `manage`'s tenancy runserver opens one.
-#[cfg_attr(not(any(feature = "postgres", feature = "manage")), allow(dead_code))]
-pub(crate) trait RegistryConnect: Database {
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A backend tenancy runs on: Postgres, MySQL or SQLite. Sealed, so the
+/// three are the whole set and generic tenancy code needs this one bound:
+///
+/// ```compile_fail,E0277
+/// use rustango::sql::sqlx;
+/// use rustango::tenancy::TenantPools;
+/// fn pools<DB: sqlx::Database>(registry: sqlx::Pool<DB>) -> TenantPools<DB> {
+///     TenantPools::new(registry)
+/// }
+/// ```
+pub trait TenantDb: Database + sealed::Sealed {
+    /// What a schema-mode [`TenantPool`] carries: [`RegistryPool`] on
+    /// Postgres, the uninhabited [`NoSchemaPool`] elsewhere.
+    type SchemaPool: Clone + std::fmt::Debug + Send + Sync;
+
+    /// Erase to the backend-agnostic [`crate::sql::Pool`].
+    fn into_pool(pool: sqlx::Pool<Self>) -> crate::sql::Pool;
+
+    /// Open a registry with the framework's pool setup: `[database]`
+    /// tuning, the checkout ping and, on SQLite, WAL and a created file.
+    #[doc(hidden)]
     fn connect_registry(
         url: &str,
     ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>> + Send;
 }
 
-#[cfg(feature = "postgres")]
-impl RegistryConnect for sqlx::Postgres {
-    fn connect_registry(
-        url: &str,
-    ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>> + Send
-    {
-        crate::sql::Pool::connect_postgres(url)
+/// [`TenantDb::SchemaPool`] off Postgres: no value exists, so a MySQL or
+/// SQLite [`TenantPool`] is never schema-mode and its `Schema` arm is empty.
+#[cfg_attr(
+    feature = "sqlite",
+    doc = r#"
+```
+use rustango::sql::sqlx::{Sqlite, SqlitePool};
+use rustango::tenancy::TenantPool;
+fn database(p: TenantPool<Sqlite>) -> Option<SqlitePool> {
+    match p {
+        TenantPool::Database { pool } => Some((*pool).clone()),
+        TenantPool::Schema { registry, .. } => match registry {},
+        _ => None,
     }
 }
+```"#
+)]
+#[cfg_attr(
+    feature = "postgres",
+    doc = r#"
+On Postgres the arm is not empty:
 
-#[cfg(feature = "sqlite")]
-impl RegistryConnect for sqlx::Sqlite {
-    fn connect_registry(
-        url: &str,
-    ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>> + Send
-    {
-        crate::sql::Pool::connect_sqlite(url)
+```compile_fail,E0004
+use rustango::sql::sqlx::Postgres;
+use rustango::tenancy::TenantPool;
+fn schema(p: TenantPool<Postgres>) {
+    if let TenantPool::Schema { registry, .. } = p {
+        match registry {}
     }
 }
+```"#
+)]
+#[derive(Debug, Clone, Copy)]
+pub enum NoSchemaPool {}
 
-#[cfg(feature = "mysql")]
-impl RegistryConnect for sqlx::MySql {
-    fn connect_registry(
-        url: &str,
-    ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>> + Send
-    {
-        crate::sql::Pool::connect_mysql(url)
-    }
+macro_rules! tenant_db {
+    ($feature:literal, $db:ty, $schema:ty, $connect:ident) => {
+        #[cfg(feature = $feature)]
+        impl sealed::Sealed for $db {}
+
+        #[cfg(feature = $feature)]
+        impl TenantDb for $db {
+            type SchemaPool = $schema;
+
+            fn into_pool(pool: sqlx::Pool<Self>) -> crate::sql::Pool {
+                crate::sql::Pool::from(pool)
+            }
+
+            fn connect_registry(
+                url: &str,
+            ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>>
+                   + Send {
+                crate::sql::Pool::$connect(url)
+            }
+        }
+    };
 }
+tenant_db!("postgres", sqlx::Postgres, RegistryPool, connect_postgres);
+tenant_db!("mysql", sqlx::MySql, NoSchemaPool, connect_mysql);
+tenant_db!("sqlite", sqlx::Sqlite, NoSchemaPool, connect_sqlite);
 
 /// The registry pool a schema-mode [`TenantPool`] rides on. Opaque: the
 /// framework builds and reads it, app code only sees the schema name.
@@ -350,16 +401,15 @@ pub struct RegistryPool(PgPool);
 
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum TenantPool<DB: Database = DefaultTenantDb> {
+pub enum TenantPool<DB: TenantDb = DefaultTenantDb> {
     /// Tenant data is in a schema in the (Postgres) registry DB. The
     /// pool is the registry pool; the schema name is set on each
     /// connection acquired through [`TenantPools::acquire`]. PG-only
     /// by language — `SET search_path` doesn't exist on MySQL or
-    /// SQLite. Constructed only by `impl TenantPools<sqlx::Postgres>`.
-    #[cfg(feature = "postgres")]
+    /// SQLite, whose [`TenantDb::SchemaPool`] has no value.
     Schema {
         schema: String,
-        registry: RegistryPool,
+        registry: DB::SchemaPool,
     },
     /// Tenant data is in a dedicated DB. Pool is owned by this variant
     /// and shared via `Arc` so callers can clone cheaply.
@@ -368,10 +418,9 @@ pub enum TenantPool<DB: Database = DefaultTenantDb> {
 
 // Manual Clone so we don't need `DB: Clone` (sqlx::Pool<DB> is
 // already cheap-Arc-clone).
-impl<DB: Database> Clone for TenantPool<DB> {
+impl<DB: TenantDb> Clone for TenantPool<DB> {
     fn clone(&self) -> Self {
         match self {
-            #[cfg(feature = "postgres")]
             Self::Schema { schema, registry } => Self::Schema {
                 schema: schema.clone(),
                 registry: registry.clone(),
@@ -383,20 +432,13 @@ impl<DB: Database> Clone for TenantPool<DB> {
     }
 }
 
-impl<DB: Database> TenantPool<DB> {
+impl<DB: TenantDb> TenantPool<DB> {
     /// `true` when this tenant's data lives in a Postgres schema
     /// inside the registry DB. `false` for database mode (or any
     /// non-PG backend, where Schema is unreachable).
     #[must_use]
     pub fn is_schema(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            matches!(self, Self::Schema { .. })
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            false
-        }
+        matches!(self, Self::Schema { .. })
     }
 
     /// The dedicated pool of a database-mode tenant; `None` in schema
@@ -405,7 +447,6 @@ impl<DB: Database> TenantPool<DB> {
     pub fn database(&self) -> Option<&sqlx::Pool<DB>> {
         match self {
             Self::Database { pool } => Some(pool),
-            #[cfg(feature = "postgres")]
             Self::Schema { .. } => None,
         }
     }
@@ -674,7 +715,7 @@ pub(super) fn evict_to_fit<DB: Database>(
 /// long query must not stall a decommission.
 pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub struct TenantPools<DB: Database = DefaultTenantDb> {
+pub struct TenantPools<DB: TenantDb = DefaultTenantDb> {
     registry: sqlx::Pool<DB>,
     config: TenantPoolsConfig,
     secrets: TenantSecrets,
@@ -796,7 +837,7 @@ enum PoolUse {
     Held,
 }
 
-impl<DB: Database> TenantPools<DB> {
+impl<DB: TenantDb> TenantPools<DB> {
     /// Construct with [`ChainSecretsResolver::standard`]: `env://`, sealed
     /// `enc:` and literal URLs all resolve. Every built-in surface (builder,
     /// manage CLI, console) gets its pools here.
@@ -964,7 +1005,7 @@ pub(crate) async fn registry_shadow(pg: &PgPool) -> Result<Option<(String, Strin
 /// their roles, the role secret loads, scoped pools are cached, and no role
 /// can create objects (PUBLIC's TEMP and schema CREATE are revoked where it may).
 #[cfg(feature = "postgres")]
-pub(crate) async fn boot_checks<DB: Database>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
+pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
     let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     else {
         return Ok(());
@@ -1044,7 +1085,7 @@ fn over_budget(config: &TenantPoolsConfig, registry: u32, server: i32) -> Option
 
 /// Drop `schema`'s login role on a Postgres registry; elsewhere there is none.
 #[cfg(feature = "postgres")]
-pub(crate) async fn drop_schema_role<DB: Database>(
+pub(crate) async fn drop_schema_role<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema: &str,
 ) -> Result<(), TenancyError> {
@@ -1079,10 +1120,7 @@ async fn any_org(registry: &PgPool, mode: Option<StorageMode>) -> Result<bool, T
     }
 }
 
-impl<DB: Database> TenantPools<DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> TenantPools<DB> {
     /// Same registry pool, wrapped in the backend-erasing
     /// [`rustango::sql::Pool`] enum. Used by the v0.34 resolver
     /// chain which is generic across backends — keeps a single
@@ -1093,7 +1131,7 @@ where
     /// reference bump.
     #[must_use]
     pub fn registry_pool(&self) -> crate::sql::Pool {
-        crate::sql::Pool::from(self.registry.clone())
+        DB::into_pool(self.registry.clone())
     }
 
     /// Match maintenance to the registry cache, whichever process ran the
@@ -1199,7 +1237,7 @@ where
 
 // ============================================================ generic methods (any backend)
 
-impl<DB: Database> TenantPools<DB> {
+impl<DB: TenantDb> TenantPools<DB> {
     /// Database-mode pool for `org`. Errors on schema-mode orgs —
     /// schema-mode dispatch lives on `impl TenantPools<Postgres>`
     /// only because `SET search_path` is Postgres-specific.
@@ -1213,7 +1251,19 @@ impl<DB: Database> TenantPools<DB> {
     ///   full.
     /// * [`TenancyError::Secrets`] / [`TenancyError::Driver`] from
     ///   the secret resolve + pool build path.
-    pub async fn database_pool_for_org(&self, org: &Org) -> Result<TenantPool<DB>, TenancyError> {
+    ///
+    /// The pool, not a [`TenantPool`]: no schema-mode value reaches the caller.
+    ///
+    /// ```compile_fail,E0308
+    /// use rustango::tenancy::{Org, TenantDb, TenantPool, TenantPools};
+    /// async fn f<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) {
+    ///     if let Ok(TenantPool::Schema { .. }) = pools.database_pool_for_org(org).await {}
+    /// }
+    /// ```
+    pub async fn database_pool_for_org(
+        &self,
+        org: &Org,
+    ) -> Result<Arc<sqlx::Pool<DB>>, TenancyError> {
         let mode = org.storage_mode;
         match mode {
             StorageMode::Schema => Err(TenancyError::Validation(format!(
@@ -1225,10 +1275,7 @@ impl<DB: Database> TenantPools<DB> {
                 org.slug,
                 dbname = std::any::type_name::<DB>(),
             ))),
-            StorageMode::Database => {
-                let pool = self.pool_for_database_mode(org).await?;
-                Ok(TenantPool::Database { pool })
-            }
+            StorageMode::Database => self.pool_for_database_mode(org).await,
         }
     }
 
@@ -1239,11 +1286,6 @@ impl<DB: Database> TenantPools<DB> {
     /// As [`Self::database_pool_for_org`].
     pub async fn database_acquire(&self, org: &Org) -> Result<TenantConn<DB>, TenancyError> {
         let pool = self.database_pool_for_org(org).await?;
-        #[cfg_attr(not(feature = "postgres"), allow(irrefutable_let_patterns))]
-        let TenantPool::Database { pool } = pool
-        else {
-            unreachable!("database_pool_for_org rejects schema-mode")
-        };
         Ok(TenantConn::database(pool.acquire().await?))
     }
 
@@ -1398,10 +1440,7 @@ pub trait TenantPoolInvalidator: Send + Sync {
     >;
 }
 
-impl<DB: Database> TenantPoolInvalidator for TenantPools<DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
     fn tenants_in_maintenance(&self) -> Vec<String> {
         TenantPools::<DB>::tenants_in_maintenance(self)
     }
@@ -1459,17 +1498,14 @@ where
 }
 
 #[allow(dead_code)]
-impl<DB: Database> TenantPools<DB> {
+impl<DB: TenantDb> TenantPools<DB> {
     /// Type-erase this `TenantPools<DB>` into an
     /// `Arc<dyn TenantPoolInvalidator>` for surfaces that only need
     /// the invalidation hook (operator console, admin handlers that
     /// rotate config). Avoids cascading `<DB>` generics through
     /// non-query layers.
     #[must_use]
-    pub fn into_invalidator(self: Arc<Self>) -> Arc<dyn TenantPoolInvalidator>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    pub fn into_invalidator(self: Arc<Self>) -> Arc<dyn TenantPoolInvalidator> {
         self
     }
 
@@ -1660,10 +1696,7 @@ impl<DB: Database> TenantPools<DB> {
     }
 }
 
-impl<DB: Database> TenantPools<DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> TenantPools<DB> {
     /// v0.38 — backend-agnostic counterpart of
     /// [`Self::scoped_pool`] (PG-only). For schema-mode tenants on
     /// Postgres this returns `Pool::Postgres(scoped_pool)` where the
@@ -1714,7 +1747,7 @@ where
             }
             StorageMode::Database => {
                 let pool = self.pool_for_database_mode(org).await?;
-                Ok(crate::sql::Pool::from((*pool).clone()))
+                Ok(DB::into_pool((*pool).clone()))
             }
         }
     }
@@ -2985,7 +3018,7 @@ mod tests {
         let want = crate::sql::pool_tuning()
             .max_connections
             .unwrap_or_else(|| sqlx::sqlite::SqlitePoolOptions::new().get_max_connections());
-        let pool = <sqlx::Sqlite as RegistryConnect>::connect_registry(&url)
+        let pool = <sqlx::Sqlite as TenantDb>::connect_registry(&url)
             .await
             .expect("a missing registry file is created");
         assert!(file.exists());

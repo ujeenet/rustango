@@ -280,10 +280,7 @@ pub(crate) trait TenantLookup: Send + Sync {
 }
 
 #[cfg(feature = "tenancy")]
-impl<DB: sqlx::Database> TenantLookup for crate::tenancy::TenantPools<DB>
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: crate::tenancy::TenantDb> TenantLookup for crate::tenancy::TenantPools<DB> {
     fn resolve<'a>(
         &'a self,
         slug: &'a str,

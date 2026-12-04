@@ -1205,16 +1205,13 @@ impl Cli {
     /// the SQLite / MySQL arms each built their own and dropped
     /// `with_tenant_pools` and `user_model` (#1456, #1914).
     #[cfg(feature = "tenancy")]
-    async fn run_tenancy_verb_to<DB: crate::sql::sqlx::Database, W: std::io::Write + Send>(
+    async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
         &self,
         registry: crate::sql::sqlx::Pool<DB>,
         url: &str,
         args: Vec<String>,
         out: &mut W,
-    ) -> Result<(), Box<dyn std::error::Error>>
-    where
-        crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
-    {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut pools = match self.secrets.clone() {
             Some(r) => crate::tenancy::TenantPools::with_secrets(registry, r),
             None => crate::tenancy::TenantPools::new(registry),
@@ -1624,7 +1621,7 @@ impl Cli {
     /// the api router never reach (#1480, #1699, #1700). Both tenancy
     /// serving paths go through here.
     #[cfg(feature = "tenancy")]
-    fn tenancy_builder<DB: sqlx::Database>(
+    fn tenancy_builder<DB: crate::tenancy::TenantDb>(
         &self,
         builder: crate::server::Builder<DB>,
         outer: Option<OuterLayers>,
@@ -2089,19 +2086,16 @@ impl Cli {
 /// on the registry before it serves; with a boot fleet, after it migrated
 /// the registry and tenants (8.3), never on the old schema.
 #[cfg(feature = "tenancy")]
-async fn serve_tenancy<DB: sqlx::Database>(
+async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
     bind: &str,
     fleet_boot: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
-) -> Result<(), Box<dyn std::error::Error>>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
     let hooks = move |registry: sqlx::Pool<DB>| async move {
-        run_boot_hooks(seed, before_serve, &crate::sql::Pool::from(registry)).await
+        run_boot_hooks(seed, before_serve, &DB::into_pool(registry)).await
     };
     match fleet_boot {
         Some((dir, fleet)) => {
@@ -2124,7 +2118,7 @@ where
 #[cfg(all(feature = "tenancy", not(feature = "postgres")))]
 async fn env_registry(
 ) -> Result<(sqlx::Pool<crate::tenancy::DefaultTenantDb>, String), Box<dyn std::error::Error>> {
-    use crate::tenancy::RegistryConnect as _;
+    use crate::tenancy::TenantDb as _;
     let url = crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
         format!(
             "{e} — sqlite/mysql tenancy projects need an explicit registry URL \
@@ -2416,7 +2410,7 @@ impl OuterLayers {
     }
 
     #[cfg(feature = "tenancy")]
-    fn apply_to<DB: sqlx::Database>(
+    fn apply_to<DB: crate::tenancy::TenantDb>(
         self,
         mut b: crate::server::Builder<DB>,
     ) -> crate::server::Builder<DB> {
@@ -2673,7 +2667,7 @@ async fn open_registry(
 /// The `[admin]` keys the tenant admin honours: title, subtitle, the
 /// visible tables and the read-only ones.
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn tenant_admin_settings<DB: sqlx::Database>(
+fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
     s: &crate::config::Settings,
 ) -> crate::server::Builder<DB> {

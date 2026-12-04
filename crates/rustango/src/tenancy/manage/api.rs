@@ -15,8 +15,6 @@
 use crate::core::TextEnum as _;
 use std::path::Path;
 
-use sqlx::Database;
-
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::{Auto, FetcherPool};
@@ -24,6 +22,7 @@ use crate::tenancy::auth::{Operator, User};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
+use crate::tenancy::TenantDb;
 
 /// Inputs for [`create_tenant`] / [`create_tenant_if_missing`].
 ///
@@ -114,13 +113,10 @@ impl CreateTenantOpts {
 ///
 /// # Errors
 /// Driver / SQL failures during the lookup.
-pub async fn find_org<DB: Database>(
+pub async fn find_org<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
-) -> Result<Option<Org>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Option<Org>, TenancyError> {
     let mut rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch(&pools.registry_pool())
@@ -137,16 +133,13 @@ where
 ///   schema/database options.
 /// * Driver / SQL failures during schema creation, the Org INSERT, or
 ///   the tenant migration pass. A failed migration leaves the Org inactive.
-pub async fn create_tenant<DB: Database>(
+pub async fn create_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     migrations_dir: &Path,
     slug: &str,
     opts: CreateTenantOpts,
-) -> Result<Org, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Org, TenancyError> {
     // Detached: a dropped caller must not stop a create between its DDL
     // and the rows that record it.
     let pools = pools.fresh();
@@ -160,16 +153,13 @@ where
         .map_err(|e| TenancyError::Validation(format!("the create task stopped: {e}")))?
 }
 
-async fn create_tenant_inner<DB: Database>(
+async fn create_tenant_inner<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     migrations_dir: &Path,
     slug: &str,
     opts: CreateTenantOpts,
-) -> Result<Org, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Org, TenancyError> {
     let request = provision::ProvisionRequest {
         backend: opts.backend,
         display_name: opts.display_name.clone(),
@@ -195,14 +185,11 @@ where
 
 /// The engine's outcome as this API reports it: a failed migration is an
 /// `Err`, and the row is re-read so callers can `pools.acquire` it at once.
-async fn created_org<DB: Database>(
+async fn created_org<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     outcome: provision::ProvisionOutcome,
-) -> Result<Org, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Org, TenancyError> {
     if let provision::MigrationsOutcome::Failed(e) = outcome.migrations {
         return Err(TenancyError::Validation(format!(
             "tenant `{slug}` migrations failed; it stays inactive: {e}"
@@ -223,16 +210,13 @@ where
 /// # Errors
 /// Driver / SQL failures, or [`create_tenant`]'s validation errors
 /// (mode/url mismatch).
-pub async fn create_tenant_if_missing<DB: Database>(
+pub async fn create_tenant_if_missing<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     migrations_dir: &Path,
     slug: &str,
     opts: CreateTenantOpts,
-) -> Result<Org, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Org, TenancyError> {
     let Some(existing) = find_org(pools, slug).await? else {
         return create_tenant(pools, registry_url, migrations_dir, slug, opts).await;
     };
@@ -288,14 +272,11 @@ where
 ///
 /// # Errors
 /// Driver / SQL failures or password-hash failures.
-pub async fn create_operator_if_missing<DB: Database>(
+pub async fn create_operator_if_missing<DB: TenantDb>(
     pools: &TenantPools<DB>,
     username: &str,
     password: &str,
-) -> Result<Operator, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Operator, TenancyError> {
     let registry = pools.registry_pool();
     let mut existing: Vec<Operator> = Operator::objects()
         .where_(Operator::username.eq(username.to_owned()))
@@ -324,16 +305,13 @@ where
 /// # Errors
 /// * `TenancyError::Validation` if the tenant slug is unknown.
 /// * Driver / SQL failures.
-pub async fn create_user_if_missing<DB: Database>(
+pub async fn create_user_if_missing<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     username: &str,
     password: &str,
     superuser: bool,
-) -> Result<User, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<User, TenancyError> {
     let org = find_org(pools, slug)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;

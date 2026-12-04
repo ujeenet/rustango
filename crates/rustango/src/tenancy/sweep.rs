@@ -49,11 +49,11 @@
 //! the churn, and alert on a non-zero [`TenantSweep::failed`].
 
 use crate::core::Column as _;
-use crate::sql::sqlx::Database;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
 use crate::core::tenant::Org;
+use crate::tenancy::TenantDb;
 
 /// What happened for one tenant.
 #[derive(Debug)]
@@ -130,8 +130,7 @@ impl<T, E> TenantSweep<T, E> {
 /// Driver error reading `rustango_orgs` from the registry pool.
 pub async fn active_tenants<DB>(pools: &TenantPools<DB>) -> Result<Vec<Org>, TenancyError>
 where
-    DB: Database,
-    crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
+    DB: TenantDb,
 {
     Ok(active_tenants_reporting(pools).await?.0)
 }
@@ -140,8 +139,7 @@ async fn active_tenants_reporting<DB>(
     pools: &TenantPools<DB>,
 ) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError>
 where
-    DB: Database,
-    crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
+    DB: TenantDb,
 {
     let active = Org::objects().where_(Org::active.eq(true));
     Ok(Org::fetch_reporting(active, &pools.registry_pool()).await?)
@@ -162,8 +160,7 @@ pub async fn with_tenant<DB, F, Fut, T>(
     f: F,
 ) -> Result<T, TenancyError>
 where
-    DB: Database,
-    crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
+    DB: TenantDb,
     F: FnOnce(crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
@@ -188,8 +185,7 @@ pub async fn for_each_tenant<DB, F, Fut, T, E>(
     f: F,
 ) -> Result<TenantSweep<T, E>, TenancyError>
 where
-    DB: Database,
-    crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
+    DB: TenantDb,
     F: Fn(Org, crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,
 {

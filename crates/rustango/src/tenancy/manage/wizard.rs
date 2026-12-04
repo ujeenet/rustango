@@ -48,6 +48,7 @@ use crate::auth::password_validators::check_builtin_form_password;
 use crate::manage_interactive::LineSource;
 use std::path::Path;
 
+use crate::tenancy::TenantDb;
 use crate::tenancy::TenantPools;
 
 use super::tenants::create_tenant;
@@ -63,17 +64,14 @@ use super::InitTenancyFn;
 /// surfaces here. The wizard does NOT swallow errors silently —
 /// a failed step aborts the wizard so the user can retry from
 /// where they were.
-pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: sqlx::Database>(
+pub(super) async fn wizard_cmd<R: LineSource + ?Sized, W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     init_fn: InitTenancyFn,
     reader: &mut R,
     writer: &mut W,
-) -> Result<(), super::TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), super::TenancyError> {
     write_intro(writer)?;
 
     // Step 1 — scaffold an app

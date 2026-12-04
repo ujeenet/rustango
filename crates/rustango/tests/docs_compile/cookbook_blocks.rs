@@ -18,7 +18,10 @@ mod b_2274b8c2 {
 mod b_7dea2411 {
     use crate::prelude::*;
     #[derive(Model)]
-    #[rustango(table = "cookbook_membership", unique_together = "org_id, user_id")]
+    #[rustango(
+        table = "cookbook_membership",
+        unique_together = "org_id, user_id",
+    )]
     pub struct Membership {
         #[rustango(primary_key)]
         pub id: Auto<i64>,
@@ -34,7 +37,7 @@ mod b_5f5dde14 {
     #[derive(Model, Debug, Clone)]
     #[rustango(
         table = "cookbook_explicit_uq",
-        unique_together(columns = "a, b", name = "custom_uniqueness")
+        unique_together(columns = "a, b", name = "custom_uniqueness"),
     )]
     pub struct ExplicitlyNamedTogether {
         #[rustango(primary_key)]
@@ -63,9 +66,9 @@ mod b_6984ed0b {
     #[derive(Model)]
     #[rustango(
         generic_fk(name = "target", ct_column = "...", pk_column = "..."),
-        admin(list_display = "action, target, created_at")
+        admin(list_display = "action, target, created_at"),
     )]
-    pub struct Activity {/* ... */}
+    pub struct Activity { /* ... */ }
 }
 
 // #[derive(Model)]
@@ -83,13 +86,13 @@ mod b_5afe7ce8 {
 }
 
 // use rustango::sql::sqlx;
-mod b_b1ff0430 {
+mod b_73143c2c {
     use crate::prelude::*;
     use rustango::sql::sqlx;
-    use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+    use rustango::tenancy::{TenantDb, TenantPools, TenantPoolsConfig};
     use std::time::Duration;
 
-    fn tuned_pools<DB: sqlx::Database>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
+    fn tuned_pools<DB: TenantDb>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
         let cfg = TenantPoolsConfig::default()
             .with_max_cached_database_pools(64)
             .with_database_pool_max_connections(8)
@@ -109,19 +112,19 @@ mod b_bc699141 {
         let _ = {
             use rustango::tenancy::RouteConfig;
 
-            let routes = RouteConfig::legacy(); // /__login, /__admin, /__static__, /__brand__
-                                                // or pick individually:
-                                                // let routes = RouteConfig::default();
+            let routes = RouteConfig::legacy();     // /__login, /__admin, /__static__, /__brand__
+            // or pick individually:
+            // let routes = RouteConfig {
+            //     login_url: "/sign-in".into(),
+            //     admin_url: "/control".into(),
+            //     ..RouteConfig::default()
+            // };
 
             let registry = sqlx::SqlitePool::connect("sqlite://registry.db?mode=rwc").await?;
-            rustango::server::Builder::from_pool(
-                registry,
-                "sqlite://registry.db?mode=rwc",
-                "localhost",
-            )
-            .routes(routes)
-            .serve("0.0.0.0:8080")
-            .await?;
+            rustango::server::Builder::from_pool(registry, "sqlite://registry.db?mode=rwc", "localhost")
+                .routes(routes)
+                .serve("0.0.0.0:8080")
+                .await?;
         };
         Ok(())
     }
@@ -133,11 +136,11 @@ mod b_468d9b1a {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             rustango::register_admin_inline!(
-                parent = "blog_post",                        // ModelSchema::table of the parent
-                child = "blog_comment",                      // ModelSchema::table of the child
-                fk = "post_id", // child column pointing back at the parent
-                kind = rustango::admin::InlineKind::Tabular, // or Stacked
-                label = "Comments",
+                parent = "blog_post",     // ModelSchema::table of the parent
+                child  = "blog_comment",  // ModelSchema::table of the child
+                fk     = "post_id",       // child column pointing back at the parent
+                kind   = rustango::admin::InlineKind::Tabular,  // or Stacked
+                label  = "Comments",
                 fields = &["body", "created_at"],
             );
         };
@@ -152,10 +155,10 @@ mod b_e2412ddd {
         let _ = {
             rustango::register_admin_inline!(
                 parent = "blog_post",
-                child = "blog_comment",
-                fk = "post_id",
-                extra = 2,          // two blank rows for adding new children
-                max_num = Some(20), // upper bound (rendered to mgmt form)
+                child  = "blog_comment",
+                fk     = "post_id",
+                extra  = 2,                 // two blank rows for adding new children
+                max_num = Some(20),         // upper bound (rendered to mgmt form)
             );
         };
         Ok(())
@@ -169,13 +172,13 @@ mod b_57c8ed73 {
         let _ = {
             rustango::register_admin_inline_generic!(
                 parent = "blog_post",
-                child = "blog_tag",
-                ct = "content_type_id", // child's CT column
-                pk = "object_pk",       // child's PK column
-                kind = rustango::admin::InlineKind::Tabular,
-                label = "Tags",
+                child  = "blog_tag",
+                ct     = "content_type_id",  // child's CT column
+                pk     = "object_pk",        // child's PK column
+                kind   = rustango::admin::InlineKind::Tabular,
+                label  = "Tags",
                 fields = &["name"],
-                extra = 1,
+                extra  = 1,
             );
         };
         Ok(())

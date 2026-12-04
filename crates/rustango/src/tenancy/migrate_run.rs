@@ -12,8 +12,6 @@
 
 use std::path::Path;
 
-use sqlx::Database;
-
 use super::error::TenancyError;
 use super::migrate::{self as tenant_migrate, TenantMigrationEvent};
 use super::pools::TenantPools;
@@ -21,6 +19,7 @@ use super::provision_store::{self as store, RunState};
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
+use crate::tenancy::TenantDb;
 
 /// Migrate one tenant, or every active one, recording into `run_id`.
 ///
@@ -31,16 +30,13 @@ use crate::sql::FetcherPool as _;
 /// # Errors
 /// An unreachable tenant database, a failing migration, or a storage
 /// mode this build cannot serve.
-pub async fn migrate_in_run<DB: Database>(
+pub async fn migrate_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
     run_id: i64,
     slug: Option<&str>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let registry = pools.registry_pool();
 
     // The observer is synchronous and runs inside the migrate lock, so
@@ -109,17 +105,14 @@ where
     result
 }
 
-async fn migrate_one<DB: Database>(
+async fn migrate_one<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     dir: &Path,
     registry_url: &str,
     slug: &str,
     observer: &dyn tenant_migrate::TenantMigrationObserver,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch(registry)

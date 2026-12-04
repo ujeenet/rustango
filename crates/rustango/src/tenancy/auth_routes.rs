@@ -46,10 +46,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::core::tenant::TenantSlug;
-use crate::sql::sqlx::Database;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
+use crate::tenancy::TenantDb;
 
 // ---------------------------------------------------------------- Config
 
@@ -336,7 +336,7 @@ impl JwtAuth {
     #[must_use]
     pub fn router_for<DB>(&self) -> Router<()>
     where
-        DB: Database,
+        DB: TenantDb,
         Tenant<DB>: FromRequestParts<JwtAuth> + Send,
     {
         self.routes::<Tenant<DB>>()
@@ -373,7 +373,7 @@ impl JwtAuth {
     /// change ends the token at once (#2118).
     /// Takes what it needs from `tenant` up front, so the future is `Send`
     /// for any `DB`, as in #1778.
-    pub fn verify_for_tenant<DB: Database>(
+    pub fn verify_for_tenant<DB: TenantDb>(
         &self,
         bearer: &str,
         tenant: &Tenant<DB>,
@@ -398,7 +398,7 @@ impl JwtAuth {
 
 /// Compile-time: `verify_for_tenant` is `Send` for a generic `DB` (#1778).
 #[allow(dead_code)]
-fn verify_for_tenant_is_send<DB: Database>(auth: &JwtAuth, t: &Tenant<DB>) {
+fn verify_for_tenant_is_send<DB: TenantDb>(auth: &JwtAuth, t: &Tenant<DB>) {
     fn send<T: Send>(_: T) {}
     send(auth.verify_for_tenant("", t));
 }
@@ -1074,7 +1074,7 @@ pub fn require_bearer(
 }
 
 /// [`require_bearer`] for a `Tenant<DB>` other than the default (#1778).
-pub fn require_bearer_for<DB: Database>(
+pub fn require_bearer_for<DB: TenantDb>(
     State(auth): State<JwtAuth>,
     t: Tenant<DB>,
     req: axum::extract::Request,

@@ -756,12 +756,11 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
 /// One round trip through a database-mode tenant's `DatabaseConn`; the
 /// connection `finish` gives back is clean, so the table can be made again.
 #[cfg(feature = "tenancy")]
-async fn database_tenant_round_trip<DB: rustango::sql::sqlx::Database>(
+async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
     pools: rustango::tenancy::DatabasePools<DB>,
     kind: rustango::core::tenant::BackendKind,
     url: &str,
 ) where
-    Pool: From<rustango::sql::sqlx::Pool<DB>>,
     rustango::tenancy::DatabaseConn<DB>: rustango::sql::TempHost,
 {
     let org = rustango::testkit::org_with(|o| {

@@ -1623,20 +1623,18 @@ test.
 
 ```rust
 use rustango::sql::sqlx;
-use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+use rustango::tenancy::{TenantDb, TenantPools, TenantPoolsConfig};
 use std::time::Duration;
 
-fn tuned_pools<DB: sqlx::Database>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
-    let cfg = TenantPoolsConfig {
-        max_cached_database_pools: 64,
-        database_pool_max_connections: 8,
-        database_pool_min_connections: 1,            // keep one warm
-        database_pool_acquire_timeout: Duration::from_secs(10),
-        database_pool_idle_timeout: Some(Duration::from_secs(10 * 60)),
-        database_pool_max_lifetime: Some(Duration::from_secs(30 * 60)),
-        prewarm_active_tenants: true,                // build all on boot
-        ..TenantPoolsConfig::default()
-    };
+fn tuned_pools<DB: TenantDb>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
+    let cfg = TenantPoolsConfig::default()
+        .with_max_cached_database_pools(64)
+        .with_database_pool_max_connections(8)
+        .with_database_pool_min_connections(1)
+        .with_database_pool_acquire_timeout(Duration::from_secs(10))
+        .with_database_pool_idle_timeout(Some(Duration::from_secs(10 * 60)))
+        .with_database_pool_max_lifetime(Some(Duration::from_secs(30 * 60)))
+        .with_prewarm_active_tenants(true);
     TenantPools::new(registry_pool).config(cfg)
 }
 ```

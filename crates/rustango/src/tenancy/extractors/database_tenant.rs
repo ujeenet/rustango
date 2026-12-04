@@ -36,9 +36,8 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use sqlx::Database;
 
-use crate::sql::sqlx;
+use crate::tenancy::TenantDb;
 use crate::tenancy::{session::SessionSecret, ChainResolver, DatabaseConn, DatabasePools, Org};
 
 /// What the [`DatabaseTenant`] extractor reads from request
@@ -48,7 +47,7 @@ use crate::tenancy::{session::SessionSecret, ChainResolver, DatabaseConn, Databa
 /// Postgres registry with SQLite tenants.
 ///
 /// Built once at boot and cloned into every request.
-pub struct DatabaseTenantContext<DB: Database> {
+pub struct DatabaseTenantContext<DB: TenantDb> {
     /// Tenant-data pools for this backend.
     pub pools: Arc<DatabasePools<DB>>,
     /// Resolver chain. It works on any backend.
@@ -70,12 +69,12 @@ pub struct DatabaseTenantContext<DB: Database> {
 /// that matches your backend. Its connection takes the `_on` reads
 /// (`fetch_on`, `count_on`); for ORM writes use [`super::TenantScope`],
 /// whose pool is the same tenant's.
-pub struct DatabaseTenant<DB: Database> {
+pub struct DatabaseTenant<DB: TenantDb> {
     pub org: Org,
     conn: DatabaseConn<DB>,
 }
 
-impl<DB: Database> DatabaseTenant<DB> {
+impl<DB: TenantDb> DatabaseTenant<DB> {
     /// Borrow the tenant's connection. The ORM's `_on` queries take it
     /// as is (`Post::objects().fetch_on(t.conn())`); inside is a
     /// `sqlx::pool::PoolConnection<DB>`, an sqlx executor through
@@ -152,8 +151,7 @@ impl IntoResponse for DatabaseTenantRejection {
 impl<S, DB> FromRequestParts<S> for DatabaseTenant<DB>
 where
     S: Send + Sync,
-    DB: Database + 'static,
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
+    DB: TenantDb + 'static,
 {
     type Rejection = DatabaseTenantRejection;
 

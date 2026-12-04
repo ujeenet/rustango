@@ -2,21 +2,17 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 const USAGE: &str = "sso-deactivate-idle [--tenant <slug>]";
 
-pub(super) async fn sso_deactivate_idle_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn sso_deactivate_idle_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let spec = super::args::Spec {
         verb: "sso-deactivate-idle",
         usage: USAGE,

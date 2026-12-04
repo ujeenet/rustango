@@ -145,11 +145,7 @@ pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql
 /// Warn, once per tenant, about users email sign-in leaves out. A warning
 /// and not a refusal: one tenant's data must not stop every tenant.
 #[cfg(feature = "sso")]
-pub(crate) async fn warn_email_gaps<DB>(pools: &super::TenantPools<DB>)
-where
-    DB: sqlx::Database,
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+pub(crate) async fn warn_email_gaps<DB: super::TenantDb>(pools: &super::TenantPools<DB>) {
     // Own caches, each pool dropped after its tenant: a boot check must
     // not fill the serving cache or hold every tenant's pool at once.
     let own = pools.fresh();

@@ -4,8 +4,6 @@
 use std::io::Write;
 use std::path::Path;
 
-use sqlx::Database;
-
 use crate::migrate::v2::cli::{Back, Fleet, Out};
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::v2::state::{Backend, Target};
@@ -13,9 +11,10 @@ use crate::migrate::MigrateError;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::migrate_v2::{self as fleet, FleetOptions, Reached, Tenants};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 /// The fleet of one tenancy CLI call.
-pub(super) struct FleetCli<'a, DB: Database> {
+pub(super) struct FleetCli<'a, DB: TenantDb> {
     pub(super) pools: &'a TenantPools<DB>,
     pub(super) registry_url: &'a str,
 }
@@ -29,10 +28,7 @@ fn back_to_migrate(e: TenancyError) -> MigrateError {
     }
 }
 
-impl<DB: Database> Fleet for FleetCli<'_, DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> Fleet for FleetCli<'_, DB> {
     fn registry(&self) -> crate::sql::Pool {
         self.pools.registry_pool()
     }
@@ -153,15 +149,12 @@ fn fleet_flags(args: &[String]) -> Result<(FleetOptions, bool), TenancyError> {
 /// The registry chain, then every tenant's, and the report; with `--plan`
 /// each one's statements and nothing written. Failed tenants are listed
 /// with their error class; any failure exits non-zero.
-async fn apply<DB: Database>(
+async fn apply<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     args: &[String],
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (mut fo, plan) = fleet_flags(args)?;
     if plan {
         let mut refused = 0;
@@ -256,15 +249,12 @@ const DOWN: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
 /// `down` under tenancy (8.4): the chosen tenants first, then with
 /// `--registry` the registry, under the fleet lock. The first failure
 /// stops it, so the registry never rolls back past a tenant.
-async fn down<DB: Database>(
+async fn down<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     args: &[String],
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let p = crate::cli_args::parse(args, &DOWN)?;
     let back = Back::of(&p).map_err(TenancyError::Migrate)?;
     let tenants = match (p.value("--tenant")?, p.has("--all-tenants")) {
@@ -335,16 +325,13 @@ struct DownDetail {
 /// The registry's key in [`DownDetail::heads`]; no slug is empty.
 const REGISTRY: &str = "";
 
-async fn down_locked<DB: Database>(
+async fn down_locked<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     cmd: &DownCmd<'_>,
     registry: &crate::sql::Pool,
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let spec = cmd.spec();
     let reg_opts = || {
         cmd.back.opts(Options {
@@ -424,15 +411,12 @@ where
 
 /// For a count of steps, the head each chosen database keeps, read once
 /// before anything rolls back.
-async fn resolve_heads<DB: Database>(
+async fn resolve_heads<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     cmd: &DownCmd<'_>,
     registry: &crate::sql::Pool,
     reg_opts: &Options,
-) -> Result<std::collections::BTreeMap<String, Option<String>>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<std::collections::BTreeMap<String, Option<String>>, TenancyError> {
     let steps = cmd.back.steps();
     let mut heads = std::collections::BTreeMap::new();
     if let Some(which) = &cmd.tenants {
@@ -463,17 +447,14 @@ where
 
 /// Roll each chosen tenant back, then the registry: to `--to`, or to its
 /// head in `heads` (one left out was not part of the run).
-async fn down_each<DB: Database>(
+async fn down_each<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     cmd: &DownCmd<'_>,
     heads: &std::collections::BTreeMap<String, Option<String>>,
     registry: &crate::sql::Pool,
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let back = cmd.back;
     let dry = back.dry_run();
     // How many steps reach `key`'s head on `pool`; `None` when it is not in the run.
@@ -584,15 +565,12 @@ where
 }
 
 /// `status` for the registry, then each tenant.
-async fn status<DB: Database>(
+async fn status<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     args: &[String],
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     super::args::no_args(args, "dbmigrate status")?;
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| TenancyError::Migrate(MigrateError::Validation(e.to_string())))?;
@@ -635,15 +613,12 @@ where
 
 /// `check --drift` for the registry, then each tenant; any difference, or
 /// a tenant that cannot be read, fails.
-async fn drift<DB: Database>(
+async fn drift<DB: TenantDb>(
     f: &FleetCli<'_, DB>,
     dir: &Path,
     args: &[String],
     w: Out<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let rest: Vec<String> = args.iter().filter(|a| *a != "--drift").cloned().collect();
     super::args::no_args(&rest, "dbmigrate check --drift")?;
     crate::migrate::v2::load::load_project(dir)

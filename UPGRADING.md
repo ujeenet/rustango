@@ -180,6 +180,15 @@ untouched.
 - `From<reqwest::Error>` for `OAuthError` and `HttpError`, and `From<reqwest::Response>` for `ByteStream`, are gone. `Egress::public()` and `public_or_allowed()` return `Result<_, TargetError>` (match arms on `TargetError` need `_` for the new `Client` variant), and `CheckedTarget::url()` returns `&str`.
 - Enable `query` or `form` on your own reqwest dependency if you call `.query()` or `.form()`: reqwest 0.13 made them opt-in.
 - `email::Email` deserializes with any field left out (each takes its default), so JSON without `cc`, `bcc` or `headers` no longer fails to parse.
+- Generic tenancy code takes `DB: rustango::tenancy::TenantDb` (sealed; Postgres, MySQL, SQLite) where it took `DB: sqlx::Database` plus `rustango::sql::Pool: From<sqlx::Pool<DB>>`. `TenantPools`, `TenantPool`, `Tenant`, `DatabasePools`, `DatabaseTenant` and `server::Builder` require it. Use `DB::into_pool(p)` where you wrote `Pool::from(p)` in such code.
+
+  ```rust
+  // before
+  async fn f<DB: sqlx::Database>(pools: &TenantPools<DB>) where Pool: From<sqlx::Pool<DB>> {}
+  // after
+  async fn f<DB: TenantDb>(pools: &TenantPools<DB>) {}
+  ```
+- `TenantPools::database_pool_for_org` returns `Arc<sqlx::Pool<DB>>` (was `TenantPool<DB>`): drop the `TenantPool::Database { pool }` match. `TenantPool::Schema`'s `registry` is `DB::SchemaPool` (`RegistryPool` on Postgres, the empty `NoSchemaPool` on MySQL and SQLite), and the variant exists without the `postgres` feature.
 - `jobs::Job`, `jobs::JobQueue` and `oauth2::ProviderLoader` are native async traits: drop `#[async_trait]` from your impls (it no longer compiles) and keep the `async fn`s. Drop the `async-trait` dependency if nothing else uses it. `Cache`, `Storage`, `Mailer`, `AuthBackend`, `OrgResolver`, `MediaAuthorizer`, `Secrets`, `SecretsResolver` and `S3CredentialProvider` still take `#[async_trait]`.
 
   ```rust

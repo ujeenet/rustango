@@ -265,10 +265,9 @@ Les connexions se multiplient par tenant et par processus. Réglez-les avec
 `Builder::tenant_pools` :
 
 ```rust
-use rustango::sql::sqlx::Database;
-use rustango::tenancy::TenantPoolsConfig;
+use rustango::tenancy::{TenantDb, TenantPoolsConfig};
 
-fn sized<DB: Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
+fn sized<DB: TenantDb>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
     b.tenant_pools(TenantPoolsConfig::default()
         .with_max_cached_database_pools(200)
         .with_database_pool_max_connections(4))
