@@ -142,6 +142,7 @@ impl Env {
         base.with_host(Some(s.host))
             .with_port(Some(s.port))
             .with_admin_user(Some(s.user))
+            .with_tls(Some(TlsMode::Disable))
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, TenancyError> {

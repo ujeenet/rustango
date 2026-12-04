@@ -512,11 +512,9 @@ impl<DB: Database> Builder<DB> {
     /// ```
     /// Custom:
     /// ```ignore
-    /// .routes(rustango::tenancy::RouteConfig {
-    ///     login_url: "/sign-in".into(),
-    ///     admin_url: "/manage".into(),
-    ///     ..Default::default()
-    /// })
+    /// .routes(rustango::tenancy::RouteConfig::default()
+    ///     .with_login_url("/sign-in".into())
+    ///     .with_admin_url("/manage".into()))
     /// ```
     #[must_use]
     pub fn routes(mut self, routes: crate::tenancy::RouteConfig) -> Self {
@@ -568,11 +566,9 @@ impl<DB: Database> Builder<DB> {
     /// ```no_run
     /// # use rustango::tenancy::TenantPoolsConfig;
     /// # fn demo<DB: sqlx::Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
-    /// b.tenant_pools(TenantPoolsConfig {
-    ///     database_pool_max_connections: 4,
-    ///     max_cached_database_pools: 200,
-    ///     ..Default::default()
-    /// })
+    /// b.tenant_pools(TenantPoolsConfig::default()
+    ///     .with_database_pool_max_connections(4)
+    ///     .with_max_cached_database_pools(200))
     /// # }
     /// ```
     #[must_use]

@@ -52,10 +52,15 @@ const HEADER_NAME: &str = "x-request-id";
 
 /// Settings for the request-ID middleware.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RequestIdLayer {
     /// Generate a fresh ID even when a trusted proxy sent one.
     pub always_generate: bool,
 }
+
+with_setters!(RequestIdLayer {
+    with_always_generate => always_generate: bool,
+});
 
 impl Default for RequestIdLayer {
     fn default() -> Self {

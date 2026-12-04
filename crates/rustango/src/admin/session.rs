@@ -91,6 +91,7 @@ pub(crate) const SESSION_COOKIE: &str = "rustango_admin_session";
 /// every authenticated request. Use it as an extractor in an admin
 /// handler to see who is signed in.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AdminSession {
     /// Primary key of the [`AdminUser`](super::user::AdminUser) row.
     pub user_id: i64,
@@ -105,6 +106,13 @@ pub struct AdminSession {
     #[serde(default)]
     pub impersonated_by: Option<i64>,
 }
+
+with_setters!(AdminSession {
+    with_user_id => user_id: i64,
+    with_username => username: String,
+    with_is_superuser => is_superuser: bool,
+    with_impersonated_by => impersonated_by: Option<i64>,
+});
 
 impl AdminSession {
     /// A signed-in user's session.

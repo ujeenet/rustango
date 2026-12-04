@@ -260,10 +260,7 @@ impl Config {
 /// use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 ///
 /// # fn my_api() -> Router { Router::new() }
-/// let auth = JwtAuth::new(Config {
-///     session_secret: Some(vec![7; 32]),
-///     ..Config::default()
-/// });
+/// let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![7; 32])));
 /// let api = my_api()
 ///     .layer(middleware::from_fn_with_state(auth.clone(), require_bearer))
 ///     .merge(auth.router());
@@ -1055,10 +1052,7 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 /// use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 ///
 /// # fn api() -> Router { Router::new() }
-/// let auth = JwtAuth::new(Config {
-///     session_secret: Some(vec![7; 32]),
-///     ..Config::default()
-/// });
+/// let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![7; 32])));
 /// let protected = api().layer(middleware::from_fn_with_state(auth, require_bearer));
 /// ```
 ///

@@ -339,22 +339,22 @@ pub async fn webhook_probe(body: Value) -> ProbeResult {
     use rustango::jobs::Job as _;
     gate()?;
     let url = body["url"].as_str().unwrap_or_default().to_owned();
-    let event = rustango::jobs::webhook_delivery::WebhookEvent {
-        id: nonce(),
-        event: "soak.probe".into(),
-        target_url: url,
-        body: json!({ "probe": true }).to_string(),
-        signature: rustango::http::webhook::sign(
+    let event = rustango::jobs::webhook_delivery::WebhookEvent::new(
+        nonce(),
+        "soak.probe",
+        url,
+        json!({ "probe": true }).to_string(),
+        rustango::http::webhook::sign(
             rustango::http::webhook::SignatureFormat::HexSha256WithPrefix,
             b"soak-webhook-secret",
             br#"{"probe":true}"#,
         )
         .unwrap_or_default(),
-        headers: HashMap::new(),
-        timeout_secs: 3,
-        retry_status_codes: Vec::new(),
-        allow_private_targets: body["allow_private"].as_bool().unwrap_or(false),
-    };
+    )
+    .with_headers(HashMap::new())
+    .with_timeout_secs(3)
+    .with_retry_status_codes(Vec::new())
+    .with_allow_private_targets(body["allow_private"].as_bool().unwrap_or(false));
     Ok(Json(match event.run().await {
         Ok(()) => json!({ "delivered": true }),
         Err(e) => json!({ "delivered": false, "error": e.to_string() }),

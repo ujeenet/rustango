@@ -23,12 +23,10 @@
 //! ```ignore
 //! use rustango::tenancy::RouteConfig;
 //!
-//! let routes = RouteConfig {
-//!     login_url:  "/login".to_owned(),
-//!     logout_url: "/logout".to_owned(),
-//!     admin_url:  "/admin".to_owned(),
-//!     ..Default::default()
-//! };
+//! let routes = RouteConfig::default()
+//!     .with_login_url("/login".to_owned())
+//!     .with_logout_url("/logout".to_owned())
+//!     .with_admin_url("/admin".to_owned());
 //!
 //! // Tenancy server builder picks it up via `routes(...)` setter.
 //! ```

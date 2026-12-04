@@ -94,6 +94,7 @@ mod b_b1ff0430 {
             .with_max_cached_database_pools(64)
             .with_database_pool_max_connections(8)
             .with_database_pool_min_connections(1)
+            .with_database_pool_acquire_timeout(Duration::from_secs(10))
             .with_database_pool_idle_timeout(Some(Duration::from_secs(10 * 60)))
             .with_database_pool_max_lifetime(Some(Duration::from_secs(30 * 60)))
             .with_prewarm_active_tenants(true);

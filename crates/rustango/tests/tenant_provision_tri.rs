@@ -180,7 +180,8 @@ impl Env {
         let spec = base
             .with_host(Some(host.into()))
             .with_port(Some(port.parse().unwrap()))
-            .with_admin_user(Some(user.into()));
+            .with_admin_user(Some(user.into()))
+            .with_tls(Some(TlsMode::Disable));
         let pw = LoginPassword::new(pw).unwrap();
         db_server::add(&self.registry, &spec, Some(&pw))
             .await

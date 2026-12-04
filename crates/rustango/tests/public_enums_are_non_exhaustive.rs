@@ -148,12 +148,79 @@ fn every_closed_entry_names_an_unmarked_enum() {
 
 /// Name endings of structs users fill in to configure the framework.
 const CONFIG_SUFFIXES: &[&str] = &[
-    "Config", "Settings", "Options", "Opts", "Params", "Policy", "Limits", "Spec", "Request",
-    "Layer", "Patch", "Filter", "Perms", "Throttle", "Provider", "Intent",
+    "Config",
+    "Settings",
+    "Options",
+    "Opts",
+    "Params",
+    "Policy",
+    "Limits",
+    "Spec",
+    "Request",
+    "Layer",
+    "Patch",
+    "Filter",
+    "Perms",
+    "Throttle",
+    "Provider",
+    "Intent",
+    "Payload",
+    "Session",
+    // Persisted or wire structs users build by hand.
+    "Email",
+    "Attachment",
+    "WebhookEvent",
+    "OAuth2Flow",
+    "Message",
 ];
 
 /// `file:Name` of config-named structs that stay literal-constructible.
-const OPEN_STRUCTS: &[(&str, &str)] = &[];
+const OPEN_STRUCTS: &[(&str, &str)] = &[
+    (
+        "src/admin/list_filters.rs:AdminListFilter",
+        "static registry entry built by admin macros in user crates",
+    ),
+    (
+        "src/api/openapi/mod.rs:OAuth2Flow",
+        "OpenAPI spec data users build and match on",
+    ),
+    (
+        "src/api/openapi/mod.rs:OpenApiSpec",
+        "OpenAPI spec data users build and match on",
+    ),
+    (
+        "src/auth/sso/policy/models.rs:SsoTenantPolicy",
+        "model row built by the derive",
+    ),
+    (
+        "src/auth/sso/provider.rs:SsoProvider",
+        "model row built by the derive",
+    ),
+    (
+        "src/tenancy/sso.rs:SharedSsoProvider",
+        "model row built by the derive",
+    ),
+    (
+        "src/core/query.rs:ColumnFilter",
+        "query IR the derive and users build field by field",
+    ),
+    (
+        "src/core/query.rs:CtFilter",
+        "query IR the derive and users build field by field",
+    ),
+    (
+        "src/mcp/types.rs:JsonRpcRequest",
+        "JSON-RPC wire shape, closed by the spec",
+    ),
+    (
+        "src/templates/extensions.rs:TemplateFilter",
+        "registry entry built by `register_template_filter!`",
+    ),
+    (
+        "src/tenancy/provision_webhook.rs:ProvisionPayload",
+        "webhook body the framework builds and receivers deserialize",
+    ),
+];
 
 /// Every `pub struct` that all of whose fields are `pub`, whose name ends in
 /// a `CONFIG_SUFFIXES` entry, lacks `#[non_exhaustive]` and is not allowed.

@@ -24,16 +24,11 @@
 //! let manager = MediaManager::new(pool.clone(), registry);
 //!
 //! // Server-side save (small files):
-//! let media = manager.save_bytes(SaveOpts {
-//!     disk: "avatars".into(),
-//!     key_prefix: "users/".into(),
-//!     bytes: png_bytes.clone(),
-//!     mime: "image/png".into(),
-//!     original_filename: "alice.png".into(),
-//!     uploaded_by_id: Some(42),
-//!     collection_id: None,
-//!     metadata: serde_json::json!({}),
-//! }).await?;
+//! let media = manager.save_bytes(
+//!     SaveOpts::new("avatars", png_bytes.clone(), "image/png", "alice.png")
+//!         .with_key_prefix("users/".into())
+//!         .with_uploaded_by_id(Some(42)),
+//! ).await?;
 //!
 //! // Read:
 //! let url = manager.url(&media);                  // CDN-aware

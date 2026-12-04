@@ -67,6 +67,7 @@ pub use smtp::{SmtpMailer, SmtpMailerBuilder, TlsMode};
 
 /// One outbound email. Use the builder methods to assemble.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Email {
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -84,10 +85,24 @@ pub struct Email {
     pub attachments: Vec<Attachment>,
 }
 
+with_setters!(Email {
+    with_to => to: Vec<String>,
+    with_cc => cc: Vec<String>,
+    with_bcc => bcc: Vec<String>,
+    with_from => from: Option<String>,
+    with_reply_to => reply_to: Option<String>,
+    with_subject => subject: String,
+    with_body => body: String,
+    with_html_body => html_body: Option<String>,
+    with_headers => headers: Vec<(String, String)>,
+    with_attachments => attachments: Vec<Attachment>,
+});
+
 /// One attached blob. `mimetype` is the MIME type lettre stamps on
 /// the SinglePart; when `None` we default to `application/octet-stream`
 /// (RFC-9110 recommendation for opaque blobs).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Attachment {
     /// File name as it will appear in the `Content-Disposition` header
     /// (`attachment; filename="<this>"`).
@@ -101,6 +116,24 @@ pub struct Attachment {
     /// MIME type. `None` = `application/octet-stream`. Common values:
     /// `text/plain`, `text/csv`, `application/pdf`, `image/png`.
     pub mimetype: Option<String>,
+}
+
+with_setters!(Attachment {
+    with_filename => filename: String,
+    with_content => content: Vec<u8>,
+    with_mimetype => mimetype: Option<String>,
+});
+
+impl Attachment {
+    /// A file with no declared MIME type.
+    #[must_use]
+    pub fn new(filename: impl Into<String>, content: Vec<u8>) -> Self {
+        Self {
+            filename: filename.into(),
+            content,
+            mimetype: None,
+        }
+    }
 }
 
 /// Writes [`Attachment::content`] as base64 text and reads that or an

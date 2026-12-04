@@ -60,7 +60,8 @@ La façon de construire un objet dépend de ce dont il a besoin. Il existe quelq
 |---|---|---|
 | `T::new()` | Minimal — aucune dépendance obligatoire | `InMemoryCache::new()`, `Validator::new()` |
 | `T::new(arg)` | Une dépendance obligatoire | `EnvSecrets::with_prefix(s)`, `RedisCache::new(url)` |
-| `T::with_X(arg)` | Surcharge de style builder après `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s).with_access_ttl(60)` |
+| `T::with_X(arg)` | Surcharge de style builder après `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s)
+    .with_access_ttl(60)` |
 | `T::from_X(arg)` | Convertir DEPUIS Y | `TotpSecret::from_base32(s)`, `Locale::new(s)` (parfois `from_str`) |
 | `T::for_Y(arg)` | Construire un T restreint à un Y spécifique | `ViewSet::for_model(schema, &fields)` |
 
@@ -242,12 +243,11 @@ let l = SecurityHeadersLayer::strict()
 ### Struct de config : définir les champs directement, se rabattre sur `Default`
 
 ```rust
-let e = Email {
-    to: vec!["ada@example.com".into()],
-    subject: "Welcome".into(),
-    body: "Hello".into(),
-    ..Default::default()
-};
+let mut e = Email::default()
+    .with_to(vec!["ada@example.com".into()])
+    .with_subject("Welcome".into())
+    .with_body("Hello".into());
+e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
 À utiliser quand :

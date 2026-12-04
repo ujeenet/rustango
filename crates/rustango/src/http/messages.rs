@@ -113,11 +113,30 @@ impl<'de> serde::Deserialize<'de> for Level {
 /// string, usually CSS class names, that the template renders next to
 /// the class derived from the level.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Message {
     pub level: Level,
     pub body: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tags: String,
+}
+
+with_setters!(Message {
+    with_level => level: Level,
+    with_body => body: String,
+    with_tags => tags: String,
+});
+
+impl Message {
+    /// A message with no extra tags.
+    #[must_use]
+    pub fn new(level: Level, body: impl Into<String>) -> Self {
+        Self {
+            level,
+            body: body.into(),
+            tags: String::new(),
+        }
+    }
 }
 
 /// Cookie name this module reads and writes. Separate from the

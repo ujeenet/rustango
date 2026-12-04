@@ -99,6 +99,7 @@ const FLOW_TTL_SECS: i64 = 600;
 /// so a payload minted for another surface (were the signature ever to
 /// collide) is still refused.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MemberSessionPayload {
     /// `rustango_users.id` in the tenant's storage.
     pub uid: i64,
@@ -118,6 +119,16 @@ pub struct MemberSessionPayload {
     #[serde(default)]
     pub pwf: PasswordFingerprint,
 }
+
+with_setters!(MemberSessionPayload {
+    with_uid => uid: i64,
+    with_slug => slug: String,
+    with_org => org: i64,
+    with_exp => exp: i64,
+    with_iat => iat: i64,
+    with_aud => aud: String,
+    with_pwf => pwf: PasswordFingerprint,
+});
 
 impl MemberSessionPayload {
     /// Mint a fresh member payload. `aud` is fixed to `"member"`; `iat`

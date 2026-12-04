@@ -90,10 +90,15 @@ impl Nonce {
 
 /// CSP nonce middleware configuration.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct CspNonceLayer {
     /// Random bytes per nonce, before base64. OWASP recommends 16.
     pub bytes: usize,
 }
+
+with_setters!(CspNonceLayer {
+    with_bytes => bytes: usize,
+});
 
 impl Default for CspNonceLayer {
     fn default() -> Self {
