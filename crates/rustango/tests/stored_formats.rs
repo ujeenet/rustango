@@ -53,6 +53,9 @@ async fn manage(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, String
 
 static SEEDED: AtomicUsize = AtomicUsize::new(0);
 
+/// Held across a v1 apply so parallel tests count only their own callback run.
+static SEED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn seed(_pool: Pool) -> MigrationCallbackFut {
     Box::pin(async {
         SEEDED.fetch_add(1, Ordering::SeqCst);
@@ -82,6 +85,7 @@ async fn v1_files_load_and_apply(tag: &str) {
             .unwrap_or_else(|e| panic!("{tag} {}: {e}", path.display()));
     }
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let _seed = SEED_LOCK.lock().await;
     let before = SEEDED.load(Ordering::SeqCst);
     manage(&pool, &dir, &["migrate"])
         .await

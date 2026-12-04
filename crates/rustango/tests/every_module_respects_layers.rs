@@ -69,6 +69,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("text::numberformat", L0),
     ("text::timesince", L0),
     ("text::dateformat", L0),
+    ("text::tera_adapter", L0),
     ("text::dateparse", L0),
     ("text::dates", L0),
     ("text::http_date", L0),
@@ -105,6 +106,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::vary", L0),
     ("http::urls", L0),
     ("http::outbound", L0),
+    ("http::reqwest", L0),
     ("http::webhook", L0),
     ("auth::login_field", L0),
     // opaque error bodies; reads env vars only
