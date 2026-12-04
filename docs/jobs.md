@@ -63,7 +63,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -216,7 +215,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -471,7 +469,6 @@ A job that returns `Retryable` is re-queued with **exponential backoff** (1s, 2s
 for transient failures — a timeout, a rate-limited API, a deadlock:
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -519,7 +516,6 @@ slug:
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 

@@ -174,6 +174,21 @@ untouched.
 - `From<reqwest::Error>` for `OAuthError` and `HttpError`, and `From<reqwest::Response>` for `ByteStream`, are gone. `Egress::public()` and `public_or_allowed()` return `Result<_, TargetError>` (match arms on `TargetError` need `_` for the new `Client` variant), and `CheckedTarget::url()` returns `&str`.
 - Enable `query` or `form` on your own reqwest dependency if you call `.query()` or `.form()`: reqwest 0.13 made them opt-in.
 - `email::Email` deserializes with any field left out (each takes its default), so JSON without `cc`, `bcc` or `headers` no longer fails to parse.
+- `jobs::Job`, `jobs::JobQueue` and `oauth2::ProviderLoader` are native async traits: drop `#[async_trait]` from your impls (it no longer compiles) and keep the `async fn`s. Drop the `async-trait` dependency if nothing else uses it. `Cache`, `Storage`, `Mailer`, `AuthBackend`, `OrgResolver`, `MediaAuthorizer`, `Secrets`, `SecretsResolver` and `S3CredentialProvider` still take `#[async_trait]`.
+
+  ```rust
+  // before
+  #[async_trait::async_trait]
+  impl Job for SendReceipt {
+      const NAME: &'static str = "send_receipt";
+      async fn run(&self) -> Result<(), JobError> { Ok(()) }
+  }
+  // after
+  impl Job for SendReceipt {
+      const NAME: &'static str = "send_receipt";
+      async fn run(&self) -> Result<(), JobError> { Ok(()) }
+  }
+  ```
 
 ---
 

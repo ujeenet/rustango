@@ -172,7 +172,6 @@ pub struct OrderConfirmation {
     pub order_id: i64,
 }
 
-#[async_trait::async_trait]
 impl Job for OrderConfirmation {
     const NAME: &'static str = "commerce:order_confirmation";
 
@@ -204,43 +203,43 @@ pub struct InventoryReconciliation {
     pub product_id: i64,
 }
 
-#[async_trait::async_trait]
 impl Job for InventoryReconciliation {
     const NAME: &'static str = "commerce:inventory_reconcile";
     const MAX_ATTEMPTS: u32 = 3;
 
     async fn run(&self) -> Result<(), JobError> {
         with_tenant(&self.tenant, Self::NAME, async {
-        tracing::debug!(product = self.product_id, "reconciling inventory");
-        let pool = pool_for(&self.tenant)?;
-        // `F("on_hand") - 1` in the UPDATE, not a read-modify-write: the
-        // decrement happens inside the statement, so two workers
-        // reconciling the same product cannot both read 5 and both
-        // write 4. `gt("on_hand", 0)` keeps it from going negative,
-        // which is also what the table's CHECK constraint enforces —
-        // the guard is here so a contended row is a no-op rather than a
-        // constraint violation.
-        //
-        // The ORM emits each dialect's own placeholder and arithmetic;
-        // this file previously built the statement by hand, which meant
-        // the example demonstrated string formatting rather than the
-        // framework.
-        InventoryItem::objects()
-            .filter("product_id", self.product_id)
-            .where_(InventoryItem::on_hand.gt(0_i64))
-            .update()
-            .set_expr("on_hand", F("on_hand") - 1_i64)
-            .execute_pool(&pool)
-            .await
-            // Retryable: a lock timeout or serialization failure is exactly
-            // what a backoff is for.
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        record_event(&pool, self.order_id, "reconciled", &self.tenant, None).await?;
-        tracing::info!(
-            order = self.order_id, product = self.product_id,
-            "inventory reconciled"
-        );
-        Ok(())
+            tracing::debug!(product = self.product_id, "reconciling inventory");
+            let pool = pool_for(&self.tenant)?;
+            // `F("on_hand") - 1` in the UPDATE, not a read-modify-write: the
+            // decrement happens inside the statement, so two workers
+            // reconciling the same product cannot both read 5 and both
+            // write 4. `gt("on_hand", 0)` keeps it from going negative,
+            // which is also what the table's CHECK constraint enforces —
+            // the guard is here so a contended row is a no-op rather than a
+            // constraint violation.
+            //
+            // The ORM emits each dialect's own placeholder and arithmetic;
+            // this file previously built the statement by hand, which meant
+            // the example demonstrated string formatting rather than the
+            // framework.
+            InventoryItem::objects()
+                .filter("product_id", self.product_id)
+                .where_(InventoryItem::on_hand.gt(0_i64))
+                .update()
+                .set_expr("on_hand", F("on_hand") - 1_i64)
+                .execute_pool(&pool)
+                .await
+                // Retryable: a lock timeout or serialization failure is exactly
+                // what a backoff is for.
+                .map_err(|e| JobError::Retryable(e.to_string()))?;
+            record_event(&pool, self.order_id, "reconciled", &self.tenant, None).await?;
+            tracing::info!(
+                order = self.order_id,
+                product = self.product_id,
+                "inventory reconciled"
+            );
+            Ok(())
         })
         .await
     }
@@ -282,7 +281,6 @@ impl FlakyPaymentCapture {
     }
 }
 
-#[async_trait::async_trait]
 impl Job for FlakyPaymentCapture {
     const NAME: &'static str = "commerce:payment_capture";
     const MAX_ATTEMPTS: u32 = 4;
@@ -319,7 +317,6 @@ pub struct FatalProbe {
     pub order_id: i64,
 }
 
-#[async_trait::async_trait]
 impl Job for FatalProbe {
     const NAME: &'static str = "commerce:fatal_probe";
 

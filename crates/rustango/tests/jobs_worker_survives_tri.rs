@@ -71,7 +71,6 @@ struct Boom {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for Boom {
     const NAME: &'static str = "tri1843:boom";
     const MAX_ATTEMPTS: u32 = 1;
@@ -86,7 +85,6 @@ struct Tick {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for Tick {
     const NAME: &'static str = "tri1843:tick";
     async fn run(&self) -> Result<(), JobError> {
@@ -104,7 +102,6 @@ struct Slow {
     later_ms: u64,
 }
 
-#[async_trait::async_trait]
 impl Job for Slow {
     const NAME: &'static str = "tri1843:slow";
     async fn run(&self) -> Result<(), JobError> {
@@ -123,7 +120,6 @@ struct FailFirst {
     first_ms: u64,
 }
 
-#[async_trait::async_trait]
 impl Job for FailFirst {
     const NAME: &'static str = "tri1843:fail_first";
     async fn run(&self) -> Result<(), JobError> {
@@ -144,7 +140,6 @@ impl Job for FailFirst {
 #[derive(Serialize, Deserialize)]
 struct Orphan;
 
-#[async_trait::async_trait]
 impl Job for Orphan {
     const NAME: &'static str = "tri1843:orphan";
     async fn run(&self) -> Result<(), JobError> {
@@ -158,7 +153,6 @@ struct NoAttempts {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for NoAttempts {
     const NAME: &'static str = "tri2333:no_attempts";
     const MAX_ATTEMPTS: u32 = 0;
@@ -174,7 +168,6 @@ struct SlowRetry {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for SlowRetry {
     const NAME: &'static str = "tri2332:slow_retry";
     fn retry_backoff(_: u32) -> Duration {
@@ -192,7 +185,6 @@ struct LongError {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for LongError {
     const NAME: &'static str = "tri:long_error";
     fn retry_backoff(_: u32) -> Duration {
@@ -212,7 +204,6 @@ struct PerJob {
     wait_secs: u64,
 }
 
-#[async_trait::async_trait]
 impl Job for PerJob {
     const NAME: &'static str = "tri:per_job_retry";
     fn max_attempts(&self) -> u32 {
@@ -627,7 +618,6 @@ struct OldTick {
     legacy: u32,
 }
 
-#[async_trait::async_trait]
 impl Job for OldTick {
     const NAME: &'static str = "tri1843:tick";
     async fn run(&self) -> Result<(), JobError> {
@@ -982,7 +972,6 @@ struct CtxProbe {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for CtxProbe {
     const NAME: &'static str = "tri:ctx_probe";
     fn retry_backoff(_: u32) -> Duration {
@@ -1039,7 +1028,6 @@ struct KeyProbe {
     tenant: String,
 }
 
-#[async_trait::async_trait]
 impl Job for KeyProbe {
     const NAME: &'static str = "tri:key_probe";
     async fn run(&self) -> Result<(), JobError> {
@@ -1090,7 +1078,6 @@ struct UntilStop {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for UntilStop {
     const NAME: &'static str = "tri:until_stop";
     async fn run(&self) -> Result<(), JobError> {
@@ -1127,7 +1114,6 @@ struct UntilLeaseLost {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for UntilLeaseLost {
     const NAME: &'static str = "tri:until_lease_lost";
     async fn run(&self) -> Result<(), JobError> {
@@ -1232,7 +1218,6 @@ struct WriteNote {
     token: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WriteNote {
     const NAME: &'static str = "tri1229:write_note";
     async fn run(&self) -> Result<(), JobError> {
@@ -1442,7 +1427,6 @@ struct Routed {
     meant_for: String,
 }
 
-#[async_trait::async_trait]
 impl Job for Routed {
     const NAME: &'static str = "tri1843:routed";
     async fn run(&self) -> Result<(), JobError> {
@@ -1795,7 +1779,6 @@ struct Blocking {
     first_ms: u64,
 }
 
-#[async_trait::async_trait]
 impl Job for Blocking {
     const NAME: &'static str = "tri:blocking";
     async fn run(&self) -> Result<(), JobError> {

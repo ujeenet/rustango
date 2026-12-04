@@ -656,7 +656,6 @@ mod ctx_jobs {
         pub title: String,
     }
 
-    #[async_trait::async_trait]
     impl Job for WriteNote {
         const NAME: &'static str = "audit1229_write_note";
         async fn run(&self) -> Result<(), JobError> {
@@ -686,7 +685,6 @@ mod ctx_jobs {
 
     /// Opens its own `atomic` block: one carried over from the enqueuer
     /// (already committed) would make it a nested block that cannot run.
-    #[async_trait::async_trait]
     impl Job for ProbeAtomic {
         const NAME: &'static str = "audit1229_probe_atomic";
         async fn run(&self) -> Result<(), JobError> {

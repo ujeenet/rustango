@@ -281,7 +281,6 @@ fn url_origin(url: &str) -> String {
     )
 }
 
-#[async_trait::async_trait]
 impl Job for WebhookEvent {
     const NAME: &'static str = "rustango.webhook_delivery";
     /// 8 attempts in total, so 7 retries. With the queue's
@@ -307,7 +306,6 @@ struct Delivery {
     backoff_ms: Option<u64>,
 }
 
-#[async_trait::async_trait]
 impl Job for Delivery {
     const NAME: &'static str = WebhookEvent::NAME;
     const MAX_ATTEMPTS: u32 = WebhookEvent::MAX_ATTEMPTS;
@@ -1251,7 +1249,6 @@ mod tests {
         #[derive(Serialize, Deserialize)]
         #[serde(transparent)]
         struct OlderRow(serde_json::Value);
-        #[async_trait::async_trait]
         impl Job for OlderRow {
             const NAME: &'static str = WebhookEvent::NAME;
             async fn run(&self) -> Result<(), JobError> {

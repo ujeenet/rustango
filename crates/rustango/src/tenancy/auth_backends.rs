@@ -213,6 +213,8 @@ fn basic_cache_put(slug: &str, key: CacheKey, user_id: i64) {
 /// - `Ok(Some(user))` — authentication succeeded.
 /// - `Ok(None)` — this backend doesn't handle the request; try the next one.
 /// - `Err(_)` — hard failure (wrong password, expired token, DB error).
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: backend chains hold [`BoxedBackend`] (`Arc<dyn AuthBackend>`).
 #[async_trait]
 pub trait AuthBackend: Send + Sync {
     async fn authenticate(&self, parts: &Parts, pool: &Pool)

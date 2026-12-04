@@ -282,6 +282,8 @@ impl Stream for Exact {
 /// A `key` is a path inside the storage root, such as
 /// `"avatars/alice.png"`. Every backend must reject a key with `..`,
 /// a leading `/`, or a null byte. [`validate_key`] does that.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: shared as [`BoxedStorage`] (`Arc<dyn Storage>`).
 #[async_trait]
 pub trait Storage: Send + Sync + 'static {
     /// Write `data` to `key`, replacing any file already there.

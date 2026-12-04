@@ -462,6 +462,8 @@ fn check_mailbox(addr: &str) -> Result<(), MailError> {
 // ------------------------------------------------------------------ Mailer trait
 
 /// Pluggable async email backend.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: `Email::send` takes `&dyn Mailer` and apps hold `Arc<dyn Mailer>`.
 #[async_trait]
 pub trait Mailer: Send + Sync + 'static {
     /// Send `email`. Implementations should validate before transmitting

@@ -106,13 +106,14 @@ impl OAuth2Registry {
 /// `sqlx::PgPool`) to source provider configs from a per-tenant table —
 /// great for SaaS where each customer brings their own Google/Microsoft
 /// app. Combine with a small TTL cache if your loader hits the DB.
-#[async_trait::async_trait]
+///
+/// Native async: implement `load` with plain `async fn`, no `#[async_trait]`.
 pub trait ProviderLoader: Send + Sync + 'static {
-    async fn load(
+    fn load(
         &self,
         tenant: &str,
         provider_name: &str,
-    ) -> Result<Option<OAuth2Provider>, super::OAuthError>;
+    ) -> impl std::future::Future<Output = Result<Option<OAuth2Provider>, super::OAuthError>> + Send;
 }
 
 /// Cache wrapper — checks the in-memory registry first, falls back to
@@ -224,7 +225,6 @@ mod tests {
         provider: OAuth2Provider,
     }
 
-    #[async_trait::async_trait]
     impl ProviderLoader for StaticLoader {
         async fn load(
             &self,

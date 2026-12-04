@@ -1001,7 +1001,6 @@ pub struct {name} {{
     pub id: i64,
 }}
 
-#[async_trait::async_trait]        // add `async-trait` to your Cargo.toml
 impl Job for {name} {{
     /// Globally unique: this is the routing key a worker matches a
     /// queued row against. Two job types must not share one.
