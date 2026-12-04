@@ -6,8 +6,6 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::path::Path;
 
-use sqlx::Database;
-
 use crate::core::Column as _;
 use crate::sql::FetcherPool;
 
@@ -17,6 +15,7 @@ use crate::tenancy::manage::args::{flag_error, next_value, reject_leading_flag};
 use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
+use crate::tenancy::TenantDb;
 
 // ---------- create-tenant ----------
 
@@ -27,16 +26,13 @@ use crate::tenancy::provision::{self, DatabaseSource, TenantStorage};
 /// [`crate::tenancy::provision`] — so an HTTP handler, a webhook or a
 /// job can stand up a tenant without faking an `argv` and handing it a
 /// `Vec<u8>` to write into.
-pub(super) async fn create_tenant<W: Write + Send, DB: Database>(
+pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let registry = BackendKind::of_pool(&pools.registry_pool());
     let (request, resume) = parse_create_tenant_args(args, registry)?;
     // Before anything is made: a missing prod key must not strand an admin.
@@ -235,14 +231,11 @@ fn print_handover<W: Write>(
 
 /// `set-password-link <slug> <username>`: a fresh single-use link, for an
 /// expired one or a mail that never arrived.
-pub(super) async fn set_password_link<W: Write + Send, DB: Database>(
+pub(super) async fn set_password_link<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "set-password-link <slug> <username>";
     let parsed = super::args::parse(
         args,
@@ -464,14 +457,11 @@ fn parse_create_tenant_args(
 
 // ---------- drop-tenant ----------
 
-pub(super) async fn drop_tenant<W: Write + Send, DB: Database>(
+pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(
         args,
         "drop-tenant",
@@ -561,15 +551,12 @@ where
 
 // ---------- purge-tenant (v0.6 step 6) ----------
 
-pub(super) async fn purge_tenant<W: Write + Send, DB: Database>(
+pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
     brand_storage: Option<crate::storage::BoxedStorage>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(
         args,
         "purge-tenant",
@@ -720,14 +707,11 @@ where
 
 // ---------- rotate-tenant-password ----------
 
-pub(super) async fn rotate_tenant_password<W: Write + Send, DB: Database>(
+pub(super) async fn rotate_tenant_password<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const HELP: &str = "rotate-tenant-password <slug>\n  \
         A new password for the login rustango made for the tenant on a saved\n  \
         server: altered on the server, then sealed and stored, then pools reopen.";
@@ -788,13 +772,10 @@ impl<W: Write + Send> crate::tenancy::operation::OperationObserver for Operation
 
 // ---------- list-tenants ----------
 
-pub(super) async fn list_tenants<W: Write + Send, DB: Database>(
+pub(super) async fn list_tenants<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (orgs, bad) = Org::fetch_reporting(Org::objects(), &pools.registry_pool()).await?;
     for row in &bad {
         writeln!(w, "unreadable: {row}")?;

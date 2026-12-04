@@ -64,9 +64,9 @@ use crate::auth::sso::policy::{
 use crate::auth::sso::provider::resolve_by_slug;
 use crate::auth::sso::{build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope};
 use crate::auth::User;
-use crate::sql::sqlx::Database;
 use crate::sql::Pool;
 use crate::tenancy::extractors::{Tenant, TenantScope};
+use crate::tenancy::TenantDb;
 
 // ===================================================================
 // A. Member session codec — SECURITY-CRITICAL, domain-separated.
@@ -497,7 +497,7 @@ fn sso_routes(
 #[must_use]
 pub fn member_sso_router_for<DB>(config: MemberAuthConfig) -> Router<()>
 where
-    DB: Database,
+    DB: TenantDb,
     Tenant<DB>: FromRequestParts<()> + Send,
 {
     sso_routes(

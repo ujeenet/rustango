@@ -11,12 +11,11 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::{apply_with_secrets, OrgPatch};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
@@ -85,14 +84,11 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyErro
     Ok((slug, patch))
 }
 
-pub(super) async fn edit_tenant<W: Write + Send, DB: Database>(
+pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, patch) = parse_args(args)?;
 
     let slug = match slug {

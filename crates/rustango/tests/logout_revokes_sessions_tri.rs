@@ -12,6 +12,7 @@ use rustango::admin::AdminUser;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::member_auth::{decode, logout, mint_cookie};
 use rustango::tenancy::session::SessionSecret;
+use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator, Org,
     SubdomainResolver, TenantPoolInvalidator, TenantPools, User,
@@ -403,15 +404,12 @@ struct Tenancy {
 }
 
 /// Wire the tenant admin over `pools`; also returns its cached tenant pool.
-async fn wire<DB: sqlx::Database>(
+async fn wire<DB: TenantDb>(
     pools: Arc<TenantPools<DB>>,
     url: &str,
     org: &Org,
     secret: &SessionSecret,
-) -> (Router, Arc<dyn TenantPoolInvalidator>, Pool)
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+) -> (Router, Arc<dyn TenantPoolInvalidator>, Pool) {
     let tenant_pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(
         pools.clone(),

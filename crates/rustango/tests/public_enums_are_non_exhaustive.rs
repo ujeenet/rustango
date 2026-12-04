@@ -38,6 +38,10 @@ const CLOSED: &[(&str, &str)] = &[
         "uninhabited marker type",
     ),
     (
+        "src/tenancy/pools.rs:NoSchemaPool",
+        "uninhabited: an empty match proves a MySQL or SQLite pool is never schema-mode",
+    ),
+    (
         "src/migrate/v2/norm.rs:Tok",
         "crate-private module's token type",
     ),

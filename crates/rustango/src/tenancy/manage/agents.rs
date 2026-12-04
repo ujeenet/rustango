@@ -5,12 +5,11 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{next_value, reject_leading_flag};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::users::scoped_tenant_pool;
 
@@ -32,15 +31,12 @@ const UNMAP_SKILL_PERM_HELP: &str = "unmap-skill-permission <slug> <skill> <perm
 
 /// `create-agent <slug> <name>` — provision a new MCP agent in the tenant
 /// and print its one-time `prefix.secret` credential.
-pub(super) async fn create_agent_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_agent_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "create-agent", "slug", CREATE_HELP)?;
     let mut iter = args.iter();
     let slug = iter
@@ -69,15 +65,12 @@ where
 
 /// `rotate-agent-secret <slug> <name>` — issue a fresh secret for an
 /// existing agent, invalidating the old one. Prints the new credential.
-pub(super) async fn rotate_agent_secret_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn rotate_agent_secret_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "rotate-agent-secret", "slug", ROTATE_HELP)?;
     let mut iter = args.iter();
     let slug = iter
@@ -100,15 +93,12 @@ where
 }
 
 /// `list-agents <slug>` — print every agent in the tenant.
-pub(super) async fn list_agents_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn list_agents_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "list-agents", "slug", LIST_HELP)?;
     let slug = args
         .first()
@@ -137,15 +127,12 @@ where
 }
 
 /// `create-skill <slug> <codename> [--name ..] [--description ..] [--tools a,b] [--instructions ..]`
-pub(super) async fn create_skill_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "create-skill", "slug", CREATE_SKILL_HELP)?;
     let mut iter = args.iter();
     let slug = iter
@@ -201,14 +188,11 @@ where
 }
 
 /// `slug`'s tenant pool and its [`crate::core::tenant::TenantSlug`], for notifications.
-async fn scoped_with_binding<DB: Database>(
+async fn scoped_with_binding<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<(Pool, crate::core::tenant::TenantSlug), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(Pool, crate::core::tenant::TenantSlug), TenancyError> {
     let (pool, org) = super::users::scoped_tenant(pools, registry_url, slug).await?;
     let tenant = crate::core::tenant::TenantSlug::of(&org)
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` has no id")))?;
@@ -216,15 +200,12 @@ where
 }
 
 /// `grant-skill <slug> <agent> <skill>`
-pub(super) async fn grant_skill_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn grant_skill_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, agent, skill) = three_positionals(args, "grant-skill", GRANT_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
     crate::tenancy::grant_skill_pool(&scoped, &tenant, &agent, &skill)
@@ -238,15 +219,12 @@ where
 }
 
 /// `revoke-skill <slug> <agent> <skill>`
-pub(super) async fn revoke_skill_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn revoke_skill_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, agent, skill) = three_positionals(args, "revoke-skill", REVOKE_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
     crate::tenancy::revoke_skill_pool(&scoped, &tenant, &agent, &skill)
@@ -260,15 +238,12 @@ where
 }
 
 /// `list-skills <slug>`
-pub(super) async fn list_skills_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn list_skills_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "list-skills", "slug", LIST_SKILLS_HELP)?;
     let slug = args
         .first()
@@ -292,15 +267,12 @@ where
 /// `create-user-key <slug> <username> [label]` — provision a personal,
 /// user-owned MCP key for `<username>` and print its one-time credential.
 /// The default label is the username.
-pub(super) async fn create_user_key_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_user_key_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "create-user-key", "slug", CREATE_USER_KEY_HELP)?;
     let slug = args
         .first()
@@ -361,15 +333,12 @@ where
 
 /// `list-user-keys <slug> <username>` — print every personal key owned by
 /// `<username>`, newest first.
-pub(super) async fn list_user_keys_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn list_user_keys_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "list-user-keys", "slug", LIST_USER_KEYS_HELP)?;
     let mut iter = args.iter();
     let slug = iter
@@ -410,15 +379,12 @@ where
 
 /// `revoke-user-key <slug> <username> <key_id>` — delete one of
 /// `<username>`'s personal keys by its id (ownership-verified).
-pub(super) async fn revoke_user_key_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn revoke_user_key_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     reject_leading_flag(args, "revoke-user-key", "slug", REVOKE_USER_KEY_HELP)?;
     let mut iter = args.iter();
     let slug = iter
@@ -449,15 +415,12 @@ where
 /// `map-skill-permission <slug> <skill> <permission>` — grant everyone
 /// holding `<permission>` the `<skill>`'s tools on their user-owned keys.
 /// Idempotent.
-pub(super) async fn map_skill_permission_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn map_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, skill, permission) =
         three_positionals(args, "map-skill-permission", MAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
@@ -473,15 +436,12 @@ where
 
 /// `unmap-skill-permission <slug> <skill> <permission>` — remove a
 /// skill↔permission mapping. No-op if absent.
-pub(super) async fn unmap_skill_permission_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn unmap_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, skill, permission) =
         three_positionals(args, "unmap-skill-permission", UNMAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;

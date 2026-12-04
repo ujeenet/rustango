@@ -53,11 +53,11 @@ use tracing::{info, warn};
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgPool;
-use sqlx::Database;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
 use crate::core::tenant::{Org, StorageMode};
+use crate::tenancy::TenantDb;
 
 /// Outcome of [`migrate_tenants`].
 #[derive(Debug, Default)]
@@ -317,13 +317,10 @@ impl ScopedProject {
 /// A database error.
 /// v0.38 — generic over the registry backend. Routes through the
 /// tri-dialect [`migrate_registry_pool`].
-pub async fn migrate_registry<DB: Database>(
+pub async fn migrate_registry<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
-) -> Result<Vec<Migration>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Vec<Migration>, TenancyError> {
     migrate_registry_pool(&pools.registry_pool(), dir).await
 }
 
@@ -602,14 +599,11 @@ async fn migrate_tenants_opts(
 /// # Errors
 /// Walking the Org table can short-circuit; per-tenant errors are
 /// captured in the [`TenantMigrationReport`] without aborting.
-pub async fn migrate_tenants_db<DB: Database>(
+pub async fn migrate_tenants_db<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
-) -> Result<TenantMigrationReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantMigrationReport, TenancyError> {
     migrate_tenants_db_opts(pools, dir, registry_url, None).await
 }
 
@@ -627,15 +621,12 @@ where
 /// # Errors
 /// As [`migrate_tenants_db`]. Per-tenant failures are reported in the
 /// returned [`TenantMigrationReport`], not as an error.
-pub async fn migrate_tenants_db_with_progress<DB: Database>(
+pub async fn migrate_tenants_db_with_progress<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
     observer: &dyn TenantMigrationObserver,
-) -> Result<TenantMigrationReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantMigrationReport, TenancyError> {
     migrate_tenants_db_opts(pools, dir, registry_url, Some(observer)).await
 }
 
@@ -659,16 +650,13 @@ where
 /// Anything the tenant's own migration run can raise: an unreachable
 /// tenant database, a failing migration, or a storage mode this build
 /// cannot serve.
-pub async fn migrate_one_tenant<DB: Database>(
+pub async fn migrate_one_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     dir: &Path,
     registry_url: &str,
     observer: Option<&dyn TenantMigrationObserver>,
-) -> Result<Vec<Migration>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Vec<Migration>, TenancyError> {
     // Engine v2: the fleet's own per-tenant run.
     if matches!(
         crate::migrate::ProjectEngine::of_project(dir)?,
@@ -716,15 +704,12 @@ fn named_only(name: String) -> Migration {
     }
 }
 
-async fn migrate_tenants_db_opts<DB: Database>(
+async fn migrate_tenants_db_opts<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     _registry_url: &str,
     observer: Option<&dyn TenantMigrationObserver>,
-) -> Result<TenantMigrationReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantMigrationReport, TenancyError> {
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
 
@@ -794,16 +779,13 @@ where
     Ok(report)
 }
 
-async fn run_for_one_tenant_db<DB: Database>(
+async fn run_for_one_tenant_db<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     project: &ScopedProject,
     chain: &crate::migrate::make::SystemChain,
     observer: Option<&dyn TenantMigrationObserver>,
-) -> Result<Vec<Migration>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Vec<Migration>, TenancyError> {
     let mode = org.storage_mode;
     if !matches!(mode, StorageMode::Database) {
         return Err(TenancyError::Validation(format!(
@@ -817,14 +799,7 @@ where
     // run the audit/permission/contenttype/api-key DDL backfills
     // through the same backend-agnostic helpers the registry-side
     // bootstrap uses.
-    let tenant_pool = pools.database_pool_for_org(org).await?;
-    let inner_pool = match &tenant_pool {
-        super::pools::TenantPool::Database { pool } => crate::sql::Pool::from((**pool).clone()),
-        #[cfg(feature = "postgres")]
-        super::pools::TenantPool::Schema { .. } => {
-            unreachable!("database_pool_for_org rejects schema-mode")
-        }
-    };
+    let inner_pool = DB::into_pool((*pools.database_pool_for_org(org).await?).clone());
     // Framework tenant tables (users, roles, permissions, api_keys,
     // audit_log, content_types) come from the makemigrations-generated
     // system-app migrations and MUST be applied BEFORE the tenant's user
@@ -912,14 +887,11 @@ async fn normalise_datetimes_quietly(pool: &crate::sql::Pool, scope: &str) {
 ///
 /// # Errors
 /// As [`migrate_tenants`] / [`migrate_tenants_db`].
-pub async fn migrate_tenants_dyn<DB: Database>(
+pub async fn migrate_tenants_dyn<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
-) -> Result<TenantMigrationReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantMigrationReport, TenancyError> {
     migrate_tenants_dyn_with_progress(pools, dir, registry_url, None).await
 }
 
@@ -933,15 +905,12 @@ where
 ///
 /// # Errors
 /// As [`migrate_tenants`] / [`migrate_tenants_db`].
-pub async fn migrate_tenants_dyn_with_progress<DB: Database>(
+pub async fn migrate_tenants_dyn_with_progress<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
     observer: Option<&dyn TenantMigrationObserver>,
-) -> Result<TenantMigrationReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantMigrationReport, TenancyError> {
     // On PG the legacy `migrate_tenants` handles schema-mode as well as
     // database-mode; everywhere else `migrate_tenants_db` is the only
     // one that applies, because schema-mode is PG-only by language.

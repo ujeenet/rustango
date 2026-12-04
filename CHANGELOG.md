@@ -28,6 +28,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The reqwest hooks live in the semver-exempt `rustango::http::reqwest` (also `http_client::reqwest`): `client_builder()`, `client()`, `ClientConfig` and the `FromReqwest`, `WithHttp` and `WithClientConfig` traits.
 - No public error type converts from `reqwest::Error` any more; `Egress::public()` and `public_or_allowed()` return `TargetError` (new `Client` variant) and `CheckedTarget::url()` returns `&str`.
 - `jobs::Job`, `jobs::JobQueue` and `oauth2::ProviderLoader` use native async (`-> impl Future + Send`), no Box per call; traits used as `dyn` keep `#[async_trait]`, and a guard test holds the split. The `jobs` and `oauth2` features no longer pull `async-trait`, nor do generated projects.
+- Tenancy code is generic over one sealed `TenantDb` trait (Postgres, MySQL, SQLite) instead of `sqlx::Database` plus `sql::Pool: From<sqlx::Pool<DB>>`. `database_pool_for_org` returns the pool itself, and a MySQL or SQLite `TenantPool` can no longer hold a schema-mode value.
 
 ### Added
 

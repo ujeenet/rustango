@@ -24,6 +24,7 @@ use std::path::Path;
 
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::wizard::{prompt_value, prompt_yes_no};
 use super::InitTenancyFn;
@@ -408,17 +409,14 @@ const GROUPS: &[Group] = &[
 ];
 
 /// Loop: show the menu, run one verb, come back. Ends on `q` or EOF.
-pub(super) async fn menu_cmd<R: LineSource + ?Sized, W: Write + Send, DB: sqlx::Database>(
+pub(super) async fn menu_cmd<R: LineSource + ?Sized, W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     init_fn: InitTenancyFn,
     reader: &mut R,
     writer: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let v2 = crate::migrate::ProjectEngine::is_v2_project(dir);
     let flat = flatten(v2);
     loop {

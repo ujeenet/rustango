@@ -40,7 +40,7 @@ async fn tenant_pools_sqlite_constructs_and_acquires() {
         "sqlite:file:tenant_pools_test_acme?mode=memory&cache=shared",
     );
 
-    // database_pool_for_org should yield a Database variant + the conn
+    // database_acquire yields a database-mode conn that
     // can run a real query.
     let mut conn = pools.database_acquire(&org).await.expect("acquire");
     let row: (i64,) = sqlx::query_as("SELECT 42")

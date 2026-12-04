@@ -8,13 +8,12 @@ use crate::core::TextEnum as _;
 use std::io::{IsTerminal as _, Write};
 use std::time::Duration;
 
-use sqlx::Database;
-
 use crate::core::tenant::BackendKind;
 use crate::sql::LoginPassword;
 use crate::tenancy::db_server::{self, DbServerSpec, PasswordChange, TlsMode};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::{flag_error, parse, Parsed, Spec};
 
@@ -153,14 +152,11 @@ fn apply_common(spec: &mut DbServerSpec, p: &Parsed) -> Result<(), TenancyError>
     Ok(())
 }
 
-pub(super) async fn add_db_server<W: Write + Send, DB: Database>(
+pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let p = parse(args, &ADD)?;
     let registry = pools.registry_pool();
     let backend = match p.value("--backend")? {
@@ -194,14 +190,11 @@ where
     Ok(())
 }
 
-pub(super) async fn edit_db_server<W: Write + Send, DB: Database>(
+pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let p = parse(args, &EDIT)?;
     let name = name_arg(&p, EDIT.usage)?;
     let registry = pools.registry_pool();
@@ -240,14 +233,11 @@ where
     Ok(())
 }
 
-pub(super) async fn list_db_servers<W: Write + Send, DB: Database>(
+pub(super) async fn list_db_servers<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     super::args::no_args(args, "list-db-servers")?;
     let rows = db_server::list(&pools.registry_pool()).await?;
     if rows.is_empty() {
@@ -281,14 +271,11 @@ where
     Ok(())
 }
 
-pub(super) async fn test_db_server<W: Write + Send, DB: Database>(
+pub(super) async fn test_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let p = parse(args, &name_spec("test-db-server"))?;
     let name = name_arg(&p, "test-db-server <name>")?;
     let row = db_server::get(&pools.registry_pool(), &name).await?;
@@ -324,14 +311,11 @@ where
     Ok(())
 }
 
-pub(super) async fn remove_db_server<W: Write + Send, DB: Database>(
+pub(super) async fn remove_db_server<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let p = parse(args, &name_spec("remove-db-server"))?;
     let name = name_arg(&p, "remove-db-server <name>")?;
     db_server::remove(&pools.registry_pool(), &name, pools.secrets()).await?;

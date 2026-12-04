@@ -7,11 +7,10 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::auth::{permissions, User};
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
+use crate::tenancy::TenantDb;
 use crate::tenancy::{auth_backends, Org};
 
 use super::super::error::TenancyError;
@@ -20,14 +19,11 @@ use super::args::{next_value, parse, Spec};
 
 // ------------------------------------------------------------------ create-role
 
-pub(super) async fn create_role_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_role_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "create-role <slug> <name> [--description <s>]";
     let parsed = parse(
         args,
@@ -53,14 +49,11 @@ where
 
 // ------------------------------------------------------------------ list-roles
 
-pub(super) async fn list_roles_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "list-roles <slug>";
     let slug = parse(
         args,
@@ -106,37 +99,28 @@ where
 
 // ------------------------------------------------------------------ assign-role / revoke-role
 
-pub(super) async fn assign_role_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn assign_role_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     role_membership_cmd(pools, args, w, true).await
 }
 
-pub(super) async fn revoke_role_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn revoke_role_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     role_membership_cmd(pools, args, w, false).await
 }
 
-async fn role_membership_cmd<W: Write + Send, DB: Database>(
+async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
     assign: bool,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let verb = if assign { "assign-role" } else { "revoke-role" };
     let usage = if assign {
         "assign-role <slug> <username> <role-name>"
@@ -202,14 +186,11 @@ fn perm_args(args: &[String], verb: &str) -> Result<(String, String, String, boo
     ))
 }
 
-pub(super) async fn grant_perm_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn grant_perm_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, target, codename, to_role) = perm_args(args, "grant-perm")?;
 
     let pool = tenant_pool_for_slug(pools, &slug).await?;
@@ -231,14 +212,11 @@ where
     Ok(())
 }
 
-pub(super) async fn revoke_perm_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn revoke_perm_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (slug, target, codename, to_role) = perm_args(args, "revoke-perm")?;
 
     let pool = tenant_pool_for_slug(pools, &slug).await?;
@@ -262,14 +240,11 @@ where
 
 // ------------------------------------------------------------------ create-api-key
 
-pub(super) async fn create_api_key_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "create-api-key <slug> <username> [--label <s>] [--expires-days <N>]";
     let parsed = parse(
         args,
@@ -324,14 +299,11 @@ where
 
 // ------------------------------------------------------------------ seed-permissions
 
-pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut slug: Option<String> = None;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
@@ -394,10 +366,7 @@ where
     super::migrations::tenant_failures(failures, targets.len())
 }
 
-async fn seed_one<DB: Database>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
     let pool = pools.operator_pool_dyn(org).await?.0;
     permissions::ensure_tables_pool(&pool).await?;
     // The one path that recreates `rustango_api_keys` or its FK without minting a key (#1731).
@@ -408,13 +377,10 @@ where
 
 // ------------------------------------------------------------------ helpers
 
-async fn tenant_pool_for_slug<DB: Database>(
+async fn tenant_pool_for_slug<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
-) -> Result<crate::sql::Pool, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<crate::sql::Pool, TenancyError> {
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch(&pools.registry_pool())

@@ -11,8 +11,6 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::core::Column as _;
 use crate::sql::{Auto, FetcherPool, UpdaterPool as _};
 
@@ -20,6 +18,7 @@ use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{parse, Parsed, Spec};
 use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 /// Switches every new-password verb takes (#2589).
 const PASSWORD_SWITCHES: [&str; 3] = ["--generate", "--password-stdin", "--skip-validation"];
@@ -67,14 +66,11 @@ fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bo
 
 // ---------- create-operator (Slice 6) ----------
 
-pub(super) async fn create_operator_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "create-operator <username> [--password <p> | --password-stdin | --generate] [--skip-validation]";
     let parsed = parse(
         args,
@@ -136,15 +132,12 @@ where
 
 // ---------- create-user (Slice 6) ----------
 
-pub(super) async fn create_user_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Flags may sit anywhere: `create-user acme --superuser` once made a
     // user named `--superuser` (#1910).
     let parsed = parse(
@@ -270,15 +263,12 @@ where
 /// Convenience entrypoint that always sets `is_superuser = true` —
 /// equivalent to `create-user <slug> <username> --superuser` but
 /// with a clearer name and prompts when args are missing.
-pub(super) async fn create_superuser_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn create_superuser_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Forward to `create_user_cmd` with `--superuser` injected; the
     // parser there takes flags anywhere, so no args still prompts.
     let mut forwarded: Vec<String> = args.to_vec();
@@ -296,15 +286,12 @@ where
 /// reason for this verb existing — a freshly-onboarded user lacks
 /// any granted CRUD codenames and the admin sidebar appears empty.
 /// Promoting them to superuser bypasses the per-codename check.
-pub(super) async fn set_superuser_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "set-superuser <slug> <username> [--on|--off]";
     let parsed = parse(
         args,
@@ -346,15 +333,12 @@ where
 /// `revoke-passkey <slug> <username> [--credential <id>]`: delete one of a
 /// tenant user's passkeys, or all of them. The admin does not serve the table.
 #[cfg(feature = "passkey")]
-pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "revoke-passkey <slug> <username> [--credential <id>]";
     let parsed = parse(
         args,
@@ -413,15 +397,12 @@ where
 /// password. Use this from the admin's perspective to recover a
 /// locked-out user; tenant users themselves should change their
 /// password via the (still-pending #77) self-serve UI.
-pub(super) async fn reset_password_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "reset-password <slug> <username> [--password <s> | --password-stdin | --generate] [--skip-validation]";
     let parsed = parse(
         args,
@@ -465,14 +446,11 @@ where
 /// operator's password hash on the registry pool. Recovery path
 /// when an operator forgets their password and there's no other
 /// admin who can reset via the (pending #77) UI.
-pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str = "reset-operator-password <username> [--password <s> | --password-stdin | --generate] [--skip-validation]";
     let parsed = parse(
         args,
@@ -531,15 +509,12 @@ where
 ///
 /// Off the command line, both passwords come from stdin, the env, or
 /// an echo-suppressed TTY prompt.
-pub(super) async fn change_password_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn change_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str =
         "change-password <slug> <username> [--current <s> | --current-stdin] [--password <s> | --password-stdin | --generate] [--skip-validation]";
     let parsed = parse(
@@ -604,14 +579,11 @@ where
 /// password by first verifying the current password. Symmetric
 /// counterpart to `reset-operator-password` for the case where the
 /// operator still remembers their current credentials.
-pub(super) async fn change_operator_password_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn change_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     const USAGE: &str =
         "change-operator-password <username> [--current <s> | --current-stdin] [--password <s> | --password-stdin | --generate] [--skip-validation]";
     let parsed = parse(
@@ -670,28 +642,22 @@ where
 /// Open a short-lived `PgPool` scoped to `slug`'s tenant — schema
 /// mode pre-sets `search_path`; database mode reuses the cached
 /// per-tenant pool. Shared by `set-superuser` / `reset-password`.
-pub(super) async fn scoped_tenant_pool<DB: Database>(
+pub(super) async fn scoped_tenant_pool<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<rustango::sql::Pool, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<rustango::sql::Pool, TenancyError> {
     scoped_tenant(pools, registry_url, slug)
         .await
         .map(|(pool, _)| pool)
 }
 
 /// [`scoped_tenant_pool`] plus the org row it resolved.
-pub(super) async fn scoped_tenant<DB: Database>(
+pub(super) async fn scoped_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError> {
     let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
         .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(&pools.registry_pool())
@@ -725,16 +691,8 @@ where
             }
         }
         StorageMode::Database => {
-            let tp = pools.database_pool_for_org(&org).await?;
-            match tp {
-                crate::tenancy::TenantPool::Database { pool } => {
-                    Ok((rustango::sql::Pool::from((*pool).clone()), org))
-                }
-                #[cfg(feature = "postgres")]
-                crate::tenancy::TenantPool::Schema { .. } => {
-                    unreachable!("database_pool_for_org rejects schema-mode")
-                }
-            }
+            let pool = pools.database_pool_for_org(&org).await?;
+            Ok((DB::into_pool((*pool).clone()), org))
         }
     }
 }

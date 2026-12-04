@@ -32,6 +32,7 @@ use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
 use rustango::sql::sqlx;
 use rustango::tenancy::extractors::TenantScope;
+use rustango::tenancy::TenantDb;
 use rustango::tenancy::{Org, RequestTenant, TenantPathPrefix, TenantPools, TenantSlug};
 use tower::ServiceExt as _;
 
@@ -454,10 +455,7 @@ async fn boot_log<T>(boot: impl std::future::Future<Output = T>) -> (T, String) 
     (out, buf.contents())
 }
 
-async fn migrate_registry<DB: sqlx::Database>(pools: &TenantPools<DB>, url: &str)
-where
-    rustango::sql::Pool: From<sqlx::Pool<DB>>,
-{
+async fn migrate_registry<DB: TenantDb>(pools: &TenantPools<DB>, url: &str) {
     let migrations = tempfile::tempdir().unwrap();
     let mut buf: Vec<u8> = Vec::new();
     rustango::tenancy::manage::run_with_writer(

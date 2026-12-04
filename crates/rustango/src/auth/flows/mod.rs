@@ -169,7 +169,7 @@ impl From<&crate::core::tenant::Org> for LinkScope {
 }
 
 #[cfg(feature = "tenancy")]
-impl<DB: crate::sql::sqlx::Database> From<&crate::tenancy::extractors::Tenant<DB>> for LinkScope {
+impl<DB: crate::tenancy::TenantDb> From<&crate::tenancy::extractors::Tenant<DB>> for LinkScope {
     fn from(tenant: &crate::tenancy::extractors::Tenant<DB>) -> Self {
         Self::from(&tenant.org)
     }
@@ -258,7 +258,7 @@ impl<'a> LinkTarget<'a> {
 }
 
 #[cfg(all(feature = "passwords", feature = "tenancy"))]
-impl<'a, DB: crate::sql::sqlx::Database> From<&'a crate::tenancy::extractors::Tenant<DB>>
+impl<'a, DB: crate::tenancy::TenantDb> From<&'a crate::tenancy::extractors::Tenant<DB>>
     for LinkTarget<'a>
 {
     fn from(tenant: &'a crate::tenancy::extractors::Tenant<DB>) -> Self {

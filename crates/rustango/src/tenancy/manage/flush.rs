@@ -2,24 +2,20 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::manage::migrate::FlushScope;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
 const USAGE: &str = "flush --tenant <slug> [--yes] [--app <label>] [--model <name>]";
 
-pub(super) async fn flush_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn flush_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut slug: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut iter = args.iter();

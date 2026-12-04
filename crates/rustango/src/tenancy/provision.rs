@@ -58,8 +58,6 @@
 use crate::core::TextEnum as _;
 use std::path::Path;
 
-use sqlx::Database;
-
 use crate::core::Column as _;
 use crate::migrate::file::Migration;
 use crate::sql::{Auto, FetcherPool};
@@ -72,6 +70,7 @@ use super::provision_store::RunText;
 use super::secrets::{SecretsResolver, TenantSecrets};
 use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
+use crate::tenancy::TenantDb;
 
 /// Everything needed to stand up one tenant.
 ///
@@ -647,16 +646,13 @@ impl StepStatus {
 /// A migration failure is not an error: the tenant already exists, so
 /// it comes back as [`MigrationsOutcome::Failed`] in
 /// [`ProvisionOutcome::migrations`].
-pub async fn provision_tenant<DB: Database>(
+pub async fn provision_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     request: &ProvisionRequest,
     observer: Option<&dyn ProvisionObserver>,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     let rep = Reporter::new(observer);
     provision_reported(pools, registry_url, dir, request, &rep).await
 }
@@ -670,7 +666,7 @@ where
 /// # Errors
 /// As [`provision_tenant`]. A failure to *record* the run is only
 /// logged: bookkeeping must not fail a tenant creation.
-pub async fn provision_tenant_recorded<DB: Database>(
+pub async fn provision_tenant_recorded<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -678,10 +674,7 @@ pub async fn provision_tenant_recorded<DB: Database>(
     observer: Option<&dyn ProvisionObserver>,
     requested_by: Option<&str>,
     idempotency_key: Option<&str>,
-) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError> {
     let by = RunBy {
         requested_by,
         idempotency_key,
@@ -691,7 +684,7 @@ where
 
 /// [`provision_tenant_recorded`] that, with `resume`, finishes a tenant
 /// an earlier failed run left inactive, as `create-tenant --resume` does.
-pub(crate) async fn provision_tenant_recorded_or_resume<DB: Database>(
+pub(crate) async fn provision_tenant_recorded_or_resume<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -699,10 +692,7 @@ pub(crate) async fn provision_tenant_recorded_or_resume<DB: Database>(
     observer: Option<&dyn ProvisionObserver>,
     requested_by: Option<&str>,
     resume: bool,
-) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError> {
     let by = RunBy {
         requested_by,
         idempotency_key: None,
@@ -716,7 +706,7 @@ struct RunBy<'a> {
     idempotency_key: Option<&'a str>,
 }
 
-async fn recorded<DB: Database>(
+async fn recorded<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -724,10 +714,7 @@ async fn recorded<DB: Database>(
     observer: Option<&dyn ProvisionObserver>,
     by: RunBy<'_>,
     resume: bool,
-) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(super::provision_store::ProvisioningRun, ProvisionOutcome), TenancyError> {
     use super::provision_store as store;
     let RunBy {
         requested_by,
@@ -785,21 +772,18 @@ where
 ///
 /// # Errors
 /// As [`provision_tenant`]. The run is closed either way.
-pub async fn provision_tenant_in_run<DB: Database>(
+pub async fn provision_tenant_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     request: &ProvisionRequest,
     observer: Option<&dyn ProvisionObserver>,
     run_id: i64,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     in_run(pools, registry_url, dir, request, observer, run_id, true).await
 }
 
-async fn in_run<DB: Database>(
+async fn in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -807,10 +791,7 @@ async fn in_run<DB: Database>(
     observer: Option<&dyn ProvisionObserver>,
     run_id: i64,
     resume: bool,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     use super::provision_store::{self as store, RunState};
 
     let registry = pools.registry_pool();
@@ -836,16 +817,13 @@ where
     result
 }
 
-async fn provision_reported<DB: Database>(
+async fn provision_reported<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     request: &ProvisionRequest,
     rep: &Reporter<'_>,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     // ---- 1. Validate ----
     rep.step(ProvisionStep::Validate, Progress::Started).await;
     let registry = pools.registry_pool();
@@ -960,17 +938,14 @@ async fn registered(org_id: i64, rep: &Reporter<'_>) {
 
 /// Steps 2–6 when the database is created on a saved server. Any failure
 /// after the create drops what this run made, row included.
-async fn provision_on_server<DB: Database>(
+async fn provision_on_server<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     checked: &CheckedRequest,
     server: &super::DbServer,
     rep: &Reporter<'_>,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     let request = &checked.request;
     let registry = pools.registry_pool();
 
@@ -1037,17 +1012,14 @@ where
 }
 
 /// Steps 5 to 7, shared by a fresh tenant and a resumed one.
-async fn migrate_and_activate<DB: Database>(
+async fn migrate_and_activate<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     request: &ProvisionRequest,
     org: &Org,
     rep: &Reporter<'_>,
-) -> Result<ProvisionOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ProvisionOutcome, TenancyError> {
     let registry = pools.registry_pool();
     let org_id = org.id.require()?;
 
@@ -1194,14 +1166,11 @@ pub(crate) async fn registry_alias(
 
 /// A resumed tenant skips [`checked_request`], and its secret may resolve
 /// elsewhere since: the same registry checks, on the URL as it resolves now.
-async fn resumed_on_registry<DB: Database>(
+async fn resumed_on_registry<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     org: &Org,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let Some(reference) = org.database_url.as_deref() else {
         return Ok(());
     };
@@ -1240,7 +1209,7 @@ pub(crate) async fn schema_rights_refusal(registry: &crate::sql::Pool) -> Option
 /// database, already reached by the connection check. Deliberately
 /// before the `Org` row lands, so a failed `INSERT` leaves no orphan
 /// schema.
-async fn provision_storage<DB: Database>(
+async fn provision_storage<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema_name: Option<&SchemaName>,
     rep: &Reporter<'_>,
@@ -2225,7 +2194,7 @@ fn new_org_row(
 /// do not exist on SQLite or MySQL. There are two separate refusals:
 /// the build has no `postgres` feature, or it does but these pools are
 /// not Postgres, which only a runtime downcast can tell.
-pub(crate) async fn provision_schema<DB: Database>(
+pub(crate) async fn provision_schema<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema: &SchemaName,
 ) -> Result<(), TenancyError> {
@@ -2267,7 +2236,7 @@ pub(crate) async fn provision_schema<DB: Database>(
 
 /// Drop the schema [`provision_schema`] just made when its `Org` row failed,
 /// so a retry is not refused as taken. `RESTRICT`: an empty schema only.
-pub(crate) async fn release_schema<DB: Database>(pools: &TenantPools<DB>, schema: &SchemaName) {
+pub(crate) async fn release_schema<DB: TenantDb>(pools: &TenantPools<DB>, schema: &SchemaName) {
     #[cfg(feature = "postgres")]
     if let Some(pg_pools) =
         (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
@@ -2818,15 +2787,12 @@ impl ServerDatabase {
     /// Drop the database and login, then the record and `org` if given.
     /// When the drop fails both rows stay, so a resuming retry or a purge
     /// still finds the database.
-    pub(super) async fn roll_back<DB: Database>(
+    pub(super) async fn roll_back<DB: TenantDb>(
         self,
         pools: &TenantPools<DB>,
         org: Option<&Org>,
         rep: &Reporter<'_>,
-    ) -> RolledBack
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    ) -> RolledBack {
         rep.step(ProvisionStep::Rollback, Progress::Started).await;
         let registry = pools.registry_pool();
         let mut undone = RolledBack {
@@ -2909,16 +2875,13 @@ impl ServerDatabase {
 /// Never returns `Err`: the `Org` row already exists, and an error
 /// return would hide that. A failure comes back as
 /// [`MigrationsOutcome::Failed`].
-async fn migrate_new_tenant<DB: Database>(
+async fn migrate_new_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     org: &Org,
     rep: &Reporter<'_>,
-) -> MigrationsOutcome
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> MigrationsOutcome {
     // Forward every migration event to the reporter, so a caller
     // watching a provisioning run sees the same per-migration detail
     // `manage migrate` prints (#1320). The reporter decides what to do
@@ -3050,7 +3013,7 @@ pub type BoxFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, TenancyError>> + Send + 'a>>;
 
 /// A [`TenantProvisioner`] over concrete pools.
-pub struct Provisioner<DB: Database> {
+pub struct Provisioner<DB: TenantDb> {
     pools: std::sync::Arc<TenantPools<DB>>,
     registry_url: String,
     migrations_dir: std::path::PathBuf,
@@ -3059,7 +3022,7 @@ pub struct Provisioner<DB: Database> {
     apex: Option<String>,
 }
 
-impl<DB: Database> Provisioner<DB> {
+impl<DB: TenantDb> Provisioner<DB> {
     pub fn new(
         pools: std::sync::Arc<TenantPools<DB>>,
         registry_url: impl Into<String>,
@@ -3110,18 +3073,12 @@ impl<DB: Database> Provisioner<DB> {
     /// Type-erase for the console and anything else that does not want
     /// `<DB>` in its state.
     #[must_use]
-    pub fn erased(self) -> std::sync::Arc<dyn TenantProvisioner>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    pub fn erased(self) -> std::sync::Arc<dyn TenantProvisioner> {
         std::sync::Arc::new(self)
     }
 }
 
-impl<DB: Database> TenantProvisioner for Provisioner<DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
     fn provision<'a>(
         &'a self,
         request: &'a ProvisionRequest,

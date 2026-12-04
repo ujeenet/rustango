@@ -4,13 +4,12 @@
 
 use std::path::Path;
 
-use sqlx::Database;
-
 use super::error::TenancyError;
 use super::pools::TenantPools;
 use crate::core::tenant::{Org, StorageMode};
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::LockScope;
+use crate::tenancy::TenantDb;
 
 /// One tenant's v2 run: how to reach it, its lock and its login role. No
 /// connection is held: each step opens one and closes it after (8.3).
@@ -125,14 +124,11 @@ impl MigratorLogin {
 /// # Errors
 /// As [`target_as`].
 #[cfg(test)]
-pub(crate) async fn target<DB: Database>(
+pub(crate) async fn target<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     registry_url: &str,
-) -> Result<Target, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Target, TenancyError> {
     target_as(pools, org, registry_url, None).await
 }
 
@@ -142,15 +138,12 @@ where
 ///
 /// # Errors
 /// An unreachable database, a foreign schema, or schema mode off PG.
-pub(crate) async fn target_as<DB: Database>(
+pub(crate) async fn target_as<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     registry_url: &str,
     migrator: Option<&MigratorLogin>,
-) -> Result<Target, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Target, TenancyError> {
     target_with(pools, org, registry_url, migrator, Setup::Create)
         .await?
         .ok_or_else(|| TenancyError::Validation(format!("org `{}`: no schema", org.slug)))
@@ -166,16 +159,13 @@ pub(crate) enum Setup {
 
 /// [`target_as`] with `setup`; `None` for a schema tenant whose schema is
 /// missing under [`Setup::ReadOnly`].
-async fn target_with<DB: Database>(
+async fn target_with<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     registry_url: &str,
     migrator: Option<&MigratorLogin>,
     setup: Setup,
-) -> Result<Option<Target>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Option<Target>, TenancyError> {
     if org.storage_mode == StorageMode::Schema {
         #[cfg(feature = "postgres")]
         {
@@ -534,15 +524,12 @@ fn migrate_err(e: run::RunError) -> TenancyError {
 /// # Errors
 /// The registry chain, a blocker in any tenant, another unfinished fleet
 /// plan, an unknown canary, a hung lock holder, or reading the orgs.
-pub(crate) async fn run_fleet<DB: Database>(
+pub(crate) async fn run_fleet<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
     fo: &FleetOptions,
-) -> Result<FleetReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<FleetReport, TenancyError> {
     let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
     let stopped =
@@ -696,16 +683,13 @@ pub(crate) fn tenant_opts(t: &Target) -> Options {
     }
 }
 
-async fn fleet_body<DB: Database>(
+async fn fleet_body<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     dir: &Path,
     registry_url: &str,
     fo: &FleetOptions,
-) -> Result<FleetReport, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<FleetReport, TenancyError> {
     let mut report = FleetReport::default();
     let (orgs, unknown) = fleet_orgs(registry, fo).await?;
     let fo = &known_canaries(fo, &orgs)?;
@@ -750,7 +734,7 @@ where
 /// The run behind the record: read and plan every tenant, refuse on any
 /// blocker, then the extension move, the registry chain and the tenants.
 #[allow(clippy::too_many_arguments)]
-async fn fleet_work<DB: Database>(
+async fn fleet_work<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     project: &crate::migrate::v2::load::Project,
@@ -759,10 +743,7 @@ async fn fleet_work<DB: Database>(
     orgs: Vec<Org>,
     mut unknown: Vec<String>,
     report: &mut FleetReport,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     for o in orgs
         .iter()
@@ -860,17 +841,14 @@ where
 /// The first round was planned before the registry chain; later rounds are
 /// planned here.
 #[allow(clippy::too_many_lines)]
-async fn fleet_rounds<DB: Database>(
+async fn fleet_rounds<DB: TenantDb>(
     pools: &TenantPools<DB>,
     fleet: &Fleet<'_>,
     registry_url: &str,
     mut surveyed: Vec<Surveyed>,
     mut seen: std::collections::BTreeSet<String>,
     report: &mut FleetReport,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let (registry, fo) = (fleet.registry, fleet.fo);
     // Shared by the buffered tenant futures; atomic so the fleet future is `Send`.
@@ -1178,16 +1156,13 @@ async fn refuse_missing_extensions(
 ///
 /// # Errors
 /// No such checkpoint, a load error, or reading a ledger.
-pub(crate) async fn prune_gate<DB: Database>(
+pub(crate) async fn prune_gate<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     folder: &Path,
     registry_url: &str,
     id: &str,
-) -> Result<crate::migrate::v2::squash::PruneGate, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<crate::migrate::v2::squash::PruneGate, TenancyError> {
     use crate::migrate::v2::squash::{needs_replaced, squash_checkpoint, PruneGate};
     use crate::migrate::v2::state::Target as Chain;
     let project = crate::migrate::v2::load::load_project(dir)
@@ -1298,17 +1273,14 @@ fn unreachable_of(slug: &str, e: &TenancyError) -> TenantOutcome {
 /// Each org's target and ledgers, read only, `k` at a time, each
 /// connection closed after; an outcome for each one unreachable. Nothing
 /// is set up here: [`setup`] does that for tenants with work.
-async fn survey_all<DB: Database>(
+async fn survey_all<DB: TenantDb>(
     pools: &TenantPools<DB>,
     orgs: &[Org],
     registry_url: &str,
     migrator: Option<&MigratorLogin>,
     project: &crate::migrate::v2::load::Project,
     k: usize,
-) -> (Vec<Surveyed>, Vec<TenantOutcome>)
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> (Vec<Surveyed>, Vec<TenantOutcome>) {
     use futures_util::StreamExt as _;
     let one = |org: &Org| {
         let org = org.clone();
@@ -1349,15 +1321,12 @@ where
 /// A tenant with work, ready to run: a schema tenant's schema is made and
 /// its path read again (the extension move may have changed it), and its
 /// login role set up (or its password reset to the current secret).
-async fn setup<DB: Database>(
+async fn setup<DB: TenantDb>(
     pools: &TenantPools<DB>,
     s: Surveyed,
     registry_url: &str,
     migrator: Option<&MigratorLogin>,
-) -> Result<Option<Target>, TenantOutcome>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Option<Target>, TenantOutcome> {
     // A tenant purged since the survey: its schema and role stay gone.
     if !org_exists(pools, &s.org.slug)
         .await
@@ -1383,10 +1352,10 @@ where
 }
 
 /// Whether `slug`'s org row is still in the registry.
-async fn org_exists<DB: Database>(pools: &TenantPools<DB>, slug: &str) -> Result<bool, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+async fn org_exists<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    slug: &str,
+) -> Result<bool, TenancyError> {
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
     Org::objects()
@@ -1398,7 +1367,7 @@ where
 
 /// A schema tenant with work gets its login role set up (or its password
 /// reset to the current secret) before its run.
-async fn prepare<DB: Database>(pools: &TenantPools<DB>, t: &Target) -> Result<(), TenancyError> {
+async fn prepare<DB: TenantDb>(pools: &TenantPools<DB>, t: &Target) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     if let (LockScope::Schema(schema), Some(_)) = (&t.scope, &t.role) {
         if let Some(pg) =
@@ -1702,14 +1671,11 @@ pub(crate) enum Reached {
 ///
 /// # Errors
 /// Reading the orgs, or `One` naming no tenant.
-pub(crate) async fn targets<DB: Database>(
+pub(crate) async fn targets<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     which: Tenants<'_>,
-) -> Result<Vec<(String, Reached)>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Vec<(String, Reached)>, TenancyError> {
     let (mut orgs, _) = fleet_orgs(&pools.registry_pool(), &FleetOptions::default()).await?;
     if let Tenants::One(slug) = which {
         orgs.retain(|o| o.slug == slug);
@@ -1786,15 +1752,12 @@ pub(crate) async fn record_head(
 ///
 /// # Errors
 /// The registry's dry run, a load error, or reading the orgs.
-pub(crate) async fn plan_fleet<DB: Database>(
+pub(crate) async fn plan_fleet<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
     registry_url: &str,
     fo: &FleetOptions,
-) -> Result<Vec<(String, Result<Vec<String>, String>)>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Vec<(String, Result<Vec<String>, String>)>, TenancyError> {
     let registry = pools.registry_pool();
     // The tenants the run would take, canaries first, refused as it refuses.
     let (orgs, _) = fleet_orgs(&registry, fo).await?;
@@ -1853,15 +1816,12 @@ where
 ///
 /// # Errors
 /// An unreachable tenant, a blocker, or a failed migration.
-pub(crate) async fn migrate_tenant<DB: Database>(
+pub(crate) async fn migrate_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     dir: &Path,
     registry_url: &str,
-) -> Result<TenantOutcome, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<TenantOutcome, TenancyError> {
     let registry = pools.registry_pool();
     let project = crate::migrate::v2::load::load_project(dir)
         .map_err(|e| migrate_err(run::RunError::Load(e)))?;

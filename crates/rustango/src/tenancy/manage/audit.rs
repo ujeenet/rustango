@@ -22,24 +22,20 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
-pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut days: Option<i64> = None;
     let mut keep_last: Option<i64> = None;
     let mut tenant_slug: Option<String> = None;

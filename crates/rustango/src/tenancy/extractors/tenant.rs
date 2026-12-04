@@ -15,9 +15,9 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use sqlx::Database;
 
 use crate::sql::sqlx;
+use crate::tenancy::TenantDb;
 use crate::tenancy::{
     session::SessionSecret, ChainResolver, DefaultTenantDb, Org, TenancyError, TenantConn,
     TenantPools,
@@ -26,7 +26,7 @@ use crate::tenancy::{
 /// What the [`Tenant`] extractor reads from request extensions.
 /// [`crate::server::Builder`] builds it once and clones the `Arc`
 /// into every request.
-pub struct TenantContext<DB: Database = DefaultTenantDb> {
+pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
     pub pools: Arc<TenantPools<DB>>,
     pub resolver: ChainResolver,
     /// Key that signs tenant session cookies. Set by
@@ -53,13 +53,13 @@ type ConnSource<DB> = Arc<
 /// [`Tenant::pool`] then holds no connection at all, so a request
 /// cannot pin a pool slot it never uses. That used to deadlock the
 /// pool once concurrency reached `max_conn`.
-struct TenantConnCell<DB: Database> {
+struct TenantConnCell<DB: TenantDb> {
     source: ConnSource<DB>,
     /// Held after the first ask.
     held: Option<TenantConn<DB>>,
 }
 
-impl<DB: Database> TenantConnCell<DB> {
+impl<DB: TenantDb> TenantConnCell<DB> {
     fn new(source: ConnSource<DB>) -> Self {
         Self { source, held: None }
     }
@@ -93,7 +93,7 @@ impl<DB: Database> TenantConnCell<DB> {
 ///     Ok(Json(posts))
 /// }
 /// ```
-pub struct Tenant<DB: Database = DefaultTenantDb> {
+pub struct Tenant<DB: TenantDb = DefaultTenantDb> {
     pub org: Org,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always
@@ -111,7 +111,7 @@ pub struct Tenant<DB: Database = DefaultTenantDb> {
     lent: std::sync::Mutex<Option<crate::sql::TxGuard<'static>>>,
 }
 
-impl<DB: Database> Tenant<DB> {
+impl<DB: TenantDb> Tenant<DB> {
     /// The registry the tenant was resolved from.
     pub(crate) fn registry(&self) -> &crate::sql::Pool {
         &self.registry
@@ -208,11 +208,8 @@ impl<DB: Database> Tenant<DB> {
     /// No connection yet, taken from `pool` when asked: the SQLite /
     /// MySQL extractor's shape.
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
-    fn deferred(org: Org, pool: sqlx::Pool<DB>, registry: crate::sql::Pool) -> Self
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
-        let erased = crate::sql::Pool::from(pool.clone());
+    fn deferred(org: Org, pool: sqlx::Pool<DB>, registry: crate::sql::Pool) -> Self {
+        let erased = DB::into_pool(pool.clone());
         let source: ConnSource<DB> = Arc::new(move || {
             let pool = pool.clone();
             Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?)) })
@@ -358,7 +355,7 @@ pub(crate) trait TenantArg<S>:
 
 impl<S, T> TenantArg<S> for T where T: FromRequestParts<S> + Into<TenantScope> + Send + 'static {}
 
-impl<DB: Database> From<Tenant<DB>> for TenantScope {
+impl<DB: TenantDb> From<Tenant<DB>> for TenantScope {
     fn from(t: Tenant<DB>) -> Self {
         let Tenant {
             org,
@@ -693,8 +690,7 @@ where
 #[cfg(any(feature = "sqlite", feature = "mysql"))]
 async fn deferred_tenant<DB>(parts: &mut Parts) -> Result<Tenant<DB>, TenantRejection>
 where
-    DB: Database,
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
+    DB: TenantDb,
 {
     let internal = TenantRejection::from;
     let mounted = super::MountedTenantContext::of(&parts.extensions)
@@ -714,7 +710,7 @@ where
 
 /// The backend pool inside `pool`, if it is `DB`'s.
 #[cfg(any(feature = "sqlite", feature = "mysql"))]
-fn typed<DB: Database>(pool: crate::sql::Pool) -> Option<sqlx::Pool<DB>> {
+fn typed<DB: TenantDb>(pool: crate::sql::Pool) -> Option<sqlx::Pool<DB>> {
     let any: Box<dyn std::any::Any> = match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(p) => Box::new(p),
