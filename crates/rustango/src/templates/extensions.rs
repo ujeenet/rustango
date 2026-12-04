@@ -119,6 +119,7 @@ fn json_to_tera(v: &Value) -> tera::Value {
 }
 
 /// Wrap a Tera 1-shaped filter for Tera 2: one serde round trip each way per call.
+/// Cost: ~36 ns per call over a native filter (release, short string; `benches/template_adapter.rs`).
 pub fn adapt_filter<F>(
     f: F,
 ) -> impl Fn(&tera::Value, tera::Kwargs, &tera::State) -> tera::TeraResult<tera::Value>

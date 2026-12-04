@@ -1,7 +1,7 @@
 //! Cost of the JSON filter adapter: the same filter through
 //! `adapt_filter` and as a native Tera 2 filter, one call per loop step.
 //!
-//! `cargo bench -p rustango --no-default-features --features template_views --bench template_adapter`
+//! `cargo bench -p rustango --no-default-features --features sqlite,template_views --bench template_adapter`
 
 use std::collections::HashMap;
 

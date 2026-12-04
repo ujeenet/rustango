@@ -156,7 +156,7 @@ untouched.
 ## Unreleased
 
 - **Templates run on Tera 2.4** (was 1.20). Most templates keep working; run `manage check --templates` (no database) to load yours and list every syntax error and unknown name with its file and line. Then check these:
-  - Template macros are gone: `{% macro %}` / `{% import %}` become Tera components (`{% component %}`, called as `{{ <name>(...) }}`).
+  - Template macros are gone: `{% macro %}` / `{% import %}` become Tera components, defined as `{% component card(title) %}…{% endcomponent card %}` and called as `{{<card title={post.title}/>}}`.
   - Removed built-ins: filters `date`, `slice`, `concat`, `map`, `filter`, `urlencode`, `urlencode_strict`, `slugify`, `filesizeformat`, `striptags`, `addslashes`, `spaceless`, `trim_start_matches`, `trim_end_matches`, `json_encode`; renamed `linebreaksbr` → `newlines_to_br`, `as_str` → `str`; functions `now`, `get_random`, `get_env`; tests `matching`, `divisibleby` → `divisible_by`, `object` → `map`. `html_tera()` still has rustango's `json_encode`, `filesizeformat`, `striptags`, `addslashes`, `slugify_unicode`, `iriencode`, `dateformat` / `timeformat` and the rest of its filters.
   - `default` takes `value=` and `truncate` takes `length=`; tuple items are `k[0]`, not `k.0`.
   - Undefined values: `{{ missing.x | default(value="") }}` is an error when `missing` itself is undefined; test with `{% if missing is defined %}`. Tera's own `safe` renders an undefined value as empty (rustango's filters still refuse it).

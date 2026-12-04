@@ -741,7 +741,7 @@ required-features = ["sqlite"]
 [[bench]]
 name              = "template_adapter"
 harness           = false
-required-features = ["template_views"]
+required-features = ["sqlite", "template_views"]
 
 [[bench]]
 name              = "row_copies"
