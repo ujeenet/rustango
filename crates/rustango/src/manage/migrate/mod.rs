@@ -45,9 +45,9 @@ use crate::core::inventory;
 use crate::sql::Pool;
 
 use crate::migrate::ensure::{bootstrap_tables, BootstrapHolder};
-use crate::migrate::MigrateError;
 use crate::migrate::file::{self, Migration, Operation};
 use crate::migrate::runner;
+use crate::migrate::MigrateError;
 use crate::sql::connect_diagnosis::redact as redact_url;
 
 #[cfg(feature = "cache")]

@@ -630,11 +630,9 @@ pub(crate) async fn restore(
             column: f.column,
             why: e.to_string(),
         })?;
-        crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(|why| {
-            HistError::BadCell {
-                column: f.column,
-                why,
-            }
+        crate::migrate::fixture_values::json_to_sql_value(&j, f).map_err(|why| HistError::BadCell {
+            column: f.column,
+            why,
         })
     };
     let key = parse(&rec.key_json, kf)?;
@@ -675,13 +673,12 @@ pub(crate) async fn restore(
             let mut row = Vec::new();
             for (c, j) in &obj {
                 let f = t.field(c)?;
-                let v =
-                    crate::migrate::fixture_values::json_to_sql_value(j, f).map_err(|why| {
-                        HistError::BadCell {
-                            column: f.column,
-                            why,
-                        }
-                    })?;
+                let v = crate::migrate::fixture_values::json_to_sql_value(j, f).map_err(|why| {
+                    HistError::BadCell {
+                        column: f.column,
+                        why,
+                    }
+                })?;
                 row.push((f.column, v));
             }
             t.reset_sequence().insert(ctx, &row).await?;

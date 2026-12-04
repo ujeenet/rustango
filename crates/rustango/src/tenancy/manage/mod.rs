@@ -1332,7 +1332,9 @@ async fn role_schema_audit(
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
         let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-            .where_(crate::core::tenant::Org::storage_mode.eq(crate::core::tenant::StorageMode::Schema))
+            .where_(
+                crate::core::tenant::Org::storage_mode.eq(crate::core::tenant::StorageMode::Schema),
+            )
             .fetch(registry)
             .await
         {

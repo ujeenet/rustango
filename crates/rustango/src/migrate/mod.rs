@@ -84,14 +84,14 @@ pub use error::MigrateError;
 pub use file::{
     discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
 };
+#[cfg(feature = "postgres")]
+pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 pub use invert::invert;
 pub use make::{
     make_migrations, make_migrations_for_app, make_migrations_for_app_with,
     make_migrations_for_scope_with, make_migrations_from, make_migrations_from_with,
     make_migrations_scoped_with, make_migrations_system, make_migrations_with, DropAndAdd,
 };
-#[cfg(feature = "postgres")]
-pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
 pub use runner::migrate_dry_run_pool_with_ledger;

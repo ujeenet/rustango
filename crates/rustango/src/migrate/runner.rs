@@ -3617,20 +3617,18 @@ fn render_step(
     let move_fks = match change {
         SC::RenameColumn {
             table, old_column, ..
-        } if at_op.is_some_and(|at| rename_moves_fks(ops, at, after, dialect)) => {
-            at_op.map(|at| {
-                Box::new(MoveFks::new(
-                    table,
-                    old_column,
-                    Singles::Own,
-                    ops,
-                    at,
-                    before,
-                    after,
-                    dialect,
-                ))
-            })
-        }
+        } if at_op.is_some_and(|at| rename_moves_fks(ops, at, after, dialect)) => at_op.map(|at| {
+            Box::new(MoveFks::new(
+                table,
+                old_column,
+                Singles::Own,
+                ops,
+                at,
+                before,
+                after,
+                dialect,
+            ))
+        }),
         SC::AlterColumnType { table, column, .. }
         | SC::AlterColumnMaxLength { table, column, .. } => singles
             .filter(|_| dialect.moved_foreign_keys_sql().is_some())
@@ -4435,15 +4433,15 @@ fn renamed_fk_column(
     else {
         return None;
     };
-    if dialect.inline_fks_in_create_table() || fk_readded_later(table, new_column, later, dialect)
-    {
+    if dialect.inline_fks_in_create_table() || fk_readded_later(table, new_column, later, dialect) {
         return None;
     }
     let end = super::rebuild::name_at_end(table, later);
-    let column = super::rebuild::columns_at_end(table, std::slice::from_ref(new_column), later)
-        .remove(0);
-    (column == *new_column && super::diff::column_fk_target(after, &end, &column, dialect).is_some())
-        .then_some((end, column))
+    let column =
+        super::rebuild::columns_at_end(table, std::slice::from_ref(new_column), later).remove(0);
+    (column == *new_column
+        && super::diff::column_fk_target(after, &end, &column, dialect).is_some())
+    .then_some((end, column))
 }
 
 /// Whether rename `ops[at]` moves its column's FKs off with a [`MoveFks`].

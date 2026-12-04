@@ -1036,10 +1036,22 @@ mod parser_tests {
     #[test]
     fn files_below_a_test_only_module_dir_are_skipped() {
         let skipped: BTreeSet<PathBuf> = [PathBuf::from("src/templates/golden")].into();
-        assert!(is_skipped(&skipped, std::path::Path::new("src/templates/golden/mod.rs")));
-        assert!(is_skipped(&skipped, std::path::Path::new("src/templates/golden/admin.rs")));
-        assert!(!is_skipped(&skipped, std::path::Path::new("src/templates/goldenrod.rs")));
-        assert!(!is_skipped(&skipped, std::path::Path::new("src/templates/mod.rs")));
+        assert!(is_skipped(
+            &skipped,
+            std::path::Path::new("src/templates/golden/mod.rs")
+        ));
+        assert!(is_skipped(
+            &skipped,
+            std::path::Path::new("src/templates/golden/admin.rs")
+        ));
+        assert!(!is_skipped(
+            &skipped,
+            std::path::Path::new("src/templates/goldenrod.rs")
+        ));
+        assert!(!is_skipped(
+            &skipped,
+            std::path::Path::new("src/templates/mod.rs")
+        ));
     }
 
     #[test]

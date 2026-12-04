@@ -1864,9 +1864,9 @@ fn create_mig(name: &str, prev: Option<&str>, table: &str) -> Migration {
                             "nullable": false, "primary_key": true}]}]
         }))
         .unwrap(),
-        forward: vec![Operation::Schema(crate::migrate::SchemaChange::CreateTable(
-            table.into(),
-        ))],
+        forward: vec![Operation::Schema(
+            crate::migrate::SchemaChange::CreateTable(table.into()),
+        )],
     }
 }
 

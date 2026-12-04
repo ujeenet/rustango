@@ -998,7 +998,8 @@ impl AuthBackend for JwtBackend {
         // Revocation (#1402): the default store binds to this request's registry.
         // Cost: one indexed EXISTS on the registry per token with a `jti`.
         if let Some(mounted) = super::extractors::MountedTenantContext::of(&parts.extensions) {
-            self.revocations.bind_registry(&mounted.session_keys().registry);
+            self.revocations
+                .bind_registry(&mounted.session_keys().registry);
         }
         if let Some(jti) = jti.as_deref() {
             if self.revocations.store().is_used(jti).await {
@@ -1122,7 +1123,10 @@ mod tests {
                     .unwrap()
                     .into_parts();
                 parts.extensions.insert(ctx);
-                backend.authenticate(&parts, pool).await.map(|u| u.map(|u| u.id))
+                backend
+                    .authenticate(&parts, pool)
+                    .await
+                    .map(|u| u.map(|u| u.id))
             }
         };
         assert_eq!(check(backend.issue(id)).await.ok(), Some(Some(id)));
@@ -1144,7 +1148,10 @@ mod tests {
             .unwrap()
             .into_parts();
         assert!(
-            matches!(unbound.authenticate(&parts, &pool).await, Err(AuthError::InvalidToken)),
+            matches!(
+                unbound.authenticate(&parts, &pool).await,
+                Err(AuthError::InvalidToken)
+            ),
             "no registry bound: refused"
         );
     }

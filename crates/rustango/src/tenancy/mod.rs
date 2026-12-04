@@ -180,6 +180,14 @@ pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;
 
+pub use crate::auth::permissions::{
+    auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
+    get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
+    has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
+    user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
+};
+pub use crate::auth::principal::{OptionalPrincipal, Principal, PrincipalKind};
+pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
 #[cfg(feature = "mcp")]
 pub use agents::{
     add_skill_resource_pool, agent_auth_state_pool, agent_owner_is_active_pool,
@@ -201,15 +209,12 @@ pub use auth_backends::{
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use middleware::{AuthenticatedUser, CurrentUser, RouterAuthExt};
-pub use crate::auth::permissions::{
-    auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
-    get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
-    has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
-    user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
-};
-pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
-pub use crate::auth::principal::{OptionalPrincipal, Principal, PrincipalKind};
 
+/// Fingerprint of `rustango_orgs`, used by the base-host cache to notice
+/// writes made by another process. Public so a deployment can poll it
+/// itself (e.g. to drive a custom cache) and so tests can assert on it.
+pub use crate::core::tenant::org_generation;
+pub use crate::core::tenant::{BackendKind, Org, OrgGeneration, StorageMode};
 pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
@@ -231,11 +236,6 @@ pub use migrate::{
 pub use migrate::{migrate_tenants, migrate_tenants_with_progress};
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
-/// Fingerprint of `rustango_orgs`, used by the base-host cache to notice
-/// writes made by another process. Public so a deployment can poll it
-/// itself (e.g. to drive a custom cache) and so tests can assert on it.
-pub use crate::core::tenant::org_generation;
-pub use crate::core::tenant::{BackendKind, Org, OrgGeneration, StorageMode};
 pub use org_host::{
     add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
     TenantHost,

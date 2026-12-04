@@ -140,8 +140,8 @@ impl Fixture {
                 None => insert_row_raw(tx, table, row).await?,
             }
         }
-        if let Some((sql, binds)) =
-            schema.and_then(|s| crate::migrate::fixture_values::reset_sequence_stmt(tx.dialect(), s))
+        if let Some((sql, binds)) = schema
+            .and_then(|s| crate::migrate::fixture_values::reset_sequence_stmt(tx.dialect(), s))
         {
             crate::sql::raw_execute_tx(tx, &sql, binds)
                 .await

@@ -5788,8 +5788,7 @@ mod tenant_router_tests {
         use crate::core::Model as _;
         // We can't compare PoolSource directly (no PartialEq), but we
         // can assert the discriminant via matches!.
-        let static_state =
-            ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"]);
+        let static_state = ViewSet::for_model(crate::auth::User::SCHEMA, &["id", "username"]);
         // Static can't be tested without a real PgPool; just confirm
         // the tenant variant exists and matches what we expect.
         let vs = static_state.read_only();
@@ -6261,12 +6260,11 @@ mod credential_owner_tests {
     fn parts(superuser: Option<bool>) -> axum::http::request::Parts {
         let (mut p, ()) = axum::http::Request::new(()).into_parts();
         if let Some(s) = superuser {
-            p.extensions
-                .insert(crate::auth::AuthenticatedUser {
-                    id: 7,
-                    username: "u".into(),
-                    is_superuser: s,
-                });
+            p.extensions.insert(crate::auth::AuthenticatedUser {
+                id: 7,
+                username: "u".into(),
+                is_superuser: s,
+            });
         }
         p
     }
@@ -6342,8 +6340,8 @@ mod bulk_create_source_tests {
 #[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
 mod credential_field_tests {
     use super::ViewSet;
-    use crate::core::Model as _;
     use crate::auth::User;
+    use crate::core::Model as _;
 
     async fn mount(vs: ViewSet) -> String {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
