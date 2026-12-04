@@ -505,7 +505,7 @@ async fn concurrent_migrates_bootstrap_one_ledger() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ledger = "mig_race_ledger";
     for _ in 0..5 {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {ledger}"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
             .execute(&pg)
             .await
             .unwrap();
@@ -530,7 +530,7 @@ async fn concurrent_migrates_bootstrap_one_ledger() {
             run.await.unwrap().expect("every replica migrates");
         }
     }
-    sqlx::query(&format!("DROP TABLE IF EXISTS {ledger}"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger}"))
         .execute(&pg)
         .await
         .unwrap();
@@ -547,7 +547,7 @@ async fn legacy_bootstrap_waits_for_a_pool_migrate() {
     };
     let (slow, legacy) = ("mig_lock_slow_ledger", "mig_lock_legacy_ledger");
     for t in [slow, legacy] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {t}"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {t}"))
             .execute(&pg)
             .await
             .unwrap();
@@ -587,7 +587,7 @@ async fn legacy_bootstrap_waits_for_a_pool_migrate() {
         "no wait for the lock: {waited:?}"
     );
     for t in [slow, legacy] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {t}"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {t}"))
             .execute(&pg)
             .await
             .unwrap();

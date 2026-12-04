@@ -631,7 +631,9 @@ impl DbServer {
         match backend {
             #[cfg(feature = "postgres")]
             BackendKind::Postgres => crate::sql::sqlx::postgres::PgConnectOptions::from_str(url)
-                .map_or(unparsable, |o| same_host(o.get_host(), o.get_port())),
+                .map_or(unparsable, |o| {
+                    same_host(&crate::sql::pg_dial_host(&o), o.get_port())
+                }),
             #[cfg(feature = "mysql")]
             BackendKind::MySql => crate::sql::sqlx::mysql::MySqlConnectOptions::from_str(url)
                 .map_or(unparsable, |o| same_host(o.get_host(), o.get_port())),

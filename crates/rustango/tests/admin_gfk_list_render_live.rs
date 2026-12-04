@@ -82,7 +82,7 @@ async fn fresh(pool: &sqlx::PgPool) {
     let p = rustango::sql::Pool::from(pool.clone());
     contenttypes::ensure_seeded(&p).await.unwrap();
     for t in ["gfklist_comment", "gfklist_article", "gfklist_post"] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
             .execute(pool)
             .await
             .unwrap();

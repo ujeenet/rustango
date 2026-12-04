@@ -1951,7 +1951,7 @@ impl Endpoint {
     #[cfg(feature = "postgres")]
     fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
         Self::Server {
-            place: Place::of(o.get_socket(), o.get_host()),
+            place: Place::of(o.get_socket(), &crate::sql::pg_dial_host(o)),
             port: o.get_port(),
             database: Some(o.get_database().unwrap_or(o.get_username()).to_owned()),
         }
@@ -2260,7 +2260,7 @@ pub(crate) async fn release_schema<DB: Database>(pools: &TenantPools<DB>, schema
     {
         let sql = schema.drop_sql(super::SchemaDrop::Restrict);
         let schema = schema.as_str();
-        if let Err(e) = rustango::sql::sqlx::query(&sql)
+        if let Err(e) = crate::sql::audited::query(sql)
             .execute(pg_pools.registry())
             .await
         {

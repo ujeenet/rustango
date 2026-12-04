@@ -68,7 +68,10 @@ fn unique_migration(prefix: &str, idx: u32) -> String {
 
 async fn drop_table(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn delete_ledger_entry(pool: &PgPool, name: &str) {
@@ -384,7 +387,7 @@ async fn mixed_schema_and_data_ops_apply_in_order() {
 
     runner().migrate(&pool.clone().into(), &dir).await.unwrap();
 
-    let id: i64 = sqlx::query(&format!(r#"SELECT id FROM "{table}""#))
+    let id: i64 = rustango::testkit::sql::query(&format!(r#"SELECT id FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -572,7 +575,7 @@ async fn unapply_data_op_uses_reverse_sql() {
 
     // Apply both.
     runner().migrate(&pool.clone().into(), &dir).await.unwrap();
-    let count: i64 = sqlx::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
+    let count: i64 = rustango::testkit::sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -586,7 +589,7 @@ async fn unapply_data_op_uses_reverse_sql() {
         .await
         .unwrap();
 
-    let count: i64 = sqlx::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
+    let count: i64 = rustango::testkit::sql::query(&format!(r#"SELECT COUNT(*) FROM "{table}""#))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -850,7 +853,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
     }
 
     // …and the FK is real (Postgres rejects orphan inserts).
-    let insert_orphan = sqlx::query(&format!(
+    let insert_orphan = rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "{child}" (id, parent_id) VALUES (1, 999)"#
     ))
     .execute(&pool)

@@ -40,7 +40,7 @@ async fn pool() -> Option<Pool> {
         "rustango_agent_skills",
         "rustango_agents",
     ] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#))
             .execute(pg)
             .await
             .expect("drop");

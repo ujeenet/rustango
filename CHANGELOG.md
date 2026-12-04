@@ -7,9 +7,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `ExecError::is_not_found()` and `ExecError::db_code()` (SQLSTATE on PostgreSQL/MySQL, result code on SQLite), so callers need not match driver errors.
+- `testkit::sql::{query, query_as, query_scalar, raw_sql}`: raw sqlx on SQL text built at run time, for tests.
 
 ### Changed
 
+- sqlx 0.9.1 (was 0.8). SQLite is the bundled 3.54 from `libsqlite3-sys` 0.39+ (RUSTSEC-2026-0459 fixed), built with unlock-notify as before; extension loading stays off. sqlx's MySQL RSA login is not built in: MySQL `caching_sha2_password` logins need TLS.
+- MySQL pools set the connection collation to `utf8mb4_unicode_ci`, as sqlx 0.8 did; a URL's `collation=` wins.
+- A PostgreSQL URL's `hostaddr` counts before `host` when pools, tenant databases and servers are matched, as under sqlx 0.8.
+- Schema-scoped pools leave escaping the startup `search_path` to sqlx, and refuse a schema name holding a tab or line break.
 - The `ensure_table*` helpers, the `orm::audit` pool functions, `PgJobQueue::reclaim_stuck_jobs*`, `run_ddl_idempotent`, `user_roles_qs_pool` and `PoolTx::commit` / `rollback` return `ExecError` instead of `sqlx::Error`; refusals keep their variant instead of becoming `Protocol` text.
 - The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
 - The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.

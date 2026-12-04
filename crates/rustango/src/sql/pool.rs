@@ -328,11 +328,12 @@ impl Pool {
             })),
             #[cfg(feature = "mysql")]
             "mysql" => {
+                let diagnose = |e: sqlx::Error| ConnectFail::Driver(ConnectDiagnosis::of(url, &e));
                 let pool = sqlx::mysql::MySqlPoolOptions::new()
                     .acquire_timeout(timeout)
-                    .connect(url)
+                    .connect_with(mysql_connect_options(url).map_err(diagnose)?)
                     .await
-                    .map_err(|e| ConnectFail::Driver(ConnectDiagnosis::of(url, &e)))?;
+                    .map_err(diagnose)?;
                 Ok(Self::Mysql(pool))
             }
             #[cfg(not(feature = "mysql"))]
@@ -392,8 +393,7 @@ impl Pool {
             }
             #[cfg(feature = "mysql")]
             "mysql" => {
-                use std::str::FromStr as _;
-                let mut opts = sqlx::mysql::MySqlConnectOptions::from_str(&without_database(url))
+                let mut opts = mysql_connect_options(&without_database(url))
                     .map_err(|e| ConnectDiagnosis::of(url, &e))?;
                 if let Some(db) = database {
                     opts = opts.database(db);
@@ -554,7 +554,7 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Pool::Postgres(p) => {
                 let o = p.connect_options();
-                o.get_host().hash(&mut h);
+                pg_dial_host(&o).hash(&mut h);
                 o.get_port().hash(&mut h);
                 o.get_database().hash(&mut h);
                 o.get_options().hash(&mut h);
@@ -673,10 +673,12 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
     pub async fn connect_mysql(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
+        let diagnose =
+            |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string());
         tuned!(sqlx::mysql::MySqlPoolOptions::new())
-            .connect(url)
+            .connect_with(mysql_connect_options(url).map_err(diagnose)?)
             .await
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(diagnose)
     }
 
     /// [`Self::connect_mysql`] without dialling.
@@ -685,9 +687,9 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
     pub fn connect_mysql_lazy(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
-        tuned!(sqlx::mysql::MySqlPoolOptions::new())
-            .connect_lazy(url)
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+        let opts = mysql_connect_options(url)
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))?;
+        Ok(tuned!(sqlx::mysql::MySqlPoolOptions::new()).connect_lazy_with(opts))
     }
 
     /// Connect to SQLite. This also applies the framework's pragmas
@@ -1013,6 +1015,27 @@ mod without_database_tests {
         assert_eq!(without_database("mysql://h/db"), "mysql://h");
         assert_eq!(without_database("mysql://u@h"), "mysql://u@h");
     }
+}
+
+/// The connection collation sqlx 0.8 sent with `SET NAMES`. sqlx 0.9 sends
+/// none, which leaves the server's default (`utf8mb4_0900_ai_ci` on MySQL 8).
+#[cfg(feature = "mysql")]
+const MYSQL_CONNECTION_COLLATION: &str = "utf8mb4_unicode_ci";
+
+/// MySQL options from `url`, with [`MYSQL_CONNECTION_COLLATION`] unless the
+/// URL names a `collation`. Every MySQL pool the crate builds goes through it.
+///
+/// # Errors
+/// The driver's parse error.
+#[cfg(feature = "mysql")]
+pub(crate) fn mysql_connect_options(
+    url: &str,
+) -> Result<sqlx::mysql::MySqlConnectOptions, sqlx::Error> {
+    let opts: sqlx::mysql::MySqlConnectOptions = url.parse()?;
+    Ok(match opts.get_collation() {
+        Some(_) => opts,
+        None => opts.collation(MYSQL_CONNECTION_COLLATION),
+    })
 }
 
 /// Build a `SqliteConnectOptions` with the pragmas every rustango
@@ -1455,6 +1478,26 @@ pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
     scopes.push((std::sync::Arc::downgrade(&opts), schema.to_owned()));
 }
 
+/// The host a PG pool dials: `hostaddr` when set, else `host`, as sqlx 0.8
+/// read them. sqlx 0.9.1 keeps `hostaddr` apart and has no getter for it.
+/// A socket path wins over both, as when sqlx connects.
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow::Cow<'_, str> {
+    use sqlx::ConnectOptions as _;
+    let host = o.get_host();
+    if o.get_socket().is_some() || host.starts_with('/') {
+        return host.into();
+    }
+    match o
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(k, _)| k == "hostaddr")
+    {
+        Some((_, addr)) => addr.into_owned().into(),
+        None => host.into(),
+    }
+}
+
 /// The schema `opts`' pool was tagged with, if any.
 #[cfg(feature = "postgres")]
 fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
@@ -1470,6 +1513,54 @@ fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sqlx 0.9.1 keeps `hostaddr` apart from `host`; the pool dials it, so
+    /// identity and server matching read it first.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn pg_dial_host_reads_hostaddr_before_host() {
+        let host = |url: &str| {
+            let o: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+            pg_dial_host(&o).into_owned()
+        };
+        assert_eq!(host("postgres://u@db.internal/t"), "db.internal");
+        assert_eq!(
+            host("postgres://u@db.internal/t?hostaddr=10.0.0.5"),
+            "10.0.0.5"
+        );
+        assert_eq!(host("postgres://u@x/t?hostaddr=::1"), "::1");
+        assert_eq!(host("postgres://u@other/t?host=db.internal"), "db.internal");
+        // A socket directory is dialled even when `hostaddr` is set.
+        assert_eq!(
+            host("postgres://u@x/t?host=/var/run/postgresql&hostaddr=10.0.0.5"),
+            "/var/run/postgresql"
+        );
+    }
+
+    /// Two pools to one host name but different addresses are not one database.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn scope_key_tells_hostaddrs_apart() {
+        let key = |url: &str| Pool::connect_lazy(url).unwrap().scope_key();
+        assert_ne!(
+            key("postgres://u@db/t?hostaddr=10.0.0.5"),
+            key("postgres://u@db/t?hostaddr=10.0.0.6")
+        );
+        assert_eq!(
+            key("postgres://u@db/t?hostaddr=10.0.0.5"),
+            key("postgres://u@db/t?hostaddr=10.0.0.5")
+        );
+    }
+
+    /// MySQL pools ask for 0.8's connection collation unless the URL names one.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_options_carry_the_connection_collation() {
+        let o = mysql_connect_options("mysql://u@h/d").unwrap();
+        assert_eq!(o.get_collation(), Some("utf8mb4_unicode_ci"));
+        let o = mysql_connect_options("mysql://u@h/d?collation=utf8mb4_bin").unwrap();
+        assert_eq!(o.get_collation(), Some("utf8mb4_bin"));
+    }
 
     #[tokio::test]
     async fn unrecognized_scheme_errors_clearly() {

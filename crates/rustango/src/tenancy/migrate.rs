@@ -1339,7 +1339,7 @@ mod schema_pool_tests {
                 "DROP SCHEMA IF EXISTS {} CASCADE",
                 crate::sql::quote_with(s, '"')
             );
-            let _ = sqlx::query(&drop)
+            let _ = crate::testkit::sql::query(&drop)
                 .execute(registry.as_postgres().expect("pg"))
                 .await;
         }
@@ -1360,7 +1360,7 @@ mod schema_pool_tests {
             .expect("registry");
         let s = format!("origin_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
-        let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
+        let _ = crate::testkit::sql::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
             .execute(&pg)
             .await;
         assert_eq!(
@@ -1375,7 +1375,7 @@ mod schema_pool_tests {
                 .unwrap(),
             SchemaOrigin::Kept
         );
-        sqlx::query(&format!("CREATE TABLE {q}.app_data (id INT)"))
+        crate::testkit::sql::query(&format!("CREATE TABLE {q}.app_data (id INT)"))
             .execute(&pg)
             .await
             .unwrap();
@@ -1393,7 +1393,7 @@ mod schema_pool_tests {
             "{refused:?}"
         );
         let ledger = crate::migrate::LEDGER_TABLE;
-        sqlx::query(&format!("CREATE TABLE {q}.\"{ledger}\" (name TEXT)"))
+        crate::testkit::sql::query(&format!("CREATE TABLE {q}.\"{ledger}\" (name TEXT)"))
             .execute(&pg)
             .await
             .unwrap();
@@ -1403,7 +1403,7 @@ mod schema_pool_tests {
                 .unwrap(),
             SchemaOrigin::Kept
         );
-        let _ = sqlx::query(&format!("DROP SCHEMA {q} CASCADE"))
+        let _ = crate::testkit::sql::query(&format!("DROP SCHEMA {q} CASCADE"))
             .execute(&pg)
             .await;
     }
@@ -1420,21 +1420,21 @@ mod schema_pool_tests {
             .expect("registry");
         let s = format!("origin_v2_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
-        let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
+        let _ = crate::testkit::sql::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
             .execute(&pg)
             .await;
-        sqlx::query(&format!("CREATE SCHEMA {q}"))
+        crate::testkit::sql::query(&format!("CREATE SCHEMA {q}"))
             .execute(&pg)
             .await
             .unwrap();
         for t in ["app_data", "__rustango_migrations_v2"] {
-            sqlx::query(&format!("CREATE TABLE {q}.\"{t}\" (id INT)"))
+            crate::testkit::sql::query(&format!("CREATE TABLE {q}.\"{t}\" (id INT)"))
                 .execute(&pg)
                 .await
                 .unwrap();
         }
         let origin = ensure_schema(&pg, &s, std::time::Duration::from_secs(30)).await;
-        let _ = sqlx::query(&format!("DROP SCHEMA {q} CASCADE"))
+        let _ = crate::testkit::sql::query(&format!("DROP SCHEMA {q} CASCADE"))
             .execute(&pg)
             .await;
         assert_eq!(origin.unwrap(), SchemaOrigin::Kept);

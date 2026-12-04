@@ -3730,7 +3730,7 @@ impl Runner<'_> {
             let after = crate::migrate::rebuild::orphans(&mut tx, table).await?;
             crate::migrate::rebuild::refuse_new_orphans(&what, &before, after)?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-            let mut q = crate::sql::sqlx::query(&sql);
+            let mut q = crate::sql::audited::query(sql);
             for b in binds {
                 q = match b {
                     crate::core::SqlValue::I64(v) => q.bind(v),

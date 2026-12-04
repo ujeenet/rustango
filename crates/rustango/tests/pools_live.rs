@@ -65,7 +65,10 @@ async fn create_schema(pool: &sqlx::PgPool, name: &str) {
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn current_schema(conn: &mut sqlx::PgConnection) -> String {
@@ -1223,7 +1226,10 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
         drop_schema(&admin, schema).await;
         create_schema(&admin, schema).await;
         let sql = format!(r#"CREATE TABLE "{schema}".tp_stmt (v {ty})"#);
-        sqlx::query(&sql).execute(&admin).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&admin)
+            .await
+            .unwrap();
     }
     let registry = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)

@@ -15,7 +15,7 @@
 #![cfg(feature = "postgres")]
 
 use rustango::core::aggregates::sum;
-use rustango::sql::sqlx::{self, PgPool};
+use rustango::sql::sqlx::PgPool;
 use rustango::sql::Auto;
 use rustango::Model;
 
@@ -52,16 +52,16 @@ async fn pool() -> Option<PgPool> {
 async fn setup(pool: &PgPool) {
     for (schema, volumes) in [("public", [10_i64, 5]), (TENANT, [100, 50])] {
         if schema != "public" {
-            sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
+            rustango::testkit::sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
                 .execute(pool)
                 .await
                 .unwrap();
         }
-        sqlx::query(&format!("DROP TABLE IF EXISTS {schema}.agg_on_setlog"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {schema}.agg_on_setlog"))
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             "CREATE TABLE {schema}.agg_on_setlog \
              (id BIGSERIAL PRIMARY KEY, member_id BIGINT NOT NULL, volume BIGINT NOT NULL)"
         ))
@@ -69,7 +69,7 @@ async fn setup(pool: &PgPool) {
         .await
         .unwrap();
         for v in volumes {
-            sqlx::query(&format!(
+            rustango::testkit::sql::query(&format!(
                 "INSERT INTO {schema}.agg_on_setlog (member_id, volume) VALUES (1, {v})"
             ))
             .execute(pool)
@@ -92,7 +92,7 @@ async fn aggregate_fetch_on_reads_the_connections_schema() {
     setup(&pool).await;
 
     let mut conn = pool.acquire().await.unwrap();
-    sqlx::query(&format!("SET search_path TO {TENANT}, public"))
+    rustango::testkit::sql::query(&format!("SET search_path TO {TENANT}, public"))
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -124,7 +124,7 @@ async fn values_fetch_on_reads_the_connections_schema() {
     setup(&pool).await;
 
     let mut conn = pool.acquire().await.unwrap();
-    sqlx::query(&format!("SET search_path TO {TENANT}, public"))
+    rustango::testkit::sql::query(&format!("SET search_path TO {TENANT}, public"))
         .execute(&mut *conn)
         .await
         .unwrap();

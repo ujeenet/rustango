@@ -47,7 +47,10 @@ async fn pool() -> Option<sqlx::PgPool> {
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// Define a tiny model for the per-tenant data so the admin actually
@@ -228,15 +231,18 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
                 "label" VARCHAR(64) NOT NULL
             )"#
         );
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "{acme_schema}"."ten_admin_widget" (label) VALUES ('acme_only_widget')"#
     ))
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "{globex_schema}"."ten_admin_widget" (label) VALUES ('globex_only_widget')"#
     ))
     .execute(&pool)

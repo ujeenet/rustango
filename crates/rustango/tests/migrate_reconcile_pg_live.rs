@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{self, PgPool, Row};
+use rustango::sql::sqlx::{PgPool, Row};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 const LEDGER: &str = "__rustango_migrations__";
@@ -81,7 +81,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     let sq = format!("3{n:03}_squashed_{pid}");
 
     for t in [&t_a, &t_b] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await
             .unwrap();
@@ -95,7 +95,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
         .await
         .unwrap();
     assert_eq!(first.len(), 2);
-    sqlx::query(&format!("INSERT INTO \"{t_a}\" (id) VALUES (9)"))
+    rustango::testkit::sql::query(&format!("INSERT INTO \"{t_a}\" (id) VALUES (9)"))
         .execute(&pool)
         .await
         .unwrap();
@@ -109,7 +109,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     assert_eq!(applied.len(), 1);
 
     // Squash recorded, predecessors tombstoned.
-    let rows: Vec<String> = sqlx::query(&format!(
+    let rows: Vec<String> = rustango::testkit::sql::query(&format!(
         "SELECT name FROM {LEDGER} WHERE name = ANY($1) ORDER BY name"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -122,7 +122,7 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
     assert_eq!(rows, vec![sq.clone()], "only the squash should remain");
 
     // Data intact — no DDL ran.
-    let v: i64 = sqlx::query(&format!("SELECT id FROM \"{t_a}\""))
+    let v: i64 = rustango::testkit::sql::query(&format!("SELECT id FROM \"{t_a}\""))
         .fetch_one(&pool)
         .await
         .unwrap()
@@ -138,11 +138,11 @@ async fn squash_reconciles_on_postgres_legacy_runner() {
 
     // Cleanup.
     for t in [&t_a, &t_b] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;
@@ -182,7 +182,7 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 42P07");
     assert_eq!(touched.len(), 1);
-    let left: i64 = sqlx::query_scalar(&format!(
+    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name = ANY($1)"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -192,11 +192,11 @@ async fn migrate_to_reconciles_a_squash_on_postgres() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;
@@ -235,7 +235,7 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 42P07");
     assert_eq!(touched.len(), 1);
-    let left: i64 = sqlx::query_scalar(&format!(
+    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name = ANY($1)"
     ))
     .bind(vec![m1.clone(), m2.clone(), sq.clone()])
@@ -245,11 +245,11 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors_on_postgres() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS \"{t}\""))
             .execute(&pool)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = $1"))
         .bind(&sq)
         .execute(&pool)
         .await;

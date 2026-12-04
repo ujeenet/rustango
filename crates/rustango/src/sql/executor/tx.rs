@@ -175,11 +175,20 @@ impl<'a> PoolTx<'a> {
         use sqlx::Executor as _;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Postgres(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
             #[cfg(feature = "mysql")]
-            TxConn::Mysql(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Mysql(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
             #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Sqlite(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
         }
     }
 

@@ -928,7 +928,9 @@ impl Ledger {
             stmts.push(format!("GRANT SELECT ON TABLE {} TO {r}", list.join(", ")));
         }
         for sql in &stmts {
-            sqlx::query(sql).execute(&mut *conn).await?;
+            crate::sql::audited::query(sql.to_owned())
+                .execute(&mut *conn)
+                .await?;
         }
         let writable: Vec<String> = sqlx::query_scalar(
             "SELECT t FROM unnest($1::text[]) t \

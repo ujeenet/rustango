@@ -1889,7 +1889,7 @@ impl TenantPools<sqlx::Postgres> {
                 // Statements prepared under another `search_path` keep its
                 // result type: reused here they fail with 0A000.
                 sqlx::Connection::clear_cached_statements(&mut **tc).await?;
-                rustango::sql::sqlx::query(&path.set_sql())
+                crate::sql::audited::query(path.set_sql())
                     .execute(&mut **tc)
                     .await?;
                 Ok(tc)
@@ -2100,7 +2100,7 @@ impl TenantPools<sqlx::Postgres> {
     ) -> Result<(PgPool, bool), TenancyError> {
         let base = (*registry.connect_options())
             .clone()
-            .options([("search_path", path.startup_option())]);
+            .options([("search_path", path.startup_option()?)]);
         let Some(role) = self.tenant_role(schema).await? else {
             return Ok((
                 scoped_pool_options(&self.config, max)
@@ -2142,7 +2142,7 @@ impl TenantPools<sqlx::Postgres> {
             TenantSearchPath::open(&self.registry, schema, FallThrough::OpenPool, timeout).await?;
         let opts = (*self.registry.connect_options())
             .clone()
-            .options([("search_path", path.startup_option())]);
+            .options([("search_path", path.startup_option()?)]);
         Ok(PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(timeout)
@@ -2397,7 +2397,7 @@ impl TenantSearchPath {
             Vec<String>,
             bool,
             bool,
-        ) = sqlx::query_as(&sql)
+        ) = crate::sql::audited::query_as(sql)
             .bind(schema)
             .bind(tenant_tables())
             .bind(crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE))
@@ -2427,16 +2427,17 @@ impl TenantSearchPath {
         format!("SET search_path TO {}", self.list())
     }
 
-    /// The list as a startup option, which PG splits on unescaped `isspace` bytes.
-    fn startup_option(&self) -> String {
-        let mut out = String::new();
-        for c in self.list().chars() {
-            if c == '\\' || c == '\x0B' || c.is_ascii_whitespace() {
-                out.push('\\');
-            }
-            out.push(c);
+    /// The list as a startup option. sqlx escapes spaces and backslashes;
+    /// PG also splits on the other `isspace` bytes, which sqlx leaves bare.
+    fn startup_option(&self) -> Result<String, TenancyError> {
+        let list = self.list();
+        if list.contains(['\t', '\n', '\x0B', '\x0C', '\r']) {
+            return Err(TenancyError::Validation(format!(
+                "search_path {list} holds a tab or line break, which a connection's startup \
+                 options cannot carry; rename the schema"
+            )));
         }
-        out
+        Ok(list)
     }
 }
 
@@ -2570,7 +2571,7 @@ pub(crate) async fn create_tenant_schema(
 ) -> Result<bool, TenancyError> {
     TenantSearchPath::open(pg, schema.as_str(), FallThrough::BeforeCreate, timeout).await?;
     let sql = schema.create_sql();
-    match sqlx::query(&sql).execute(pg).await {
+    match crate::sql::audited::query(sql).execute(pg).await {
         Ok(_) => Ok(true),
         // duplicate_schema, or a concurrent create's unique_violation.
         Err(sqlx::Error::Database(e))
@@ -2605,7 +2606,7 @@ pub(crate) async fn connect_schema_scoped(
         .after_connect(move |conn, _meta| {
             let stmt = Arc::clone(&stmt);
             Box::pin(async move {
-                sqlx::query(&stmt).execute(conn).await?;
+                crate::sql::audited::query(stmt).execute(conn).await?;
                 Ok(())
             })
         })
@@ -3471,10 +3472,12 @@ mod tests {
             path.set_sql(),
             "SET search_path TO \"a\"\"b c\\d\x0Be\", \"ext\""
         );
-        assert_eq!(
-            path.startup_option(),
-            "\"a\"\"b\\ c\\\\d\\\x0Be\",\\ \"ext\""
-        );
+        assert!(path.startup_option().is_err(), "a vertical tab passed");
+        let path = TenantSearchPath {
+            schemas: vec!["a\"b c\\d".into(), "ext".into()],
+        };
+        // Left to sqlx to escape: escaped here too, PG would read a backslash.
+        assert_eq!(path.startup_option().unwrap(), "\"a\"\"b c\\d\", \"ext\"");
     }
 
     /// The default schema-mode budget is 64; with a 10-connection registry

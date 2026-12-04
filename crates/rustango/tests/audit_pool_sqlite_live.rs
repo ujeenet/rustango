@@ -419,7 +419,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
 
     // The renderer's own SQL, so this cannot drift from what runs.
     let sql = rustango::orm::audit::__test_cleanup_older_than_sql(pool.dialect());
-    let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+    let plan: Vec<String> = rustango::testkit::sql::query(&format!("EXPLAIN QUERY PLAN {sql}"))
         .bind("2026-01-01T00:00:00.000000+00:00")
         .bind("2026-01-01 00:00:00")
         .fetch_all(sq)

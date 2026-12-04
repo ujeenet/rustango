@@ -110,7 +110,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
         ("rustango_user_permissions", "user_id"),
     ];
     for (table, column) in fks {
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             r#"ALTER TABLE "{schema}"."{table}" DROP CONSTRAINT "{table}_{column}_fkey""#
         ))
         .execute(&registry)
@@ -257,7 +257,7 @@ async fn migrate_logs_with_public_passkeys_opts(
             .unwrap()
             .remove(0);
         let schema = org.schema_name.clone().unwrap_or_else(|| slug.to_owned());
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             r#"DROP TABLE "{schema}".rustango_webauthn_credentials"#
         ))
         .execute(&registry)
@@ -371,7 +371,7 @@ async fn unmigrated_schema_tenant(
     let url = db.url().to_owned();
     let registry = sqlx::PgPool::connect(&url).await.unwrap();
     for ext in extensions {
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             "CREATE EXTENSION IF NOT EXISTS {ext} SCHEMA public"
         ))
         .execute(&registry)
@@ -404,6 +404,37 @@ async fn show_search_path(pool: &rustango::sql::Pool) -> String {
         .fetch_one(pool.as_postgres().unwrap())
         .await
         .unwrap()
+}
+
+/// A schema name with a space and a backslash reaches the server's
+/// `search_path` as written: escaped for the startup options once, not twice.
+#[cfg(all(feature = "runtime", feature = "testkit"))]
+#[tokio::test]
+async fn an_odd_schema_name_reaches_the_search_path_as_written() {
+    let Some((db, registry, pools, mut org)) =
+        unmigrated_schema_tenant("rustango_todd", "todd-acme", &[]).await
+    else {
+        return;
+    };
+    let odd = r"todd a\b";
+    let current = org.schema_name.clone().unwrap_or_else(|| org.slug.clone());
+    rustango::testkit::sql::query(format!(r#"ALTER SCHEMA "{current}" RENAME TO "{odd}""#))
+        .execute(&registry)
+        .await
+        .unwrap();
+    org.schema_name = Some(odd.to_owned());
+    org.save(&rustango::sql::Pool::from(registry.clone()))
+        .await
+        .unwrap();
+    let scoped = TenantPools::new(registry.clone())
+        .scoped_pool_dyn(&org)
+        .await
+        .unwrap();
+    assert_eq!(show_search_path(&scoped).await, format!(r#""{odd}""#));
+    scoped.close().await;
+    drop(pools);
+    registry.close().await;
+    drop(db);
 }
 
 /// With no extension in `public`, a tenant's path leaves `public` out, so a
@@ -489,7 +520,10 @@ async fn citext_in_public_compares_case_insensitively_for_a_tenant() {
         r#"CREATE TABLE "{}".ci_probe (email citext)"#,
         org.schema_name.as_deref().unwrap_or(&org.slug)
     );
-    sqlx::query(&create).execute(&registry).await.unwrap();
+    rustango::testkit::sql::query(&create)
+        .execute(&registry)
+        .await
+        .unwrap();
     let scoped = pools.scoped_pool_dyn(&org).await.unwrap();
     rustango::sql::raw_execute_pool(
         &scoped,
@@ -545,7 +579,10 @@ async fn an_extension_in_another_tenants_schema_stays_off_the_path() {
         format!("CREATE EXTENSION pg_trgm SCHEMA {a_schema}"),
         format!("CREATE TABLE {a_schema}.a_secret (id int)"),
     ] {
-        sqlx::query(&sql).execute(&registry).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&registry)
+            .await
+            .unwrap();
     }
     let b = Org::objects()
         .where_(Org::slug.eq("textleak-b".to_owned()))
@@ -587,7 +624,10 @@ async fn b_path_after(prefix: &str, ext_sql: &[&str]) -> Option<String> {
     .unwrap();
     run(&pools, &url, &["migrate-tenants"]).await.unwrap();
     for sql in ext_sql {
-        sqlx::query(sql).execute(&registry).await.unwrap();
+        rustango::testkit::sql::query(sql)
+            .execute(&registry)
+            .await
+            .unwrap();
     }
     let b = Org::objects()
         .where_(Org::slug.eq("tedge-b".to_owned()))
@@ -860,7 +900,7 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
     for (tag, snap, op) in ops {
         // Its own tenant schema, which lost `widgets` after creating it.
         let schema = format!("t_{tag}");
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        rustango::testkit::sql::query(&format!("CREATE SCHEMA {schema}"))
             .execute(&admin)
             .await
             .unwrap();
@@ -869,7 +909,12 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             .max_connections(2)
             .after_connect(move |conn, _| {
                 let path = path.clone();
-                Box::pin(async move { sqlx::query(&path).execute(conn).await.map(drop) })
+                Box::pin(async move {
+                    rustango::testkit::sql::query(&path)
+                        .execute(conn)
+                        .await
+                        .map(drop)
+                })
             })
             .connect(&url)
             .await
@@ -886,7 +931,7 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
         rustango::migrate::migrate_pool(&pool, tmp.path())
             .await
             .unwrap();
-        sqlx::query(&format!("DROP TABLE {schema}.widgets"))
+        rustango::testkit::sql::query(&format!("DROP TABLE {schema}.widgets"))
             .execute(&admin)
             .await
             .unwrap();

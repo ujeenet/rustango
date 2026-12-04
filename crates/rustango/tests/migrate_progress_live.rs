@@ -364,7 +364,7 @@ mod sqlite_live {
         let Pool::Sqlite(sq) = &pool else {
             unreachable!("fresh_pool builds a sqlite pool")
         };
-        sqlx::query(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+        rustango::testkit::sql::query(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
             .execute(sq)
             .await
             .expect("pre-create");
@@ -415,14 +415,17 @@ mod pg_live {
         // previous run left, including the ledger, so `pending` is the
         // whole chain again.
         for t in ["a", "b", "c", "none", "dup", "pre", "s1", "s2"] {
-            let _ = sqlx::query(&format!("DROP TABLE IF EXISTS {prefix}_{t} CASCADE"))
-                .execute(&pg)
-                .await;
+            let _ = rustango::testkit::sql::query(&format!(
+                "DROP TABLE IF EXISTS {prefix}_{t} CASCADE"
+            ))
+            .execute(&pg)
+            .await;
         }
         for ledger in ["__rustango_migrations__", scenarios::SYSTEM_LEDGER] {
-            let _ = sqlx::query(&format!("DROP TABLE IF EXISTS {ledger} CASCADE"))
-                .execute(&pg)
-                .await;
+            let _ =
+                rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {ledger} CASCADE"))
+                    .execute(&pg)
+                    .await;
         }
         Some(Pool::Postgres(pg))
     }
@@ -476,7 +479,7 @@ mod pg_live {
         let Pool::Postgres(pg) = &pool else {
             unreachable!("fresh_pool builds a postgres pool")
         };
-        sqlx::query(&format!("CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY)"))
+        rustango::testkit::sql::query(&format!("CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY)"))
             .execute(pg)
             .await
             .expect("pre-create");
@@ -512,12 +515,12 @@ mod mysql_live {
             .await
             .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"));
         for t in ["a", "b", "c", "none", "dup", "pre", "s1", "s2"] {
-            let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{prefix}_{t}`"))
+            let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{prefix}_{t}`"))
                 .execute(&my)
                 .await;
         }
         for ledger in ["__rustango_migrations__", scenarios::SYSTEM_LEDGER] {
-            let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{ledger}`"))
+            let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{ledger}`"))
                 .execute(&my)
                 .await;
         }
@@ -573,7 +576,7 @@ mod mysql_live {
         let Pool::Mysql(my) = &pool else {
             unreachable!("fresh_pool builds a mysql pool")
         };
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             "CREATE TABLE `{table}` (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY)"
         ))
         .execute(my)

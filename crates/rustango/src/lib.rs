@@ -94,6 +94,9 @@
 //! [`examples/cookbook_blog`](https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples/cookbook_blog)
 //! is a runnable multi-tenant blog with one chapter per feature.
 
+// sqlx 0.9 futures are unboxed, so the auth decorators' async layouts nest deeper.
+// A test pins the value: raise it only with a reason.
+#![recursion_limit = "256"]
 // Sync argon2 calls in `clippy.toml` must go through the `*_async` variants.
 #![deny(clippy::disallowed_methods)]
 
@@ -446,3 +449,50 @@ pub use rustango_macros::ViewSet;
 /// feature is on.
 #[cfg(feature = "serializer")]
 pub use rustango_macros::Serializer;
+
+#[cfg(test)]
+mod build_guard_tests {
+    /// `sqlx-core` is pinned for `TransactionManager`, an API sqlx does not
+    /// keep stable: the pin must name the sqlx release the lock resolves.
+    #[test]
+    fn the_sqlx_core_pin_matches_the_locked_sqlx() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let manifest = std::fs::read_to_string(format!("{dir}/Cargo.toml")).unwrap();
+        let pin = manifest
+            .lines()
+            .find(|l| l.starts_with("sqlx-core"))
+            .and_then(|l| l.split("version = \"=").nth(1))
+            .and_then(|v| v.split('"').next())
+            .expect("sqlx-core pinned with `=`");
+        // A packaged crate has no workspace lock: nothing to compare.
+        let Ok(lock) = std::fs::read_to_string(format!("{dir}/../../Cargo.lock")) else {
+            return;
+        };
+        let locked = |name: &str| {
+            let entry = format!("name = \"{name}\"\nversion = \"");
+            let v: Vec<&str> = lock
+                .split(&entry)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .collect();
+            assert_eq!(v.len(), 1, "one {name} in Cargo.lock: {v:?}");
+            v[0]
+        };
+        assert_eq!(
+            locked("sqlx"),
+            pin,
+            "sqlx moved: move the sqlx-core pin with it"
+        );
+        assert_eq!(locked("sqlx-core"), pin);
+    }
+
+    /// The limit sqlx 0.9 needs, and no more: a deeper future is a layout to box.
+    #[test]
+    fn the_recursion_limit_does_not_creep() {
+        let attrs: Vec<&str> = include_str!("lib.rs")
+            .lines()
+            .filter(|l| l.starts_with("#![recursion_limit"))
+            .collect();
+        assert_eq!(attrs, ["#![recursion_limit = \"256\"]"]);
+    }
+}

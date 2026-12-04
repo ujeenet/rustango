@@ -84,13 +84,27 @@ fn password_of(url: &str) -> Option<String> {
 
 /// Run `sql` as text, not prepared: MySQL cannot prepare `CREATE TRIGGER`.
 async fn exec_text(pool: &Pool, sql: &str) {
-    use rustango::sql::sqlx;
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
+        Pool::Postgres(p) => drop(
+            rustango::testkit::sql::raw_sql(sql)
+                .execute(p)
+                .await
+                .expect(sql),
+        ),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
-        Pool::Sqlite(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
+        Pool::Mysql(p) => drop(
+            rustango::testkit::sql::raw_sql(sql)
+                .execute(p)
+                .await
+                .expect(sql),
+        ),
+        Pool::Sqlite(p) => drop(
+            rustango::testkit::sql::raw_sql(sql)
+                .execute(p)
+                .await
+                .expect(sql),
+        ),
         _ => unreachable!("unhandled variant"),
     }
 }

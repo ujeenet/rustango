@@ -119,7 +119,9 @@ async fn kill_idle(fresh: &Pool, pool: &Pool) {
                 .unwrap();
             wait_idle!(f);
             let kill = format!("SELECT pg_terminate_backend({id})");
-            p.execute(sqlx::raw_sql(&kill)).await.expect("kill");
+            p.execute(rustango::testkit::sql::raw_sql(&kill))
+                .await
+                .expect("kill");
             (
                 id.into(),
                 format!("SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {id}"),
@@ -132,7 +134,7 @@ async fn kill_idle(fresh: &Pool, pool: &Pool) {
                 .await
                 .unwrap();
             wait_idle!(f);
-            p.execute(sqlx::raw_sql(&format!("KILL {id}")))
+            p.execute(rustango::testkit::sql::raw_sql(&format!("KILL {id}")))
                 .await
                 .expect("kill");
             let listed =
@@ -146,9 +148,17 @@ async fn kill_idle(fresh: &Pool, pool: &Pool) {
     for _ in 0..100 {
         let n = match pool {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => sqlx::query_scalar::<_, i64>(&listed).fetch_one(p).await,
+            Pool::Postgres(p) => {
+                rustango::testkit::sql::query_scalar::<_, i64>(&listed)
+                    .fetch_one(p)
+                    .await
+            }
             #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => sqlx::query_scalar::<_, i64>(&listed).fetch_one(p).await,
+            Pool::Mysql(p) => {
+                rustango::testkit::sql::query_scalar::<_, i64>(&listed)
+                    .fetch_one(p)
+                    .await
+            }
             #[allow(unreachable_patterns)]
             _ => unreachable!("same backend"),
         };

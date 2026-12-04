@@ -52,17 +52,17 @@ async fn rendered_drop_index_executes_on_mysql() {
     let table = unique("di_tbl");
     let index = unique("di_idx");
 
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, slug VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    sqlx::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
@@ -92,7 +92,7 @@ async fn rendered_drop_index_executes_on_mysql() {
     .expect("DropIndex renders on MySQL");
 
     for stmt in &sql.immediate {
-        sqlx::query(stmt)
+        rustango::testkit::sql::query(stmt)
             .execute(&my)
             .await
             .unwrap_or_else(|e| panic!("MySQL rejected the rendered DDL `{stmt}`: {e}"));
@@ -110,7 +110,7 @@ async fn rendered_drop_index_executes_on_mysql() {
     .get::<i64, _>("c");
     assert_eq!(after, 0, "the index survived the rendered DROP");
 
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
@@ -132,22 +132,22 @@ async fn mysql_really_does_reject_the_postgres_form() {
 
     let table = unique("di_rej_tbl");
     let index = unique("di_rej_idx");
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, slug VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    sqlx::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
 
-    let err = sqlx::query(&format!("DROP INDEX IF EXISTS `{index}`"))
+    let err = rustango::testkit::sql::query(&format!("DROP INDEX IF EXISTS `{index}`"))
         .execute(&my)
         .await
         .expect_err("MySQL must reject the PostgreSQL DROP INDEX form");
@@ -157,7 +157,7 @@ async fn mysql_really_does_reject_the_postgres_form() {
         "expected a syntax error from MySQL, got: {msg}"
     );
 
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
@@ -183,18 +183,18 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
 
     let table = unique("dep_tbl");
     let index = unique("dep_idx");
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, age INT, slug VARCHAR(64), \
          CONSTRAINT `{table}_ck` CHECK (age > 0))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    sqlx::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
+    rustango::testkit::sql::query(&format!("CREATE INDEX `{index}` ON `{table}` (slug)"))
         .execute(&my)
         .await
         .unwrap();
@@ -221,7 +221,7 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
         )
         .expect("renders on MySQL");
         for stmt in batch.immediate {
-            sqlx::query(&stmt)
+            rustango::testkit::sql::query(&stmt)
                 .execute(&my)
                 .await
                 .unwrap_or_else(|e| panic!("MySQL rejected `{stmt}`: {e}"));
@@ -269,7 +269,7 @@ async fn rendered_fk_column_drop_executes_on_mysql() {
         let my = my.clone();
         async move {
             for stmt in sql.iter().filter(|s| !s.starts_with("--")) {
-                sqlx::query(stmt)
+                rustango::testkit::sql::query(stmt)
                     .execute(&my)
                     .await
                     .unwrap_or_else(|e| panic!("MySQL rejected `{stmt}`: {e}"));
@@ -288,7 +288,7 @@ async fn rendered_fk_column_drop_executes_on_mysql() {
     }];
     run(render_changes_between(&drop, &with_fk, &without, &MySql).unwrap()).await;
     for t in [&child, &parent] {
-        sqlx::query(&format!("DROP TABLE `{t}`"))
+        rustango::testkit::sql::query(&format!("DROP TABLE `{t}`"))
             .execute(&my)
             .await
             .unwrap();

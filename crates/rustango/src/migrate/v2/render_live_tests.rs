@@ -74,7 +74,7 @@ async fn run_rebuild(pool: &Pool, u: &Unit) -> Result<(), String> {
     let result: Result<(), String> = async {
         let mut tx = conn.begin().await.map_err(|e| e.to_string())?;
         for s in &u.sql {
-            sqlx::query(s)
+            crate::testkit::sql::query(s)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| format!("{s}: {e}"))?;

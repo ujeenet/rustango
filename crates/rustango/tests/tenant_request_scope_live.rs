@@ -525,7 +525,7 @@ async fn pg_schema_mode_scopes_by_the_request_tenant() {
     let pools = TenantPools::<sqlx::Postgres>::new(pool.clone());
     migrate_registry(&pools, db.url()).await;
     for slug in ["acme", "globex"] {
-        sqlx::query(&format!("CREATE SCHEMA {slug}"))
+        rustango::testkit::sql::query(&format!("CREATE SCHEMA {slug}"))
             .execute(&pool)
             .await
             .unwrap();

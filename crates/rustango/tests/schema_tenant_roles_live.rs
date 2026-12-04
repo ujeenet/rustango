@@ -106,7 +106,7 @@ async fn current_user(c: &mut sqlx::PgConnection) -> String {
 
 /// The SQLSTATE of `sql` on `c`; `None` when it ran.
 async fn refusal(c: &mut sqlx::PgConnection, sql: &str) -> Option<String> {
-    match sqlx::query(sql).execute(c).await {
+    match rustango::testkit::sql::query(sql).execute(c).await {
         Ok(_) => None,
         Err(sqlx::Error::Database(d)) => d.code().map(|c| c.into_owned()),
         Err(e) => panic!("{sql}: {e}"),
@@ -336,7 +336,10 @@ async fn a_registry_login_without_createrole_is_refused() {
         format!("CREATE ROLE {login} LOGIN PASSWORD 'pw' NOCREATEROLE"),
         format!("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {login}"),
     ] {
-        sqlx::query(&sql).execute(&env.raw).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&env.raw)
+            .await
+            .unwrap();
     }
     let opts: sqlx::postgres::PgConnectOptions = env.db.url().parse().unwrap();
     let weak = PgPool::connect_with(opts.username(&login).password("pw"))
@@ -362,7 +365,10 @@ async fn a_registry_login_without_createrole_is_refused() {
         format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {login}"),
         format!("ALTER SCHEMA eps OWNER TO {login}"),
     ] {
-        sqlx::query(&sql).execute(&env.raw).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&env.raw)
+            .await
+            .unwrap();
     }
     env.run(&off_weak, &["purge-tenant", "eps", "--confirm", "eps"])
         .await
@@ -378,7 +384,10 @@ async fn a_registry_login_without_createrole_is_refused() {
         format!("DROP OWNED BY {login}"),
         format!("DROP ROLE {login}"),
     ] {
-        sqlx::query(&sql).execute(&env.raw).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&env.raw)
+            .await
+            .unwrap();
     }
 }
 
@@ -491,7 +500,10 @@ async fn provisioning_and_migrations_set_up_the_role() {
         "CREATE TABLE kappa.made_outside (x int)".to_owned(),
         "RESET ROLE".to_owned(),
     ] {
-        sqlx::query(&sql).execute(&mut *c).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&mut *c)
+            .await
+            .unwrap();
     }
     drop(c);
     let read = "SELECT count(*) FROM made_outside";
@@ -506,7 +518,7 @@ async fn provisioning_and_migrations_set_up_the_role() {
             .await
             .expect("purge");
     }
-    sqlx::query(&format!("DROP ROLE {other}"))
+    rustango::testkit::sql::query(&format!("DROP ROLE {other}"))
         .execute(&env.raw)
         .await
         .unwrap();

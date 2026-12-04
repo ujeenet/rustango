@@ -103,7 +103,9 @@ mysql = ["sqlx/mysql", "sqlx/tls-rustls"]
 # `journal_mode = WAL` (file-backed), and `busy_timeout = 5000` on
 # every connection via `sql::pool::sqlite_connect_options` — apps
 # don't have to remember the SQLite-default-off FK pragma.
-sqlite = ["sqlx/sqlite"]
+# Bundled SQLite with unlock-notify, as sqlx 0.8 built it; extension loading
+# and deserialize stay off. `libsqlite3-sys` 0.39+ carries SQLite 3.54.
+sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sys"]
 
 # ---------------------------------------------------------------------
 # Internal capability features (#1208). Not for downstream use — enable a
@@ -543,6 +545,11 @@ rust_decimal = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 sqlx         = { workspace = true }
+# Exactly sqlx's own version: `TransactionManager` (held-connection tx control)
+# is no longer re-exported. A test checks the pin against Cargo.lock.
+sqlx-core    = { version = "=0.9.1", default-features = false }
+# Only to require the release with the RUSTSEC-2026-0459 fix.
+libsqlite3-sys = { version = ">=0.39, <0.41", default-features = false, optional = true }
 thiserror    = { workspace = true }
 tracing      = { workspace = true }
 unicode-normalization = { workspace = true }

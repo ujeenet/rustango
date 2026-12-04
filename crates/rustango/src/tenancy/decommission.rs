@@ -1147,7 +1147,8 @@ fn same_pg_database(
     a: &crate::sql::sqlx::postgres::PgConnectOptions,
     b: &crate::sql::sqlx::postgres::PgConnectOptions,
 ) -> bool {
-    a.get_host().eq_ignore_ascii_case(b.get_host())
+    use crate::sql::pg_dial_host;
+    pg_dial_host(a).eq_ignore_ascii_case(&pg_dial_host(b))
         && a.get_port() == b.get_port()
         && a.get_database() == b.get_database()
 }
@@ -1302,7 +1303,10 @@ impl PgDropTarget {
             "DROP DATABASE IF EXISTS \"{}\"",
             self.dbname.replace('"', "\"\"")
         );
-        match crate::sql::sqlx::query(&sql).execute(&mut self.admin).await {
+        match crate::sql::audited::query(sql)
+            .execute(&mut self.admin)
+            .await
+        {
             Ok(_) => Ok(()),
             // 55006 object_in_use.
             Err(crate::sql::sqlx::Error::Database(e)) if e.code().as_deref() == Some("55006") => {

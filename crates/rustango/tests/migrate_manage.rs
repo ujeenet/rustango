@@ -94,7 +94,10 @@ fn write_migration(dir: &std::path::Path, mig: &Migration) {
 async fn drop_table(pool: &rustango::sql::Pool, table: &str) {
     let pg = pool.as_postgres().expect("test pool is postgres");
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    sqlx::query(&sql).execute(pg).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pg)
+        .await
+        .unwrap();
 }
 
 /// Remove a ledger row if it is there.
@@ -902,7 +905,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
             .map(|i| i.name.clone())
             .expect("a live system index to drop")
     };
-    sqlx::query(&format!("DROP INDEX \"{index}\""))
+    rustango::testkit::sql::query(&format!("DROP INDEX \"{index}\""))
         .execute(&pg)
         .await
         .unwrap();

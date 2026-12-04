@@ -55,7 +55,7 @@ async fn manager_or_skip() -> Option<(MediaManager, Pool)> {
         "rustango_media",
         "rustango_media_collections",
     ] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
             .execute(&p)
             .await;
     }

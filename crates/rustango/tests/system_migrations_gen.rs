@@ -726,12 +726,14 @@ async fn migrate_gives_an_old_database_its_cascades() {
     assert_eq!(action().await, "NO ACTION");
     const INDEXES: &str = "SELECT COUNT(*) FROM sqlite_master \
                            WHERE type = 'index' AND tbl_name = 'rustango_role_permissions'";
-    let count = |sql: &'static str| async {
+    let count = |sql: &'static str| {
         let sq = pool.as_sqlite().expect("sqlite pool");
-        rustango::sql::sqlx::query_scalar::<_, i64>(sql)
-            .fetch_one(sq)
-            .await
-            .unwrap()
+        async move {
+            rustango::sql::sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(sq)
+                .await
+                .unwrap()
+        }
     };
     let indexes = count(INDEXES).await;
     assert!(indexes > 0);

@@ -735,7 +735,10 @@ async fn org_row(pool: &PgPool, slug: &str) -> Org {
 }
 
 async fn sqlx_exec(pool: &PgPool, sql: &str) {
-    rustango::sql::sqlx::query(sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// A migrated registry of the test's own: other suites' extensions on the

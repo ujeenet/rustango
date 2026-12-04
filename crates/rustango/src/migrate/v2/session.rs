@@ -63,7 +63,7 @@ impl DdlConn {
                 use sqlx::Executor as _;
                 // The DDL lock timeout (6.6); session-wide, the connection closes after.
                 (&mut **c)
-                    .execute(sqlx::raw_sql(&format!(
+                    .execute(crate::sql::audited::raw_sql(format!(
                         "SET lock_timeout = {}",
                         lock.as_millis()
                     )))
@@ -87,7 +87,7 @@ impl DdlConn {
             PooledConn::Mysql(c) => {
                 use sqlx::Executor as _;
                 (&mut **c)
-                    .execute(sqlx::raw_sql(&format!(
+                    .execute(crate::sql::audited::raw_sql(format!(
                         "SET SESSION lock_wait_timeout = {}",
                         lock.as_secs().max(1)
                     )))
@@ -139,11 +139,20 @@ async fn execute(conn: &mut PoolConn, sql: &str) -> Result<(), sqlx::Error> {
     use sqlx::Executor as _;
     match conn.conn() {
         #[cfg(feature = "postgres")]
-        PooledConn::Postgres(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Postgres(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+            .await
+            .map(drop),
         #[cfg(feature = "mysql")]
-        PooledConn::Mysql(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Mysql(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+            .await
+            .map(drop),
         #[cfg(feature = "sqlite")]
-        PooledConn::Sqlite(c) => (&mut **c).execute(sqlx::raw_sql(sql)).await.map(drop),
+        PooledConn::Sqlite(c) => (&mut **c)
+            .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+            .await
+            .map(drop),
     }
 }
 
@@ -347,7 +356,9 @@ async fn mysql_now(conn: &mut PoolConn, id: u64) -> Result<MysqlNow, sqlx::Error
              OR EXISTS (SELECT 1 FROM information_schema.PROCESSLIST WHERE USER <> {me})",
             super::ledger::GRANTEE_USER
         );
-        let (user, sees_all): (String, bool) = sqlx::query_as(&sql).fetch_one(&mut **c).await?;
+        let (user, sees_all): (String, bool) = crate::sql::audited::query_as(sql)
+            .fetch_one(&mut **c)
+            .await?;
         let seen: Option<(String, Option<String>)> =
             sqlx::query_as("SELECT USER, INFO FROM information_schema.PROCESSLIST WHERE ID = ?")
                 .bind(id)

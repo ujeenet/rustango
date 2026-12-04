@@ -76,7 +76,7 @@ async fn fresh(pool: &sqlx::PgPool) {
     push(2, "draft", 2);
     push(3, "published", 15);
     push(4, "draft", 5);
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "harl_post" ("author_id", "status") VALUES {values}"#
     ))
     .execute(pool)

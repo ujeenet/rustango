@@ -287,7 +287,7 @@ async fn connect_step(
     match super::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
         Some(super::BackendKind::MySql) => {
-            let mut opts: sqlx::mysql::MySqlConnectOptions = url.parse()?;
+            let mut opts = crate::sql::mysql_connect_options(url)?;
             if let Some(m) = login {
                 opts = opts.username(&m.user).password(&m.password);
             }
@@ -376,7 +376,9 @@ async fn schema_only_pool(
             let path = path.clone();
             Box::pin(async move {
                 use sqlx::Executor as _;
-                conn.execute(sqlx::raw_sql(&path)).await.map(drop)
+                conn.execute(crate::sql::audited::raw_sql(path))
+                    .await
+                    .map(drop)
             })
         })
         .connect(registry_url)

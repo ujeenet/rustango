@@ -999,7 +999,7 @@ async fn pick_one(
                  RETURNING {cols}",
                 q = queue.and("$3"),
             );
-            let mut pick = sqlx::query(&sql).bind(worker_id).bind(now);
+            let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }
@@ -1038,7 +1038,7 @@ async fn pick_one(
                   FOR UPDATE SKIP LOCKED",
                 q = queue.and("?"),
             );
-            let mut pick = sqlx::query_as(&pick).bind(now);
+            let mut pick = crate::sql::audited::query_as(pick).bind(now);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }
@@ -1051,13 +1051,16 @@ async fn pick_one(
                 "UPDATE `rustango_jobs` \
                     SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
             );
-            sqlx::query(&claim)
+            crate::sql::audited::query(claim)
                 .bind(worker_id)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
-            let row = sqlx::query(&sql).bind(id).fetch_one(&mut *tx).await?;
+            let row = crate::sql::audited::query(sql)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
             tx.commit().await?;
             let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
             let context: Option<sqlx::types::Json<Value>> = if with_context {
@@ -1101,7 +1104,9 @@ async fn pick_one(
                   RETURNING {cols}",
                 q = queue.and("?"),
             );
-            let mut pick = sqlx::query(&sql).bind(worker_id).bind(&now_str);
+            let mut pick = crate::sql::audited::query(sql)
+                .bind(worker_id)
+                .bind(&now_str);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }

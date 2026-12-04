@@ -557,12 +557,12 @@ async fn the_tenant_login_cannot_write_the_ledger() {
         .await
         .unwrap();
     let ledger = format!("s_t1.{}", Ledger::default_names().table);
-    let read: (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {ledger}"))
+    let read: (i64,) = crate::testkit::sql::query_as(&format!("SELECT COUNT(*) FROM {ledger}"))
         .fetch_one(&mut conn)
         .await
         .unwrap();
     assert!(read.0 >= 1);
-    let write = sqlx::query(&format!("UPDATE {ledger} SET pos = pos"))
+    let write = crate::testkit::sql::query(&format!("UPDATE {ledger} SET pos = pos"))
         .execute(&mut conn)
         .await
         .expect_err("refused");
@@ -2186,7 +2186,7 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
         "CREATE TABLE t (id INT PRIMARY KEY)".to_owned(),
         format!("GRANT INSERT ON `{}`.`t` TO '{narrow}'@'%'", db.name),
     ] {
-        sqlx::raw_sql(&sql)
+        crate::testkit::sql::raw_sql(&sql)
             .execute(&raw)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -2198,9 +2198,9 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
     }
     for who in [&card, &roled, &narrow] {
         let sql = format!("DROP USER IF EXISTS '{who}'@'%'");
-        let _ = sqlx::raw_sql(&sql).execute(&raw).await;
+        let _ = crate::testkit::sql::raw_sql(&sql).execute(&raw).await;
     }
-    let _ = sqlx::raw_sql(&format!("DROP ROLE IF EXISTS '{role}'"))
+    let _ = crate::testkit::sql::raw_sql(&format!("DROP ROLE IF EXISTS '{role}'"))
         .execute(&raw)
         .await;
     raw.close().await;
@@ -4306,7 +4306,7 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
         sqlx::PgPool::connect(&db.url).await.unwrap(),
     );
     let mut tx = a.begin().await.unwrap();
-    sqlx::query(&format!(
+    crate::testkit::sql::query(&format!(
         "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC",
         db.name
     ))

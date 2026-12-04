@@ -93,7 +93,7 @@ macro_rules! conn_route {
     ($db:ty) => {
         |mut t: Tenant<$db>, Query(op): Query<Op>| async move {
             let sql = format!("INSERT INTO {TABLE} (id) VALUES (5)");
-            sqlx::query(&sql)
+            rustango::testkit::sql::query(&sql)
                 .execute(&mut *t.conn().await.unwrap())
                 .await
                 .unwrap();
