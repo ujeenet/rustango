@@ -444,10 +444,12 @@ impl Cli {
         self
     }
 
-    /// Mount the user's stateless API router. The pool is injected as
-    /// `axum::Extension<rustango::sql::Pool>` on every backend, so handlers
-    /// can pull it without managing state themselves. On Postgres the
-    /// deprecated `Extension<sqlx::PgPool>` is injected too, until 0.90.0.
+    /// Mount the user's stateless API router. In single-database serving
+    /// the pool is injected as `axum::Extension<rustango::sql::Pool>` on
+    /// every backend, so handlers can pull it without managing state
+    /// themselves; on Postgres the deprecated `Extension<sqlx::PgPool>` is
+    /// injected too, until 0.90.0. Under `Cli::tenancy` no pool is
+    /// injected: handlers take the tenant's from the `Tenant` extractor.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;

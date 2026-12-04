@@ -155,9 +155,13 @@ untouched.
 
 ## Unreleased
 
+---
+
+## 0.80.0
+
 - `PrivilegeReport::backend` is a `DialectKind` (was `&'static str`), `RequiredRights::rights` takes one, and `RightsReport::backend()` returns one: compare with `DialectKind::Mysql` etc., or call `.name()` for the old text. `DbServer::backend` is a `BackendKind` (was `String`) and `DbServer::backend_kind()` is gone: use the field. The `backend` column is unchanged, so no migration.
-- `Cli::api()` handlers extract `Extension<rustango::sql::Pool>` on every backend. On Postgres `Extension<sqlx::PgPool>` still works but is deprecated and goes in 0.90.0: change the extractor; `Pool::as_postgres()` returns the sqlx pool.
-- `TenantPool::Schema { schema, registry }`: `registry` is now an opaque `RegistryPool`, not a `PgPool`. Match with `Schema { schema, .. }`; for the pool use `TenantPools::acquire` or `scoped_pool`.
+- `Cli::api()` handlers in single-database serving extract `Extension<rustango::sql::Pool>` on every backend. On Postgres `Extension<sqlx::PgPool>` still works but is deprecated and goes in 0.90.0: change the extractor; `Pool::as_postgres()` returns the sqlx pool. Under `Cli::tenancy` neither is injected: use the `Tenant` extractor for the tenant's pool.
+- `TenantPool::Schema { schema, registry }`: `registry` is now an opaque `RegistryPool`, not a `PgPool`. Match with `Schema { schema, .. }`; for the pool use `TenantPools::acquire` or `scoped_pool`. `TenantPool::pool()` is deprecated, as it returns the registry pool for a schema tenant: use `TenantPools::acquire`, or `TenantPool::database()` for a database-mode tenant.
 - ViewSet JSON writes and `ModelFormFor::from_json` refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (a ViewSet 400, a `from_json` field error). Send such values as JSON strings.
 - Engine v1 on MySQL (any retype or resize) and Postgres (a retype to a type that no longer compares) drops the FKs on and to the column, composite ones and ones no model declares included, and adds them back at the end as they were. One that cannot follow the new type, such as a column of a table no model owns, fails the migration: Postgres rolls back; MySQL logs the statements that restore the rest. Retype such a column in the same migration (`RunSQL`).
 - `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
@@ -194,7 +198,7 @@ Removed (each was `#[deprecated]`):
 - `session::load_session_secret_for_tier`: use `try_load_session_secret_for_tier` and report the error.
 - `tenancy::member_auth::find_or_provision_member` and `MemberSignIn`: call `sso::policy::admit` with `ResolvedProvider::effective_policy()` and `TenantAccounts(pool)`.
 - `tenancy::authenticate_user` (PostgreSQL connection): use `authenticate_user_pool`.
-- `admin::session::is_superuser`: use `object_permissions::is_superuser`. `admin::AdminQuerySetHook`: use `object_permissions::QuerySetScope`. `admin::AdminObjectPermission`: use `object_permissions::ObjectPermission`.
+- `admin::session::is_superuser`: use `auth::object_permissions::is_superuser`. `admin::AdminQuerySetHook`: use `auth::object_permissions::QuerySetScope`. `admin::AdminObjectPermission`: use `auth::object_permissions::ObjectPermission`.
 - `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
 - `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
 
