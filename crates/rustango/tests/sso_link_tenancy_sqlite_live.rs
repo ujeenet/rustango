@@ -2309,11 +2309,11 @@ async fn a_bare_admin_password_login_lands_back_on_the_deep_link() {
     )
     .await;
     let to = location(&gate);
-    assert_eq!(to, "/__admin/login?next=%2F__admin%2F%3Ftab%3D1");
+    assert_eq!(to, "/__admin/login?next=%2F__admin%3Ftab%3D1");
     let next = to.split_once("next=").unwrap().1;
     let done = bare_password_login(&app, &format!("&next={next}")).await;
     assert!(signed_in(&done), "{}", location(&done));
-    assert_eq!(location(&done), "/__admin/?tab=1");
+    assert_eq!(location(&done), "/__admin?tab=1");
     for hostile in [
         "%2F%2Fevil.example",
         "%2F%5Cevil.example",
