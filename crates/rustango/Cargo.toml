@@ -739,6 +739,11 @@ harness           = false
 required-features = ["sqlite"]
 
 [[bench]]
+name              = "template_adapter"
+harness           = false
+required-features = ["template_views"]
+
+[[bench]]
 name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]

@@ -15,7 +15,6 @@ use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
 use rustango::templates::views::CreateView;
 use rustango::{tri_dialect_test, Model};
-use tera::Tera;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -49,7 +48,7 @@ async fn setup(pool: &Pool) {
 }
 
 async fn post_comment(pool: &Pool, post_id: i64) -> (StatusCode, String) {
-    let mut t = Tera::default();
+    let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_templates(vec![(
         "form.html",
         "form {{ form.errors | json_encode() | safe }}",

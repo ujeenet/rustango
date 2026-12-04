@@ -6,50 +6,53 @@
 
 use std::sync::OnceLock;
 
+/// The bundled admin templates, by name.
+pub(crate) const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "_theme_tokens.html",
+        include_str!("../styles/theme_tokens.html"),
+    ),
+    (
+        "_admin_styles.html",
+        include_str!("templates/_admin_styles.html"),
+    ),
+    (
+        "_theme_toggle.html",
+        include_str!("templates/_theme_toggle.html"),
+    ),
+    ("base.html", include_str!("templates/base.html")),
+    ("_sidebar.html", include_str!("templates/_sidebar.html")),
+    ("index.html", include_str!("templates/index.html")),
+    ("list.html", include_str!("templates/list.html")),
+    ("detail.html", include_str!("templates/detail.html")),
+    (
+        "_inline_panels.html",
+        include_str!("templates/_inline_panels.html"),
+    ),
+    ("form.html", include_str!("templates/form.html")),
+    (
+        "delete_refused.html",
+        include_str!("templates/delete_refused.html"),
+    ),
+    ("login.html", include_str!("templates/login.html")),
+    (
+        "change_password.html",
+        include_str!("templates/change_password.html"),
+    ),
+    ("audit_log.html", include_str!("templates/audit_log.html")),
+    ("docs.html", include_str!("templates/docs.html")),
+    (
+        "totp_enroll.html",
+        include_str!("templates/totp_enroll.html"),
+    ),
+];
+
 /// The bundled templates, built on first use.
 pub(crate) fn templates() -> &'static tera::Tera {
     static T: OnceLock<tera::Tera> = OnceLock::new();
     T.get_or_init(|| {
-        crate::templates::extensions::builtin_html_tera([
-            (
-                "_theme_tokens.html",
-                include_str!("../styles/theme_tokens.html"),
-            ),
-            (
-                "_admin_styles.html",
-                include_str!("templates/_admin_styles.html"),
-            ),
-            (
-                "_theme_toggle.html",
-                include_str!("templates/_theme_toggle.html"),
-            ),
-            ("base.html", include_str!("templates/base.html")),
-            ("_sidebar.html", include_str!("templates/_sidebar.html")),
-            ("index.html", include_str!("templates/index.html")),
-            ("list.html", include_str!("templates/list.html")),
-            ("detail.html", include_str!("templates/detail.html")),
-            (
-                "_inline_panels.html",
-                include_str!("templates/_inline_panels.html"),
-            ),
-            ("form.html", include_str!("templates/form.html")),
-            (
-                "delete_refused.html",
-                include_str!("templates/delete_refused.html"),
-            ),
-            ("login.html", include_str!("templates/login.html")),
-            (
-                "change_password.html",
-                include_str!("templates/change_password.html"),
-            ),
-            ("audit_log.html", include_str!("templates/audit_log.html")),
-            ("docs.html", include_str!("templates/docs.html")),
-            (
-                "totp_enroll.html",
-                include_str!("templates/totp_enroll.html"),
-            ),
-        ])
-        .expect("admin templates compile")
+        crate::templates::extensions::builtin_html_tera(TEMPLATES.iter().copied())
+            .expect("admin templates compile")
     })
 }
 
@@ -59,7 +62,7 @@ pub(crate) fn templates() -> &'static tera::Tera {
 /// If the template is missing or the context is not an object. Both
 /// are bugs the tests catch.
 pub(crate) fn render_template(template: &str, ctx: serde_json::Value) -> String {
-    let mut tera_ctx = tera::Context::from_value(ctx).expect("admin context is an object");
+    let mut tera_ctx = tera::Context::from_serialize(&ctx).expect("admin context is an object");
     // Inline tags carry it so a strict `[security] csp` runs them (#1703).
     tera_ctx.insert(
         "csp_nonce",

@@ -314,7 +314,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 Le sujet et le fichier `.txt` sont obligatoires ; le fichier `.html` est
 facultatif. Chargez ensuite le dossier une fois et rendez par nom. Les valeurs
-viennent d'un `Context` Tera, donc ajoutez `tera = "1"` à `[dependencies]` dans
+viennent d'un `Context` Tera, donc ajoutez `tera = "2.4"` à `[dependencies]` dans
 votre `Cargo.toml` :
 
 ```rust

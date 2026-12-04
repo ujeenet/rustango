@@ -454,8 +454,8 @@ async fn insert_user(_cfg: &ErrorPagesLayer, _kept: &Kept, ctx: &mut Context) {
 
 /// The first app template in `names` that exists, else `builtin`, and
 /// the CSRF `Set-Cookie` it needs. `stamp` runs only for a template that
-/// fails without `csrf_token` / `csrf_input`, so a page with no form sets
-/// no cookie; the built-in pages have none. A failed app render falls back
+/// names `csrf_token` / `csrf_input`, so a page with no form sets no
+/// cookie; the built-in pages have none. A failed app render falls back
 /// to the built-in one; `None` only when that fails too.
 fn render(
     cfg: &ErrorPagesLayer,
@@ -469,12 +469,20 @@ fn render(
             .iter()
             .find(|n| tera.get_template_names().any(|t| t == n.as_str()))
         {
-            if let Ok(html) = tera.render(name, ctx) {
-                return (Some(html), None);
-            }
-            let mut with_csrf = ctx.clone();
-            let set_cookie = stamp(&mut with_csrf);
-            match tera.render(name, &with_csrf) {
+            // Tera 2's `safe` renders an undefined value as empty, so ask
+            // the template what it reads instead of retrying on an error.
+            let needs_csrf = tera
+                .get_template_variables(name)
+                .is_ok_and(|v| v.contains("csrf_token") || v.contains("csrf_input"));
+            let mut with_csrf;
+            let (ctx, set_cookie) = if needs_csrf {
+                with_csrf = ctx.clone();
+                let set_cookie = stamp(&mut with_csrf);
+                (&with_csrf, set_cookie)
+            } else {
+                (ctx, None)
+            };
+            match tera.render(name, ctx) {
                 Ok(html) => return (Some(html), set_cookie),
                 Err(e) => tracing::error!(
                     target: "rustango::errors",
@@ -494,18 +502,21 @@ fn render(
     (html, None)
 }
 
+/// The built-in error page templates, by name.
+pub(crate) const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "_theme_tokens.html",
+        include_str!("../../styles/theme_tokens.html"),
+    ),
+    ("error.html", include_str!("error.html")),
+    ("partial.html", include_str!("partial.html")),
+];
+
 pub(crate) fn builtin_tera() -> &'static Tera {
     static TERA: OnceLock<Tera> = OnceLock::new();
     TERA.get_or_init(|| {
-        crate::templates::extensions::builtin_html_tera([
-            (
-                "_theme_tokens.html",
-                include_str!("../../styles/theme_tokens.html"),
-            ),
-            ("error.html", include_str!("error.html")),
-            ("partial.html", include_str!("partial.html")),
-        ])
-        .expect("built-in error pages parse")
+        crate::templates::extensions::builtin_html_tera(BUILTIN_TEMPLATES.iter().copied())
+            .expect("built-in error pages parse")
     })
 }
 
@@ -695,7 +706,7 @@ mod tests {
 
         let missing = call(app.clone(), get_req("/nowhere", "text/html", false)).await;
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
-        assert!(missing.body.contains("Not found") && missing.body.contains("&#x2F;nowhere"));
+        assert!(missing.body.contains("Not found") && missing.body.contains("/nowhere"));
 
         let broken = call(app.clone(), get_req("/broken", "text/html", false)).await;
         assert_eq!(broken.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -781,7 +792,7 @@ mod tests {
         assert_eq!(got.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert!(
             got.body
-                .contains("Expected request with `Content-Type: application&#x2F;json`"),
+                .contains("Expected request with `Content-Type: application/json`"),
             "{}",
             got.body
         );
@@ -877,7 +888,7 @@ mod tests {
         assert!(token.len() > 10, "{}", got.body);
         assert!(
             got.body
-                .contains("path=&#x2F;nowhere title=Not found user=anon su=false"),
+                .contains("path=/nowhere title=Not found user=anon su=false"),
             "{}",
             got.body
         );

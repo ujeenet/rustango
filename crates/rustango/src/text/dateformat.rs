@@ -179,8 +179,9 @@ mod tera_filters {
     use super::{format_date, format_datetime, time_format};
     use crate::i18n::timezone::localtime;
     use crate::text::dateparse::{parse_date, parse_datetime, parse_time};
+    use serde_json::{to_value, Value};
     use std::collections::HashMap;
-    use tera::{to_value, Tera, Value};
+    use tera::Tera;
 
     /// Add date and time filters to a Tera instance.
     /// Each one parses its ISO 8601 string input, then formats it
@@ -210,8 +211,14 @@ mod tera_filters {
     /// The names avoid Tera's own `date` filter, which stays free for
     /// anyone using its strftime syntax.
     pub fn register_filters(tera: &mut Tera) {
-        tera.register_filter("dateformat", dateformat);
-        tera.register_filter("timeformat", timeformat);
+        tera.register_filter(
+            "dateformat",
+            crate::templates::extensions::adapt_filter(dateformat),
+        );
+        tera.register_filter(
+            "timeformat",
+            crate::templates::extensions::adapt_filter(timeformat),
+        );
     }
 
     fn fmt_arg(args: &HashMap<String, Value>) -> String {
@@ -222,7 +229,10 @@ mod tera_filters {
             .to_owned()
     }
 
-    fn dateformat(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value> {
+    fn dateformat(
+        value: &Value,
+        args: &HashMap<String, Value>,
+    ) -> crate::templates::extensions::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),
@@ -237,7 +247,10 @@ mod tera_filters {
         Ok(value.clone())
     }
 
-    fn timeformat(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value> {
+    fn timeformat(
+        value: &Value,
+        args: &HashMap<String, Value>,
+    ) -> crate::templates::extensions::Result<Value> {
         let fmt = fmt_arg(args);
         let s = match value {
             Value::String(s) => s.as_str(),

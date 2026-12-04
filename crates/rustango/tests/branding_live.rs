@@ -431,10 +431,9 @@ async fn tenant_admin_renders_brand_overrides() {
     );
     // Logo URL ends up as an `<img>` source in the sidebar.
     //
-    // Tera escapes the value, so `/` renders as `&#x2F;`. The tenant
-    // host serves `RouteConfig::brand_url`, `/_brand` by default.
+    // The tenant host serves `RouteConfig::brand_url`, `/_brand` by default.
     assert!(
-        body.contains(&format!("&#x2F;_brand&#x2F;{slug}&#x2F;logo.png")),
+        body.contains(&format!("/_brand/{slug}/logo.png")),
         "logo URL should appear in admin: {body}"
     );
     assert!(

@@ -169,7 +169,7 @@ async fn setup(pool: &Pool) {
 }
 
 fn app(pool: &Pool) -> axum::Router {
-    let mut t = Tera::default();
+    let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),
         ("list.html", "rows={{ object_list | length }}"),
