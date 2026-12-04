@@ -293,6 +293,23 @@ async fn a_second_transaction_in_the_block_is_refused(pool: &Pool) {
 /// explicit ways out.
 async fn own_transaction_commits_outside_the_block(pool: &Pool) {
     if one_writer(pool) {
+        // The block holds SQLite's one write lock: refused at once, not after busy_timeout.
+        let q = pool.clone();
+        let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
+            rustango::sql::own_transaction(&q).await?;
+            Ok(())
+        })
+        .await;
+        assert!(
+            matches!(
+                res,
+                Err(ExecError::InAtomic {
+                    op: "own_transaction",
+                    ..
+                })
+            ),
+            "{res:?}"
+        );
         return;
     }
     let q = pool.clone();

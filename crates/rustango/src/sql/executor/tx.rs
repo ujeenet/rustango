@@ -302,8 +302,8 @@ impl<'a> PoolTx<'a> {
 /// pattern.
 ///
 /// Inside an [`atomic`](super::atomic()) block on `pool` it is refused: the
-/// second transaction would not see the block's rows and could wait forever
-/// for a connection the block holds. Use a nested `atomic`, or
+/// second transaction would not see the block's rows and would wait for a
+/// connection the block holds. Use a nested `atomic`, or
 /// [`own_transaction`] for work that must commit on its own.
 ///
 /// # Errors
@@ -329,11 +329,25 @@ pub async fn write_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError
 /// [`write_transaction`] that commits on its own even inside an
 /// [`atomic`](super::atomic()) block on `pool`: a registry change or an
 /// audit row that must survive the caller's rollback. It takes a second
-/// connection, so it waits forever on a one-connection pool the block holds.
+/// connection: on a pool the block holds fully it waits up to the pool's
+/// acquire timeout (5 s by default), then fails.
+///
+/// PostgreSQL and MySQL only inside a block. SQLite has one writer, and an
+/// `atomic` block holds it from `BEGIN`, so there it is refused. A block
+/// begun `deferred` (such as a request block) takes the lock at its first
+/// write; after that this waits SQLite's busy timeout, then fails.
 ///
 /// # Errors
-/// Driver errors from `BEGIN`.
+/// Driver errors from `BEGIN`; [`ExecError::InAtomic`] on SQLite inside a
+/// block on `pool` that holds the write lock.
 pub async fn own_transaction(pool: &Pool) -> Result<PoolTx<'static>, ExecError> {
+    if super::atomic::holds_sqlite_write_lock(pool) {
+        return Err(ExecError::InAtomic {
+            op: "own_transaction",
+            reason: "SQLite has one writer and this atomic block on the same database \
+                     holds it; commit after the block",
+        });
+    }
     begin(pool, true).await
 }
 

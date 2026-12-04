@@ -36,6 +36,8 @@ struct Slot {
     transient: AtomicBool,
     /// Address of the `PoolTx` inside `state`, so ORM statements find it.
     tx_key: usize,
+    /// SQLite `BEGIN IMMEDIATE`: the block holds the one write lock until it ends.
+    sqlite_write_lock: bool,
 }
 
 /// Counts a caller waiting on background savepoint work, for its lifetime.
@@ -577,6 +579,12 @@ fn block_on(pool: &Pool) -> Option<Arc<Block>> {
 /// Whether the running task is inside an [`atomic`] block on `pool`.
 pub(crate) fn in_block(pool: &Pool) -> bool {
     block_on(pool).is_some()
+}
+
+/// Whether a block on `pool` holds SQLite's write lock from its `BEGIN`, so
+/// a second transaction on the same database cannot write until it ends.
+pub(crate) fn holds_sqlite_write_lock(pool: &Pool) -> bool {
+    block_on(pool).is_some_and(|b| b.slot.sqlite_write_lock)
 }
 
 /// How a statement joins a block.
@@ -1232,8 +1240,8 @@ where
 /// settings it sends what it always did.
 async fn begin_block(
     pool: &Pool,
-    (begin, opts): (Begin, &AtomicOptions),
-    top: bool,
+    opts: &AtomicOptions,
+    immediate: bool,
 ) -> Result<PoolTx<'static>, ExecError> {
     super::refuse_in_migration_step()?;
     let settings = match opts.settings.len() {
@@ -1263,7 +1271,7 @@ async fn begin_block(
         ),
         // SQLite is always serializable.
         // `run` found no block on `pool`: this is its outermost transaction.
-        _ => super::tx::begin(pool, begin == Begin::Immediate && top).await?,
+        _ => super::tx::begin(pool, immediate).await?,
     };
     if let Some(sql) = settings {
         super::raw_execute_tx(&mut tx, &sql, setting_binds(&opts.settings)).await?;
@@ -1304,7 +1312,9 @@ where
     >,
 {
     let fatal = Arc::new(AtomicBool::new(false));
-    let mut tx = begin_block(pool, begin, enclosing.is_none()).await?;
+    // Only the outermost block on any pool takes SQLite's write lock at `BEGIN`.
+    let immediate = begin.0 == Begin::Immediate && enclosing.is_none();
+    let mut tx = begin_block(pool, begin.1, immediate).await?;
     let hook = Arc::clone(&fatal);
     tx.on_sqlite_rollback(move || hook.store(true, Ordering::SeqCst))
         .await?;
@@ -1331,6 +1341,7 @@ where
         fatal,
         transient: AtomicBool::new(false),
         tx_key,
+        sqlite_write_lock: immediate && pool.dialect().kind() == crate::sql::DialectKind::Sqlite,
     });
     let root = enclosing.is_none();
     let block = Arc::new(Block::new(id, Arc::clone(&slot), 0, enclosing));

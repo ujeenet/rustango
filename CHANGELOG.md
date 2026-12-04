@@ -9,7 +9,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `JtiStore::any_used`: one lookup for several token ids; `DbJtiStore` answers with one `EXISTS … IN`, so a bearer request checks its token and session family in one round trip.
-- `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection). Registry changes, the MySQL cache counter, test resets and `flush` use it.
+- `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection; on SQLite, whose block holds the one write lock, it is refused there). Registry changes, the MySQL cache counter, test resets and `flush` use it.
 
 ### Changed
 
