@@ -26,7 +26,7 @@ docker compose -f ../getting_started_blog/docker-compose.yml up -d --wait postgr
 docker compose -f ../getting_started_blog/docker-compose.yml exec postgres createdb -U rustango admin_demo
 export DATABASE_URL=postgres://rustango:rustango@localhost:5432/admin_demo
 cargo run -- migrate     # create tables (+ the audit-log table)
-cargo run -- create-admin alice  # the admin login
+cargo run -- create-admin alice --superuser  # the admin login
 cargo run                # seeds on first boot; admin at http://localhost:8080/admin
 cargo test               # integration test (needs DATABASE_URL)
 ```
