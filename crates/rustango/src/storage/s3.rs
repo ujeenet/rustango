@@ -231,6 +231,8 @@ impl std::fmt::Debug for S3Credentials {
 
 /// Where [`S3Storage`] gets its keys, asked once per request.
 /// Implement it to refresh temporary credentials from an IAM role.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: `S3Storage` holds `Arc<dyn S3CredentialProvider>`.
 #[async_trait]
 pub trait S3CredentialProvider: Send + Sync + 'static {
     async fn credentials(&self) -> Result<S3Credentials, StorageError>;

@@ -382,6 +382,8 @@ impl From<bool> for MediaDecision {
 ///   hit the database" compiles, but a `tokio::sync::Mutex` held across
 ///   the await serializes the whole media surface. Take the lock, read,
 ///   drop it, then await.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: the router accepts `Arc<dyn MediaAuthorizer>`.
 #[async_trait::async_trait]
 pub trait MediaAuthorizer: Send + Sync + 'static {
     /// [`MediaDecision::Allow`] to run the handler;

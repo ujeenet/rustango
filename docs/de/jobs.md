@@ -67,7 +67,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -233,7 +232,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -491,7 +489,6 @@ Gesamtversuche aufgebraucht sind. Verwende es für transiente Fehler — einen
 Timeout, eine rate-limitierte API, einen Deadlock:
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -543,7 +540,6 @@ daher einen Scope, der die Tabellen unterscheidet, etwa den Tenant-Slug:
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 

@@ -79,7 +79,6 @@ pub struct EmailJob {
     pub email: Email,
 }
 
-#[async_trait::async_trait]
 impl Job for EmailJob {
     const NAME: &'static str = "rustango.send_email";
     /// 8 runs, 5s doubling between them: about ten minutes, enough to

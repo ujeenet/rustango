@@ -66,7 +66,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -231,7 +230,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -492,7 +490,6 @@ exponentiel** (1s, 2s, 4s, 8s, …, plafonné à 1024s) jusqu'à épuisement des
 timeout, une API rate-limitée, un deadlock :
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -543,7 +540,6 @@ une portée qui distingue les tables, comme le slug du tenant :
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 

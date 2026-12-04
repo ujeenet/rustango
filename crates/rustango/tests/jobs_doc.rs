@@ -34,7 +34,6 @@ struct WelcomeEmail {
     to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "doc:welcome_email";
     async fn run(&self) -> Result<(), JobError> {
@@ -76,7 +75,6 @@ static FLAKY_SUCCEEDED: AtomicUsize = AtomicUsize::new(0);
 #[derive(Serialize, Deserialize)]
 struct FlakyImport;
 
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "doc:flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -117,7 +115,6 @@ async fn retryable_failure_is_retried_until_it_succeeds() {
 #[derive(Serialize, Deserialize)]
 struct BadPayload;
 
-#[async_trait::async_trait]
 impl Job for BadPayload {
     const NAME: &'static str = "doc:bad_payload";
     async fn run(&self) -> Result<(), JobError> {
@@ -183,7 +180,6 @@ mod step1 {
             pub to: String,
         }
 
-        #[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
         impl Job for WelcomeEmail {
             const NAME: &'static str = "welcome_email";
 
@@ -255,7 +251,6 @@ mod app {
             pub to: String,
         }
 
-        #[async_trait::async_trait]
         impl Job for WelcomeEmail {
             const NAME: &'static str = "welcome_email";
 

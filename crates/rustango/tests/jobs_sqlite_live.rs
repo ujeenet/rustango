@@ -42,7 +42,6 @@ static RAN_PENDING: AtomicUsize = AtomicUsize::new(0);
 #[derive(Serialize, Deserialize)]
 struct SqliteDispatchInc;
 
-#[async_trait::async_trait]
 impl Job for SqliteDispatchInc {
     const NAME: &'static str = "sqlite_live:dispatch_inc";
     async fn run(&self) -> Result<(), JobError> {
@@ -54,7 +53,6 @@ impl Job for SqliteDispatchInc {
 #[derive(Serialize, Deserialize)]
 struct SqlitePendingInc;
 
-#[async_trait::async_trait]
 impl Job for SqlitePendingInc {
     const NAME: &'static str = "sqlite_live:pending_inc";
     async fn run(&self) -> Result<(), JobError> {

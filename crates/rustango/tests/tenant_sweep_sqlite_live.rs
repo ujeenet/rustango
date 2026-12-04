@@ -176,7 +176,6 @@ mod job_source {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct TouchEveryTenant;
 
-    #[async_trait::async_trait]
     impl Job for TouchEveryTenant {
         const NAME: &'static str = "sweep1229_touch";
         async fn run(&self) -> Result<(), JobError> {
@@ -248,7 +247,6 @@ mod job_source {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct WriteOwnTenant;
 
-    #[async_trait::async_trait]
     impl Job for WriteOwnTenant {
         const NAME: &'static str = "sweep2123_own";
         async fn run(&self) -> Result<(), JobError> {

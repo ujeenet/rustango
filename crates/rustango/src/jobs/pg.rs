@@ -663,7 +663,6 @@ impl PgJobQueue {
     }
 }
 
-#[async_trait::async_trait]
 impl JobQueue for PgJobQueue {
     async fn register<T: Job>(&self) {
         self.registry.lock().await.register::<T>();
@@ -1541,7 +1540,6 @@ mod tests {
         #[derive(Serialize, Deserialize)]
         struct Demo;
 
-        #[async_trait::async_trait]
         impl Job for Demo {
             const NAME: &'static str = "demo:job";
             async fn run(&self) -> Result<(), JobError> {

@@ -40,12 +40,9 @@ const DEPENDENCIES: &[(&str, &str)] = &[
 const AXUM_LAST_FEATURE: &str = r#""query"]"#;
 const AXUM_WITH_MULTIPART: &str = r#""query", "multipart"]"#;
 
-/// Added only when the project gets `jobs`; see [`cargo_toml`].
-const ASYNC_TRAIT: &str = "async-trait";
-
 /// Every crate a generated `Cargo.toml` can name, `rustango` included.
 pub fn dependency_names() -> impl Iterator<Item = &'static str> {
-    ["rustango", ASYNC_TRAIT]
+    ["rustango"]
         .into_iter()
         .chain(DEPENDENCIES.iter().map(|(n, _)| *n))
 }
@@ -78,28 +75,6 @@ pub fn cargo_toml(
     let default_backend = backend.feature();
     let krate = dep.ident();
 
-    // `rustango::jobs::Job` is an async trait, so a project that
-    // implements one needs `#[async_trait]`. rustango depends on
-    // async-trait itself (behind `_async_trait`) but does not re-export
-    // the attribute macro, so the project must name it directly.
-    //
-    // Without this, `manage make:job` emits a file that does not
-    // compile, and the only remedy is a comment inside it — generated
-    // code carrying its own bug report. `batteries` pulls `jobs` in, so
-    // the check covers the templates that get jobs implicitly as well as
-    // an explicit `--features jobs`.
-    let wants_jobs = template.base_features().iter().any(|f| *f == "batteries")
-        || features
-            .iter()
-            .any(|f| f == "jobs" || f == "jobs-postgres" || f == "batteries");
-    let async_trait_dep = if wants_jobs {
-        format!(
-            "\n# `rustango::jobs::Job` is an async trait — implementing one needs this.\n\
-             {ASYNC_TRAIT} = \"0.1\""
-        )
-    } else {
-        String::new()
-    };
     // `uploads` takes an axum `Multipart`: name the feature here, not only through rustango.
     let wants_multipart = template
         .base_features()
@@ -137,7 +112,7 @@ edition = "2021"
 # Serializer / embed_migrations / main), so you do NOT need to depend
 # on `rustango-macros` directly. Use `{krate}::Model` etc.
 {krate} = {rustango_dep}
-{deps}{async_trait_dep}
+{deps}
 
 [dev-dependencies]
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}

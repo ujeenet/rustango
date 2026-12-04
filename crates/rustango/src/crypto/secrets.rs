@@ -53,6 +53,8 @@ pub enum SecretsError {
 }
 
 /// Pluggable secrets backend.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: shared as [`BoxedSecrets`] (`Arc<dyn Secrets>`).
 #[async_trait]
 pub trait Secrets: Send + Sync + 'static {
     /// Read the secret for `key`, or `None` if the backend has none.
