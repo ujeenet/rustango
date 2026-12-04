@@ -14,6 +14,8 @@ pub(crate) type BodyMap = HashMap<String, BodyValue>;
 #[derive(Debug, Clone)]
 pub(crate) enum BodyValue {
     /// A form post's value: blank on a nullable field is NULL.
+    // Only the ViewSet form-post path builds it.
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     Text(String),
     /// JSON `null`.
     Null,

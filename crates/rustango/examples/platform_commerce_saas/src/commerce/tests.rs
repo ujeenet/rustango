@@ -334,6 +334,14 @@ async fn order_writes_need_the_change_codename() {
     rustango::sql::raw_execute_pool(&pool, &users, Vec::new())
         .await
         .expect("users table");
+    // Bearer checks read the spent-token table in the registry.
+    let used_jti = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
+        pool.dialect(),
+        rustango::tenancy::used_jti::UsedJti::SCHEMA,
+    );
+    rustango::sql::raw_execute_pool(&pool, &used_jti, Vec::new())
+        .await
+        .expect("spent-token table");
     permissions::ensure_tables_pool(&pool)
         .await
         .expect("permission tables");
