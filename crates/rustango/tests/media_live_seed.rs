@@ -108,7 +108,7 @@ async fn seed_media_rows_for_inspection() {
         "\n  begin_upload -> media #{} pending @ {}",
         ticket.media_id, ticket.upload_url
     );
-    let resp = reqwest::Client::new()
+    let resp = rustango::http::reqwest::client()
         .put(&ticket.upload_url)
         .header("Content-Type", "text/plain")
         .header("If-None-Match", "*")

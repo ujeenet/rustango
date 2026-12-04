@@ -62,6 +62,12 @@ multiple-versions = "deny"
 wildcards = "deny"
 # Path deps on the workspace crates (examples) have no version.
 allow-wildcard-paths = true
+# TLS is rustls on ring with pinned webpki roots. aws-lc builds C code and
+# breaks distroless and cross builds; reqwest 0.13 pulls it unless told not to.
+deny = [
+    { crate = "aws-lc-sys", reason = "TLS uses the ring provider only" },
+    { crate = "aws-lc-rs", reason = "TLS uses the ring provider only" },
+]
 # Each skip is a split upstream we cannot close ourselves; drop it when
 # the older side catches up.
 skip = [

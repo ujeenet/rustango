@@ -144,6 +144,14 @@ pub struct AzureBlobStorage {
     blocks: Split,
 }
 
+/// The default timeouts are those of [`S3Storage`](super::S3Storage).
+impl crate::http::reqwest::WithHttp for AzureBlobStorage {
+    fn with_http(mut self, http: reqwest::Client) -> Self {
+        self.http = Http::Custom(http);
+        self
+    }
+}
+
 impl AzureBlobStorage {
     /// # Errors
     /// [`StorageError::Io`] when the account or container is empty, or
@@ -170,14 +178,6 @@ impl AzureBlobStorage {
             http: Http::defaults(),
             blocks: BLOCKS,
         })
-    }
-
-    /// Use your own reqwest client. Turn its redirects off. The default
-    /// timeouts are those of `S3Storage::with_http`.
-    #[must_use]
-    pub fn with_http(mut self, http: reqwest::Client) -> Self {
-        self.http = Http::Custom(http);
-        self
     }
 
     /// Create the container. `Ok(false)` when it already exists.
@@ -678,7 +678,7 @@ impl Storage for AzureBlobStorage {
     }
 
     async fn load_stream(&self, key: &str) -> Result<ByteStream, StorageError> {
-        Ok(ByteStream::from(self.get(key).await?))
+        Ok(ByteStream::from_response(self.get(key).await?))
     }
 
     async fn delete(&self, key: &str) -> Result<(), StorageError> {
@@ -1295,7 +1295,7 @@ mod tests {
         assert_eq!(meta.content_type.as_deref(), Some("text/plain"));
 
         // The browser path: presigned PUT with the advertised headers, then GET.
-        let http = reqwest::Client::new();
+        let http = crate::http::reqwest::client();
         let direct = format!("{key}.direct");
         let put = PutConditions::new()
             .content_type("text/csv")

@@ -138,6 +138,8 @@ pub enum TargetError {
     Blocked,
     /// Name lookup failed; may be transient.
     Dns(String),
+    /// The HTTP client could not be built (e.g. a bad `RUSTANGO_OUTBOUND_PROXY`).
+    Client(String),
 }
 
 impl std::fmt::Display for TargetError {
@@ -146,6 +148,7 @@ impl std::fmt::Display for TargetError {
             Self::Invalid(m) => f.write_str(m),
             Self::Blocked => f.write_str("target resolves to a blocked address"),
             Self::Dns(m) => write!(f, "dns: {m}"),
+            Self::Client(m) => write!(f, "http client: {m}"),
         }
     }
 }
@@ -176,8 +179,8 @@ pub(crate) struct EgressCache(Mutex<HashMap<EgressKey, reqwest::Client>>);
 static SHARED: LazyLock<EgressCache> = LazyLock::new(EgressCache::default);
 
 /// The process-wide [`Egress`] for `policy`.
-pub(crate) fn shared(policy: TargetPolicy) -> reqwest::Result<Egress> {
-    SHARED.get(policy, reqwest::Client::builder)
+pub(crate) fn shared(policy: TargetPolicy) -> Result<Egress, TargetError> {
+    SHARED.get(policy, crate::http::reqwest::client_builder)
 }
 
 impl EgressCache {
@@ -187,7 +190,7 @@ impl EgressCache {
         &self,
         policy: TargetPolicy,
         builder: impl FnOnce() -> reqwest::ClientBuilder,
-    ) -> reqwest::Result<Egress> {
+    ) -> Result<Egress, TargetError> {
         self.get_via(policy, proxy_from_env(), builder)
     }
 
@@ -196,13 +199,14 @@ impl EgressCache {
         policy: TargetPolicy,
         proxy: Option<String>,
         builder: impl FnOnce() -> reqwest::ClientBuilder,
-    ) -> reqwest::Result<Egress> {
+    ) -> Result<Egress, TargetError> {
         let key = (policy, proxy);
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let client = if let Some(c) = map.get(&key) {
             c.clone()
         } else {
-            let client = build_client(&key.0, key.1.as_deref(), builder())?;
+            let client = build_client(&key.0, key.1.as_deref(), builder())
+                .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;
             // Keys change only with the env; stay bounded anyway.
             if map.len() >= 16 {
                 map.clear();
@@ -294,7 +298,7 @@ impl Egress {
     ///
     /// # Errors
     /// The HTTP client could not be built (bad `RUSTANGO_OUTBOUND_PROXY`).
-    pub fn public() -> reqwest::Result<Self> {
+    pub fn public() -> Result<Self, TargetError> {
         shared(TargetPolicy::public_only())
     }
 
@@ -303,7 +307,7 @@ impl Egress {
     /// # Errors
     /// As [`Self::public`].
     #[cfg(any(feature = "oauth2", feature = "http-client"))]
-    pub fn public_or_allowed() -> reqwest::Result<Self> {
+    pub fn public_or_allowed() -> Result<Self, TargetError> {
         shared(TargetPolicy::from_env())
     }
 
@@ -341,8 +345,8 @@ impl CheckedTarget {
 
     /// The checked URL.
     #[must_use]
-    pub fn url(&self) -> &reqwest::Url {
-        &self.url
+    pub fn url(&self) -> &str {
+        self.url.as_str()
     }
 }
 
@@ -879,7 +883,7 @@ mod tests {
             .get_via(
                 TargetPolicy::public_only(),
                 Some(proxy),
-                reqwest::Client::builder,
+                crate::http::reqwest::client_builder,
             )
             .unwrap();
         let resp = get(&egress, "http://93.184.216.34/hook").await.unwrap();
@@ -917,7 +921,7 @@ mod tests {
             .get_via(
                 TargetPolicy::public_only(),
                 Some("http://127.0.0.1:9".into()),
-                reqwest::Client::builder,
+                crate::http::reqwest::client_builder,
             )
             .unwrap();
         let err = egress.check("http://no-such-host.invalid/").await.err();
@@ -936,7 +940,7 @@ mod tests {
             .get_via(
                 TargetPolicy::Public(Allowlist::parse("localhost")),
                 None,
-                reqwest::Client::builder,
+                crate::http::reqwest::client_builder,
             )
             .unwrap();
         let resp = get(&egress, &format!("http://localhost:{port}/named")).await;
@@ -951,7 +955,7 @@ mod tests {
         let (server, mut lines) = fake_proxy().await;
         let egress = EgressCache::default()
             .get_via(TargetPolicy::AllowPrivate, None, || {
-                reqwest::Client::builder().proxy(reqwest::Proxy::all(&proxy).unwrap())
+                crate::http::reqwest::client_builder().proxy(reqwest::Proxy::all(&proxy).unwrap())
             })
             .unwrap();
         let resp = get(&egress, &format!("{server}/direct")).await;
@@ -1004,7 +1008,7 @@ mod tests {
             TargetPolicy::Public(Allowlist::parse("127.0.0.1")),
         ] {
             let egress = EgressCache::default()
-                .get_via(policy, None, reqwest::Client::builder)
+                .get_via(policy, None, crate::http::reqwest::client_builder)
                 .unwrap();
             let resp = get(&egress, &format!("{server}/direct")).await;
             assert_eq!(resp.unwrap().status(), 200);
@@ -1025,7 +1029,11 @@ mod tests {
         let (server, mut lines) = fake_proxy().await;
         let port = server.rsplit(':').next().unwrap();
         let egress = EgressCache::default()
-            .get_via(TargetPolicy::AllowPrivate, None, reqwest::Client::builder)
+            .get_via(
+                TargetPolicy::AllowPrivate,
+                None,
+                crate::http::reqwest::client_builder,
+            )
             .unwrap();
         let resp = get(&egress, &format!("http://localhost:{port}/private")).await;
         assert_eq!(resp.unwrap().status(), 200);
@@ -1047,7 +1055,11 @@ mod tests {
             }
         });
         let egress = EgressCache::default()
-            .get_via(TargetPolicy::public_only(), None, reqwest::Client::builder)
+            .get_via(
+                TargetPolicy::public_only(),
+                None,
+                crate::http::reqwest::client_builder,
+            )
             .unwrap();
         // Skip `check`, as if DNS had changed since.
         let target = CheckedTarget {

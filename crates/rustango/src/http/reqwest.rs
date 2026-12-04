@@ -1,0 +1,110 @@
+//! The reqwest surface, **exempt from semver**: it changes whenever the
+//! reqwest version this crate builds against does.
+//!
+//! Every other rustango API is free of reqwest types, so a reqwest bump
+//! is not a breaking change there. The hooks that take a reqwest client
+//! or builder live here and may break in any release.
+
+use std::sync::{Arc, LazyLock, Once};
+
+pub use ::reqwest::{Client, ClientBuilder, Method, StatusCode, Url};
+
+/// Changes the HTTP client builder, e.g. to add a root CA or an mTLS
+/// identity. Redirect, proxy and address checks are set after it runs.
+pub type ClientConfig = Arc<dyn Fn(ClientBuilder) -> ClientBuilder + Send + Sync>;
+
+/// A client builder on rustls with the ring provider and the pinned
+/// webpki roots, the same on every host (a distroless image has no OS
+/// trust store). Roots added with `tls_certs_merge` join the pinned ones.
+#[must_use]
+pub fn client_builder() -> ClientBuilder {
+    install_provider();
+    Client::builder().tls_certs_only(roots().iter().cloned())
+}
+
+fn roots() -> &'static [::reqwest::Certificate] {
+    static ROOTS: LazyLock<Vec<::reqwest::Certificate>> = LazyLock::new(|| {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|der| ::reqwest::Certificate::from_der(der.as_ref()).ok())
+            .collect()
+    });
+    &ROOTS
+}
+
+/// How many pinned roots [`client_builder`] trusts.
+#[doc(hidden)]
+#[must_use]
+pub fn pinned_root_count() -> usize {
+    roots().len()
+}
+
+/// A default client from [`client_builder`].
+///
+/// # Panics
+/// When the TLS setup is unusable, which no input can cause.
+#[must_use]
+pub fn client() -> Client {
+    client_builder().build().expect("reqwest client builds")
+}
+
+/// reqwest 0.13 builds no client until a rustls crypto provider is the
+/// process default. Ours is ring; one an app installed first is kept.
+fn install_provider() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+/// Builds a rustango type around your own client.
+#[cfg(feature = "http-client")]
+pub trait FromReqwest: Sized {
+    /// Wrap `client`; use it when it has custom TLS or proxy settings.
+    fn from_reqwest(client: Client) -> Self;
+}
+
+/// Swaps the HTTP client of a storage backend.
+#[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
+pub trait WithHttp: Sized {
+    /// Use your own client for custom timeouts, proxies or TLS roots.
+    /// Turn its redirects off, as the default client does. Its own
+    /// timeouts replace the defaults.
+    #[must_use]
+    fn with_http(self, http: Client) -> Self;
+}
+
+/// Adjusts the HTTP client of an OAuth2/OIDC provider.
+#[cfg(feature = "oauth2")]
+pub trait WithClientConfig: Sized {
+    /// Adjust the token and userinfo client, e.g. a private root CA. It
+    /// runs once per provider and the client is reused; call it again to
+    /// pick up a rotated cert. Any proxy it sets is dropped (use
+    /// `RUSTANGO_OUTBOUND_PROXY`); a `.resolve` override skips the
+    /// connect-time address check.
+    #[must_use]
+    fn with_client_config(
+        self,
+        f: impl Fn(ClientBuilder) -> ClientBuilder + Send + Sync + 'static,
+    ) -> Self;
+}
+
+/// An error and its sources on one line, so no reqwest type crosses our API.
+#[cfg(any(
+    feature = "http-client",
+    feature = "oauth2",
+    feature = "webhook-delivery"
+))]
+pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        let m = s.to_string();
+        if !out.ends_with(&m) {
+            out.push_str(": ");
+            out.push_str(&m);
+        }
+        source = s.source();
+    }
+    out
+}
