@@ -902,6 +902,19 @@ nothing reads, and a missing or invalid database URL. It reads `config/`
 for the `RUSTANGO_ENV` tier, which can differ from the settings the app
 passes to `with_settings`.
 
+`check --templates` needs no database either. It loads the built-in
+templates and every file under `templates/` (and the `[errors] templates`
+dir), or each `--dir <path>` you name, the way `html_tera_from_glob` does.
+Each syntax error and unknown filter, function, test or included template
+is printed with its file and line, and the command exits non-zero, so it
+fits a CI step. It knows rustango's filters and the ones you register with
+`register_template_filter!` / `register_template_function!`; one you add
+with `tera.register_filter` by hand is reported as unknown.
+
+```bash
+cargo run -- check --templates --dir templates --dir email_templates
+```
+
 ### `docs`
 
 Opens the **Rustango** docs (<https://docs.rs/rustango>) in your browser. It
