@@ -4,6 +4,24 @@
 //! contains the writers that turn the IR into a parameterized statement
 //! per dialect — Postgres, `MySQL` and `SQLite` — plus the async executor
 //! that binds and runs them. [`Pool`] is the entry point.
+//!
+//! # Choosing a backend
+//!
+//! The same models and queries emit Postgres, MySQL or SQLite SQL. You pick
+//! the backend with a Cargo feature and the `DATABASE_URL` scheme.
+//!
+//! - **Connect with [`Pool::connect`].** It reads the URL scheme and
+//!   builds the right pool. Prefer it over `sqlx::PgPool::connect(...)`, which
+//!   only exists when the `postgres` feature is on.
+//! - **[`Pool`]** is the enum every rustango API takes (`&Pool`). A
+//!   concrete `sqlx::PgPool` / `SqlitePool` / `MySqlPool` converts into it
+//!   with `From`, so you can pass either.
+//! - **Enable one backend feature** (`postgres`, `mysql`, or `sqlite`) for a
+//!   single-database app. Enable several to build one binary that serves any
+//!   of them.
+//! - Multi-tenancy works on all three: [`TenantPools`](crate::tenancy::TenantPools) is generic
+//!   over the backend. Schema-mode tenancy is Postgres-only, because it uses
+//!   `SET search_path`.
 
 /// SQLite checks `DROP`/`RENAME COLUMN` against the connection's cached schema;
 /// a schema read first reloads it. Run it in every migration DDL transaction.
@@ -24,6 +42,8 @@ mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
+// The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
+mod macros;
 #[doc(hidden)]
 pub mod model_shortcuts;
 // The three dialect emitters are pure IR-to-string compilation — no

@@ -106,6 +106,10 @@ pub mod org_host;
 pub mod password;
 /// Moved to [`crate::auth::permissions`] in 0.80.0.
 #[doc(hidden)]
+#[deprecated(
+    since = "0.80.0",
+    note = "moved to rustango::auth::permissions; the old path is removed in 1.0.0"
+)]
 pub mod permissions {
     pub use crate::auth::permissions::*;
 }
@@ -119,6 +123,10 @@ pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 pub mod preflight;
 /// Moved to [`crate::auth::principal`] in 0.80.0.
 #[doc(hidden)]
+#[deprecated(
+    since = "0.80.0",
+    note = "moved to rustango::auth::principal; the old path is removed in 1.0.0"
+)]
 pub mod principal {
     pub use crate::auth::principal::*;
 }
@@ -137,6 +145,10 @@ pub mod provision_store;
 pub mod provision_webhook;
 /// Moved to [`crate::core::tenant`] in 0.80.0.
 #[doc(hidden)]
+#[deprecated(
+    since = "0.80.0",
+    note = "moved to rustango::core::tenant; the old path is removed in 1.0.0"
+)]
 pub mod request_tenant {
     pub use crate::core::tenant::{RequestTenant, TenantPathPrefix};
 }

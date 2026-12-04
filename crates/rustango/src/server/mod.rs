@@ -5,6 +5,9 @@
 //! resolver chain, host-dispatch apex → operator console / subdomain
 //! → tenant admin + user routes, bind + serve.
 //!
+//! The single-pool `AppBuilder` is available without `tenancy`; the
+//! multi-tenant `Builder` needs it.
+//!
 //! ```ignore
 //! use rustango::server::Builder;
 //!

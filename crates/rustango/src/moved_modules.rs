@@ -1,11 +1,40 @@
-// Old root paths of modules that moved into a group in 0.80.0. Hidden;
-// removed at 1.0.0. Each alias carries its target's `#[cfg]`
+// Old root paths of modules that moved into a group in 0.80.0. Hidden,
+// deprecated, removed at 1.0.0. Each alias carries its target's `#[cfg]`
 // (tests/module_moves.rs checks it).
 
+/// rustc warns on a deprecated module only where a path ends at it (a glob
+/// or a module import), not on `old::Item`. New path, denied, builds:
+///
+/// ```
+/// #![deny(deprecated)]
+/// use rustango::text::dates::*;
+/// assert_eq!(month_full(1), "January");
+/// ```
+///
+/// the old path builds too:
+///
+/// ```
+/// #![allow(deprecated)]
+/// use rustango::dates::*;
+/// assert_eq!(month_full(1), "January");
+/// ```
+///
+/// and warns:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// use rustango::dates::*;
+/// assert_eq!(month_full(1), "January");
+/// ```
 macro_rules! moved_modules {
     ($($(#[$cfg:meta])* $old:ident => $($new:ident)::+;)*) => {$(
         $(#[$cfg])*
         #[doc(hidden)]
+        // `deprecated(note = ..)` takes only a literal; this form takes `concat!`.
+        #[deprecated = concat!(
+            "moved to rustango", $("::", stringify!($new),)+
+            " in 0.80.0; the old path is removed in 1.0.0"
+        )]
         pub mod $old {
             // A target can be empty under some feature sets.
             #[allow(unused_imports)]

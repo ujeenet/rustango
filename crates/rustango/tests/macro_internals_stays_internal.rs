@@ -162,10 +162,12 @@ fn nothing_outside_the_macros_names_rt() {
     let mut offenders = Vec::new();
     for path in files {
         let rel = path.strip_prefix(crate_root).unwrap_or(&path);
-        // lib.rs defines it; this file names it; the dotenv test drives the
+        // lib.rs defines it; sql/macros.rs holds the macros it re-exports;
+        // this file names it; the dotenv test drives the
         // `#[rustango::main]` helper directly.
         if [
             "src/lib.rs",
+            "src/sql/macros.rs",
             "tests/macro_internals_stays_internal.rs",
             "tests/main_macro_loads_dotenv.rs",
         ]

@@ -4884,7 +4884,8 @@ async fn m2m_through_rename_by_hand(pool: &Pool) {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn squash_refuses_models_ahead_of_the_files() {
-    use rustango::migrate::{file, manage};
+    use rustango::manage::migrate as manage;
+    use rustango::migrate::file;
     let run = |pool: Pool, dir: std::path::PathBuf, args: &'static [&'static str]| async move {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         manage::run_with_writer(&pool, &dir, args, &mut Vec::new()).await

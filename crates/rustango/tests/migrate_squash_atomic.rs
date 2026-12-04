@@ -4,9 +4,10 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::core::{ModelEntry, ModelScope};
+use rustango::manage::migrate as manage;
 use rustango::migrate::{
-    file, make_migrations_from_with, make_migrations_scoped_with, manage, DropAndAdd,
-    MigrationScope, SchemaSnapshot,
+    file, make_migrations_from_with, make_migrations_scoped_with, DropAndAdd, MigrationScope,
+    SchemaSnapshot,
 };
 use rustango::sql::{Auto, Pool};
 use rustango::Model;

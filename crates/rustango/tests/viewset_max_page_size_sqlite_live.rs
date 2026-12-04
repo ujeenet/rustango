@@ -270,7 +270,7 @@ async fn in_lists_over_the_bind_total_are_a_400() {
         .allow_anonymous()
         .filter_fields(&refs)
         .router("/wide", pool);
-    let ids = (1..=rustango::list_params::MAX_IN_VALUES)
+    let ids = (1..=rustango::query::list_params::MAX_IN_VALUES)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(",");

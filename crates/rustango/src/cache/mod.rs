@@ -34,7 +34,7 @@
 //! | [`NullCache`] | `cache` | Does nothing; every read returns `None`. Good for tests. |
 //! | [`InMemoryCache`] | `cache` | Per-process HashMap with TTL. No external deps. |
 //! | [`FileCache`] | `cache` | On disk, one file per key. |
-//! | [`DatabaseCache`](crate::cache::db_backend::DatabaseCache) | `cache` + any DB feature | A DB table. Works on all three dialects. |
+//! | [`DatabaseCache`] | `cache` + any DB feature | A DB table. Works on all three dialects. |
 //! | [`RedisCache`](crate::cache::redis_backend::RedisCache) | `cache-redis` | Redis, via an async connection manager. |
 //!
 //! ## Sharing a cache

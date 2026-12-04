@@ -29,6 +29,10 @@ pub mod invert;
 pub mod make;
 /// Moved to [`crate::manage::migrate`] in 0.80.0.
 #[doc(hidden)]
+#[deprecated(
+    since = "0.80.0",
+    note = "moved to rustango::manage::migrate; the old path is removed in 1.0.0"
+)]
 pub mod manage {
     pub use crate::manage::migrate::*;
 }

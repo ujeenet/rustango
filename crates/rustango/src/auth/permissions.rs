@@ -1,4 +1,5 @@
 //! Permissions: the role engine and helpers reached by model type.
+//! Needs `tenancy`, which owns the tables.
 //!
 //! The typed helpers take `T: Model`, so you do not write the codename
 //! string by hand:

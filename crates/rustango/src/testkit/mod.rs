@@ -1,3 +1,6 @@
+//! Test support: schema builders and factories (`testkit` feature), the
+//! test client and server, assertions, tags, fixtures and DB isolation.
+//!
 //! Test-support helpers: build the framework's own tables from each
 //! model's [`SCHEMA`](crate::core::Model::SCHEMA) — never hand-written
 //! DDL — and construct fully-populated framework model instances via
@@ -24,7 +27,7 @@
 //!
 //! ## Availability
 //!
-//! The schema helpers, factories and [`matrix`](crate::testkit::matrix) are gated behind
+//! The schema helpers, factories and [`matrix`] are gated behind
 //! `#[cfg(any(test, feature = "testkit"))]`. Integration tests are
 //! *external* crates, so they can't see `#[cfg(test)]` items; enable the
 //! helpers there with `--features testkit` (dev-only — the feature pulls

@@ -4,11 +4,11 @@
 //! What is here: the JSON-RPC envelope, the transport (`POST` for
 //! requests, `GET` for an SSE notification stream), the
 //! `initialize` and `ping` methods, agent authentication with scoped
-//! JWTs, [`tools`](crate::mcp::tools), [`resources`](crate::mcp::resources)
-//! and prompts, [`progress`](crate::mcp::progress) reporting with
+//! JWTs, [`tools`], [`resources`]
+//! and prompts, [`progress`] reporting with
 //! cancellation, signed cursor pagination for `*/list`,
-//! [`oauth`](crate::mcp::oauth) discovery, and the
-//! [`utilities`](crate::mcp::utilities) methods.
+//! [`oauth`] discovery, and the
+//! [`utilities`] methods.
 //!
 //! Behind the `mcp` Cargo feature.
 //!
@@ -23,7 +23,7 @@
 //! let api = axum::Router::new().nest("/mcp", rustango::mcp::tenant_router());
 //! ```
 //!
-//! Use [`secure_tenant_router`](crate::mcp::secure_tenant_router)
+//! Use [`secure_tenant_router`]
 //! instead to require an agent token.
 //! Either way, the client starts with `initialize` to agree on
 //! capabilities, acks with `notifications/initialized`, and can then
