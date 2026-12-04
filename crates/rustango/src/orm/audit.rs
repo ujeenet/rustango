@@ -1115,21 +1115,6 @@ impl Retention {
         Ok(rule)
     }
 
-    /// `[audit] retention_days` from the settings, for an `audit-cleanup`
-    /// given neither flag. No config files means none.
-    pub(crate) fn configured_days() -> Result<Option<i64>, String> {
-        #[cfg(feature = "config")]
-        {
-            match crate::config::Settings::load_from_env() {
-                Ok(s) => Ok(s.audit.retention_days.map(i64::from)),
-                Err(e) if e.is_missing_config() => Ok(None),
-                Err(e) => Err(format!("audit-cleanup: {e}")),
-            }
-        }
-        #[cfg(not(feature = "config"))]
-        Ok(None)
-    }
-
     /// Apply the rule to the audit log `pool` points at.
     pub(crate) async fn prune(self, pool: &crate::sql::Pool) -> Result<u64, sqlx::Error> {
         match self {

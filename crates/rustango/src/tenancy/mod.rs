@@ -176,6 +176,8 @@ pub mod server_admin;
 /// A tenant whose database rustango made on a saved server: rotating its
 /// login's password.
 pub mod server_tenant;
+#[cfg(test)]
+mod table_policy_tests;
 pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;

@@ -81,7 +81,7 @@ use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
 #[cfg(feature = "tenancy")]
-pub(crate) use prune::{parse_prune_args, run_prune};
+pub(crate) use prune::{audit_retention, parse_prune_args, run_prune};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;

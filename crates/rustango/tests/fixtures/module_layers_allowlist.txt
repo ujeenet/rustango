@@ -17,17 +17,10 @@ auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId
 auth::permissions -> tenancy: the engine returns TenancyError
-orm::signals -> middleware::real_ip: auth signals record client_ip
-orm::signals -> tenancy: admin signals note org_host routing writes
-sql -> api::openapi: impl OpenApiSchema for ForeignKey (P6 moves it)
-sql -> tenancy: impl SqlExecutor/TempHost for DatabaseConn (P6 moves it)
-core::task_context -> i18n: snapshots the i18n timezone task-local
+orm::signals -> middleware::real_ip: public signals::auth::meta_from_parts (admin) reads the client IP the real_ip layer stored
 templates::views -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
-core::validators -> email: email validator uses email::parseaddr
 api::viewset -> tenancy::extractors: TenantRejection lives in the app layer
 api::viewset -> tenancy: org_host claims/Principal/Org live in tenancy (public-homes split)
-core::tenant -> tenancy: RequestTenant::resolve falls back to the mounted tenant context's resolver
-core::tenant -> tenancy::extractors: RequestTenant::unmounted asks whether a tenant context is mounted
 middleware::atomic_request -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::hmac_auth -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::principal -> mcp: an agent principal reads McpAgent

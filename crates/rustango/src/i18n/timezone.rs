@@ -49,12 +49,8 @@ use chrono::{DateTime, FixedOffset, Utc};
 #[cfg(feature = "template_views")]
 use chrono::TimeZone;
 
-tokio::task_local! {
-    /// The active timezone for this request / task. `None` (no
-    /// task-local set) means "fall back to UTC" — i.e. behave as
-    /// if no override is active.
-    pub(crate) static ACTIVE_TZ: FixedOffset;
-}
+// Declared in `core::task_context`, which carries it into spawned work.
+pub(crate) use crate::core::task_context::ACTIVE_TZ;
 
 /// The active timezone for the current task. Returns `UTC` when no
 /// override has been installed via [`with_offset`].
@@ -67,12 +63,6 @@ pub fn current_offset() -> FixedOffset {
     ACTIVE_TZ
         .try_with(|tz| *tz)
         .unwrap_or_else(|_| FixedOffset::east_opt(0).expect("UTC offset"))
-}
-
-/// The override in force, or `None` when none is: unlike
-/// [`current_offset`], "no override" is not UTC.
-pub(crate) fn active_override() -> Option<FixedOffset> {
-    ACTIVE_TZ.try_with(|tz| *tz).ok()
 }
 
 /// Run `future` with the active timezone temporarily set to
