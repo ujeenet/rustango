@@ -92,7 +92,7 @@ reintroduce it on develop rather than a silent deletion.
 ```bash
 cargo publish -p rustango-macros
 cargo publish -p rustango
-cargo publish -p rustango-orm-macros
+cargo publish -p rustango-orm-macros   # deprecated: last release is 0.90; skip from 1.0.0
 cargo publish -p cargo-rustango
 ```
 

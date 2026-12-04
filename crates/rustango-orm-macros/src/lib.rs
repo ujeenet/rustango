@@ -1,3 +1,7 @@
+//! **Deprecated:** use `rustango::{Model, Form, embed_migrations}` instead.
+//! This crate only re-exports them from `rustango-macros`; 0.90 is its last
+//! release.
+//!
 //! Proc-macros for the standalone `rustango-orm` crate — carve-out
 //! of [`rustango-macros`](https://docs.rs/rustango-macros).
 //!

@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Deprecated
+
+- `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.
+
 ## [0.80.0] — 2026-12-04
 
 ### Added
