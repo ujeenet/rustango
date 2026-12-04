@@ -893,6 +893,7 @@ fn protected_routes(
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router {
     ROUTER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    super::helpers::warn_omitted_required_columns();
     let audit_cleanup_path = format!("{audit_path}/cleanup");
     let routes = Router::new()
         .route("/", get(views::index))
