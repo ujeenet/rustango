@@ -36,12 +36,12 @@ trabajo de verdad, el [glosario](glossary.md) lo define en lenguaje llano.
 
 | Herramienta | Para qué | Instalación |
 |---|---|---|
-| Rust 1.88+ | Compilador | <https://rustup.rs> |
+| Rust 1.94+ | Compilador | <https://rustup.rs> |
 | Una base de datos | Esta guía usa Postgres | ver [Elegir base de datos](#elegir-base-de-datos) abajo |
 | `psql` (opcional) | Inspeccionar la BD | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 ### Elegir base de datos

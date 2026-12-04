@@ -110,6 +110,8 @@ where
     }
 }
 
+// A derive would require `T: Default`; `Unset` needs no value.
+#[allow(clippy::derivable_impls)]
 impl<T> Default for Auto<T> {
     fn default() -> Self {
         Self::Unset

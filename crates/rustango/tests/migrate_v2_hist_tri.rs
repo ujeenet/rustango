@@ -260,7 +260,7 @@ async fn hist_writes(pool: &Pool) {
         with(f("code", "string"), json!({"max_length": 16, "unique": true})),
         f("n", "i32"),
     ]}));
-    apply(pool, &[], &[up.clone()]).await;
+    apply(pool, &[], std::slice::from_ref(&up)).await;
     let (mut ctx, t) = ctx_on(pool, &up).await;
     // i16 widens into i32; i64 does not narrow.
     t.insert(&mut ctx, &[("code", "a".into()), ("n", SqlValue::I16(1))])
@@ -456,7 +456,7 @@ async fn hist_strict_decode_fails_on_a_bad_cell(pool: &Pool) {
     let narrow = snap(json!({"name": "s1_bad", "model": "Bad", "fields": [
         with(f("id", "i64"), json!({"primary_key": true})), f("n", "i16"),
     ]}));
-    apply(pool, &[], &[wide.clone()]).await;
+    apply(pool, &[], std::slice::from_ref(&wide)).await;
     let (mut ctx, w) = ctx_on(pool, &wide).await;
     w.insert(&mut ctx, &[("id", 1_i64.into()), ("n", 100_000_i64.into())])
         .await

@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
 - `rustango-orm-macros` is deprecated and 0.90 is its last release: drop the dependency and write `use rustango::{Form, Model};` (same macros).
 
 ---

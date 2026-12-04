@@ -10,18 +10,6 @@ use serde_json::Value;
 use super::domain::{DomainRule, EmailAddr, PolicyError};
 use super::{Identity, SignupMode, UsernameClash, UsernameFrom};
 
-impl Default for UsernameFrom {
-    fn default() -> Self {
-        Self::EmailLocal
-    }
-}
-
-impl Default for UsernameClash {
-    fn default() -> Self {
-        Self::Suffix
-    }
-}
-
 /// Longest role name (`Role::name`).
 const MAX_ROLE_NAME: usize = 150;
 

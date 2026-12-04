@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
+
 ### Deprecated
 
 - `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.

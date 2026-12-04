@@ -1,6 +1,6 @@
 # Monthly, one grouped PR per ecosystem (examples apart), at most three
 # open: each PR runs the full CI matrix. Major bumps are planned by hand (they need code changes and
-# must keep the Rust 1.88 floor), so they are ignored here.
+# must keep the Rust 1.94 floor), so they are ignored here.
 version: 2
 updates:
   - package-ecosystem: cargo

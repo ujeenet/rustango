@@ -36,12 +36,12 @@ steht auch für sich. Wo ein Begriff echte Arbeit leistet, erklärt ihn das
 
 | Werkzeug | Wofür | Installation |
 |---|---|---|
-| Rust 1.88+ | Compiler | <https://rustup.rs> |
+| Rust 1.94+ | Compiler | <https://rustup.rs> |
 | Eine Datenbank | Diese Anleitung nutzt Postgres | siehe [Datenbank wählen](#datenbank-wählen) unten |
 | `psql` (optional) | DB inspizieren | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 ### Datenbank wählen

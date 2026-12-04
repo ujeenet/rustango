@@ -4040,7 +4040,7 @@ mod sql_type_tests {
         }
         let err = render(&[index(&["code", "note"])], &fits, &crate::sql::MySql).unwrap_err();
         assert!(err.contains("t_idx"), "{err}");
-        render(&[unique.clone()], &fits, &crate::sql::MySql).unwrap();
+        render(std::slice::from_ref(&unique), &fits, &crate::sql::MySql).unwrap();
         render(&[unique], &snap(10, 10, 769), &crate::sql::MySql).unwrap_err();
         render(&[create, index(&["note"])], &fits, &crate::sql::MySql).unwrap();
     }

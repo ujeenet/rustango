@@ -176,7 +176,7 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
     let bytes = integer_part.as_bytes();
     let mut out = String::with_capacity(bytes.len() + bytes.len() / 3 + frac_part.len() + 1);
     for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(fmt.group);
         }
         out.push(*b as char);

@@ -990,7 +990,10 @@ mod parser_tests {
     fn group_children_are_units() {
         let g = GROUPS[0];
         let (a, b) = (format!("{g}::a"), format!("{g}::b"));
-        assert_eq!(refs(&format!("use crate::{g}::a::X;"), 1), [a.clone()]);
+        assert_eq!(
+            refs(&format!("use crate::{g}::a::X;"), 1),
+            std::slice::from_ref(&a)
+        );
         assert_eq!(refs(&format!("use crate::{g}::Item;"), 1), [g.to_owned()]);
         assert_eq!(
             refs(&format!("use crate::{g}::{{a, b::Y, Item}};"), 1),
@@ -1000,7 +1003,7 @@ mod parser_tests {
             refs(&format!("use crate::{{sql, {g}::b}};"), 1),
             ["sql".to_owned(), b.clone()]
         );
-        assert_eq!(refs("use crate::old_a::X;", 1), [a.clone()]);
+        assert_eq!(refs("use crate::old_a::X;", 1), std::slice::from_ref(&a));
         // From `src/<g>/b.rs`: `super::a` is a sibling, `super::super::sql` the root.
         assert_eq!(
             refs_in("use super::a::X; use super::super::sql::P;", 2, Some(g)),
