@@ -35,6 +35,8 @@ mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
+#[cfg(feature = "tenancy")]
+pub(crate) mod database_conn;
 mod dialect;
 mod error;
 pub(crate) mod executor;

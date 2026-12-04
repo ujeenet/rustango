@@ -165,6 +165,18 @@ static POST_SAVE: Channel<AdminSaveContext> = Channel::new();
 static PRE_DELETE: Channel<AdminDeleteContext> = Channel::new();
 static POST_DELETE: Channel<AdminDeleteContext> = Channel::new();
 
+/// Runs for every admin write before its post-save/post-delete receivers,
+/// with the table written. Registered by the layer that caches that table.
+pub(crate) struct AdminWriteHook(pub(crate) fn(&str));
+
+inventory::collect!(AdminWriteHook);
+
+fn admin_written(table: &str) {
+    for hook in inventory::iter::<AdminWriteHook> {
+        (hook.0)(table);
+    }
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 fn next_id() -> ReceiverId {
     ReceiverId(NEXT_ID.fetch_add(1, Ordering::Relaxed))
@@ -204,8 +216,7 @@ pub fn disconnect_admin_post_save(id: ReceiverId) {
 
 pub async fn send_admin_post_save(ctx: AdminSaveContext) {
     // Every admin write ends here: bulk, inline and custom actions too.
-    #[cfg(feature = "tenancy")]
-    crate::tenancy::org_host::routing_written(ctx.table);
+    admin_written(ctx.table);
     POST_SAVE.send(ctx).await;
 }
 
@@ -242,8 +253,7 @@ pub fn disconnect_admin_post_delete(id: ReceiverId) {
 }
 
 pub async fn send_admin_post_delete(ctx: AdminDeleteContext) {
-    #[cfg(feature = "tenancy")]
-    crate::tenancy::org_host::routing_written(ctx.table);
+    admin_written(ctx.table);
     POST_DELETE.send(ctx).await;
 }
 

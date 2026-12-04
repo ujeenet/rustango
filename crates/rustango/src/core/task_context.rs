@@ -13,7 +13,7 @@
 //! | task-local | copied? | why |
 //! |---|---|---|
 //! | `audit::AUDIT_SOURCE` (+ its tenant binding) | yes | who triggered the work |
-//! | `i18n::timezone::ACTIVE_TZ` | yes | a formatting preference |
+//! | `ACTIVE_TZ` (the `i18n::timezone` override) | yes | a formatting preference |
 //! | `sql::executor::atomic::BLOCK` | **no** | the caller's live transaction and its on-commit queue |
 //! | `signals::SUPPRESS_SIGNALS` | **no** | `save_quietly` must not silence a job days later |
 //! | `admin::session::CURRENT_SESSION`, `CURRENT_CSRF_TOKEN` | **no** | belong to one request |
@@ -45,6 +45,18 @@
 
 use crate::orm::audit::{AuditSource, CapturedSource};
 
+tokio::task_local! {
+    /// The active timezone for this request / task (`i18n::timezone`).
+    /// Not set means no override: render in UTC.
+    pub(crate) static ACTIVE_TZ: chrono::FixedOffset;
+}
+
+/// The timezone override in force, or `None` when none is: "no override"
+/// is not UTC.
+pub(crate) fn active_override() -> Option<chrono::FixedOffset> {
+    ACTIVE_TZ.try_with(|tz| *tz).ok()
+}
+
 /// A snapshot of the ambient context worth carrying into deferred work.
 ///
 /// Capture at the point work is *handed off* (enqueue), not where it
@@ -61,7 +73,7 @@ impl TaskContext {
     pub fn capture() -> Self {
         Self {
             source: CapturedSource::capture(),
-            offset: crate::i18n::timezone::active_override(),
+            offset: active_override(),
         }
     }
 
@@ -117,7 +129,7 @@ impl TaskContext {
     {
         let fut = async move {
             match self.offset {
-                Some(offset) => crate::i18n::timezone::with_offset(offset, fut).await,
+                Some(offset) => ACTIVE_TZ.scope(offset, fut).await,
                 None => fut.await,
             }
         };
@@ -179,7 +191,7 @@ impl Inherited {
             source: grab(&crate::orm::audit::AUDIT_SOURCE),
             source_tenant: grab(&crate::orm::audit::SOURCE_TENANT),
             write_tenant: grab(&crate::orm::audit::WRITE_TENANT),
-            offset: crate::i18n::timezone::active_override(),
+            offset: active_override(),
             #[cfg(feature = "signals")]
             quiet: grab(&crate::orm::signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]
@@ -194,7 +206,7 @@ impl Inherited {
         let fut = scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, fut);
         let fut = scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, fut);
         let fut = scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, fut);
-        let fut = scoped(&crate::i18n::timezone::ACTIVE_TZ, self.offset, fut);
+        let fut = scoped(&ACTIVE_TZ, self.offset, fut);
         #[cfg(feature = "signals")]
         let fut = scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, fut);
         #[cfg(feature = "_http_layers")]
@@ -213,7 +225,7 @@ impl Inherited {
         let f = move || sync_scoped(&crate::orm::audit::AUDIT_SOURCE, self.source, f);
         let f = move || sync_scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, f);
         let f = move || sync_scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, f);
-        let f = move || sync_scoped(&crate::i18n::timezone::ACTIVE_TZ, self.offset, f);
+        let f = move || sync_scoped(&ACTIVE_TZ, self.offset, f);
         #[cfg(feature = "signals")]
         let f = move || sync_scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, f);
         #[cfg(feature = "_http_layers")]
@@ -280,12 +292,7 @@ mod tests {
         assert!(ctx.source().is_none());
         assert!(ctx.offset.is_none());
         let (token, tz) = ctx
-            .install(async {
-                (
-                    current_source().as_token(),
-                    crate::i18n::timezone::active_override(),
-                )
-            })
+            .install(async { (current_source().as_token(), super::active_override()) })
             .await;
         assert_eq!(token, "system");
         assert_eq!(tz, None);

@@ -79,16 +79,38 @@ pub(super) async fn audit_cleanup_cmd<W: Write>(
             }
         }
     }
-    let configured = if days.is_none() && keep_last.is_none() {
-        crate::orm::audit::Retention::configured_days().map_err(MigrateError::Validation)?
-    } else {
-        None
-    };
-    let rule = crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
-        .map_err(MigrateError::Validation)?;
+    let rule = audit_retention(days, keep_last, yes).map_err(MigrateError::Validation)?;
     let deleted = rule.prune(pool).await?;
     writeln!(w, "audit-cleanup done: deleted={deleted}")?;
     Ok(())
+}
+
+/// The `audit-cleanup` rule from its flags; with neither flag, from
+/// `[audit] retention_days` (no config files means none).
+pub(crate) fn audit_retention(
+    days: Option<i64>,
+    keep_last: Option<i64>,
+    yes: bool,
+) -> Result<crate::orm::audit::Retention, String> {
+    let configured = if days.is_none() && keep_last.is_none() {
+        configured_retention_days()?
+    } else {
+        None
+    };
+    crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
+}
+
+fn configured_retention_days() -> Result<Option<i64>, String> {
+    #[cfg(feature = "config")]
+    {
+        match crate::config::Settings::load_from_env() {
+            Ok(s) => Ok(s.audit.retention_days.map(i64::from)),
+            Err(e) if e.is_missing_config() => Ok(None),
+            Err(e) => Err(format!("audit-cleanup: {e}")),
+        }
+    }
+    #[cfg(not(feature = "config"))]
+    Ok(None)
 }
 
 /// `manage prune [--model <name>] [--except <name>] [--pretend]` —

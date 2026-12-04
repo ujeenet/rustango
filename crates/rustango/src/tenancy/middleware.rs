@@ -69,6 +69,23 @@ pub(crate) async fn request_org(
     Some(MountedTenantContext::of(ext)?.resolve(parts).await)
 }
 
+inventory::submit! {
+    crate::core::tenant::MountedResolver { resolve: resolve_mounted, mounted: is_mounted }
+}
+
+/// [`request_org`] for `core::tenant::RequestTenant`, which cannot name
+/// [`TenancyError`].
+fn resolve_mounted(parts: &Parts) -> Option<crate::core::tenant::Resolving<'_>> {
+    let ctx = MountedTenantContext::of(&parts.extensions)?;
+    Some(Box::pin(async move {
+        ctx.resolve(parts).await.map_err(|e| e.to_string())
+    }))
+}
+
+fn is_mounted(ext: &axum::http::Extensions) -> bool {
+    MountedTenantContext::of(ext).is_some()
+}
+
 /// Signing keys and registry pool of the mounted tenant context.
 pub(crate) struct SessionKeys<'a> {
     pub session: &'a crate::tenancy::session::SessionSecret,

@@ -38,6 +38,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+#[cfg(feature = "signals")]
+pub(crate) mod changed;
+#[cfg(feature = "signals")]
+use changed::{M2mAction, M2mChangedContext};
+
 use super::error::ExecError;
 use super::{FlatScalar, Pool};
 use crate::core::{
@@ -104,7 +109,7 @@ impl M2MManager {
         // (#1208) — these statements were unconditional while the module is not.
         #[cfg(feature = "signals")]
         self.signal(
-            crate::orm::signals::m2m::M2mAction::Add,
+            M2mAction::Add,
             src,
             vec![dst.clone()],
             SetDiff {
@@ -131,7 +136,7 @@ impl M2MManager {
         // #410 — fire m2m_changed after successful junction-row remove.
         #[cfg(feature = "signals")]
         self.signal(
-            crate::orm::signals::m2m::M2mAction::Remove,
+            M2mAction::Remove,
             src,
             vec![dst.clone()],
             SetDiff {
@@ -182,8 +187,7 @@ impl M2MManager {
         };
         // `dst_pks` is the new full set (may be empty when `set([])` was called).
         #[cfg(feature = "signals")]
-        self.signal(crate::orm::signals::m2m::M2mAction::Set, src, dsts, diff)
-            .await;
+        self.signal(M2mAction::Set, src, dsts, diff).await;
         #[cfg(not(feature = "signals"))]
         let _ = diff;
         Ok(())
@@ -200,13 +204,8 @@ impl M2MManager {
             return Ok(());
         }
         #[cfg(feature = "signals")]
-        self.signal(
-            crate::orm::signals::m2m::M2mAction::Clear,
-            src,
-            Vec::new(),
-            SetDiff::default(),
-        )
-        .await;
+        self.signal(M2mAction::Clear, src, Vec::new(), SetDiff::default())
+            .await;
         Ok(())
     }
 
@@ -233,21 +232,23 @@ impl M2MManager {
     #[cfg(feature = "signals")]
     async fn signal(
         &self,
-        action: crate::orm::signals::m2m::M2mAction,
+        action: M2mAction,
         src: SqlValue,
         dst_pks: Vec<SqlValue>,
         diff: SetDiff,
     ) {
-        let ctx = crate::orm::signals::m2m::M2mChangedContext::new(
-            action,
-            self.through,
-            self.src_col,
-            self.dst_col,
-            src,
-            dst_pks,
-        )
-        .with_diff(diff.added, diff.removed);
-        crate::orm::signals::m2m::send_m2m_changed(ctx).await;
+        changed::emit(|| {
+            M2mChangedContext::new(
+                action,
+                self.through,
+                self.src_col,
+                self.dst_col,
+                src,
+                dst_pks,
+            )
+            .with_diff(diff.added, diff.removed)
+        })
+        .await;
     }
 
     /// The manager does not name its source (a new pub field would break
@@ -781,24 +782,20 @@ impl GenericM2MManager {
     /// optional `signals` module, so the signature itself cannot exist without
     /// the feature.
     #[cfg(feature = "signals")]
-    async fn signal(
-        &self,
-        action: crate::orm::signals::m2m::M2mAction,
-        ct: i64,
-        dst_pks: Vec<SqlValue>,
-        diff: SetDiff,
-    ) {
-        let ctx = crate::orm::signals::m2m::M2mChangedContext::new(
-            action,
-            self.through,
-            self.pk_col,
-            self.dst_col,
-            self.src_pk.clone(),
-            dst_pks,
-        )
-        .with_content_type(ct)
-        .with_diff(diff.added, diff.removed);
-        crate::orm::signals::m2m::send_m2m_changed(ctx).await;
+    async fn signal(&self, action: M2mAction, ct: i64, dst_pks: Vec<SqlValue>, diff: SetDiff) {
+        changed::emit(|| {
+            M2mChangedContext::new(
+                action,
+                self.through,
+                self.pk_col,
+                self.dst_col,
+                self.src_pk.clone(),
+                dst_pks,
+            )
+            .with_content_type(ct)
+            .with_diff(diff.added, diff.removed)
+        })
+        .await;
     }
 
     /// Related PKs linked to this instance (scoped to its content type),
@@ -831,7 +828,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::orm::signals::m2m::M2mAction::Add,
+            M2mAction::Add,
             ct,
             vec![dst.clone()],
             SetDiff {
@@ -858,7 +855,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::orm::signals::m2m::M2mAction::Remove,
+            M2mAction::Remove,
             ct,
             vec![dst.clone()],
             SetDiff {
@@ -914,8 +911,7 @@ impl GenericM2MManager {
             return Ok(());
         };
         #[cfg(feature = "signals")]
-        self.signal(crate::orm::signals::m2m::M2mAction::Set, ct, dsts, diff)
-            .await;
+        self.signal(M2mAction::Set, ct, dsts, diff).await;
         #[cfg(not(feature = "signals"))]
         let _ = (ct, diff);
         Ok(())
@@ -931,13 +927,8 @@ impl GenericM2MManager {
             return Ok(());
         }
         #[cfg(feature = "signals")]
-        self.signal(
-            crate::orm::signals::m2m::M2mAction::Clear,
-            ct,
-            Vec::new(),
-            SetDiff::default(),
-        )
-        .await;
+        self.signal(M2mAction::Clear, ct, Vec::new(), SetDiff::default())
+            .await;
         #[cfg(not(feature = "signals"))]
         let _ = ct;
         Ok(())

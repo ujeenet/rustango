@@ -78,12 +78,7 @@ where
         }
     }
 
-    let configured = if days.is_none() && keep_last.is_none() {
-        crate::orm::audit::Retention::configured_days().map_err(TenancyError::Validation)?
-    } else {
-        None
-    };
-    let rule = crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
+    let rule = crate::manage::migrate::audit_retention(days, keep_last, yes)
         .map_err(TenancyError::Validation)?;
 
     if registry_only && tenant_slug.is_some() {

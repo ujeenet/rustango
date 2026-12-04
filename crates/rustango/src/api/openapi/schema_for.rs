@@ -169,6 +169,15 @@ impl<T: OpenApiSchema> OpenApiSchema for crate::sql::Auto<T> {
     }
 }
 
+/// A foreign key is documented as its key's type (#1454) — an
+/// `integer`, not an object — which is what the endpoint accepts and
+/// returns.
+impl<T, K: OpenApiSchema> OpenApiSchema for crate::sql::ForeignKey<T, K> {
+    fn openapi_schema() -> Schema {
+        K::openapi_schema()
+    }
+}
+
 // The PG column wrappers serialize as their inner JSON shape.
 impl<T: OpenApiSchema> OpenApiSchema for crate::sql::Array<T> {
     fn openapi_schema() -> Schema {

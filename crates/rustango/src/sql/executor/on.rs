@@ -1244,22 +1244,22 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
 macro_rules! database_conn_executor {
     ($feature:literal, $db:ty, $rows:ident, $exec:ident, $variant:ident, $dialect:path) => {
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl sealed::Reusable for &mut crate::tenancy::DatabaseConn<$db> {}
+        impl sealed::Reusable for &mut crate::sql::database_conn::DatabaseConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl ReusableExecutor for &mut crate::tenancy::DatabaseConn<$db> {
+        impl ReusableExecutor for &mut crate::sql::database_conn::DatabaseConn<$db> {
             type Exec<'a>
-                = &'a mut crate::tenancy::DatabaseConn<$db>
+                = &'a mut crate::sql::database_conn::DatabaseConn<$db>
             where
                 Self: 'a;
 
-            fn again(&mut self) -> &mut crate::tenancy::DatabaseConn<$db> {
+            fn again(&mut self) -> &mut crate::sql::database_conn::DatabaseConn<$db> {
                 self
             }
         }
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> sealed::Sealed<'c> for &'c mut crate::tenancy::DatabaseConn<$db> {}
+        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> SqlExecutor<'c> for &'c mut crate::tenancy::DatabaseConn<$db> {
+        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {
             fn dialect(&self) -> &'static dyn Dialect {
                 $dialect
             }

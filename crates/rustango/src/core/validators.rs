@@ -316,13 +316,13 @@ pub fn is_email(s: &str) -> bool {
 /// pass [`validate_email`].
 ///
 /// Gated on the `email` feature since the implementation routes
-/// through `crate::email::parseaddr`. Operators on a non-`email`
+/// through `email::parseaddr`. Operators on a non-`email`
 /// build can still parse + validate manually by hand-rolling
 /// the `Name <addr>` split themselves and passing the address
 /// through [`validate_email`].
 #[cfg(feature = "email")]
 pub fn validate_email_with_name(s: &str) -> Result<(), ValidationError> {
-    let (_name, address) = crate::email::parseaddr(s);
+    let (_name, address) = super::email_address::parseaddr(s);
     validate_email(&address)
 }
 

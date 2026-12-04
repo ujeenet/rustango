@@ -64,90 +64,7 @@ pub type ReceiverFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReceiverId(u64);
 
-/// Which change caused the signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum M2mAction {
-    /// One destination added, through `M2MManager::add_pool`.
-    Add,
-    /// One destination removed, through `M2MManager::remove_pool`.
-    Remove,
-    /// The whole set replaced, through `M2MManager::set`.
-    Set,
-    /// Every destination removed, through `M2MManager::clear`.
-    Clear,
-}
-
-/// What an `m2m_changed` receiver gets. Build one with [`Self::new`].
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct M2mChangedContext {
-    pub action: M2mAction,
-    /// Name of the junction table, such as `"post_tags"`.
-    pub through: &'static str,
-    /// The column pointing at the source model. It tells relations
-    /// apart when one junction table holds several.
-    pub src_col: &'static str,
-    /// The column pointing at the target model.
-    pub dst_col: &'static str,
-    /// Primary key of the source row that changed, as bound (#1926).
-    pub src_pk: crate::core::SqlValue,
-    /// The destination keys involved, as bound (#1950). One id for `Add`
-    /// and `Remove`, the new set for `Set`, and empty for `Clear`.
-    pub dst_pks: Vec<crate::core::SqlValue>,
-    /// The owner's content type id for a generic M2M; `None` otherwise.
-    pub content_type_id: Option<i64>,
-    /// Keys newly linked: the id for `Add`, the new ones for `Set`.
-    /// Empty for a `Set` whose old keys could not be read.
-    pub added: Vec<crate::core::SqlValue>,
-    /// Keys unlinked: the id for `Remove`, the dropped ones for `Set`.
-    /// Empty for `Clear`, and for a `Set` whose old keys could not be read.
-    pub removed: Vec<crate::core::SqlValue>,
-}
-
-impl M2mChangedContext {
-    /// A context with no content type and an empty added/removed diff.
-    #[must_use]
-    pub fn new(
-        action: M2mAction,
-        through: &'static str,
-        src_col: &'static str,
-        dst_col: &'static str,
-        src_pk: crate::core::SqlValue,
-        dst_pks: Vec<crate::core::SqlValue>,
-    ) -> Self {
-        Self {
-            action,
-            through,
-            src_col,
-            dst_col,
-            src_pk,
-            dst_pks,
-            content_type_id: None,
-            added: Vec::new(),
-            removed: Vec::new(),
-        }
-    }
-
-    /// Set the generic owner's content type id.
-    #[must_use]
-    pub fn with_content_type(mut self, id: i64) -> Self {
-        self.content_type_id = Some(id);
-        self
-    }
-
-    /// Set the keys linked and unlinked by this change.
-    #[must_use]
-    pub fn with_diff(
-        mut self,
-        added: Vec<crate::core::SqlValue>,
-        removed: Vec<crate::core::SqlValue>,
-    ) -> Self {
-        self.added = added;
-        self.removed = removed;
-        self
-    }
-}
+pub use crate::sql::m2m::changed::{M2mAction, M2mChangedContext};
 
 // ---------------------------------------------------------------- Internal storage
 
@@ -202,7 +119,9 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let boxed: ChangedReceiver = Arc::new(move |ctx| Box::pin(receiver(ctx)));
-    insert_receiver(boxed)
+    let id = insert_receiver(boxed);
+    crate::sql::m2m::changed::install(dispatch);
+    id
 }
 
 /// Remove an `m2m_changed` receiver.
@@ -213,13 +132,26 @@ pub fn disconnect_m2m_changed(id: ReceiverId) -> bool {
 /// Send `m2m_changed`. [`crate::sql::M2MManager`] calls this; it is
 /// public so tests and custom dispatch can too.
 pub async fn send_m2m_changed(ctx: M2mChangedContext) {
+    if let Some(send) = dispatch(ctx) {
+        send.await;
+    }
+}
+
+/// The receivers' run for `ctx`, read now in the sender's task; `None`
+/// when signals are off or nobody listens.
+fn dispatch(ctx: M2mChangedContext) -> Option<ReceiverFuture> {
     if super::signals_suppressed() {
-        return;
+        return None;
     }
     let receivers: Vec<ChangedReceiver> = snapshot();
-    for r in receivers {
-        r(ctx.clone()).await;
+    if receivers.is_empty() {
+        return None;
     }
+    Some(Box::pin(async move {
+        for r in receivers {
+            r(ctx.clone()).await;
+        }
+    }))
 }
 
 /// Remove every `m2m_changed` receiver. Mostly for resetting state
