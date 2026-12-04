@@ -3366,15 +3366,27 @@ impl CompositeFkRef {
         }
     }
 
-    /// Whether one of `earlier` retypes or resizes a column of it or of its
-    /// target, which may have moved it off ([`MoveFks`]).
-    fn moved_by(&self, earlier: &[Operation]) -> bool {
+    /// Whether an op before `ops[at]` retypes, resizes or renames a column of
+    /// it or of its target with a [`MoveFks`], which moved it off.
+    fn moved_by(
+        &self,
+        ops: &[Operation],
+        at: usize,
+        after: &SchemaSnapshot,
+        dialect: &dyn crate::sql::Dialect,
+    ) -> bool {
         use super::SchemaChange as SC;
+        let earlier = &ops[..at];
         earlier.iter().enumerate().any(|(i, op)| match op {
             Operation::Schema(
                 SC::AlterColumnType { table, column, .. }
-                | SC::AlterColumnMaxLength { table, column, .. },
-            ) => {
+                | SC::AlterColumnMaxLength { table, column, .. }
+                | SC::RenameColumn {
+                    table,
+                    new_column: column,
+                    ..
+                },
+            ) if !is_rename(op) || rename_moves_fks(ops, i, after, dialect) => {
                 let rest = &earlier[i + 1..];
                 let t = super::rebuild::name_at_end(table, rest);
                 let c = super::rebuild::columns_at_end(table, std::slice::from_ref(column), rest);
@@ -3446,7 +3458,7 @@ fn render_step(
     let mut drop_composite_fks: Vec<CompositeFkRef> = match change {
         SC::DropCompositeFk { table, name } if dialect.foreign_key_columns_sql().is_some() => {
             let mut fk = CompositeFkRef::at(table, name, before, earlier);
-            fk.moved = fk.moved_by(earlier);
+            fk.moved = at_op.is_some_and(|at| fk.moved_by(ops, at, after, dialect));
             vec![fk]
         }
         _ => Vec::new(),
@@ -3579,20 +3591,10 @@ fn render_step(
     // A rename keeps the FK's old name, so its managed FK comes back under the new one,
     // with the names at the end, once the column's last rename ran. Its other FKs move
     // with it, as the catalog has them.
-    let renamed_fk = match change {
-        SC::RenameColumn {
-            table, new_column, ..
-        } if !dialect.inline_fks_in_create_table()
-            && !fk_readded_later(table, new_column, later, dialect) =>
-        {
-            let end = super::rebuild::name_at_end(table, later);
-            let at_end =
-                super::rebuild::columns_at_end(table, std::slice::from_ref(new_column), later);
-            super::diff::column_fk_sql(after, &end, &at_end[0], dialect, schema)
-                .map_err(MigrateError::Validation)?
-                .filter(|_| at_end[0] == *new_column)
-        }
-        _ => None,
+    let renamed_fk = match renamed_fk_column(change, later, after, dialect) {
+        Some((end, column)) => super::diff::column_fk_sql(after, &end, &column, dialect, schema)
+            .map_err(MigrateError::Validation)?,
+        None => None,
     };
     let drop_fks = match change {
         SC::DropColumn { table, column } | SC::AlterFkOnDelete { table, column, .. } => {
@@ -3615,7 +3617,7 @@ fn render_step(
     let move_fks = match change {
         SC::RenameColumn {
             table, old_column, ..
-        } if renamed_fk.is_some() && dialect.moved_foreign_keys_sql().is_some() => {
+        } if at_op.is_some_and(|at| rename_moves_fks(ops, at, after, dialect)) => {
             at_op.map(|at| {
                 Box::new(MoveFks::new(
                     table,
@@ -4417,6 +4419,45 @@ fn referencing_columns(snap: &SchemaSnapshot, table: &str, column: &str) -> Vec<
         .filter(|(_, (to, _))| *to == table)
         .map(|(m, (_, c))| (m.through.clone(), c.clone()));
     fields.chain(junctions).collect()
+}
+
+/// The column, under the names at the end, whose managed FK rename `change`
+/// re-adds itself: after the column's last rename, unless a later op does.
+fn renamed_fk_column(
+    change: &super::SchemaChange,
+    later: &[Operation],
+    after: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> Option<(String, String)> {
+    let super::SchemaChange::RenameColumn {
+        table, new_column, ..
+    } = change
+    else {
+        return None;
+    };
+    if dialect.inline_fks_in_create_table() || fk_readded_later(table, new_column, later, dialect)
+    {
+        return None;
+    }
+    let end = super::rebuild::name_at_end(table, later);
+    let column = super::rebuild::columns_at_end(table, std::slice::from_ref(new_column), later)
+        .remove(0);
+    (column == *new_column && super::diff::column_fk_target(after, &end, &column, dialect).is_some())
+        .then_some((end, column))
+}
+
+/// Whether rename `ops[at]` moves its column's FKs off with a [`MoveFks`].
+fn rename_moves_fks(
+    ops: &[Operation],
+    at: usize,
+    after: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+) -> bool {
+    let Operation::Schema(change) = &ops[at] else {
+        return false;
+    };
+    dialect.moved_foreign_keys_sql().is_some()
+        && renamed_fk_column(change, &ops[at + 1..], after, dialect).is_some()
 }
 
 /// Whether one of `later` re-adds the FK of `table.column`, so a rename
@@ -6358,6 +6399,62 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(found, ["item_p1_fkey"]);
+    }
+
+    /// A composite FK an earlier rename of its FK column moved off counts as
+    /// moved, so its later drop finding nothing is not an error.
+    #[test]
+    fn rename_of_an_fk_column_moves_its_composite_fk() {
+        use crate::migrate::{Operation, SchemaChange as SC, SchemaSnapshot};
+        let snap = |org: &str, composite: bool| -> SchemaSnapshot {
+            let col = |c: &str| {
+                serde_json::json!({ "name": c, "column": c, "ty": "i64",
+                    "nullable": false, "primary_key": c == "id" })
+            };
+            let mut fk = col(org);
+            fk["fk"] = serde_json::json!({ "kind": "fk", "to": "org", "on": "id" });
+            let mut child = serde_json::json!({ "name": "member", "model": "Member",
+                "fields": [col("id"), fk, col("b")] });
+            if composite {
+                child["composite_fks"] = serde_json::json!([{ "name": "ob", "to": "org",
+                    "from": [org, "b"], "on": ["id", "b"] }]);
+            }
+            serde_json::from_value(serde_json::json!({ "tables": [
+                { "name": "org", "model": "Org", "fields": [col("id"), col("b")] }, child],
+                "indexes": [{ "name": "org_id_b", "table": "org",
+                    "columns": ["id", "b"], "unique": true }] }))
+            .unwrap()
+        };
+        let (before, after) = (snap("org", true), snap("organization", false));
+        let rename = Operation::Schema(SC::RenameColumn {
+            table: "member".into(),
+            old_column: "org".into(),
+            new_column: "organization".into(),
+        });
+        let drop = Operation::Schema(SC::DropCompositeFk {
+            table: "member".into(),
+            name: "ob".into(),
+        });
+        let moved = |ops: &[Operation], dialect: &dyn crate::sql::Dialect| {
+            let Operation::Schema(change) = ops.last().unwrap() else {
+                unreachable!()
+            };
+            let step = super::render_step(
+                change,
+                ops,
+                &before,
+                &after,
+                dialect,
+                None,
+                &super::EmptyTables::default(),
+            )
+            .unwrap();
+            step.drop_composite_fks[0].moved
+        };
+        let both = [rename, drop.clone()];
+        assert!(moved(&both, &crate::sql::MySql), "MySQL");
+        assert!(moved(&both, &crate::sql::Postgres), "PG");
+        assert!(!moved(&[drop], &crate::sql::MySql), "no rename, not moved");
     }
 
     /// #2326 — a composite FK only the dropped index serves comes off around it,

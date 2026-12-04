@@ -19,10 +19,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
 - The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
 - JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
+- `JwtBackend` checks revocations by default in the same registry store (one primary-key `EXISTS` per authenticated request) and stamps a `jti` on every token it issues; outside a tenant request it refuses tokens with a `jti` until given a store.
 - The permission API takes typed ids: `UserId` and `RoleId` (in `tenancy::permissions`) instead of `i64`, so swapped user and role arguments no longer compile. `create_role_pool`, `get_or_create_role_pool` and `user_roles_pool` return `RoleId`.
 - `query_counter` lives in `sql` (`rustango::sql::query_counter`), since every query bumps it; `test_assertions::query_counter` re-exports it.
 
-- `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend (a Postgres build injected `sqlx::PgPool`).
+- `Cli::api()` handlers get `Extension<rustango::sql::Pool>` on every backend; a Postgres build still injects the deprecated `sqlx::PgPool` too, until 0.90.0.
 - `TenantPool::Schema { registry }` holds an opaque `RegistryPool`: app code sees only the schema name.
 - Root modules moved into groups (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`; `errors` is now `http::error_pages`, `http_methods` `http::methods`, `http_query` `http::query_string`), and small ones folded into `core`, `query`, `cache`, `email`, `jobs`, `storage`, `server` and `tenancy`; tenant context types (`Org`, `TenantSlug`, `RequestTenant`) moved from `tenancy` to `core::tenant`. `User`, `Principal`, `AuthenticatedUser`, `CurrentUser` and the permissions engine moved from `tenancy` to `auth` (`tenancy::permissions` is now `auth::permissions`). `admin::object_permissions::{AdminWrite, AdminSuperuserFields}` moved to `auth::object_permissions`. The migration CLI moved from `migrate::manage` to `manage::migrate`; the `manage` module itself is no longer feature-gated, only its `Cli` part is. The old paths stay as hidden aliases until 1.0.0. UPGRADING lists every move.
 
@@ -35,6 +36,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A migration that renames an FK column and then drops a composite FK on that column no longer fails on MySQL with "not in the catalog" (the rename had already moved the FK off).
 - Engine v1 migrations add back the FKs a key change drops exactly as the catalog had them, in their own schema: MySQL no longer loses FKs no model declares, pointing at a retyped column or on a changed one, and Postgres moves composite FKs on or to a retyped column too. One the migration drops later stays dropped.
 - Engine v1 migrations: renaming a foreign-key column on MySQL and PostgreSQL keeps the FKs no model declares on it (they were dropped), as the catalog had them.
 - A cached HTTP Basic credential is checked against the tenant's SSO password rules on every hit, so switching a user to SSO-only or turning password login off takes effect at once, not after 30 s.

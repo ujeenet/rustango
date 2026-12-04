@@ -751,17 +751,9 @@ pub struct JwtBackend {
     pwf_secret: crate::auth::signed_cookie::SessionSecret,
     /// Token lifetime in seconds for tokens issued via [`JwtBackend::issue`].
     pub ttl_secs: i64,
-    /// Revocation list consulted on every authentication (#1402).
-    ///
-    /// `None` means revocation is not enforced on this backend, which is
-    /// the pre-0.57.3 behaviour and stays the default only because
-    /// turning it on silently would change what an existing deployment's
-    /// tokens do. Set it with [`JwtBackend::with_jti_store`], passing the
-    /// **same** store the issuing [`JwtLifecycle`] holds — two stores
-    /// mean logout writes to one and verification reads the other.
-    jti_store: Option<std::sync::Arc<dyn crate::auth::jti_store::JtiStore>>,
-    /// Set once this backend has warned that revocation is not checked.
-    warned_unchecked: std::sync::atomic::AtomicBool,
+    /// Revocation list consulted on every authentication: the request's
+    /// registry by default, as [`JwtLifecycle`]'s, or [`JwtBackend::with_jti_store`].
+    revocations: super::jwt_lifecycle::Revocations,
     /// Set once this backend has warned about a token with no `iat`.
     warned_legacy: std::sync::atomic::AtomicBool,
 }
@@ -787,47 +779,26 @@ impl JwtBackend {
             pwf_secret: crate::auth::signed_cookie::SessionSecret::from_bytes(secret.clone()),
             secret,
             ttl_secs: 3600,
-            jti_store: None,
-            warned_unchecked: std::sync::atomic::AtomicBool::new(false),
+            revocations: super::jwt_lifecycle::Revocations::registry(),
             warned_legacy: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Enforce revocation on this backend (#1402).
+    /// Swap the revocation store (#1402).
     ///
-    /// Pass the **same** store the issuing
-    /// [`JwtLifecycle`](crate::tenancy::jwt_lifecycle::JwtLifecycle)
-    /// holds. Without
-    /// this, `revoke()` and `/api/auth/logout` write to a blacklist that
-    /// nothing on the authentication path reads — a revoked token keeps
-    /// authenticating until it expires, and a deployment can watch a
-    /// shared Redis store fill with JTIs that all still work.
-    ///
-    /// Without it, a single-login logout and a refresh-replay revoke go
-    /// unseen; a password change and logout-all still end the token (#2247).
-    ///
-    /// Off by default because turning it on changes what an existing
-    /// deployment's live tokens do, which is not a thing to do silently
-    /// in a patch release.
+    /// The default is the registry of the tenant context `require_auth`
+    /// serves the request under, the store a default
+    /// [`JwtLifecycle`](crate::tenancy::jwt_lifecycle::JwtLifecycle) uses;
+    /// outside one every token with a `jti` is refused. Pass the **same**
+    /// store the issuing lifecycle holds: two stores mean logout writes to
+    /// one and verification reads the other.
     #[must_use]
     pub fn with_jti_store(
         mut self,
         store: std::sync::Arc<dyn crate::auth::jti_store::JtiStore>,
     ) -> Self {
-        self.jti_store = Some(store);
+        self.revocations = super::jwt_lifecycle::Revocations::Given(store);
         self
-    }
-
-    /// A revocable token met a backend with no store: say so, once (#1809).
-    fn warn_unchecked_revocation(&self) {
-        use std::sync::atomic::Ordering;
-        if !self.warned_unchecked.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                target: "rustango::tenancy",
-                "JwtBackend has no JTI store, so tokens are not checked for revocation: a \
-                 logged-out token works until it expires; call `with_jti_store`"
-            );
-        }
     }
 
     /// A token from before `iat` was stamped: it cannot be tied to a session.
@@ -892,10 +863,7 @@ impl JwtBackend {
     fn claims(&self, user_id: i64, tenant: Option<&super::TenantSlug>) -> serde_json::Value {
         let now = chrono::Utc::now().timestamp();
         let mut payload = serde_json::json!({"sub": user_id, "exp": self.exp(), "iat": now});
-        // Only a store can revoke a jti; without one it would only warn.
-        if self.jti_store.is_some() {
-            payload["jti"] = super::jwt_lifecycle::random_jti().into();
-        }
+        payload["jti"] = super::jwt_lifecycle::random_jti().into();
         if let (Some(t), Some(claims)) = (tenant, payload.as_object_mut()) {
             super::jwt_lifecycle::write_tenant_claims(claims, t);
         }
@@ -1027,16 +995,15 @@ impl AuthBackend for JwtBackend {
             return Err(AuthError::InvalidToken);
         };
 
-        // Revocation, when a store is wired (#1402). Without this the
-        // blacklist is write-only: `revoke()` and `/api/auth/logout` record
-        // a JTI that nothing ever reads, so a "logged out" token keeps
-        // working for its full remaining life.
-        match (self.jti_store.as_ref(), jti.as_deref()) {
-            (Some(store), Some(jti)) if store.is_used(jti).await => {
+        // Revocation (#1402): the default store binds to this request's registry.
+        // Cost: one indexed EXISTS on the registry per token with a `jti`.
+        if let Some(mounted) = super::extractors::MountedTenantContext::of(&parts.extensions) {
+            self.revocations.bind_registry(&mounted.session_keys().registry);
+        }
+        if let Some(jti) = jti.as_deref() {
+            if self.revocations.store().is_used(jti).await {
                 return Err(AuthError::InvalidToken);
             }
-            (None, Some(_)) => self.warn_unchecked_revocation(),
-            _ => {}
         }
 
         let users = super::auth::User::objects()
@@ -1058,7 +1025,7 @@ impl AuthBackend for JwtBackend {
             (Some(session), _) => {
                 let check = super::auth_routes::SessionCheck {
                     pwf_secret: &self.pwf_secret,
-                    families: self.jti_store.as_deref(),
+                    families: Some(self.revocations.store()),
                     cap_secs: None,
                 };
                 session.admits(&check, &user).await
@@ -1118,34 +1085,68 @@ mod tests {
         );
     }
 
-    /// Authenticate `token` twice on `backend`; count revocation warnings.
-    async fn revocation_warnings(backend: &JwtBackend, token: &str) -> usize {
-        let buf = crate::testkit::CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
-        let _g = tracing::subscriber::set_default(subscriber);
-        let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        for _ in 0..2 {
-            let (parts, ()) = axum::http::Request::builder()
-                .header("authorization", format!("Bearer {token}"))
-                .body(())
-                .unwrap()
-                .into_parts();
-            let _ = backend.authenticate(&parts, &pool).await;
-        }
-        buf.contents().matches("not checked for revocation").count()
-    }
-
-    /// #1809 — a revocable token on a backend without a JTI store is not silent.
+    /// A default backend checks the request's registry for revocations: a
+    /// revoked token is refused, and one with a `jti` outside a tenant request.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_revocable_token_without_a_jti_store_warns_once() {
-        let token = super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32])
-            .issue_pair(42)
-            .access;
-        let backend = JwtBackend::new(vec![7u8; 32]);
-        assert_eq!(revocation_warnings(&backend, &token).await, 1);
+    async fn a_default_backend_sees_revocations_in_the_registry() {
+        use crate::tenancy::extractors::DatabaseTenantContext;
+        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        let key = vec![7u8; 32];
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        crate::testkit::create_tables_for::<crate::auth::User>(&pool)
+            .await
+            .unwrap();
+        crate::testkit::create_tables_for::<crate::tenancy::UsedJti>(&pool)
+            .await
+            .unwrap();
+        let mut user = crate::testkit::user();
+        user.insert(&pool).await.unwrap();
+        let id = *user.id.get().unwrap();
+        let ctx = std::sync::Arc::new(DatabaseTenantContext {
+            pools: std::sync::Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
+                BackendKind::Sqlite,
+            )),
+            resolver: ChainResolver::new(),
+            session_secret: SessionSecret::from_bytes(vec![1; 32]),
+            operator_secret: SessionSecret::from_bytes(vec![2; 32]),
+            registry: pool.clone(),
+        });
+        let backend = JwtBackend::new(key.clone());
+        let check = |token: String| {
+            let (backend, pool, ctx) = (&backend, &pool, ctx.clone());
+            async move {
+                let (mut parts, ()) = axum::http::Request::builder()
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(())
+                    .unwrap()
+                    .into_parts();
+                parts.extensions.insert(ctx);
+                backend.authenticate(&parts, pool).await.map(|u| u.map(|u| u.id))
+            }
+        };
+        assert_eq!(check(backend.issue(id)).await.ok(), Some(Some(id)));
+
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key);
+        lifecycle.bind_registry(&pool);
+        let access = lifecycle.issue_pair(id).access;
+        assert_eq!(check(access.clone()).await.ok(), Some(Some(id)));
+        assert!(lifecycle.revoke(&access).await);
+        assert!(
+            matches!(check(access).await, Err(AuthError::InvalidToken)),
+            "revoked"
+        );
+        let unbound = JwtBackend::new(vec![7u8; 32]);
+        let token = unbound.issue(id);
+        let (parts, ()) = axum::http::Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert!(
+            matches!(unbound.authenticate(&parts, &pool).await, Err(AuthError::InvalidToken)),
+            "no registry bound: refused"
+        );
     }
 
     /// The Basic cache key changes with the stored hash and the
@@ -1520,6 +1521,13 @@ mod tests {
         backend.authenticate(&parts, pool).await
     }
 
+    /// A backend with its own store, as no tenant context binds one here.
+    fn test_backend() -> JwtBackend {
+        JwtBackend::new(vec![7u8; 32]).with_jti_store(std::sync::Arc::new(
+            crate::auth::jti_store::InMemoryJtiStore::new(),
+        ))
+    }
+
     /// The tenant `bearer` binds a slug to: org 1.
     fn acme() -> super::super::TenantSlug {
         super::super::TenantSlug::new(1, "acme")
@@ -1529,7 +1537,7 @@ mod tests {
     /// permission check would match whichever row holds id 0.
     #[test]
     fn an_unsaved_user_is_refused_a_token_not_given_sub_zero() {
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let user = crate::testkit::user();
         assert!(user.id.is_unset());
         assert!(backend.issue_for_user(&user).is_err());
@@ -1542,7 +1550,7 @@ mod tests {
     async fn a_token_of_a_purged_tenant_is_refused_by_its_slug_heir() {
         let (pool, user) = jwt_user("jwt_slug_heir").await;
         let id = *user.id.get().unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let heir = super::super::TenantSlug::new(2, "acme");
         let auth = |token: String| {
             let (backend, pool, heir) = (&backend, &pool, heir.clone());
@@ -1578,7 +1586,7 @@ mod tests {
     async fn issued_tokens_end_with_the_session() {
         let (pool, mut user) = jwt_user("jwt_issue_ends_with_session").await;
         let id = *user.id.get().unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let plain = backend.issue(id);
         let bound = backend.issue_for_tenant(id, &acme());
         assert!(bearer(&backend, &plain, None, &pool)
@@ -1609,7 +1617,7 @@ mod tests {
             crate::auth::signed_cookie::logout_cutoff_at(None, chrono::Utc::now().timestamp());
         user.sessions_revoked_at = Some(cutoff);
         user.save(&pool).await.unwrap();
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         for (token, tenant) in [
             (backend.issue_for_user(&user).unwrap(), None),
             (
@@ -1626,7 +1634,7 @@ mod tests {
     #[tokio::test]
     async fn user_bound_tokens_end_with_the_password_hash() {
         let (pool, mut user) = jwt_user("jwt_user_bound_pwf").await;
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let token = backend.issue_for_tenant_user(&user, &acme()).unwrap();
         assert!(bearer(&backend, &token, Some("acme"), &pool)
             .await
@@ -1642,7 +1650,7 @@ mod tests {
     #[tokio::test]
     async fn a_legacy_token_is_accepted_with_one_warning() {
         let (pool, user) = jwt_user("jwt_legacy_token_warns").await;
-        let backend = JwtBackend::new(vec![7u8; 32]);
+        let backend = test_backend();
         let legacy = backend.sign_payload(&serde_json::json!({
             "sub": *user.id.get().unwrap(),
             "exp": backend.exp(),
@@ -1667,11 +1675,13 @@ mod tests {
         );
     }
 
-    /// A token with no `jti` can't be revoked, so there is nothing to warn about.
-    #[tokio::test]
-    async fn a_token_without_a_jti_stays_silent() {
-        let backend = JwtBackend::new(vec![7u8; 32]);
-        let token = backend.issue(42);
-        assert_eq!(revocation_warnings(&backend, &token).await, 0);
+    /// Every token the backend issues can be revoked.
+    #[test]
+    fn issued_tokens_carry_a_jti() {
+        let backend = test_backend();
+        let payload = crate::auth::jwt::verify(&backend.issue(42), &[7u8; 32])
+            .unwrap()
+            .into_map();
+        assert!(payload.contains_key("jti"), "{payload:?}");
     }
 }
