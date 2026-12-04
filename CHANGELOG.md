@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `JtiStore::any_used`: one lookup for several token ids; `DbJtiStore` answers with one `EXISTS … IN`, so a bearer request checks its token and session family in one round trip.
 - `own_transaction(&pool)`: a transaction that commits on its own even inside an `atomic` block on the same pool (a second connection). Registry changes, the MySQL cache counter, test resets and `flush` use it.
 
 ### Changed
@@ -21,8 +22,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A pool statement outside any block no longer clones the pool to look for one.
 - `ForeignKey::get` / `get_on` / `get_pool` refuse a target whose foreign keys name different `on` columns (`ExecError::AmbiguousForeignKeyTarget`) instead of silently matching the primary key.
 - The derive-implemented bounds `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*FromRow` / `Maybe*LoadRelated` / `Maybe*Scalar` markers are `#[doc(hidden)]`: still nameable, not part of the public API.
-- JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens until given a store.
-- `JwtBackend` checks revocations by default in the same registry store (one primary-key `EXISTS` per authenticated request) and stamps a `jti` on every token it issues; outside a tenant request it refuses tokens with a `jti` until given a store.
+- JWT revocations default to `DbJtiStore` in the registry database instead of a per-process `InMemoryJtiStore`: `auth_routes`, `JwtLifecycle` and the MCP routers, so a logout is seen by every replica and survives a restart. A `JwtLifecycle` outside those routers refuses tokens, and fails every revoke, until given a store.
+- `JwtBackend` checks revocations by default in the same registry store (one `EXISTS` per authenticated request for the token and its session family) and stamps a `jti` on every token it issues; outside a tenant request it refuses tokens with a `jti` until given a store.
 - The permission API takes typed ids: `UserId` and `RoleId` (in `tenancy::permissions`) instead of `i64`, so swapped user and role arguments no longer compile. `create_role_pool`, `get_or_create_role_pool` and `user_roles_pool` return `RoleId`.
 - `query_counter` lives in `sql` (`rustango::sql::query_counter`), since every query bumps it; `test_assertions::query_counter` re-exports it.
 

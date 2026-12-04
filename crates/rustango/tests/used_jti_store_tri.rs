@@ -24,6 +24,16 @@ async fn a_token_id_is_spent_once(pool: &Pool) {
     assert!(!store.is_used("b").await);
 }
 
+/// One lookup answers for several ids: any spent one counts.
+async fn any_used_checks_every_id_in_one_lookup(pool: &Pool) {
+    let store = DbJtiStore::new(pool.clone());
+    assert!(store.mark_used("fam:f", now() + 60).await);
+    assert!(store.any_used(&["a", "fam:f"]).await);
+    assert!(store.any_used(&["fam:f"]).await);
+    assert!(!store.any_used(&["a", "b"]).await);
+    assert!(!store.any_used(&[]).await);
+}
+
 /// Rows expired past the margin go on a store's first write; a row just
 /// expired stays, for a replica whose clock runs slower.
 async fn expired_ids_are_pruned_past_a_margin(pool: &Pool) {
@@ -83,12 +93,14 @@ async fn a_missing_table_refuses_tokens(pool: &Pool) {
     let store = DbJtiStore::new(pool.clone());
     assert!(store.is_used("a").await);
     assert!(!store.mark_used("a", now() + 60).await);
+    assert!(store.any_used(&["a", "b"]).await);
 }
 
 tri_dialect_test! {
     model: UsedJti,
     scenarios: [
         a_token_id_is_spent_once,
+        any_used_checks_every_id_in_one_lookup,
         expired_ids_are_pruned_past_a_margin,
         an_overlong_id_is_refused,
         concurrent_refreshes_of_one_token_one_wins,

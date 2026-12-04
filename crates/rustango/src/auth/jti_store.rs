@@ -91,6 +91,19 @@ pub trait JtiStore: Send + Sync {
     /// never a read then a write.
     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool>;
 
+    /// `true` if any of `jtis` is used. The default asks [`Self::is_used`]
+    /// for each; a durable store answers in one round trip.
+    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
+        Box::pin(async move {
+            for jti in jtis {
+                if self.is_used(jti).await {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
     /// Rough count of tracked JTIs, for dashboards and tests. Not on
     /// the hot path.
     ///
