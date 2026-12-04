@@ -46,11 +46,10 @@ fn parts(path: &str) -> axum::http::request::Parts {
 fn registered_processors_inject_their_keys() {
     let parts = parts("/some/path");
     let ctx = rustango::templates::context_processors::context_from_processors(&parts);
-    let json = ctx.into_json();
-    let obj = json.as_object().unwrap();
-    assert_eq!(obj.get("build_version").unwrap(), &json!("test-build"));
-    assert_eq!(obj.get("request_path").unwrap(), &json!("/some/path"));
-    assert_eq!(obj.get("winner").unwrap(), &json!("processor"));
+    let get = |k| serde_json::to_value(ctx.get(k)).unwrap();
+    assert_eq!(get("build_version"), json!("test-build"));
+    assert_eq!(get("request_path"), json!("/some/path"));
+    assert_eq!(get("winner"), json!("processor"));
 }
 
 #[test]
@@ -59,16 +58,12 @@ fn handler_supplied_keys_win_over_processor_keys() {
     let mut ctx = Context::new();
     ctx.insert("winner", &"caller");
     rustango::templates::context_processors::apply_to_context(&mut ctx, &parts);
-    let json = ctx.into_json();
-    let obj = json.as_object().unwrap();
+    let get = |k| serde_json::to_value(ctx.get(k)).unwrap();
     // Handler's `winner` survives; processor's was skipped.
-    assert_eq!(obj.get("winner").unwrap(), &json!("caller"));
+    assert_eq!(get("winner"), json!("caller"));
     // Processor-only keys still land.
-    assert_eq!(obj.get("build_version").unwrap(), &json!("test-build"));
-    assert_eq!(
-        obj.get("request_path").unwrap(),
-        &json!("/handler-wins-path")
-    );
+    assert_eq!(get("build_version"), json!("test-build"));
+    assert_eq!(get("request_path"), json!("/handler-wins-path"));
 }
 
 #[test]
@@ -77,9 +72,7 @@ fn processors_render_through_an_actual_tera_template() {
     let ctx = rustango::templates::context_processors::context_from_processors(&parts);
 
     let mut tera = Tera::default();
-    // Tera's default HTML auto-escape policy fires on `.html`
-    // templates and turns `/` into `&#x2F;`. Use `safe` so the
-    // assertion stays readable.
+    // `safe` keeps the values raw under `.html` auto-escape.
     tera.add_raw_template(
         "page.html",
         "v={{ build_version | safe }} path={{ request_path | safe }}",
@@ -96,8 +89,9 @@ fn parts_value_threads_through_to_the_processor() {
     let p2 = parts("/b");
     let c1 = rustango::templates::context_processors::context_from_processors(&p1);
     let c2 = rustango::templates::context_processors::context_from_processors(&p2);
-    assert_eq!(c1.into_json().get("request_path").unwrap(), &json!("/a"));
-    assert_eq!(c2.into_json().get("request_path").unwrap(), &json!("/b"));
+    let path = |c: &Context| serde_json::to_value(c.get("request_path")).unwrap();
+    assert_eq!(path(&c1), json!("/a"));
+    assert_eq!(path(&c2), json!("/b"));
 }
 
 /// The class-based views merge the registered processors; a layout

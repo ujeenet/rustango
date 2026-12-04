@@ -108,25 +108,28 @@ struct TenantSessionConfig {
     link_apex: super::server::LinkApex,
 }
 
+/// The tenant login and change-password templates, by name.
+pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "_theme_tokens.html",
+        include_str!("../styles/theme_tokens.html"),
+    ),
+    (
+        "tenant_login.html",
+        include_str!("templates/tenant_login.html"),
+    ),
+    (
+        "tenant_change_password.html",
+        include_str!("templates/tenant_change_password.html"),
+    ),
+];
+
 /// The tenant admin's login and change-password pages.
 pub(crate) fn tenant_tera() -> Tera {
     // `tenant_login.html` includes `_theme_tokens.html`, so the partial
     // must be in the same registry or the login page comes out blank.
-    crate::templates::extensions::builtin_html_tera([
-        (
-            "_theme_tokens.html",
-            include_str!("../styles/theme_tokens.html"),
-        ),
-        (
-            "tenant_login.html",
-            include_str!("templates/tenant_login.html"),
-        ),
-        (
-            "tenant_change_password.html",
-            include_str!("templates/tenant_change_password.html"),
-        ),
-    ])
-    .expect("tenant admin templates parse")
+    crate::templates::extensions::builtin_html_tera(TENANT_TEMPLATES.iter().copied())
+        .expect("tenant admin templates parse")
 }
 
 impl<DB: Database> TenantAdminBuilder<DB> {

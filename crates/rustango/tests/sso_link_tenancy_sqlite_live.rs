@@ -1409,8 +1409,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
     let html = env.shared_list().await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     env.shared_provider("corp", false).await;
-    // Tera escapes `/` as `&#x2F;`.
-    let html = env.shared_list().await.replace("&#x2F;", "/");
+    let html = env.shared_list().await;
     assert!(
         html.contains("https://&lt;tenant host&gt;/login/sso/corp/callback"),
         "{html}"
@@ -1420,7 +1419,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
         "{html}"
     );
     let edit = env.email_link_path().await.replace("/email-link", "/edit");
-    let html = env.console_page(&edit).await.replace("&#x2F;", "/");
+    let html = env.console_page(&edit).await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     assert!(
         html.contains("acme.app.test/login/sso/corp/callback"),
@@ -1760,11 +1759,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
         .unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
     assert!(body.contains("Ask your administrator for access"), "{body}");
-    assert!(
-        body.contains("&lt;b&gt;Ask IT&lt;&#x2F;b&gt;")
-            || body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"),
-        "{body}"
-    );
+    assert!(body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"), "{body}");
     assert!(!body.contains("domain_not_allowed") && !body.contains("client.org"));
 }
 
@@ -2343,10 +2338,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     let prompt = bare_password_login(&app, "&next=%2Fcms-admin").await;
     assert!(!signed_in(&prompt));
     let html = body_of(prompt).await;
-    assert!(
-        html.contains(r#"name="next" value="&#x2F;cms-admin""#),
-        "{html}"
-    );
+    assert!(html.contains(r#"name="next" value="/cms-admin""#), "{html}");
     let code = rustango::auth::totp::generate(&device, 30, 6);
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));

@@ -744,7 +744,10 @@ use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
     .nest("/static", static_router(StaticFiles::new("static").manifest(manifest.clone())));
-manifest.register_tera(&mut tera); // asset_url(name=...) and asset_integrity(name=...)
+// asset_url(name=...) and asset_integrity(name=...); register before templates load.
+let mut tera = rustango::templates::extensions::html_tera();
+manifest.register_tera(&mut tera);
+rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")?;
 ```
 
 ```html

@@ -155,6 +155,15 @@ untouched.
 
 ## Unreleased
 
+- **Templates run on Tera 2.4** (was 1.20). Most templates keep working; run `manage check --templates` (no database) to load yours and list every syntax error and unknown name with its file and line. Then check these:
+  - Template macros are gone: `{% macro %}` / `{% import %}` become Tera components, defined as `{% component card(title) %}…{% endcomponent card %}` and called as `{{<card title={post.title}/>}}`.
+  - Removed built-ins: filters `date`, `slice`, `concat`, `map`, `filter`, `urlencode`, `urlencode_strict`, `slugify`, `filesizeformat`, `striptags`, `addslashes`, `spaceless`, `trim_start_matches`, `trim_end_matches`, `json_encode`; renamed `linebreaksbr` → `newlines_to_br`, `as_str` → `str`; functions `now`, `get_random`, `get_env`; tests `matching`, `divisibleby` → `divisible_by`, `object` → `map`. `html_tera()` still has rustango's `json_encode`, `filesizeformat`, `striptags`, `addslashes`, `slugify_unicode`, `iriencode`, `dateformat` / `timeformat` and the rest of its filters.
+  - `default` takes `value=` and `truncate` takes `length=`; tuple items are `k[0]`, not `k.0`.
+  - Undefined values: `{{ missing.x | default(value="") }}` is an error when `missing` itself is undefined; test with `{% if missing is defined %}`. Tera's own `safe` renders an undefined value as empty (rustango's filters still refuse it).
+  - A struct in the context loops in field order (was alphabetical).
+  - `/` is no longer escaped as `&#x2F;`, and `'` escapes as `&#39;` (was `&#x27;`).
+- Tera checks filter and function names when templates load: register your own (`i18n::tera_tags::register`, `AssetManifest::register_tera`, `tera.register_filter`) on `html_tera()` **before** `load_glob(&mut tera, "templates/**/*")`. `html_tera()` / `html_tera_from_glob()` already hold every rustango filter, function and `register_template_filter!` extension. `EmailRenderer::configure` can no longer add a filter that loaded templates use: build the Tera and call `EmailRenderer::from_tera`.
+- Filters you register with `register_template_filter!` keep their signature; change `tera::Result` to `rustango::templates::extensions::Result`. Code calling Tera directly uses Tera 2's API (`Context::from_serialize`, `Kwargs`); name it as `rustango::templates::tera` or depend on `tera = "2.4"`.
 - Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
 - `rustango-orm-macros` is deprecated and 0.90 is its last release: drop the dependency and write `use rustango::{Form, Model};` (same macros).
 

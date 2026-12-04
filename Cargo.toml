@@ -123,7 +123,7 @@ base64 = "0.22"
 # `ciborium` parses CBOR (attestationObject / COSE keys); `ring` verifies
 # ES256 assertion signatures, as it does JWKS tokens.
 ciborium = "0.2"
-tera = { version = "1.20", default-features = false }
+tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
 
 # Caching
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }

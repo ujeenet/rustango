@@ -314,7 +314,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 The subject and the `.txt` file are required; the `.html` file is optional. Then
 load the folder once and render by name. The values come from a Tera `Context`,
-so add `tera = "1"` to `[dependencies]` in your `Cargo.toml`:
+so add `tera = "2.4"` to `[dependencies]` in your `Cargo.toml`:
 
 ```rust
 use rustango::email::templates::EmailRenderer;
@@ -329,6 +329,10 @@ ctx.insert("name", "Ada");
 let email = renderer.render("welcome", &ctx)?.to("ada@example.com");
 email.send(&*mailer).await?;
 ```
+
+A filter of your own must be registered before the templates load: build
+`html_tera()`, register it, `load_glob(&mut tera, "email_templates/**/*")`, then
+`EmailRenderer::from_tera(tera)`.
 
 `render` sets only the subject and the bodies. Add `.to(...)`, and `.from(...)`
 unless `from_address` is set.

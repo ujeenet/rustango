@@ -313,7 +313,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 El asunto y el archivo `.txt` son obligatorios; el archivo `.html` es opcional.
 Después carga la carpeta una vez y renderiza por nombre. Los valores vienen de un
-`Context` de Tera, así que añade `tera = "1"` a `[dependencies]` en tu `Cargo.toml`:
+`Context` de Tera, así que añade `tera = "2.4"` a `[dependencies]` en tu `Cargo.toml`:
 
 ```rust
 use rustango::email::templates::EmailRenderer;

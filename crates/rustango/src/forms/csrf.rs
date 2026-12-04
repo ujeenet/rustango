@@ -1294,16 +1294,19 @@ pub(crate) fn stamp_cookie_into_context(
 /// doesn't blow up on accidental wiring.
 #[cfg(feature = "template_views")]
 pub fn register_csrf_filter(tera: &mut tera::Tera) {
-    tera.register_filter("csrf_input", csrf_input_filter);
+    tera.register_filter(
+        "csrf_input",
+        crate::templates::extensions::adapt_filter(csrf_input_filter),
+    );
 }
 
 #[cfg(feature = "template_views")]
 fn csrf_input_filter(
-    value: &tera::Value,
-    _: &std::collections::HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
+    value: &serde_json::Value,
+    _: &std::collections::HashMap<String, serde_json::Value>,
+) -> crate::templates::extensions::Result<serde_json::Value> {
     if let Some(s) = value.as_str() {
-        Ok(tera::Value::String(csrf_input_html(s)))
+        Ok(serde_json::Value::String(csrf_input_html(s)))
     } else {
         Ok(value.clone())
     }
@@ -1804,12 +1807,11 @@ mod tests {
         let set_cookie = stamp_into_context(&headers, &mut ctx);
 
         assert!(set_cookie.is_some(), "fresh GET should return Set-Cookie");
-        let json = ctx.into_json();
-        let token = json
+        let token = ctx
             .get("csrf_token")
             .and_then(|v| v.as_str())
             .expect("csrf_token stamped");
-        let input_html = json
+        let input_html = ctx
             .get("csrf_input")
             .and_then(|v| v.as_str())
             .expect("csrf_input stamped");
@@ -1834,9 +1836,8 @@ mod tests {
         let set_cookie = stamp_into_context(&headers, &mut ctx);
 
         assert!(set_cookie.is_none(), "existing cookie should not re-mint");
-        let json = ctx.into_json();
         assert_eq!(
-            json.get("csrf_token").and_then(|v| v.as_str()),
+            ctx.get("csrf_token").and_then(|v| v.as_str()),
             Some("fixed_value-fixed_value-fixed_value-fixed_v")
         );
     }
