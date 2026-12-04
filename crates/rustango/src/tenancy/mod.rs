@@ -180,14 +180,26 @@ pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;
 
+// Old paths of items that moved in 0.80.0: hidden, removed in 1.0.0.
+// UPGRADING's module-moves table lists them; `module_moves.rs` keeps them hidden.
+#[doc(hidden)]
 pub use crate::auth::permissions::{
     auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
     get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
     has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
     user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
 };
-pub use crate::auth::principal::{OptionalPrincipal, Principal, PrincipalKind};
-pub use crate::core::tenant::{RequestTenant, TenantPathPrefix, TenantSlug};
+#[doc(hidden)]
+pub use crate::auth::principal::{
+    AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind,
+};
+#[doc(hidden)]
+pub use crate::auth::user::User;
+#[doc(hidden)]
+pub use crate::core::tenant::{
+    org_generation, BackendKind, Org, OrgGeneration, RequestTenant, StorageMode, TenantPathPrefix,
+    TenantSlug,
+};
 #[cfg(feature = "mcp")]
 pub use agents::{
     add_skill_resource_pool, agent_auth_state_pool, agent_owner_is_active_pool,
@@ -201,20 +213,13 @@ pub use agents::{
 };
 pub use auth::{
     authenticate_operator_pool, authenticate_user_pool, validate_tenant_user_schema, Operator,
-    PasswordVerified, TenantUserModel, User, REQUIRED_USER_COLUMNS,
+    PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,
 };
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table_pool, set_api_key_secret, ApiKeyBackend, AuthBackend,
     AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
-pub use middleware::{AuthenticatedUser, CurrentUser, RouterAuthExt};
-
-/// Fingerprint of `rustango_orgs`, used by the base-host cache to notice
-/// writes made by another process. Public so a deployment can poll it
-/// itself (e.g. to drive a custom cache) and so tests can assert on it.
-pub use crate::core::tenant::org_generation;
-pub use crate::core::tenant::{BackendKind, Org, OrgGeneration, StorageMode};
 pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
@@ -226,6 +231,7 @@ pub use login::{configure_login_field, find_login_user, login_field, login_key};
 pub use login::{email_gaps, EmailGaps};
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
+pub use middleware::RouterAuthExt;
 pub use migrate::{
     migrate_one_tenant, migrate_registry, migrate_registry_pool, migrate_tenants_db,
     migrate_tenants_db_with_progress, migrate_tenants_dyn, migrate_tenants_dyn_with_progress,
