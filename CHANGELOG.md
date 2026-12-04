@@ -20,6 +20,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - An admin create that left out a required column now names it in the error, and the admin logs a warning at boot for a form that omits a required column with no default.
 - The examples' committed system migration chains are regenerated and match the framework models.
 
+### Removed
+
+- `Cli::api` no longer injects the deprecated `Extension<sqlx::PgPool>`; handlers take `Extension<rustango::sql::Pool>`.
+
 ### Deprecated
 
 - `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.
