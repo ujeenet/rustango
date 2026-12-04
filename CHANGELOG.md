@@ -41,6 +41,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - An admin create that left out a required column now names it in the error, and the admin logs a warning at boot for a form that omits a required column with no default.
 - The examples' committed system migration chains are regenerated and match the framework models.
 - Migrations engine v2: a ledger row whose plan a newer release wrote no longer breaks an older pod's boot or status mid-deploy; only resuming or rolling back that row is refused, naming the release to upgrade to.
+- Migrations engine v2: a ledger state a newer release added no longer breaks an older pod's boot; boot leaves that row alone with a warning (refusing if its own files would run past it), status marks it `[?]`, and rollback or prune over it is refused.
+- `rustango::migrate::make_data_migration`, `make_data_migration_in_scope` and `append_data_op` are no longer gated on the `postgres` feature.
 
 ### Removed
 

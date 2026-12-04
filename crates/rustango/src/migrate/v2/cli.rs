@@ -398,13 +398,17 @@ async fn prune_gate<F: Fleet>(
         .app
         .clone();
     match route {
-        Route::Single(pool) => Ok(super::squash::PruneGate::Here {
-            applied: super::ledger::Ledger::default_names()
-                .rows(pool)
-                .await?
+        Route::Single(pool) => {
+            let rows = super::ledger::Ledger::default_names().rows(pool).await?;
+            let state = rows
                 .iter()
-                .any(|r| r.app == app && r.id == id && r.state == super::ledger::RowState::Applied),
-        }),
+                .find(|r| r.app == app && r.id == id)
+                .map(super::ledger::Row::known_state)
+                .transpose()?;
+            Ok(super::squash::PruneGate::Here {
+                applied: state == Some(super::ledger::RowState::Applied),
+            })
+        }
         Route::Fleet(f) => f.prune_gate(dir, &folder, id).await,
     }
 }
@@ -853,7 +857,7 @@ pub(crate) async fn status_lines(
     project: &super::load::Project,
     opts: &super::run::Options,
 ) -> Result<Vec<String>, MigrateError> {
-    use super::ledger::RowState;
+    use super::ledger::{ReadState, RowState};
     let rows = super::ledger::Ledger::of(opts).rows(pool).await?;
     let mut out = Vec::new();
     for &chain in opts.chains() {
@@ -862,14 +866,21 @@ pub(crate) async fn status_lines(
             let row = rows.iter().find(|r| r.app == f.app && r.id == f.id);
             let mark = match row.map(|r| &r.state) {
                 None => " ",
-                Some(RowState::Applied) => "X",
-                Some(RowState::Running | RowState::RollingBack) => "~",
-                Some(RowState::Failed) => "!",
+                Some(ReadState::Known(RowState::Applied)) => "X",
+                Some(ReadState::Known(RowState::Running | RowState::RollingBack)) => "~",
+                Some(ReadState::Known(RowState::Failed)) => "!",
+                Some(ReadState::Newer(_)) => "?",
             };
             let note = match row {
                 Some(r) if r.error_class.as_deref() == Some("stopped") => {
                     format!(" ({})", super::run::STOPPED)
                 }
+                Some(
+                    r @ super::ledger::Row {
+                        state: ReadState::Newer(raw),
+                        ..
+                    },
+                ) => format!(" (state `{raw}`, written by rustango {})", r.engine_version),
                 _ => String::new(),
             };
             out.push(format!("[{mark}] {}:{}{note}", f.app, f.id));
