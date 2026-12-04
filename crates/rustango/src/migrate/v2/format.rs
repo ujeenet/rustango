@@ -14,9 +14,11 @@ use super::state::{
 };
 use super::{Code, LoadError};
 
-/// The highest file `format` this release reads.
+/// The highest file `format` this release reads, and the one it writes.
+/// A new top-level key or op kind bumps it; older readers then say "upgrade".
 pub(crate) const FORMAT: u64 = 1;
-/// The highest op `v` this release reads (the same for every op today).
+/// The highest op `v` this release reads and writes (the same for every op
+/// today). A new op field bumps it and reads as `#[serde(default)]` below it.
 pub(crate) const OP_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -62,6 +64,7 @@ pub(crate) struct Allow {
 }
 
 /// The top-level fields, as written (operations decoded separately).
+/// Stored format: versioned by [`FORMAT`]; strict keys catch hand-edit typos.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
@@ -496,6 +499,7 @@ impl Declared {
 }
 
 /// The ops this release runs. Each op renders and replays only itself.
+/// Stored format: versioned by [`OP_VERSION`]; an unknown kind fails the load.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Op {

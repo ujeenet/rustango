@@ -66,7 +66,9 @@ pub use smtp::{SmtpMailer, SmtpMailerBuilder, TlsMode};
 // ------------------------------------------------------------------ Email
 
 /// One outbound email. Use the builder methods to assemble.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Email {
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -80,13 +82,13 @@ pub struct Email {
     /// Attachments — file blobs attached to the
     /// outgoing message. Populated via [`Email::attach`] /
     /// [`Email::attach_text`].
-    #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
 
 /// One attached blob. `mimetype` is the MIME type lettre stamps on
 /// the SinglePart; when `None` we default to `application/octet-stream`
 /// (RFC-9110 recommendation for opaque blobs).
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     /// File name as it will appear in the `Content-Disposition` header

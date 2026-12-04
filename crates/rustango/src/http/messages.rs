@@ -112,6 +112,7 @@ impl<'de> serde::Deserialize<'de> for Level {
 /// One flash message. `tags` is a free-form
 /// string, usually CSS class names, that the template renders next to
 /// the class derived from the level.
+/// Stored format: additive; an unknown level drops the cookie.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub level: Level,

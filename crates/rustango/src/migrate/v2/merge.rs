@@ -97,7 +97,7 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
     let mut parents: Vec<&str> = ls.iter().map(|l| l.file.id.as_str()).collect();
     parents.sort_unstable();
     let body = serde_json::json!({
-        "engine": 2, "format": 1, "id": id, "app": ls[0].file.app,
+        "engine": 2, "format": super::format::FORMAT, "id": id, "app": ls[0].file.app,
         "target": target.as_str(), "parents": parents, "operations": [],
     });
     write(&path, &body)?;

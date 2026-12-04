@@ -90,6 +90,7 @@ pub(crate) const SESSION_COOKIE: &str = "rustango_admin_session";
 /// The session the login middleware puts in the request extensions on
 /// every authenticated request. Use it as an extractor in an admin
 /// handler to see who is signed in.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminSession {
     /// Primary key of the [`AdminUser`](super::user::AdminUser) row.
@@ -146,6 +147,7 @@ impl AdminSession {
 
 /// Wire payload: signed, then base64-encoded. Wraps [`AdminSession`]
 /// with an `exp` timestamp so an expired cookie fails closed.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Serialize, Deserialize)]
 struct CookiePayload {
     user_id: i64,

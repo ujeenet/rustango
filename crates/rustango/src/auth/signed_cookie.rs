@@ -362,6 +362,7 @@ pub fn sign_tagged(secret: &SessionSecret, tag: &[u8], msg: &[u8]) -> [u8; 32] {
 /// password write makes a new salted hash, so the old sessions stop matching.
 ///
 /// `Default` is the empty value that older cookies decode to; it never matches.
+/// Stored format: frozen: a bare string.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct PasswordFingerprint(String);
@@ -388,6 +389,7 @@ impl PasswordFingerprint {
 
 /// Who passed the first factor and still owes a TOTP code. Sealed under a
 /// per-flow tag, so it never verifies as a session cookie.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[cfg(all(feature = "totp", any(feature = "admin-sso", feature = "tenancy")))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingSecondFactor {
