@@ -35,6 +35,7 @@ use super::error::MigrateError;
 use super::snapshot::SchemaSnapshot;
 
 /// One migration on disk.
+/// Stored format: frozen engine v1; optional fields read as `#[serde(default)]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Migration {
     /// Lex-sortable file stem, e.g. `0002_add_bio_to_author`. Apply order.
@@ -76,6 +77,7 @@ pub struct Migration {
 }
 
 /// Where a migration runs.
+/// Stored format: frozen engine v1, no new variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -106,6 +108,7 @@ fn default_atomic() -> bool {
 ///
 /// Externally tagged with lowercase variant names so the JSON reads as
 /// `{"schema": …}` / `{"data": …}` / `{"callback": …}`.
+/// Stored format: frozen engine v1, no new variants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -123,6 +126,7 @@ pub enum Operation {
 /// Names the Rust callback an [`Operation::Callback`] runs. The runner
 /// looks the name up in [`crate::migrate::callbacks`] at apply time;
 /// an unknown name is a [`crate::migrate::MigrateError::Validation`].
+/// Stored format: frozen engine v1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CallbackOp {
     /// Forward-callback name. Required.
@@ -135,6 +139,7 @@ pub struct CallbackOp {
 
 /// User-written SQL plus its inverse. Both go into the statement
 /// as-is: no escaping and no parameter binding.
+/// Stored format: frozen engine v1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DataOp {
     /// SQL run when the migration is applied forward.

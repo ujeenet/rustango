@@ -90,6 +90,7 @@ fn seal_at(
 }
 
 /// What a sealed challenge carries; the purpose is its seal tag.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Ceremony {
     iat: i64,

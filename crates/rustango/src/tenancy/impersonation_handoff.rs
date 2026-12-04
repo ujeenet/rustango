@@ -88,6 +88,7 @@ impl From<SessionError> for HandoffError {
 ///
 /// The field names are short so the token fits comfortably in a
 /// `Location` header: about 150 bytes encoded.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HandoffPayload {
     /// Operator id from `rustango_operators`. Ends up in the

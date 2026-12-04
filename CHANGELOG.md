@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
 - The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.
 
+- Queued email jobs and webhook deliveries decode with their optional fields left out, so a later release can skip empty values in the row.
 - reqwest is 0.13. TLS stays rustls on ring with pinned webpki roots (no aws-lc, no OS trust store); `deny.toml` bans `aws-lc-sys` and `aws-lc-rs`, and a guard test reads the lockfile.
 - The reqwest hooks live in the semver-exempt `rustango::http::reqwest` (also `http_client::reqwest`): `client_builder()`, `client()`, `ClientConfig` and the `FromReqwest`, `WithHttp` and `WithClientConfig` traits.
 - No public error type converts from `reqwest::Error` any more; `Egress::public()` and `public_or_allowed()` return `TargetError` (new `Client` variant) and `CheckedTarget::url()` returns `&str`.
@@ -18,6 +19,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `manage check --templates [--dir <path>]...` loads the built-in templates and the app's template dirs and reports each syntax error and unknown name with its file and line; no database needed, non-zero exit on error.
+- RELEASING.md states the stored-format policy for migration files, job rows, sessions and cookies; tests load files written by 0.69.0, 0.71.0 and 0.80.0.
 - `templates::extensions::load_glob` loads templates into a Tera you set up first (a UTF-8 or UTF-16 BOM is not rendered), `EmailRenderer::from_tera` builds a renderer from it, and `default_filters::FILTERS` lists the built-in filters.
 
 ### Fixed

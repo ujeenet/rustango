@@ -34,6 +34,7 @@ fn default_exclusion_method() -> String {
 /// Serialized externally tagged, as `{"CreateTable": "foo"}` or
 /// `{"AddColumn": {"table": "foo", "column": "bar"}}`. This is what
 /// a migration file stores under `Operation::Schema`.
+/// Stored format: frozen engine v1, no new variants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SchemaChange {
@@ -73,7 +74,9 @@ pub enum SchemaChange {
     AlterColumnDefault {
         table: String,
         column: String,
+        #[serde(default)]
         from: Option<String>,
+        #[serde(default)]
         to: Option<String>,
     },
     /// Change a string column's `max_length`, so between two
@@ -81,7 +84,9 @@ pub enum SchemaChange {
     AlterColumnMaxLength {
         table: String,
         column: String,
+        #[serde(default)]
         from: Option<u32>,
+        #[serde(default)]
         to: Option<u32>,
     },
     /// Change a column's `db_comment`; `None` drops it. SQLite has no
@@ -89,14 +94,18 @@ pub enum SchemaChange {
     AlterColumnComment {
         table: String,
         column: String,
+        #[serde(default)]
         from: Option<String>,
+        #[serde(default)]
         to: Option<String>,
     },
     /// Change a table's `db_table_comment`; `None` drops it. SQLite has
     /// no comments, so it writes nothing there.
     AlterTableComment {
         table: String,
+        #[serde(default)]
         from: Option<String>,
+        #[serde(default)]
         to: Option<String>,
     },
     /// Rename a table. `detect_changes` never emits this: a snapshot
@@ -125,7 +134,9 @@ pub enum SchemaChange {
     AlterFkOnDelete {
         table: String,
         column: String,
+        #[serde(default)]
         from: Option<String>,
+        #[serde(default)]
         to: Option<String>,
     },
     /// Create a `CREATE [UNIQUE] INDEX` on a model table.

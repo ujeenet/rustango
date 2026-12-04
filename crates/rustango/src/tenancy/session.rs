@@ -219,6 +219,7 @@ pub enum SessionError {
 
 /// Principal payload carried inside the cookie. Compact field names
 /// to keep the cookie short (browsers truncate aggressively).
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionPayload {
     /// Operator id (from `rustango_operators.id`).

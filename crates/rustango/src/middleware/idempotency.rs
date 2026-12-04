@@ -86,6 +86,7 @@ const DEFAULT_HEADER: &str = "idempotency-key";
 const DEFAULT_BODY_CAP: usize = 4 * 1024 * 1024;
 
 /// A stored response, kept until its TTL runs out.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredResponse {
     /// SHA-256 of the request body that produced this response.
