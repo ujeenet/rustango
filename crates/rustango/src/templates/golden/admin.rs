@@ -215,6 +215,7 @@ fn cases() -> Vec<(&'static str, Value)> {
 }
 
 /// The golden file every case renders to.
+#[cfg(all(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(super) fn golden_names() -> Vec<String> {
     cases()
         .into_iter()
