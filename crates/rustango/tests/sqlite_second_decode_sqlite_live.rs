@@ -1,7 +1,7 @@
-//! sqlx-sqlite 0.9 refuses some second decodes of one cell as another type
-//! after a borrowing one. Only an unchecked integer read after a text or blob
-//! read hits it, and the decoders pick a read by `type_info()` first, so they
-//! never do that; this matrix keeps it so.
+//! sqlx-sqlite 0.9 refuses some second decodes of one cell after a read that
+//! borrowed it as text or blob: numeric ones. The decoders pick a read by
+//! `type_info()` first and only re-read a TEXT cell as a `String`, which is
+//! never refused; this matrix keeps it so.
 #![cfg(feature = "sqlite")]
 
 use rustango::sql::sqlx::{self, sqlite::SqliteRow, Connection as _, Row as _};
@@ -40,10 +40,10 @@ fn borrowed<T>(r: Result<T, sqlx::Error>) -> bool {
 
 type FirstRead = fn(&SqliteRow, &str) -> bool;
 
-/// Every first read that borrows the cell, then every second read the
-/// decoders make: only the unchecked integer read may be refused.
+/// Every first read that borrows the cell, then every second read: only
+/// numeric ones may be refused, never a text or blob read.
 #[tokio::test]
-async fn only_an_unchecked_integer_read_after_a_borrow_is_refused() {
+async fn only_numeric_reads_after_a_borrow_are_refused() {
     let firsts: [(&str, FirstRead); 5] = [
         ("NaiveDate", |r, c| {
             borrowed(r.try_get_unchecked::<chrono::NaiveDate, _>(c))
@@ -92,14 +92,13 @@ async fn only_an_unchecked_integer_read_after_a_borrow_is_refused() {
             }
         }
     }
+    // The probe still sees what it guards against.
+    assert!(!refused.is_empty(), "no second read was refused");
     let unexpected: Vec<&String> = refused
         .iter()
-        .filter(|h| !h.ends_with("then i64 unchecked"))
+        .filter(|h| h.contains(" then String") || h.contains(" then Vec<u8>"))
         .collect();
-    assert!(
-        unexpected.is_empty(),
-        "refused second reads: {unexpected:#?}"
-    );
+    assert!(unexpected.is_empty(), "refused text reads: {unexpected:#?}");
 }
 
 /// The fallback chains `row_to_json` reads SQLite cells with.

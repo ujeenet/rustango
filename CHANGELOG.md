@@ -11,7 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
-- sqlx 0.9.1 (was 0.8). SQLite is the bundled 3.54 from `libsqlite3-sys` 0.39+ (RUSTSEC-2026-0459 fixed), built with unlock-notify as before; extension loading stays off. sqlx's MySQL RSA login is not built in: MySQL `caching_sha2_password` logins need TLS.
+- sqlx 0.9.1 (was 0.8). SQLite is the bundled 3.54 from `libsqlite3-sys` 0.39+ (RUSTSEC-2026-0459 fixed), built with unlock-notify as before; extension loading stays off. sqlx's MySQL RSA login is not built in: MySQL `caching_sha2_password` logins need TLS; a login refused for want of it is diagnosed as a TLS fault.
 - MySQL pools set the connection collation to `utf8mb4_unicode_ci`, as sqlx 0.8 did; a URL's `collation=` wins.
 - A PostgreSQL URL's `hostaddr` counts before `host` when pools, tenant databases and servers are matched, as under sqlx 0.8.
 - Schema-scoped pools leave escaping the startup `search_path` to sqlx, and refuse a schema name holding a tab or line break.

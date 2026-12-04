@@ -94,8 +94,8 @@
 //! [`examples/cookbook_blog`](https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples/cookbook_blog)
 //! is a runnable multi-tenant blog with one chapter per feature.
 
-// sqlx 0.9 futures are unboxed, so the auth decorators' async layouts nest deeper.
-// A test pins the value: raise it only with a reason.
+// Headroom for sqlx 0.9's deeper futures (the tenant pool build is boxed, so
+// user crates need no raise). A test pins the value: raise it only with a reason.
 #![recursion_limit = "256"]
 // Sync argon2 calls in `clippy.toml` must go through the `*_async` variants.
 #![deny(clippy::disallowed_methods)]

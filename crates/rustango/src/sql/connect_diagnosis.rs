@@ -171,6 +171,11 @@ fn classify(err: &sqlx::Error) -> ConnectFault {
         // URL at a MySQL server.)
         sqlx::Error::Protocol(_) => ConnectFault::UnexpectedServer,
         sqlx::Error::Tls(_) => ConnectFault::TlsRejected,
+        // MySQL's caching_sha2 full login without TLS needs RSA, which is not
+        // built in: sqlx names it only in the text. TLS is the cure.
+        sqlx::Error::Configuration(e) if e.to_string().contains("RSA auth backend disabled") => {
+            ConnectFault::TlsRejected
+        }
         // Every I/O failure at connect time — refused, no such host,
         // network unreachable, timed out — is one story to the reader:
         // nothing answered. `PoolTimedOut` is the same story told by
@@ -329,6 +334,19 @@ fn redact_userinfo(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A MySQL login refused for want of TLS gets the TLS advice.
+    #[test]
+    fn a_login_needing_rsa_is_told_to_use_tls() {
+        let e = sqlx::Error::Configuration(
+            "RSA auth backend disabled; enable feature `mysql-rsa` (or `rsa` if using \
+             sqlx-mysql directly) or use TLS."
+                .into(),
+        );
+        assert_eq!(classify(&e), ConnectFault::TlsRejected);
+        let other = sqlx::Error::Configuration("bad port".into());
+        assert_eq!(classify(&other), ConnectFault::Other);
+    }
 
     #[test]
     fn redact_removes_the_password_and_keeps_everything_useful() {

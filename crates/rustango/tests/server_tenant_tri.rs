@@ -186,7 +186,12 @@ impl Env {
             host: Some(host),
             port: Some(port),
             admin_user: Some(user.into()),
-            tls: Some(TlsMode::Disable),
+            // No RSA in the driver: a new MySQL login signs in over TLS only.
+            tls: Some(if self.backend() == BackendKind::MySql {
+                TlsMode::Prefer
+            } else {
+                TlsMode::Disable
+            }),
             ..base
         };
         let pw = LoginPassword::new(pw).unwrap();

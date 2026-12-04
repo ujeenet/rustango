@@ -200,8 +200,12 @@ impl Env {
             host: Some(host.into()),
             port: Some(port.parse().unwrap()),
             admin_user: Some(user.into()),
-            // The CI servers have no TLS.
-            tls: Some(TlsMode::Disable),
+            // CI Postgres has no TLS; a new MySQL login signs in over TLS only (no RSA).
+            tls: Some(if self.backend() == BackendKind::MySql {
+                TlsMode::Prefer
+            } else {
+                TlsMode::Disable
+            }),
             ..base
         };
         let pw = LoginPassword::new(pw).unwrap();

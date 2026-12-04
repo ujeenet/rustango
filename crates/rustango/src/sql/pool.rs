@@ -1484,8 +1484,11 @@ pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
 #[cfg(feature = "postgres")]
 pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow::Cow<'_, str> {
     use sqlx::ConnectOptions as _;
+    if let Some(socket) = o.get_socket() {
+        return socket.to_string_lossy();
+    }
     let host = o.get_host();
-    if o.get_socket().is_some() || host.starts_with('/') {
+    if host.starts_with('/') {
         return host.into();
     }
     match o

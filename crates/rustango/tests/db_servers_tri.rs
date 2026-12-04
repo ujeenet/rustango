@@ -148,8 +148,12 @@ impl Env {
             host: Some(s.host),
             port: Some(s.port),
             admin_user: Some(s.user),
-            // The CI Postgres has no TLS; new servers default to `require`.
-            tls: Some(TlsMode::Disable),
+            // CI Postgres has no TLS; a new MySQL login signs in over TLS only (no RSA).
+            tls: Some(if self.backend() == BackendKind::MySql {
+                TlsMode::Prefer
+            } else {
+                TlsMode::Disable
+            }),
             ..base
         }
     }
@@ -179,6 +183,15 @@ async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String 
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
+}
+
+/// The `--tls` a test server takes: MySQL logins need TLS without RSA.
+fn tls_for(backend: BackendKind) -> &'static str {
+    if backend == BackendKind::MySql {
+        "prefer"
+    } else {
+        "disable"
+    }
 }
 
 fn pw(s: &str) -> LoginPassword {
@@ -222,7 +235,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
             "--user",
             &s.user,
             "--tls",
-            "disable",
+            tls_for(env.backend()),
             "--password-env",
             &var,
         ])
@@ -978,7 +991,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
             vec![
                 ("host", s.host),
                 ("admin_user", s.user),
-                ("tls_mode", "disable".into()),
+                ("tls_mode", tls_for(env.backend()).into()),
             ],
         )
     };

@@ -1535,7 +1535,9 @@ impl<DB: Database> TenantPools<DB> {
         if let Some(pool) = self.cached_database_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
-        let build = self.build_database_mode(org, source.clone(), of);
+        // Boxed: the cold path's connect future is deep enough on sqlx 0.9 that
+        // inlining it overflows the layout depth of a handler taking `Tenant<DB>`.
+        let build = Box::pin(self.build_database_mode(org, source.clone(), of));
         if self.config.max_cached_database_pools == 0 {
             // Nothing is cached, so there is nothing to share.
             return build.await;

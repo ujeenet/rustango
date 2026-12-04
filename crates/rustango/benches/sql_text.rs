@@ -1,5 +1,6 @@
 //! What handing SQL text to the driver costs per statement: a model read,
-//! a filtered count and a raw query on in-memory SQLite.
+//! a filtered count and a raw query on in-memory SQLite; with `postgres`,
+//! a PG pool's cache identity too.
 //!
 //! `cargo bench -p rustango --no-default-features --features sqlite --bench sql_text`
 //! Prints allocations per call before the timings.
@@ -85,6 +86,20 @@ fn sql_text(c: &mut Criterion) {
         assert_eq!(rows.len(), 1);
     });
     let _ = Item::SCHEMA;
+    // A PG pool's cache identity reads `hostaddr` back from the options' URL.
+    #[cfg(feature = "postgres")]
+    {
+        let _guard = rt.enter();
+        let pg = Pool::Postgres(
+            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://u@db.internal:5432/app?hostaddr=10.0.0.5")
+                .unwrap(),
+        );
+        bench(c, &rt, "pg_scope_key", || {
+            let k = std::hint::black_box(&pg).scope_key();
+            async move { std::hint::black_box(k) }
+        });
+    }
 }
 
 criterion_group!(benches, sql_text);
