@@ -43,9 +43,9 @@ par un admin, qui ajoute la ligne `SsoLink` dans l'admin ; la ligne de
 journal du refus indique le subject. (Le flux membre, ci-dessous,
 peut aussi créer un compte pour un email inconnu ; c'est désactivé par défaut.)
 
-> **Source :** le cœur `rustango::sso`, indépendant de l'admin
+> **Source :** le cœur `rustango::auth::sso`, indépendant de l'admin
 > (`SsoProvider`, `build_provider`, `verified_email`, `ResolvedSso`,
-> `SsoError`), la table de liens `rustango::sso::link` (`SsoLink`,
+> `SsoError`), la table de liens `rustango::auth::sso::link` (`SsoLink`,
 > `ProviderKey`, `sign_in`), le câblage bare-admin `rustango::admin::sso`, le SSO
 > par tenant / console (fournisseurs partagés : la table du registre
 > `rustango_shared_sso_providers`, éditée dans la console opérateur), et le SSO membre
@@ -245,15 +245,15 @@ peut se compiler sans tirer `crate::admin` :
 
 | Fonctionnalité | Tire | Vous donne |
 |---|---|---|
-| `sso` | `oauth2`, `casts` | Le cœur indépendant de l'admin : `rustango::sso` — la poignée de main OIDC / OAuth social, le modèle `SsoProvider` adossé à la base (secret chiffré au repos via `casts`), et le flux membre (`tenancy::member_auth`, avec `tenancy`). |
+| `sso` | `oauth2`, `casts` | Le cœur indépendant de l'admin : `rustango::auth::sso` — la poignée de main OIDC / OAuth social, le modèle `SsoProvider` adossé à la base (secret chiffré au repos via `casts`), et le flux membre (`tenancy::member_auth`, avec `tenancy`). |
 | `admin-sso` | `admin`, `sso` | Ce qui précède **plus** le câblage de connexion bare-admin (`rustango::admin::sso`) — les boutons SSO sur la page de connexion de l'admin, qui émettent la session admin. |
 
 ```toml
 [dependencies]
 # Connexion admin avec SSO :
-rustango = { version = "0.73", features = ["admin-sso"] }
+rustango = { version = "0.80", features = ["admin-sso"] }
 # SSO membre (utilisateur final) sans l'auto-admin :
-rustango = { version = "0.73", features = ["tenancy", "sso"] }
+rustango = { version = "0.80", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` et les anciens chemins du cœur `admin::sso::*` sont
@@ -365,7 +365,7 @@ réutilisé après une restauration, par exemple) est supprimé, et la connexion
 continue comme sans lien. Un lien dont l'utilisateur n'existe plus est supprimé
 à la connexion suivante, et supprimer un utilisateur dans l'admin supprime ses
 liens. Si les valeurs `created_at` des comptes sont importées ou remplies après
-leurs liens, `rustango::sso::link::set_stale_links(StaleLinks::Warn)` se
+leurs liens, `rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` se
 contente de journaliser un avertissement et connecte quand même.
 
 Avec la fonctionnalité `totp`, un utilisateur du bare admin qui a un appareil
@@ -388,7 +388,7 @@ Les surfaces ci-dessus connectent des personnes à un **admin**.
 utilisateur final au pool d'utilisateurs propre au tenant
 (`rustango_users`) et émet une **session membre**, pour qu'un adhérent de
 salle de sport / client SaaS puisse « Se connecter avec Google » sans
-toucher à l'admin. Il réutilise exactement le même cœur `rustango::sso`
+toucher à l'admin. Il réutilise exactement le même cœur `rustango::auth::sso`
 et les lignes `SsoProvider` du tenant — seule la session émise diffère,
 d'où le fait qu'il vive derrière la fonctionnalité `sso` (et non
 `admin-sso`) et n'ait besoin d'aucun auto-admin.
@@ -440,10 +440,7 @@ Différences avec le flux admin :
   `sso::policy::admit` avec `AdmitRequest::new(pool, Surface::Member,
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` et
   `tenancy::member_auth::TenantAccounts(pool)` ; l'`EffectivePolicy` passée
-  est la politique de connexion, mettez-y donc ses règles. Le
-  `find_or_provision_member` déprécié applique encore les règles d'un
-  fournisseur de tenant, mais une clé d'app n'en a pas : avec
-  `auto_provision`, il inscrit tout email vérifié.
+  est la politique de connexion, mettez-y donc ses règles.
 - **Son propre cookie de session.** Le cookie membre
   (`rustango_member_session`) est **séparé par domaine** des cookies de
   session tenant / admin : le message signé porte une étiquette

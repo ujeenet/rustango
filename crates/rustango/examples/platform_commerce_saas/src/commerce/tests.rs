@@ -185,7 +185,7 @@ impl Drop for RemoveOnDrop {
 
 /// Every request resolves to one tenant on `url`; no registry table needed.
 #[derive(Clone)]
-struct OneTenant(rustango::tenancy::Org);
+struct OneTenant(rustango::core::tenant::Org);
 
 #[async_trait::async_trait]
 impl rustango::tenancy::OrgResolver for OneTenant {
@@ -193,14 +193,14 @@ impl rustango::tenancy::OrgResolver for OneTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &rustango::sql::Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(self.0.clone()))
     }
 }
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
-    use rustango::extractors::TenantContext;
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};
@@ -314,7 +314,7 @@ async fn order_writes_need_the_change_codename() {
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use rustango::core::Model as _;
-    use rustango::tenancy::permissions;
+    use rustango::auth::permissions;
     use tower::ServiceExt as _;
 
     let Some((url, backend)) = tenant_db("perm") else {
@@ -329,11 +329,19 @@ async fn order_writes_need_the_change_codename() {
             .into();
     let users = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
         pool.dialect(),
-        rustango::tenancy::User::SCHEMA,
+        rustango::auth::User::SCHEMA,
     );
     rustango::sql::raw_execute_pool(&pool, &users, Vec::new())
         .await
         .expect("users table");
+    // Bearer checks read the spent-token table in the registry.
+    let used_jti = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
+        pool.dialect(),
+        rustango::tenancy::used_jti::UsedJti::SCHEMA,
+    );
+    rustango::sql::raw_execute_pool(&pool, &used_jti, Vec::new())
+        .await
+        .expect("spent-token table");
     permissions::ensure_tables_pool(&pool)
         .await
         .expect("permission tables");
@@ -342,7 +350,7 @@ async fn order_writes_need_the_change_codename() {
         "perm-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
-    let mut user = rustango::tenancy::User {
+    let mut user = rustango::auth::User {
         id: rustango::sql::Auto::Unset,
         username: username.clone(),
         password_hash: rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),
@@ -355,7 +363,7 @@ async fn order_writes_need_the_change_codename() {
         sessions_revoked_at: None,
     };
     user.insert(&pool).await.expect("user");
-    let uid = *user.id.get().expect("user id");
+    let uid = user.user_id().expect("user id");
 
     let app = api_app(&url, backend).await;
     let login = Request::builder()
@@ -409,7 +417,7 @@ async fn order_writes_need_the_change_codename() {
         );
     }
 
-    let codename = rustango::permissions::codename_for::<super::models::Order>("change");
+    let codename = rustango::auth::permissions::codename_for::<super::models::Order>("change");
     permissions::set_user_perm_pool(uid, &codename, true, &pool)
         .await
         .expect("grant");

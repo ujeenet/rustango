@@ -37,7 +37,7 @@
 //! shared store (Redis `SETNX`, or a `rustango_used_jti` table) would
 //! close that. Ended impersonations are kept there too (#2038).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ impl HandoffPayload {
     #[must_use]
     pub fn new(
         op_id: i64,
-        tenant: &crate::tenancy::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
         ttl_secs: i64,
         pwf: PasswordFingerprint,
     ) -> Self {
@@ -143,7 +143,7 @@ impl HandoffPayload {
     }
 }
 
-impl crate::session::Expiring for HandoffPayload {
+impl crate::auth::signed_cookie::Expiring for HandoffPayload {
     fn is_expired_at(&self, now: i64) -> bool {
         now >= self.exp
     }
@@ -153,7 +153,7 @@ impl crate::session::Expiring for HandoffPayload {
 /// tenant session key but not its tag, so neither verifies as the other.
 #[must_use]
 pub fn mint(secret: &SessionSecret, payload: &HandoffPayload) -> String {
-    crate::session::SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
+    crate::auth::signed_cookie::SealedToken::seal(secret.key(), HANDOFF_DOMAIN_TAG, payload)
 }
 
 /// Verify a handoff token, decode it, and check it is bound to
@@ -166,11 +166,11 @@ pub fn mint(secret: &SessionSecret, payload: &HandoffPayload) -> String {
 /// See [`HandoffError`].
 pub fn decode(
     secret: &SessionSecret,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     value: &str,
 ) -> Result<HandoffPayload, HandoffError> {
     let payload: HandoffPayload =
-        crate::session::SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value)
+        crate::auth::signed_cookie::SealedToken::open(secret.key(), HANDOFF_DOMAIN_TAG, value)
             .map_err(SessionError::from)?;
     if !tenant.binds(&payload.slug, payload.org) {
         return Err(HandoffError::WrongTenant);
@@ -180,35 +180,24 @@ pub fn decode(
 
 /// Tracks which handoff tokens have been redeemed.
 ///
-/// Storage comes from [`crate::jti_store::JtiStore`]. The default is
-/// in-process; pass a shared store to [`Self::with_store`] to make it
-/// work across processes.
+/// Storage comes from [`crate::auth::jti_store::JtiStore`]; the tenant admin
+/// uses a [`DbJtiStore`](crate::tenancy::DbJtiStore) on the registry.
 pub struct JtiBlacklist {
-    store: Arc<dyn crate::jti_store::JtiStore>,
+    store: Arc<dyn crate::auth::jti_store::JtiStore>,
 }
 
 impl JtiBlacklist {
-    /// An in-memory store, fine for one process. Use
-    /// [`Self::with_store`] when you run more than one.
+    #[cfg(test)]
     fn new() -> Self {
         Self {
-            store: Arc::new(crate::jti_store::InMemoryJtiStore::new()),
+            store: Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()),
         }
     }
 
-    /// Back the blacklist with your own store, e.g. a shared one for a
-    /// multi-process deployment.
+    /// Back the blacklist with `store`, shared by every replica.
     #[must_use]
-    pub fn with_store(store: Arc<dyn crate::jti_store::JtiStore>) -> Self {
+    pub fn with_store(store: Arc<dyn crate::auth::jti_store::JtiStore>) -> Self {
         Self { store }
-    }
-
-    /// Process-wide singleton over the in-memory store. Run more than
-    /// one process and you want your own [`Self::with_store`] instead,
-    /// passed into the redeem path.
-    pub fn shared() -> &'static Self {
-        static INSTANCE: OnceLock<JtiBlacklist> = OnceLock::new();
-        INSTANCE.get_or_init(Self::new)
     }
 
     /// `true` if the jti was already marked used.
@@ -258,8 +247,8 @@ mod tests {
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec())
     }
 
-    fn acme() -> crate::tenancy::TenantSlug {
-        crate::tenancy::TenantSlug::new(1, "acme")
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     /// A tenant that reuses a purged tenant's slug refuses its handoff tokens.
@@ -267,7 +256,7 @@ mod tests {
     fn rejects_token_minted_for_a_purged_tenant_with_the_slug() {
         let secret = key();
         let token = mint(&secret, &payload(60));
-        let heir = crate::tenancy::TenantSlug::new(2, "acme");
+        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
         assert_eq!(
             decode(&secret, &heir, &token).unwrap_err(),
             HandoffError::WrongTenant,
@@ -282,9 +271,10 @@ mod tests {
         json.as_object_mut().unwrap().remove("org");
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json).unwrap());
-        let sig = crate::session::sign_tagged(&secret, HANDOFF_DOMAIN_TAG, b64.as_bytes());
+        let sig =
+            crate::auth::signed_cookie::sign_tagged(&secret, HANDOFF_DOMAIN_TAG, b64.as_bytes());
         let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
-        let zero = crate::tenancy::TenantSlug::new(0, "acme");
+        let zero = crate::core::tenant::TenantSlug::new(0, "acme");
         assert_eq!(
             decode(&secret, &zero, &format!("{b64}.{sig_b64}")).unwrap_err(),
             HandoffError::Malformed,
@@ -294,11 +284,15 @@ mod tests {
     /// A store that records nothing.
     struct Broken;
 
-    impl crate::jti_store::JtiStore for Broken {
-        fn is_used<'a>(&'a self, _: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+    impl crate::auth::jti_store::JtiStore for Broken {
+        fn is_used<'a>(&'a self, _: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
-        fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            _: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async { false })
         }
     }
@@ -338,7 +332,7 @@ mod tests {
         assert_eq!(
             decode(
                 &secret,
-                &crate::tenancy::TenantSlug::new(2, "globex"),
+                &crate::core::tenant::TenantSlug::new(2, "globex"),
                 &token
             )
             .unwrap_err(),
@@ -432,7 +426,7 @@ mod tests {
         // default in-memory map. Two JtiBlacklist handles built from
         // the same store share state — that's exactly what a Redis-
         // backed store would give a multi-process deployment.
-        use crate::jti_store::{InMemoryJtiStore, JtiStore};
+        use crate::auth::jti_store::{InMemoryJtiStore, JtiStore};
         use std::sync::Arc;
         let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
         let bl_a = JtiBlacklist::with_store(Arc::clone(&shared));

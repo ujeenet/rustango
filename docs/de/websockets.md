@@ -14,15 +14,15 @@ selbst aktualisiert, ein Chat. Der Server muss zum Browser *pushen*, ohne gefrag
 Beide fächern sich über denselben In-Process-**Broadcast-Bus** ([`EventBus`]) auf, sodass
 „sende dies an jeden verbundenen Client" ein einziger Aufruf ist, unabhängig vom Transport.
 
-> **Quelle:** `rustango::sse` (`EventBus`) — hinter dem **`sse`**-Feature; und
-> `rustango::ws` (`WsHub`, `WsConfig`, `ws_handler`) — hinter dem
+> **Quelle:** `rustango::http::sse` (`EventBus`) — hinter dem **`sse`**-Feature; und
+> `rustango::http::ws` (`WsHub`, `WsConfig`, `ws_handler`) — hinter dem
 > **`websocket`**-Feature (impliziert `admin` + `sse` + `axum/ws`). Beide sind im
 > Standard-Feature-Set. Der Server→Client-Kanal des MCP-Servers
 > (`rustango::mcp::transport`) ist ein Produktionskonsument der SSE-Seite.
 >
 > **Lauffähige Referenz:** Die maßgeblichen, aktuellen Snippets sind die
-> Modul-Schnellstarts in `src/sse.rs` und `src/ws.rs`; das Auffächern des
-> `EventBus` wird von den Unit-Tests in `src/sse.rs` abgedeckt.
+> Modul-Schnellstarts in `src/http/sse.rs` und `src/http/ws.rs`; das Auffächern des
+> `EventBus` wird von den Unit-Tests in `src/http/sse.rs` abgedeckt.
 
 > **Neu bei einem Begriff hier?** *SSE*, *WebSocket*, *broadcast*, *keep-alive/ping*,
 > *back-pressure* — siehe das [Glossar](glossary.md).
@@ -62,7 +62,7 @@ Beide Transporte sitzen auf [`EventBus<T>`] — einem günstig zu klonenden Auff
 anderen zu blockieren. `T` ist dein eigener `Clone`-Nachrichtentyp.
 
 ```rust
-use rustango::sse::EventBus;
+use rustango::http::sse::EventBus;
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ Verdrahte den Bus mit einem SSE-Endpunkt über axums `Sse`-Response + einen
 use std::convert::Infallible;
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::get, Router};
 use futures::Stream;
-use rustango::{shutdown::Shutdown, sse::EventBus};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus};
 
 async fn events(
     shutdown: Shutdown,
@@ -138,7 +138,7 @@ Konsumenten; `ws_handler` betreibt eine Verbindung, bis der Client sich trennt.
 ```rust
 use std::time::Duration;
 use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
-use rustango::{shutdown::Shutdown, sse::EventBus, ws::WsHub};
+use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -206,7 +206,7 @@ ein Topic lebt nur, solange jemand abonniert. Eine `Subscription` liest mit
 `recv()`:
 
 ```rust
-use rustango::sse::{KeyedEventBus, Recv};
+use rustango::http::sse::{KeyedEventBus, Recv};
 
 let bus: KeyedEventBus<i64, Notification> = KeyedEventBus::new(100);
 
@@ -242,8 +242,8 @@ PostgreSQL `LISTEN`/`NOTIFY`, sodass ein Worker in einem anderen Prozess
 publizieren kann:
 
 ```rust
-use rustango::session::SessionSecret;
-use rustango::sse::PgEventBus;
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::http::sse::PgEventBus;
 
 // In every process, on the same channel name and secret:
 let secret = SessionSecret::require_from_env()?;
@@ -298,7 +298,7 @@ Abonnent, und ein Client, der weiter als `capacity` zurückfällt, erhält ein
 
 ```toml
 # Cargo.toml — both are in Rustango's default set; list them if you slim features.
-rustango = { version = "0.73", features = ["sse", "websocket"] }
+rustango = { version = "0.80", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — der `EventBus`-Broadcast-Bus (keine zusätzlichen Abhängigkeiten).

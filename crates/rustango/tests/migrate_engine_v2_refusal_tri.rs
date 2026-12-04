@@ -90,6 +90,7 @@ async fn tables(pool: &Pool) -> Vec<String> {
         .fetch_all(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     rows.into_iter().map(|(t,)| t).collect()
 }
@@ -254,7 +255,7 @@ fn cli(args: &'static [&'static str]) -> Call {
     call(move |c| {
         Box::pin(async move {
             let args = args.iter().map(|a| (*a).to_owned());
-            rustango::migrate::manage::run_with_writer(&c.pool, &c.dir, args, &mut Vec::new())
+            rustango::manage::migrate::run_with_writer(&c.pool, &c.dir, args, &mut Vec::new())
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -280,6 +281,7 @@ macro_rules! with_pools {
                 let $pools = rustango::tenancy::TenantPools::new(p.clone());
                 $body.await.map(drop).map_err(|e| e.to_string())
             }
+            _ => unreachable!("unsupported backend"),
         }
     };
 }
@@ -373,7 +375,7 @@ async fn a_v2_project_runs_check_deploy(backend: Backend) {
         let args = || ["check", "--deploy"].map(String::from);
         let mut out = Vec::new();
         let single =
-            rustango::migrate::manage::run_with_writer(&pool, &dir, args(), &mut out).await;
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args(), &mut out).await;
         let mut tout = Vec::new();
         let tenancy = with_pools!(&pool, |pools| rustango::tenancy::manage::run_with_writer(
             &pools,
@@ -613,11 +615,12 @@ async fn builder_migrate(pool: &Pool, url: &str, root: &Path) -> Result<(), Stri
         Pool::Mysql(p) => run!(p),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => run!(p),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
 async fn v1_refuses_v2_make_apis(backend: Backend) {
-    use rustango::migrate::manage::{make_empty, make_empty_in_scope};
+    use rustango::manage::migrate::{make_empty, make_empty_in_scope};
     refuses(
         backend,
         PROJECT,
@@ -714,7 +717,7 @@ async fn v1_refuses_v2_data_op_apis(backend: Backend) {
                 "make_data_migration",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::manage::make_data_migration(
+                        err_string(rustango::manage::migrate::make_data_migration(
                             &c.dir, "seed", "SELECT 1", None,
                         ))
                     })
@@ -724,7 +727,7 @@ async fn v1_refuses_v2_data_op_apis(backend: Backend) {
                 "append_data_op",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(rustango::migrate::manage::append_data_op(
+                        err_string(rustango::manage::migrate::append_data_op(
                             &c.dir,
                             "0001_initial",
                             "SELECT 1",
@@ -896,7 +899,7 @@ async fn v1_migrate_refuses_switched_db(backend: Backend) {
     .await;
     let dir = tmp.path().join("migrations");
     put(&dir, "0001_initial", &v1("0001_initial"));
-    let err = rustango::migrate::manage::run_with_writer(
+    let err = rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
         ["migrate".to_owned()],

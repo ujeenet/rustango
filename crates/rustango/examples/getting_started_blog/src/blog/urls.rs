@@ -4,7 +4,7 @@
 //! The project-root `src/urls.rs` aggregator calls
 //! `.merge(crate::<this_app>::urls::api())` so these routes show up
 //! at the project's root. Handlers can take
-//! `rustango::extractors::Tenant` (in tenancy projects) or extract
+//! `rustango::tenancy::extractors::Tenant` (in tenancy projects) or extract
 //! state via axum's normal `State<...>` mechanism.
 //!
 //! Starts empty — uncomment the example or add your own routes.
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use axum::routing::post;
 use axum::Router;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::sql::Pool;
 
 #[allow(unused_imports)]

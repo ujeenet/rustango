@@ -69,13 +69,13 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::process::Stdio;
 
+use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::Dialect as _;
 use crate::sql::UpdaterPool as _;
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::{flag_error, next_value};
-use crate::tenancy::org::{Org, StorageMode};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::SchemaName;
 
@@ -135,7 +135,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         StorageMode::Database => None,
     };
     let target_schema = match parsed.target {
-        StorageMode::Schema => Some(SchemaName::parse(crate::tenancy::org::effective_schema(
+        StorageMode::Schema => Some(SchemaName::parse(crate::core::tenant::effective_schema(
             parsed.schema_name.as_deref(),
             &parsed.slug,
         ))?),
@@ -372,7 +372,7 @@ struct Interrupt {
     #[cfg(unix)]
     signals: [tokio::signal::unix::Signal; 2],
     #[cfg(windows)]
-    stop: crate::shutdown::WindowsStop,
+    stop: crate::server::shutdown::WindowsStop,
 }
 
 impl Interrupt {
@@ -390,7 +390,7 @@ impl Interrupt {
         #[cfg(windows)]
         {
             Ok(Self {
-                stop: crate::shutdown::WindowsStop::listen().map_err(TenancyError::Io)?,
+                stop: crate::server::shutdown::WindowsStop::listen().map_err(TenancyError::Io)?,
             })
         }
         #[cfg(not(any(unix, windows)))]

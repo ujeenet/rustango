@@ -44,6 +44,68 @@ fn shipped_system_files_match_the_models() {
     }
 }
 
+/// Deployed ledgers store these ids: a rename here is a new app.
+const SHIPPED_APPS: &[&str] = &[
+    "rustango_admin_sso",
+    "rustango_admin_user",
+    "rustango_audit",
+    "rustango_contenttypes",
+    "rustango_contenttypes_natural_key",
+    "rustango_media",
+    "rustango_media_collection",
+    "rustango_media_tag",
+    "rustango_sso",
+    "rustango_sso_link",
+    "rustango_sso_policy_models",
+    "rustango_sso_provider",
+    "rustango_tenancy_agents",
+    "rustango_tenancy_auth",
+    "rustango_tenancy_auth_backends",
+    "rustango_tenancy_auth_registry",
+    "rustango_tenancy_db_server_registry",
+    "rustango_tenancy_org_host_registry",
+    "rustango_tenancy_org_registry",
+    "rustango_tenancy_permissions",
+    "rustango_tenancy_provision_store_registry",
+    "rustango_tenancy_sso_registry",
+    "rustango_tenancy_used_jti_registry",
+];
+
+#[test]
+fn shipped_system_app_ids_never_change() {
+    let shipped: std::collections::BTreeSet<&str> = FILES.iter().map(|(a, _, _)| *a).collect();
+    let frozen: std::collections::BTreeSet<&str> = SHIPPED_APPS.iter().copied().collect();
+    assert_eq!(shipped, frozen);
+}
+
+/// A new framework model needs a frozen app id, not one from its module.
+#[cfg(all(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "sso",
+    feature = "admin-sso",
+    feature = "media",
+    feature = "passkey",
+    feature = "mcp",
+    feature = "totp"
+))]
+#[test]
+fn every_framework_table_has_a_system_app_id() {
+    let missing: Vec<&str> = inventory::iter::<crate::core::ModelEntry>
+        .into_iter()
+        .map(|e| e.schema)
+        .filter(|s| {
+            s.table.starts_with(super::super::make::FRAMEWORK_PREFIX) && s.managed && !s.is_view
+        })
+        .map(|s| s.table)
+        .filter(|t| super::gen::app_id(t).is_none())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add these tables to APP_IDS: {missing:?}"
+    );
+}
+
 /// Every shipped file loads and the whole system project replays.
 #[test]
 fn shipped_system_files_load() {

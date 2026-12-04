@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::signals::admin::{
+use rustango::orm::signals::admin::{
     clear_all, connect_admin_post_delete, connect_admin_post_save, connect_admin_pre_delete,
     connect_admin_pre_save, AdminDeleteContext, AdminSaveContext,
 };
@@ -52,7 +52,7 @@ async fn build_pool() -> Pool {
     .await
     .expect("create");
     // Admin edits commit with their audit row (#2060).
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     pool

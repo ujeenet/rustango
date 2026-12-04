@@ -150,6 +150,7 @@ pub(crate) mod sealed {
 /// [`Dialect::name`]) where no trait method covers a fork, so the compiler
 /// checks every backend. MariaDB shares the `Mysql` dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DialectKind {
     Postgres,
     Mysql,
@@ -637,25 +638,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// Query for `(table, name)` of the single-column FKs referencing one
-    /// column, binding `(table, column)`. `None` where a MODIFY needs none.
-    fn referencing_foreign_keys_sql(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Query for the single-column FKs on or referencing one column, as the
-    /// catalog holds them, binding `(catalog table, column, schema)`: what a
-    /// retype whose types stop comparing drops and adds back. `None` where it
-    /// keeps them by other means.
+    /// Query for the FKs on or referencing one column, as the catalog holds
+    /// them, binding `(catalog table, column, schema)`: one row per key column,
+    /// in key order, of `(schema, table, name, column, referenced schema,
+    /// referenced table, referenced column, ON DELETE, ON UPDATE, MATCH clause,
+    /// trailing options, the JSON array of columns `ON DELETE SET NULL (..)`
+    /// names or NULL)`. A schema is NULL for the migrating one. What a key
+    /// change that the FKs refuse drops and adds back; `None` where none does.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Query for the composite FKs on or referencing one column, binding
-    /// `(table, column, table, column)`: one `(table, name, column, referenced
-    /// table, referenced column, ON DELETE, ON UPDATE)` row per key column,
-    /// in key order. `None` where a MODIFY needs none.
-    fn composite_foreign_keys_sql(&self) -> Option<&'static str> {
         None
     }
 
@@ -1277,6 +1267,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// COMMIT or ROLLBACK. It stops two processes from both passing
     /// `CREATE TABLE IF NOT EXISTS` for the ledger and then colliding.
     fn acquire_xact_lock_sql(&self) -> Option<String> {
+        None
+    }
+
+    /// One statement setting `n` transaction-local settings, binds in pairs
+    /// (name, value). `None` where there are none: MySQL user variables
+    /// outlive the transaction on a pooled connection, SQLite has none.
+    fn set_tx_settings_sql(&self, _n: usize) -> Option<String> {
         None
     }
 

@@ -6,7 +6,7 @@
 //! `JwtBackend`, the route is `jwt_router`, and `/api/auth/login`
 //! returned them. Nothing outside rustango could read one: not jwt.io,
 //! not any language's standard library, not an API gateway asked to
-//! validate a JWT — and not `rustango::jwt::decode`, which rejected the
+//! validate a JWT — and not `rustango::auth::jwt::decode`, which rejected the
 //! framework's own tokens as malformed.
 //!
 //! The decisive test is `rustangos_own_decoder_accepts_the_token`. Two
@@ -23,6 +23,13 @@ fn secret() -> Vec<u8> {
     vec![7u8; 32]
 }
 
+/// A lifecycle with no registry: revocations kept in this process.
+fn in_memory() -> JwtLifecycle {
+    JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
+        rustango::auth::jti_store::InMemoryJtiStore::new(),
+    ))
+}
+
 fn b64(part: &str) -> Vec<u8> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(part)
@@ -32,7 +39,7 @@ fn b64(part: &str) -> Vec<u8> {
 /// Three segments, and the first one is a JOSE header naming HS256.
 #[test]
 fn issued_tokens_have_a_jose_header() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
 
     let parts: Vec<&str> = pair.access.split('.').collect();
@@ -53,7 +60,7 @@ fn issued_tokens_have_a_jose_header() {
 /// the contents.
 #[test]
 fn the_payload_still_carries_the_reserved_claims() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
     let parts: Vec<&str> = pair.access.split('.').collect();
 
@@ -77,10 +84,10 @@ fn the_payload_still_carries_the_reserved_claims() {
 #[cfg(feature = "jwt")]
 #[test]
 fn rustangos_own_decoder_accepts_the_token() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
 
-    let claims = rustango::jwt::decode(&pair.access, &secret())
+    let claims = rustango::auth::jwt::decode(&pair.access, &secret())
         .expect("rustango::jwt::decode must accept a token rustango issued");
 
     assert_eq!(
@@ -93,7 +100,7 @@ fn rustangos_own_decoder_accepts_the_token() {
 /// Round trip through the issuer's own verifier still works.
 #[tokio::test]
 async fn issued_tokens_still_verify() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
 
     let claims = life
@@ -112,7 +119,7 @@ async fn a_two_segment_token_is_refused() {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let exp = chrono::Utc::now().timestamp() + 600;
     let payload = serde_json::json!({
         "sub": 42, "exp": exp, "iat": exp - 600, "jti": "legacy-jti", "typ": "access",
@@ -150,7 +157,7 @@ async fn a_two_segment_token_is_refused() {
 /// names the real reason.
 #[tokio::test]
 async fn alg_none_is_refused() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let exp = chrono::Utc::now().timestamp() + 600;
 
     let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -177,13 +184,13 @@ async fn alg_none_is_refused() {
 /// actually needs.
 ///
 /// Changing the envelope must not change the contents. Asserting through
-/// `rustango::jwt::decode` rather than the issuer's own verifier is the
+/// `rustango::auth::jwt::decode` rather than the issuer's own verifier is the
 /// point: it is the standard reader that had never been able to see any
 /// of this.
 #[cfg(feature = "jwt")]
 #[test]
 fn custom_claims_round_trip_through_a_standard_decoder() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let mut custom = serde_json::Map::new();
     custom.insert("tenant".into(), serde_json::json!("acme"));
     custom.insert("role".into(), serde_json::json!("editor"));
@@ -197,7 +204,7 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
         .issue_access_with(42, custom)
         .expect("non-reserved claims are accepted");
 
-    let claims = rustango::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
+    let claims = rustango::auth::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
 
     assert_eq!(claims.get::<i64>("sub"), Some(42));
     assert_eq!(claims.get::<String>("tenant").as_deref(), Some("acme"));
@@ -219,7 +226,7 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
 /// And the issuer's own verifier still reads them back typed.
 #[tokio::test]
 async fn custom_claims_round_trip_through_the_issuer() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let mut custom = serde_json::Map::new();
     custom.insert("tenant".into(), serde_json::json!("acme"));
     custom.insert("scopes".into(), serde_json::json!(["a", "b"]));
@@ -252,14 +259,14 @@ async fn custom_claims_round_trip_through_the_issuer() {
 async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
     use rustango::mcp::auth::{issue_agent_token, verify_agent_token};
 
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let skills = vec!["search".to_owned(), "summarise".to_owned()];
     let tools = vec!["fetch".to_owned()];
 
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(5),
@@ -276,7 +283,7 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
     let agent = verify_agent_token(
         &life,
         &token,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
     )
     .await
     .expect("agent token must still verify");
@@ -288,19 +295,19 @@ async fn mcp_agent_tokens_are_jwt_shaped_and_still_resolve() {
 }
 
 /// And every one of those claims is readable by a standard decoder —
-/// the half that needs `rustango::jwt`.
+/// the half that needs `rustango::auth::jwt`.
 #[cfg(all(feature = "mcp", feature = "jwt"))]
 #[test]
 fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
     use rustango::mcp::auth::issue_agent_token;
 
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let skills = vec!["search".to_owned(), "summarise".to_owned()];
     let tools = vec!["fetch".to_owned()];
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         Some(5),
@@ -308,7 +315,7 @@ fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
     )
     .expect("agent token issues");
 
-    let std_claims = rustango::jwt::decode(&token, &secret()).expect("standard decode");
+    let std_claims = rustango::auth::jwt::decode(&token, &secret()).expect("standard decode");
     assert_eq!(std_claims.get::<String>("kind").as_deref(), Some("agent"));
     assert_eq!(std_claims.get::<String>("tenant").as_deref(), Some("acme"));
     assert_eq!(std_claims.get::<Vec<String>>("skills"), Some(skills));
@@ -324,11 +331,11 @@ fn mcp_agent_claims_are_readable_by_a_standard_decoder() {
 async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
     use rustango::mcp::auth::{issue_agent_token, verify_agent_token};
 
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let token = issue_agent_token(
         &life,
         99,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
         None,
@@ -340,7 +347,7 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
         verify_agent_token(
             &life,
             &token,
-            &rustango::tenancy::TenantSlug::new(2, "globex")
+            &rustango::core::tenant::TenantSlug::new(2, "globex")
         )
         .await
         .is_none(),
@@ -355,14 +362,14 @@ async fn an_mcp_agent_token_is_still_pinned_to_its_tenant() {
 async fn a_non_agent_token_is_refused_by_the_mcp_path() {
     use rustango::mcp::auth::verify_agent_token;
 
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42); // ordinary login token, no `kind`
 
     assert!(
         verify_agent_token(
             &life,
             &pair.access,
-            &rustango::tenancy::TenantSlug::new(1, "acme")
+            &rustango::core::tenant::TenantSlug::new(1, "acme")
         )
         .await
         .is_none(),
@@ -374,7 +381,7 @@ async fn a_non_agent_token_is_refused_by_the_mcp_path() {
 /// now covers the header too.
 #[tokio::test]
 async fn tampering_with_the_payload_invalidates_the_token() {
-    let life = JwtLifecycle::new(secret());
+    let life = in_memory();
     let pair = life.issue_pair(42);
     let parts: Vec<&str> = pair.access.split('.').collect();
 

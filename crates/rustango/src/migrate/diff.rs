@@ -2141,7 +2141,7 @@ fn render_changes_split_inner(
                     // application-level check (transaction-scoped
                     // SELECT + UPDATE) on these backends. Issue #32.
                     tracing::warn!(
-                        constraint = %name,
+                        target: "rustango::migrate::diff", constraint = %name,
                         table = %table,
                         dialect = dialect.name(),
                         "skipping AddExclusionConstraint — PG-only, no equivalent on this backend",
@@ -2168,7 +2168,7 @@ fn render_changes_split_inner(
             SchemaChange::DropExclusionConstraint { name, table } => {
                 if dialect.kind() != DialectKind::Postgres {
                     tracing::warn!(
-                        constraint = %name,
+                        target: "rustango::migrate::diff", constraint = %name,
                         table = %table,
                         dialect = dialect.name(),
                         "skipping DropExclusionConstraint — PG-only",
@@ -2544,6 +2544,19 @@ pub(crate) fn column_fk<'a>(
         [(&m.src_col, &m.src_table), (&m.dst_col, &m.dst_table)]
             .into_iter()
             .find_map(|(c, to)| (c == column).then_some(ColumnFk::Junction(to)))
+    })
+}
+
+/// The `(table, column)` the FK `table.column` has in `snap` points at, a model's or a junction's.
+pub(crate) fn column_fk_target(
+    snap: &SchemaSnapshot,
+    table: &str,
+    column: &str,
+    dialect: &dyn crate::sql::Dialect,
+) -> Option<(String, String)> {
+    column_fk(snap, table, column).map(|fk| match fk {
+        ColumnFk::Field(rel) => (rel.to.clone(), rel.on.clone()),
+        ColumnFk::Junction(to) => (to.to_owned(), m2m_end(snap, to, dialect).1.to_owned()),
     })
 }
 

@@ -1,15 +1,20 @@
 //! A [`JtiStore`] in the registry database, so a spent handoff token or an
 //! ended impersonation stays spent across restarts and replicas.
 //!
-//! [`JtiStore`]: crate::jti_store::JtiStore
+//! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
+use crate::auth::jti_store::{JtiFuture, JtiStore};
 use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
-use crate::jti_store::{JtiFuture, JtiStore};
 use crate::sql::{ExistsPool as _, Pool};
 
 /// One spent id; the row can go once `exp` has passed.
 #[derive(crate::Model, Debug, Clone)]
-#[rustango(table = "rustango_used_jti", access = "never", scope = "registry")]
+#[rustango(
+    table = "rustango_used_jti",
+    app = "tenancy",
+    access = "never",
+    scope = "registry"
+)]
 pub struct UsedJti {
     #[rustango(primary_key, max_length = 128)]
     #[rustango(help_text = "The spent token id.")]
@@ -19,6 +24,11 @@ pub struct UsedJti {
     #[rustango(help_text = "When the token expires, as unix seconds; the row is pruned after.")]
     #[rustango(verbose_name = "Expires")]
     pub exp: i64,
+}
+
+/// The framework's default spent-token store: [`DbJtiStore`] on `registry`.
+pub(crate) fn default_store(registry: Pool) -> std::sync::Arc<dyn JtiStore> {
+    std::sync::Arc::new(DbJtiStore::new(registry))
 }
 
 /// Longest id the column holds; a longer one is refused, not truncated.
@@ -59,7 +69,7 @@ impl DbJtiStore {
     /// per [`PRUNE_EVERY_SECS`]. Pruning never decides whether an id is spent.
     async fn prune(&self) {
         use std::sync::atomic::Ordering;
-        let Ok(now) = crate::clock::unix_now_i64() else {
+        let Ok(now) = crate::core::clock::unix_now_i64() else {
             return;
         };
         let last = self.last_prune.load(Ordering::Relaxed);
@@ -82,10 +92,29 @@ impl DbJtiStore {
 }
 
 impl JtiStore for DbJtiStore {
+    // Cost: one primary-key EXISTS on the registry per authenticated request; no cache,
+    // as a cached "not spent" would let a revoked token through.
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
         Box::pin(async move {
             UsedJti::objects()
                 .where_(UsedJti::jti.eq(jti.to_owned()))
+                .exists(&self.pool)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
+                    true
+                })
+        })
+    }
+
+    // One EXISTS … IN for a token id and its family, not one per key.
+    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
+        Box::pin(async move {
+            if jtis.is_empty() {
+                return false;
+            }
+            UsedJti::objects()
+                .where_(UsedJti::jti.is_in(jtis.iter().map(|j| (*j).to_owned())))
                 .exists(&self.pool)
                 .await
                 .unwrap_or_else(|e| {

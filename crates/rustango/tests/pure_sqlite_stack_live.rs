@@ -22,8 +22,8 @@ use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::sql::sqlx::{self, Row};
+use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::tenancy::{
     session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
     TenancyError,
@@ -60,8 +60,8 @@ impl OrgResolver for HostResolver {
             o.id = rustango::sql::Auto::default();
             o.slug = slug.to_owned();
             o.display_name = slug.to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = None;
         })))
     }

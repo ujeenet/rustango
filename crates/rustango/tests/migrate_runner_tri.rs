@@ -1483,6 +1483,18 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
 }
 
 /// The FK definitions PG holds on `table`, by name.
+/// `server_version_num`, e.g. 160004.
+async fn pg_version(pool: &Pool) -> i32 {
+    let v: Vec<(i32,)> = rustango::sql::raw_query_pool(
+        "SELECT current_setting('server_version_num')::int",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("server version");
+    v[0].0
+}
+
 async fn pg_fk_defs(pool: &Pool, table: &str) -> Vec<(String, String)> {
     rustango::sql::raw_query_pool(
         &format!(
@@ -1610,6 +1622,480 @@ async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
         .await
         .unwrap();
     for t in [p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A retyped key's FKs come back as the catalog had them, here with the
+/// column of a table no model owns retyped by a RunSQL of the same migration.
+async fn retype_replays_unmanaged_fks(pool: &Pool) {
+    retyped_key_keeps_fks(pool, "mr_ru", false).await;
+}
+
+/// The same for composite FKs on and to the retyped key.
+async fn retype_moves_composite_fks(pool: &Pool) {
+    retyped_key_keeps_fks(pool, "mr_rc", true).await;
+}
+
+async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
+    let kind = pool.dialect().kind();
+    if kind == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let pg = kind == rustango::sql::DialectKind::Postgres;
+    let (p, c, raw) = (
+        format!("{prefix}_parent"),
+        format!("{prefix}_child"),
+        format!("{prefix}_raw"),
+    );
+    let ledger = format!("{prefix}_ledger");
+    let dir = fresh(pool, &[&raw, &c, &p], &ledger).await;
+    let with = |k: &str| {
+        let f = |name: &str, ty: &str| {
+            json!({"name": name, "column": name, "ty": ty, "nullable": false,
+                "primary_key": name == "id", "max_length": (ty == "string").then_some(20)})
+        };
+        let mut key = f("k", k);
+        key["unique"] = json!(!composite);
+        let mut fk = f("pk", k);
+        if !composite {
+            fk["fk"] = json!({"kind": "fk", "to": p, "on": "k"});
+        }
+        let mut fields = vec![f("id", "i64"), fk];
+        if composite {
+            fields.push(f("b", "i64"));
+        }
+        let mut child = table(&c, fields);
+        if composite {
+            child["composite_fks"] =
+                json!([{"name": "p", "to": p, "from": ["pk", "b"], "on": ["k", "b"]}]);
+        }
+        let mut s = json!({"tables": [table(&p, vec![f("id", "i64"), key, f("b", "i64")]), child]});
+        if composite {
+            s["indexes"] = json!([{"name": format!("{prefix}_key"), "table": p,
+                "columns": ["k", "b"], "unique": true}]);
+        }
+        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+    };
+    let step = |k: &str| {
+        make_migrations_from(dir.path(), &with(k), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step("string");
+    migrate_pool_with_ledger(pool, dir.path(), &ledger)
+        .await
+        .expect("initial");
+    let (cols, b) = if composite {
+        ("pk, b", ", b BIGINT NULL")
+    } else {
+        ("pk", "")
+    };
+    let on = if composite { "k, b" } else { "k" };
+    let deferred = if pg {
+        " DEFERRABLE INITIALLY DEFERRED"
+    } else {
+        ""
+    };
+    // PG 15+ nulls only the listed columns; the replay must keep the list.
+    let set_null = if composite && pg && pg_version(pool).await >= 150_000 {
+        "SET NULL (pk)"
+    } else {
+        "SET NULL"
+    };
+    exec(
+        pool,
+        &format!(
+            "CREATE TABLE {raw} (id BIGINT PRIMARY KEY, pk VARCHAR(20) NULL{b}, \
+             CONSTRAINT {raw}_fk FOREIGN KEY ({cols}) REFERENCES {p} ({on}) \
+             ON DELETE {set_null} ON UPDATE CASCADE{deferred})"
+        ),
+    )
+    .await
+    .expect("unmanaged FK");
+    let defs = if pg {
+        pg_fk_defs(pool, &raw).await
+    } else {
+        Vec::new()
+    };
+    let mut retype = step("i64");
+    retype.forward.push(Operation::Data(DataOp {
+        sql: if pg {
+            format!("ALTER TABLE {raw} ALTER COLUMN pk TYPE BIGINT USING pk::bigint")
+        } else {
+            format!("ALTER TABLE {raw} MODIFY pk BIGINT NULL")
+        },
+        reverse_sql: None,
+        reversible: false,
+    }));
+    write(dir.path(), &retype);
+    migrate_pool_with_ledger(pool, dir.path(), &ledger)
+        .await
+        .unwrap_or_else(|e| panic!("retype on {kind:?}: {e}"));
+    if pg {
+        assert_eq!(
+            pg_fk_defs(pool, &raw).await,
+            defs,
+            "the unmanaged FK as it was"
+        );
+    }
+    let (one, bad) = if composite {
+        ("7, 1", "99, 1")
+    } else {
+        ("7", "99")
+    };
+    exec(
+        pool,
+        &format!("INSERT INTO {p} (id, k, b) VALUES (1, 7, 1)"),
+    )
+    .await
+    .expect("parent");
+    exec(
+        pool,
+        &format!("INSERT INTO {raw} (id, {cols}) VALUES (1, {one})"),
+    )
+    .await
+    .expect("a row the FK takes");
+    assert!(
+        exec(
+            pool,
+            &format!("INSERT INTO {raw} (id, {cols}) VALUES (2, {bad})")
+        )
+        .await
+        .is_err(),
+        "the unmanaged FK is back on {kind:?}"
+    );
+    assert!(
+        exec(
+            pool,
+            &format!("INSERT INTO {c} (id, {cols}) VALUES (1, {bad})")
+        )
+        .await
+        .is_err(),
+        "the managed FK is back on {kind:?}"
+    );
+    let pk = || async {
+        let r: Vec<(Option<i64>,)> = rustango::sql::raw_query_pool(
+            &format!("SELECT pk FROM {raw} WHERE id = 1"),
+            Vec::new(),
+            pool,
+        )
+        .await
+        .expect("raw row");
+        r[0].0
+    };
+    exec(pool, &format!("UPDATE {p} SET k = 8"))
+        .await
+        .expect("update");
+    assert_eq!(pk().await, Some(8), "ON UPDATE CASCADE kept on {kind:?}");
+    exec(pool, &format!("DELETE FROM {p}"))
+        .await
+        .expect("delete");
+    assert_eq!(pk().await, None, "ON DELETE SET NULL kept on {kind:?}");
+    for t in [&raw, &c, &p, &ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A resized FK column keeps an FK no model declares beside its own.
+async fn resized_fk_column_keeps_unmanaged_fks(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let (p, c, raw) = ("mr_rk_parent", "mr_rk_child", "mr_rk_raw");
+    let ledger = "mr_rk_ledger";
+    let dir = fresh(pool, &[c, raw, p], ledger).await;
+    let with = |max: u32| {
+        let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+        let key = json!({"name": "k", "column": "k", "ty": "string", "nullable": false,
+            "primary_key": false, "unique": true, "max_length": 20});
+        let fk = json!({"name": "pk", "column": "pk", "ty": "string", "nullable": false,
+            "primary_key": false, "max_length": max, "fk": {"kind": "fk", "to": p, "on": "k"}});
+        snap(vec![
+            table(p, vec![id.clone(), key]),
+            table(c, vec![id, fk]),
+        ])
+    };
+    let step = |max: u32| {
+        make_migrations_from(dir.path(), &with(max), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step(20);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(
+        pool,
+        &format!("CREATE TABLE {raw} (k VARCHAR(20) PRIMARY KEY)"),
+    )
+    .await
+    .unwrap();
+    exec(
+        pool,
+        &format!(
+            "ALTER TABLE {c} ADD CONSTRAINT {c}_extra FOREIGN KEY (pk) REFERENCES {raw} (k) \
+             ON DELETE CASCADE"
+        ),
+    )
+    .await
+    .expect("extra FK");
+    step(40);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("resize on {}: {e}", pool.dialect().name()));
+    assert_eq!(
+        fk_count(pool, c).await,
+        2,
+        "both FKs on {}",
+        pool.dialect().name()
+    );
+    exec(
+        pool,
+        &format!("INSERT INTO {p} (id, k) VALUES (1, 'a'), (2, 'b')"),
+    )
+    .await
+    .unwrap();
+    exec(pool, &format!("INSERT INTO {raw} (k) VALUES ('a')"))
+        .await
+        .unwrap();
+    exec(pool, &format!("INSERT INTO {c} (id, pk) VALUES (1, 'a')"))
+        .await
+        .expect("a row both FKs take");
+    assert!(
+        exec(pool, &format!("INSERT INTO {c} (id, pk) VALUES (2, 'b')"))
+            .await
+            .is_err(),
+        "the extra FK is back on {}",
+        pool.dialect().name()
+    );
+    exec(pool, &format!("DELETE FROM {raw}")).await.unwrap();
+    assert_eq!(
+        rows(pool, c).await.unwrap(),
+        0,
+        "its ON DELETE CASCADE kept"
+    );
+    for t in [c, raw, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A renamed FK column keeps an FK no model declares beside its own.
+async fn renamed_fk_column_keeps_unmanaged_fks(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let (p, c, raw) = ("mr_rn_parent", "mr_rn_child", "mr_rn_raw");
+    let ledger = "mr_rn_ledger";
+    let dir = fresh(pool, &[c, raw, p], ledger).await;
+    let with = |col: &str| {
+        let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true});
+        let key = json!({"name": "k", "column": "k", "ty": "string", "nullable": false,
+            "primary_key": false, "unique": true, "max_length": 20});
+        let fk = json!({"name": col, "column": col, "ty": "string", "nullable": false,
+            "primary_key": false, "max_length": 20, "fk": {"kind": "fk", "to": p, "on": "k"}});
+        snap(vec![
+            table(p, vec![id.clone(), key]),
+            table(c, vec![id, fk]),
+        ])
+    };
+    let initial = make_migrations_from(dir.path(), &with("pk"), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(
+        pool,
+        &format!("CREATE TABLE {raw} (k VARCHAR(20) PRIMARY KEY)"),
+    )
+    .await
+    .unwrap();
+    exec(
+        pool,
+        &format!(
+            "ALTER TABLE {c} ADD CONSTRAINT {c}_extra FOREIGN KEY (pk) REFERENCES {raw} (k) \
+             ON DELETE CASCADE"
+        ),
+    )
+    .await
+    .expect("extra FK");
+    let mig = Migration {
+        name: "0002_rename".into(),
+        prev: Some(initial.name.clone()),
+        snapshot: with("pk2"),
+        forward: vec![Operation::Schema(SchemaChange::RenameColumn {
+            table: c.into(),
+            old_column: "pk".into(),
+            new_column: "pk2".into(),
+        })],
+        ..initial
+    };
+    write(dir.path(), &mig);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("rename on {}: {e}", pool.dialect().name()));
+    let name = pool.dialect().name();
+    assert_eq!(fk_count(pool, c).await, 2, "both FKs on {name}");
+    exec(
+        pool,
+        &format!("INSERT INTO {p} (id, k) VALUES (1, 'a'), (2, 'b')"),
+    )
+    .await
+    .unwrap();
+    exec(pool, &format!("INSERT INTO {raw} (k) VALUES ('a')"))
+        .await
+        .unwrap();
+    exec(pool, &format!("INSERT INTO {c} (id, pk2) VALUES (1, 'a')"))
+        .await
+        .expect("a row both FKs take");
+    assert!(
+        exec(pool, &format!("INSERT INTO {c} (id, pk2) VALUES (2, 'b')"))
+            .await
+            .is_err(),
+        "the extra FK is back on {name}"
+    );
+    exec(pool, &format!("DELETE FROM {raw}")).await.unwrap();
+    assert_eq!(
+        rows(pool, c).await.unwrap(),
+        0,
+        "its ON DELETE CASCADE kept"
+    );
+    for t in [c, raw, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A composite FK a retype moves and a later op of the migration drops
+/// stays dropped.
+async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let (p, c) = ("mr_cd_parent", "mr_cd_child");
+    let ledger = "mr_cd_ledger";
+    let dir = fresh(pool, &[c, p], ledger).await;
+    let with = |k: &str, fk: bool| {
+        let f = |name: &str, ty: &str| {
+            json!({"name": name, "column": name, "ty": ty, "nullable": false,
+                "primary_key": name == "id", "max_length": (ty == "string").then_some(20)})
+        };
+        let mut child = table(c, vec![f("id", "i64"), f("pk", k), f("b", "i64")]);
+        if fk {
+            child["composite_fks"] =
+                json!([{"name": "p", "to": p, "from": ["pk", "b"], "on": ["k", "b"]}]);
+        }
+        let mut s =
+            json!({"tables": [table(p, vec![f("id", "i64"), f("k", k), f("b", "i64")]), child]});
+        s["indexes"] =
+            json!([{"name": "mr_cd_key", "table": p, "columns": ["k", "b"], "unique": true}]);
+        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+    };
+    make_migrations_from(dir.path(), &with("string", true), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let mut mig = make_migrations_from(dir.path(), &with("i64", false), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    // The drop after the retypes, which move the FK first.
+    mig.forward
+        .sort_by_key(|op| matches!(op, Operation::Schema(SchemaChange::DropCompositeFk { .. })));
+    write(dir.path(), &mig);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("retype on {}: {e}", pool.dialect().name()));
+    assert_eq!(
+        fk_count(pool, c).await,
+        0,
+        "dropped on {}",
+        pool.dialect().name()
+    );
+    exec(
+        pool,
+        &format!("INSERT INTO {c} (id, pk, b) VALUES (1, 99, 1)"),
+    )
+    .await
+    .expect("no FK left");
+    for t in [c, p, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A composite FK the rename of its FK column moves off, dropped later in
+/// the same migration, stays dropped and the drop is no error.
+async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
+    let (p, c) = ("mr_fd_org", "mr_fd_member");
+    let ledger = "mr_fd_ledger";
+    let dir = fresh(pool, &[c, p], ledger).await;
+    let with = |org: &str, composite: bool| {
+        let f = |name: &str| {
+            json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+                "primary_key": name == "id"})
+        };
+        let mut fk = f(org);
+        fk["fk"] = json!({"kind": "fk", "to": p, "on": "id"});
+        let mut child = table(c, vec![f("id"), fk, f("b")]);
+        if composite {
+            child["composite_fks"] =
+                json!([{"name": "ob", "to": p, "from": [org, "b"], "on": ["id", "b"]}]);
+        }
+        let mut s = json!({"tables": [table(p, vec![f("id"), f("b")]), child]});
+        s["indexes"] =
+            json!([{"name": "mr_fd_key", "table": p, "columns": ["id", "b"], "unique": true}]);
+        serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
+    };
+    let initial = make_migrations_from(dir.path(), &with("org", true), None)
+        .expect("makemigrations")
+        .expect("a migration");
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let name = pool.dialect().name();
+    assert_eq!(fk_count(pool, c).await, 2, "both FKs on {name}");
+    let mig = Migration {
+        name: "0002_rename".into(),
+        prev: Some(initial.name.clone()),
+        snapshot: with("organization", false),
+        forward: vec![
+            Operation::Schema(SchemaChange::RenameColumn {
+                table: c.into(),
+                old_column: "org".into(),
+                new_column: "organization".into(),
+            }),
+            Operation::Schema(SchemaChange::DropCompositeFk {
+                table: c.into(),
+                name: "ob".into(),
+            }),
+        ],
+        ..initial
+    };
+    write(dir.path(), &mig);
+    migrate_pool_with_ledger(pool, dir.path(), ledger)
+        .await
+        .unwrap_or_else(|e| panic!("rename and drop on {name}: {e}"));
+    assert_eq!(fk_count(pool, c).await, 1, "only the renamed FK on {name}");
+    exec(pool, &format!("INSERT INTO {p} (id, b) VALUES (1, 1)"))
+        .await
+        .unwrap();
+    exec(
+        pool,
+        &format!("INSERT INTO {c} (id, organization, b) VALUES (1, 1, 2)"),
+    )
+    .await
+    .expect("the composite FK is gone");
+    assert!(
+        exec(
+            pool,
+            &format!("INSERT INTO {c} (id, organization, b) VALUES (2, 9, 1)")
+        )
+        .await
+        .is_err(),
+        "the renamed FK holds on {name}"
+    );
+    for t in [c, p, ledger] {
         drop_table(pool, t).await;
     }
 }
@@ -1981,6 +2467,7 @@ fn url_of(pool: &Pool, file: &std::path::Path) -> String {
         rustango::sql::DialectKind::Postgres => Backend::Postgres.url().expect("DATABASE_URL"),
         rustango::sql::DialectKind::Mysql => Backend::MySql.url().expect("MYSQL_TEST_URL"),
         rustango::sql::DialectKind::Sqlite => format!("sqlite://{}?mode=rwc", file.display()),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -2289,5 +2776,11 @@ tri_dialect_test!(
         string_key_and_its_fk_retype_to_bigint,
         pg_retype_keeps_fks_as_they_were,
         pg_retype_moves_fks_in_their_schema,
+        retype_replays_unmanaged_fks,
+        retype_moves_composite_fks,
+        resized_fk_column_keeps_unmanaged_fks,
+        renamed_fk_column_keeps_unmanaged_fks,
+        moved_composite_fk_dropped_later_stays_dropped,
+        renamed_fk_column_drops_its_composite_fk,
     ]
 );

@@ -50,6 +50,7 @@ macro_rules! typed {
                 let $p = TenantPools::new(x);
                 $body
             }
+            _ => unreachable!("unhandled variant"),
         }
     };
 }
@@ -84,6 +85,7 @@ async fn exec_text(pool: &Pool, sql: &str) {
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
         Pool::Sqlite(p) => drop(sqlx::raw_sql(sql).execute(p).await.expect(sql)),
+        _ => unreachable!("unhandled variant"),
     }
 }
 
@@ -106,6 +108,7 @@ impl Env {
             #[cfg(feature = "mysql")]
             Pool::Mysql(_) => scratch(&mut guards, "MYSQL_TEST_URL").await,
             Pool::Sqlite(_) => format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display()),
+            _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
         rustango::testkit::migrate_framework(&registry)
@@ -310,7 +313,7 @@ impl Env {
                 out.push_str(&format!("{} {} {:?}\n", e.step, e.status, e.message));
             }
         }
-        let audit = rustango::audit::list(&self.registry, &Default::default(), 500, 0)
+        let audit = rustango::orm::audit::list(&self.registry, &Default::default(), 500, 0)
             .await
             .unwrap();
         out.push_str(&format!(
@@ -863,7 +866,7 @@ async fn an_unreadable_tenant_url_blocks_the_drop(pool: &Pool) {
     };
     let mut other = rustango::testkit::org_with(|o| {
         o.slug = slug("bad");
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.backend_kind = env.backend();
         o.database_url = Some(format!("{scheme}://u:p@db.internal:notaport/x"));
     });

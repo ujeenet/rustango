@@ -1467,7 +1467,7 @@ async fn missing_steps_run_nothing(b: B) {
     );
     // The CLI says the same.
     let mut out = Vec::new();
-    let e = crate::migrate::manage::run_with_writer(
+    let e = crate::manage::migrate::run_with_writer(
         pool,
         &dir,
         ["dbmigrate".to_owned(), "apply".to_owned()],
@@ -1584,8 +1584,14 @@ async fn the_escape_guard_refuses_pools(b: B) {
                         refused(crate::sql::transaction_pool(&pool).await.map(drop)),
                     ),
                     ("acquire", refused(pool.acquire().await.map(drop))),
-                    ("databases::get", crate::databases::get("default").is_none()),
-                    ("databases::default", crate::databases::default().is_none()),
+                    (
+                        "databases::get",
+                        crate::orm::databases::get("default").is_none(),
+                    ),
+                    (
+                        "databases::default",
+                        crate::orm::databases::default().is_none(),
+                    ),
                 ];
                 match checks.iter().find(|(_, ok)| !ok) {
                     None => Ok(()),
@@ -1784,7 +1790,7 @@ async fn down_to_follows_the_ledger(b: B) {
     );
     assert_eq!(columns(pool, "dt_pb").await, ["id"]);
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(
+    crate::manage::migrate::run_with_writer(
         pool,
         &dir,
         ["dbmigrate", "down", "--to", "blog:0001_bl", "--cascade"].map(String::from),
@@ -2564,7 +2570,7 @@ impl TruncateV1 {
 #[crate::data_step(app = "steps", id = "escape_v1")]
 impl EscapeV1 {
     async fn up(_ctx: &mut StepCtx<'_>, batch: Batch) -> StepResult {
-        match crate::databases::default() {
+        match crate::orm::databases::default() {
             None => Err(StepError::Message(
                 "databases::default() is refused in a step".into(),
             )),
@@ -2716,7 +2722,7 @@ async fn rust_step_guards(b: B) {
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         // A registered default pool, so only the guard can refuse it.
-        crate::databases::register("default", pool.clone());
+        crate::orm::databases::register("default", pool.clone());
         let (_root, dir) = st_project(pool, json!([rust_op(id, json!({"noop": "test"}))])).await;
         let e = migrate(pool, &dir, &opts()).await.expect_err(id);
         assert!(e.to_string().contains(want), "{id}: {e}");
@@ -6505,7 +6511,7 @@ async fn v1_framework_tables_adopt_cleanly(b: B) {
     let dir = root.path().join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let state = framework_state(b);
@@ -6658,7 +6664,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     let sys = root.join("system").join("migrations");
     let shipped = fk_identities(pool, fks).await;
     let mut out = Vec::new();
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     for (t, c) in fks {
@@ -6688,7 +6694,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     .unwrap();
     let mut plan = Vec::new();
     let dry = vec!["migrate".to_owned(), "--dry-run".to_owned()];
-    crate::migrate::manage::run_with_writer(pool, &dir, dry, &mut plan)
+    crate::manage::migrate::run_with_writer(pool, &dir, dry, &mut plan)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let plan = String::from_utf8(plan).unwrap();
@@ -6696,7 +6702,7 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
         plan.contains("its end state is already present") && !plan.contains("FOREIGN KEY"),
         "{b:?}: {plan}"
     );
-    crate::migrate::manage::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
+    crate::manage::migrate::run_with_writer(pool, &dir, vec!["migrate".to_owned()], &mut out)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert!(crate::migrate::runner::applied_or_empty(pool, ledger)
@@ -7003,7 +7009,7 @@ async fn every_database_and_database_targets(b: B) {
     let Some(db) = fresh(b).await else { return };
     let other = fresh(b).await.unwrap();
     let alias = format!("mv2_other_{b:?}").to_lowercase();
-    crate::databases::register(alias.clone(), other.pool.clone());
+    crate::orm::databases::register(alias.clone(), other.pool.clone());
     let table = |name: &str, target: &str| {
         json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": target,
             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])
@@ -7098,13 +7104,13 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     })
     .await
     .unwrap();
-    crate::migrate::manage::ensure_bootstrap_tables(pool)
+    crate::migrate::ensure::ensure_bootstrap_tables(pool)
         .await
         .unwrap();
-    crate::migrate::manage::ensure_tenant_bootstrap_tables(pool)
+    crate::migrate::ensure::ensure_tenant_bootstrap_tables(pool)
         .await
         .unwrap();
-    crate::contenttypes::ensure_table(pool).await.unwrap();
+    crate::orm::contenttypes::ensure_table(pool).await.unwrap();
     v1_project(dir);
     crate::migrate::migrate_pool(pool, dir).await.unwrap();
 }

@@ -179,7 +179,7 @@ async fn welcome_page_renders_on_fresh_router() {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
 
-    let app = rustango::welcome::welcome_router();
+    let app = rustango::server::welcome::welcome_router();
     let resp = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await

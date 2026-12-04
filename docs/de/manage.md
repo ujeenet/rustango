@@ -69,7 +69,7 @@ Nutzungshilfe aus.
 
 Die Abschnitte oben erklären die gängigen Verben im Detail. Diese Tabelle ist
 die **vollständige** Liste, aus den beiden Dispatchern
-(`migrate/manage/mod.rs` und `tenancy/manage/mod.rs`) gezogen statt aus der Prosa —
+(`manage/migrate/mod.rs` und `tenancy/manage/mod.rs`) gezogen statt aus der Prosa —
 ein Verb, das im Leitfaden fehlt, ist hier trotzdem auffindbar. Für die Flags
 `<verb> --help` ausführen; der Hilfetext ist maßgeblich, diese Seite nicht.
 
@@ -852,7 +852,7 @@ Gibt die Version des **Rustango**-Frameworks aus.
 
 ```bash
 $ cargo run -- version
-rustango 0.73.0
+rustango 0.80.0
 ```
 
 ### `about`
@@ -864,7 +864,7 @@ Umgebungsvariablen. Legen Sie dies in Support-Tickets, wenn etwas nicht stimmt.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.73.0
+  version:        0.80.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

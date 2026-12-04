@@ -4,13 +4,13 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
+use rustango::auth::User;
 use rustango::core::Column as _;
 use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::middleware::AuthenticatedUser;
-use rustango::tenancy::User;
 use rustango::tri_dialect_test;
-use rustango::viewset::ViewSet;
 use tower::ServiceExt as _;
 
 /// A model with an admin `add` hook, to check the ViewSet runs it.
@@ -282,13 +282,18 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
 /// A write echoes its row only to a caller who may retrieve it; anyone
 /// else gets the new pk, and a create its `Location`.
 async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
-    use rustango::tenancy::permissions::set_user_perm_pool;
-    use rustango::viewset::ViewSetPerms;
+    use rustango::api::viewset::ViewSetPerms;
+    use rustango::auth::permissions::set_user_perm_pool;
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
-        set_user_perm_pool(uid, cn, true, pool)
-            .await
-            .expect("grant");
+        set_user_perm_pool(
+            rustango::auth::permissions::UserId::new(uid),
+            cn,
+            true,
+            pool,
+        )
+        .await
+        .expect("grant");
     }
     let app = || {
         let cn = |c: &str| vec![format!("vsf_hooked.{c}")];
@@ -349,9 +354,14 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     let keys: Vec<_> = rows[0].as_object().expect("pk object").keys().collect();
     assert_eq!(keys, ["id"], "{body}");
 
-    set_user_perm_pool(uid, "vsf_hooked.view", true, pool)
-        .await
-        .expect("grant view");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(uid),
+        "vsf_hooked.view",
+        true,
+        pool,
+    )
+    .await
+    .expect("grant view");
     let (status, body) = send(app(), "PATCH", &format!("/hooked/{id}"), patch).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"b\""), "{body}");

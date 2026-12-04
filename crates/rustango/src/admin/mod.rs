@@ -55,6 +55,11 @@ pub mod inlines;
 pub mod list_filters;
 mod login_view;
 mod manage_admin;
+#[doc(hidden)]
+#[deprecated(
+    since = "0.80.0",
+    note = "moved to rustango::auth::object_permissions; the old path is removed in 1.0.0"
+)]
 pub mod object_permissions;
 pub mod queryset_hooks;
 pub mod session;
@@ -76,10 +81,11 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
-mod templates;
+pub(crate) mod templates;
 pub(crate) mod urls;
 mod views;
 
+pub use crate::auth::object_permissions::{AdminSuperuserFields, AdminWrite, ObjectPermissionFn};
 pub use action::{ActionCtx, ActionFn};
 pub use auth::{protect_with_basic_auth, protect_with_csrf};
 pub use computed_fields::{ComputedField, ComputedFieldLinkFn, ComputedFieldRenderFn};
@@ -92,11 +98,6 @@ pub use manage_admin::reset_admin_totp_cmd;
 pub use manage_admin::{
     change_password_cmd, create_admin_cmd, reset_password_cmd, set_admin_active_cmd,
 };
-#[allow(deprecated)]
-pub use object_permissions::AdminObjectPermission;
-pub use object_permissions::{AdminSuperuserFields, AdminWrite, ObjectPermissionFn};
-#[allow(deprecated)]
-pub use queryset_hooks::AdminQuerySetHook;
 pub use queryset_hooks::QuerySetHookFn;
 pub use session::{AdminSession, AdminSessionSecret};
 #[cfg(feature = "admin-sso")]

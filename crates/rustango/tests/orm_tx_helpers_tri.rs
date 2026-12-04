@@ -4,7 +4,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::{BulkInsertQuery, CountQuery, Filter, Model as _, Op, SqlValue, WhereExpr};
-use rustango::soft_delete::{soft_delete_tx, SoftDeleteError};
+use rustango::orm::soft_delete::{soft_delete_tx, SoftDeleteError};
 use rustango::sql::{
     bulk_insert_tx, count_tx, get_or_create_tx, insert_tx, transaction_pool, Auto,
     CounterPool as _, FetcherPool as _, Pool,

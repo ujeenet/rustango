@@ -177,7 +177,7 @@ async fn seed_permissions_continues_past_a_failing_tenant() {
     rustango::testkit::migrate_framework(&scoped).await.unwrap();
 
     let perms = || async {
-        rustango::tenancy::permissions::Permission::objects()
+        rustango::auth::permissions::Permission::objects()
             .count(&scoped)
             .await
             .unwrap_or(0)
@@ -228,8 +228,8 @@ async fn migrate_logs_with_public_passkeys_opts(
     let reg = rustango::sql::Pool::from(registry.clone());
     rustango::testkit::migrate_framework(&reg).await.unwrap();
     // A pre-0.60.5 app kept passkeys in `public`.
-    rustango::passkey::ensure_table(&reg).await.unwrap();
-    let mut cred = rustango::passkey::WebauthnCredential {
+    rustango::auth::passkey::ensure_table(&reg).await.unwrap();
+    let mut cred = rustango::auth::passkey::WebauthnCredential {
         id: Auto::default(),
         user_id: 1,
         credential_id: "cred-1".into(),

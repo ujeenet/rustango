@@ -22,7 +22,7 @@
 //! but was not recorded. `fields` lists the *names* that changed, never
 //! the values, because logs travel further than the database does.
 //!
-//! **Requests** — one event per request from [`crate::access_log`]
+//! **Requests** — one event per request from [`crate::middleware::access_log`]
 //! (method, path, status, duration, IP), with `next` and `token`
 //! redacted out of query strings.
 //!
@@ -112,7 +112,7 @@ const RUSTANGO_PNG: &[u8] = include_bytes!("../static/rustango.png");
 /// It has its own target so a deployment can route or silence console
 /// activity on its own:
 /// `RUST_LOG=rustango::tenancy::operator_console::action=info`.
-/// Request logs come from [`crate::access_log`] under a separate
+/// Request logs come from [`crate::middleware::access_log`] under a separate
 /// `rustango::access_log` target.
 pub const ACTION_TARGET: &str = "rustango::tenancy::operator_console::action";
 
@@ -275,7 +275,7 @@ impl LocalLogo {
         let fresh = headers
             .get(header::IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|inm| crate::etag::if_none_match(inm, &etag));
+            .is_some_and(|inm| crate::middleware::etag::if_none_match(inm, &etag));
         let builder = Response::builder()
             .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
             .header(header::ETAG, etag);
@@ -569,7 +569,7 @@ fn unsaved_response(e: crate::sql::UnsavedRow) -> Response<Body> {
 
 /// A logged `500` whose body withholds the cause.
 fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
-    let body = crate::error::server_error_body(context, e);
+    let body = crate::error::body::server_error_body(context, e);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
@@ -577,7 +577,7 @@ fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
 /// The log line names the org, so the operator can find it.
 fn withheld(context: &str, slug: &str, what: &str, e: &dyn std::fmt::Display) -> String {
     withheld_in(
-        &tracing::error_span!("operator_console", org = %slug),
+        &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", org = %slug),
         context,
         what,
         e,
@@ -591,7 +591,7 @@ pub(crate) fn withheld_in(
     what: &str,
     e: &dyn std::fmt::Display,
 ) -> String {
-    let body = span.in_scope(|| crate::error::server_error_body(context, e));
+    let body = span.in_scope(|| crate::error::body::server_error_body(context, e));
     format!("{what} ({body})")
 }
 
@@ -663,7 +663,7 @@ fn router_inner(
     tenant_session_secret: Option<SessionSecret>,
     tenant_handoff_url: String,
 ) -> Router {
-    use crate::access_log::AccessLogRouterExt as _;
+    use crate::middleware::access_log::AccessLogRouterExt as _;
     router_unlogged(
         registry,
         pools,
@@ -680,27 +680,15 @@ fn router_inner(
 
 /// The console's own access log. `next` is redacted because the login
 /// bounce carries the attempted URL, `token` for the impersonation handoff.
-pub(crate) fn access_log_layer() -> crate::access_log::AccessLogLayer {
-    crate::access_log::AccessLogLayer::new()
+pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLayer {
+    crate::middleware::access_log::AccessLogLayer::new()
         .redact_additional("next")
         .redact_additional("token")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn router_unlogged(
-    registry: crate::sql::Pool,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-    tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-    tenant_login_url: String,
-    operator_session_ttl: std::time::Duration,
-) -> Router {
-    let mut tera = crate::template_extensions::html_tera();
-    crate::template_extensions::register_help_filter(&mut tera);
-    tera.add_raw_templates([
+/// The operator console's bundled templates.
+pub(crate) fn operator_tera() -> Tera {
+    crate::templates::extensions::builtin_html_tera([
         (
             "_theme_tokens.html",
             include_str!("../../styles/theme_tokens.html"),
@@ -782,7 +770,22 @@ fn router_unlogged(
         ),
         ("op_totp.html", include_str!("../templates/op_totp.html")),
     ])
-    .expect("operator-console templates parse");
+    .expect("operator-console templates parse")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn router_unlogged(
+    registry: crate::sql::Pool,
+    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
+    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
+    secret: SessionSecret,
+    brand_storage: BoxedStorage,
+    tenant_session_secret: Option<SessionSecret>,
+    tenant_handoff_url: String,
+    tenant_login_url: String,
+    operator_session_ttl: std::time::Duration,
+) -> Router {
+    let tera = operator_tera();
     let edit_enabled = pools.is_some();
     let impersonation_enabled = tenant_session_secret.is_some() && pools.is_some();
     let provisioning_enabled = provisioner.is_some();
@@ -821,7 +824,7 @@ fn router_unlogged(
         // Browsers ask for it whatever the page links; the admin's icon.
         .route(
             at("/favicon.ico"),
-            get(|| async { crate::welcome::icon_png_response() }),
+            get(|| async { crate::server::welcome::icon_png_response() }),
         )
         .route(
             at(&format!(
@@ -1047,14 +1050,14 @@ fn router_unlogged(
         // Console pages show tenants, operators and tokens: never stored.
         .route_layer(middleware::map_response(
             |mut resp: Response<Body>| async move {
-                crate::vary::mark_no_store(resp.headers_mut());
+                crate::http::vary::mark_no_store(resp.headers_mut());
                 resp
             },
         ))
         .merge(assets)
         .with_state(state)
         .layer(middleware::from_fn(mount::layer));
-    crate::errors::own_pages(console)
+    crate::http::error_pages::own_pages(console)
 }
 
 /// First path segments the console serves. Every console route is
@@ -1093,7 +1096,7 @@ pub(super) const PAGE_SIZE: usize = 50;
 
 /// One page of a console list.
 ///
-/// A thin adapter over [`crate::pagination::Paginator`]: it counts the
+/// A thin adapter over [`crate::api::pagination::Paginator`]: it counts the
 /// rows, asks the paginator for the page, and flattens the result into
 /// template context.
 ///
@@ -1115,7 +1118,7 @@ impl Paged {
     /// From a total the caller already knows — a filtered count, say.
     pub(super) fn from_total(total: i64, requested: Option<i64>) -> Self {
         let total = usize::try_from(total).unwrap_or(0);
-        let paginator = crate::pagination::Paginator::new(total, PAGE_SIZE);
+        let paginator = crate::api::pagination::Paginator::new(total, PAGE_SIZE);
         // `get_page` clamps rather than erroring: a page number out of
         // range is a stale link, not something to show a 500 for.
         let page = paginator.get_page(requested.unwrap_or(1));
@@ -1123,8 +1126,8 @@ impl Paged {
             .get_elided_page_range(page.number, 3, 2)
             .into_iter()
             .map(|mark| match mark {
-                crate::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
-                crate::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
+                crate::api::pagination::PageMark::Number(n) => serde_json::json!({"number": n}),
+                crate::api::pagination::PageMark::Ellipsis => serde_json::json!({"ellipsis": true}),
             })
             .collect();
         Self {
@@ -1224,7 +1227,7 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     let mut ctx = ctx.clone();
     ctx.insert(
         "csp_nonce",
-        &crate::csp_nonce::current().unwrap_or_default(),
+        &crate::middleware::csp_nonce::current().unwrap_or_default(),
     );
     // The `/db-servers` routes mount with the provisioner.
     ctx.insert("nav_db_servers", &state.provisioner.is_some());
@@ -1310,7 +1313,7 @@ async fn require_session(
                 chrome.insert("edit_enabled", &state.pools.is_some());
                 chrome.insert("provisioning_enabled", &state.provisioner.is_some());
                 req.extensions_mut()
-                    .insert(crate::template_views::ExtraContext(chrome));
+                    .insert(crate::templates::views::ExtraContext(chrome));
             }
             req.extensions_mut().insert(op);
             let mut resp = next.run(req).await;
@@ -1374,7 +1377,7 @@ async fn prewarm_pools(
         Ok(r) => r,
         Err(e) => {
             let msg = withheld_in(
-                &tracing::error_span!("operator_console", operator = %op.username),
+                &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", operator = %op.username),
                 "operator_console::prewarm",
                 "Pre-warm failed",
                 &e,
@@ -1495,20 +1498,20 @@ struct LoginSubmit {
 
 async fn login_submit(
     State(state): State<ConsoleState>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginSubmit>,
 ) -> Response<Body> {
-    use crate::login_throttle::{LoginRefused, LoginScope};
-    use crate::signals::auth::{
+    use crate::auth::login_throttle::{LoginRefused, LoginScope};
+    use crate::orm::signals::auth::{
         meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
     let meta = meta_from_parts(&extensions, &headers, Some("/login"));
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
-    let mut attempt = match crate::login_throttle::shared()
+    let mut attempt = match crate::auth::login_throttle::shared()
         .begin(&LoginScope::Operator, &ip, &form.username)
         .await
     {
@@ -1582,9 +1585,9 @@ async fn start_session(
     state: &ConsoleState,
     op: &auth::Operator,
     next: &str,
-    meta: crate::signals::auth::AuthRequestMeta,
+    meta: crate::orm::signals::auth::AuthRequestMeta,
 ) -> Response<Body> {
-    use crate::signals::auth::{send_user_logged_in, UserLoggedInContext};
+    use crate::orm::signals::auth::{send_user_logged_in, UserLoggedInContext};
     let oid = match operator_id(op) {
         Ok(id) => id,
         Err(resp) => return resp,
@@ -1613,7 +1616,7 @@ async fn logout(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Response<Body> {
-    use crate::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
+    use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
     // Best-effort: decode the session cookie so the signal carries
     // operator_id. Receivers tolerate `None`.
     let oid = decode_operator_session(&headers, &state.session_secret);
@@ -1622,7 +1625,7 @@ async fn logout(
     let revoked = match live_session(&state, &headers).await {
         Ok(Some((op, payload))) => match operator_id(&op) {
             Ok(id) => {
-                crate::session::revoke_sessions::<auth::Operator>(
+                crate::auth::signed_cookie::revoke_sessions::<auth::Operator>(
                     &state.registry,
                     id,
                     op.sessions_revoked_at,
@@ -1646,7 +1649,7 @@ async fn logout(
         .same_site(SameSite::Lax)
         // Match the Secure attribute used when the cookie was set so the
         // browser reliably clears it (audit H2).
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(0))
         .build();
     let mut resp = Redirect::to("/login").into_response();
@@ -1673,7 +1676,7 @@ fn new_session_cookie(state: &ConsoleState, id: i64, op: &auth::Operator) -> Hea
         SESSION_IDLE_SECS.min(state.session_lifetime),
         session::PasswordFingerprint::of(&state.session_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     session_cookie(&state.session_secret, &payload)
 }
 
@@ -1686,7 +1689,7 @@ fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderVal
         .same_site(SameSite::Lax)
         // Audit H2 — Secure on the prod tier (HTTPS); off in dev so
         // local plain-HTTP login still works.
-        .secure(crate::session::secure_cookies())
+        .secure(crate::auth::signed_cookie::secure_cookies())
         .max_age(CookieDuration::seconds(left.max(0)))
         .build();
     HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
@@ -1721,7 +1724,7 @@ async fn live_session(
     state: &ConsoleState,
     headers: &axum::http::HeaderMap,
 ) -> Result<Option<(auth::Operator, SessionPayload)>, crate::sql::ExecError> {
-    let Some(payload) = crate::cookies::cookie_from_headers(headers, COOKIE_NAME)
+    let Some(payload) = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)
         .and_then(|val| session::decode(&state.session_secret, val).ok())
         .filter(|p| !p.outlived(state.session_lifetime, chrono::Utc::now().timestamp()))
     else {
@@ -1750,7 +1753,7 @@ async fn live_session(
 /// Best-effort: decode the operator session cookie to recover the
 /// operator id for audit signals. `None` on any error.
 fn decode_operator_session(headers: &axum::http::HeaderMap, secret: &SessionSecret) -> Option<i64> {
-    let val = crate::cookies::cookie_from_headers(headers, COOKIE_NAME)?;
+    let val = crate::http::cookies::cookie_from_headers(headers, COOKIE_NAME)?;
     session::decode(secret, val).ok().map(|p| p.oid)
 }
 
@@ -1772,7 +1775,7 @@ async fn change_password_form(
     ctx.insert("operator_username", &op.username);
     ctx.insert(
         "password_min_length",
-        &crate::password_validators::BUILTIN_FORM_MIN_LENGTH,
+        &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
     );
     ctx.insert("error", &messages.error);
     ctx.insert("success", &messages.ok);
@@ -1793,7 +1796,7 @@ struct OpChangePasswordForm {
 async fn change_password_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    ip: crate::login_throttle::ClientIp,
+    ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OpChangePasswordForm>,
 ) -> Response<Body> {
     fn redir(msg: flash::Flash<'_>) -> Response<Body> {
@@ -1810,7 +1813,9 @@ async fn change_password_submit(
     if form.new_password == form.current_password {
         return redir_err("New password must differ from the current password.");
     }
-    if let Err(e) = crate::password_validators::check_builtin_form_password(&form.new_password) {
+    if let Err(e) =
+        crate::auth::password_validators::check_builtin_form_password(&form.new_password)
+    {
         return redir_err(&e.message);
     }
 
@@ -1839,13 +1844,13 @@ async fn change_password_submit(
     let verify = async {
         match super::password::verify_async(&form.current_password, &op_row.password_hash).await {
             Ok(ok) => Ok(ok),
-            Err(super::TenancyError::Busy) => Err(crate::login_throttle::LoginRefused::Busy),
+            Err(super::TenancyError::Busy) => Err(crate::auth::login_throttle::LoginRefused::Busy),
             Err(_) => Ok(false),
         }
     };
-    let ok = match crate::login_throttle::shared()
+    let ok = match crate::auth::login_throttle::shared()
         .verify_current_password(
-            &crate::login_throttle::LoginScope::Operator,
+            &crate::auth::login_throttle::LoginScope::Operator,
             &ip,
             &op_row.username,
             verify,
@@ -1861,18 +1866,18 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
         }
         Err(e) => {
             return redir_err(&withheld_in(
-                &tracing::error_span!("operator_console", operator = %op.username),
+                &tracing::error_span!(target: "rustango::tenancy::operator_console", "operator_console", operator = %op.username),
                 "operator_console::change_password",
                 "Could not hash the password",
                 &e,
             ))
         }
     };
-    match crate::passwords::store_password_change(
+    match crate::auth::passwords::store_password_change(
         &state.registry,
         <auth::Operator as crate::core::Model>::SCHEMA,
         &op_row.id,
@@ -2354,14 +2359,14 @@ async fn record_registry_audit(
         "operator action",
     );
 
-    let entry = crate::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry {
         entity_table,
         entity_pk: entity_pk.to_owned(),
-        operation: crate::audit::AuditOp::Action,
-        source: crate::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
+        operation: crate::orm::audit::AuditOp::Action,
+        source: crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
         changes: serde_json::Value::Object(changes),
     };
-    if let Err(e) = crate::audit::emit_one(registry, &entry).await {
+    if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         // The action happened but was not recorded. Loud on purpose: a
         // trail with a silent hole in it is worse than a short one.
         tracing::error!(
@@ -2491,7 +2496,7 @@ async fn org_edit_branding(
     for (kind, _, kept) in &updates {
         if let Err(e) = branding::prune_brand_asset(&slug, *kind, kept, &state.brand_storage).await
         {
-            tracing::warn!(slug = %slug, error = %e, "stale brand file not deleted");
+            tracing::warn!(target: "rustango::tenancy::operator_console", slug = %slug, error = %e, "stale brand file not deleted");
         }
     }
     // Branding lives on the `Org` row that resolution caches, so an
@@ -2592,16 +2597,16 @@ pub(super) fn insert_field_text_as(
 }
 
 // The crate's one query-value encoder; it also escapes `/`.
-use crate::url_codec::url_encode as urlencoding_lite;
+use crate::http::url_codec::url_encode as urlencoding_lite;
 
 /// Check a caller-supplied `?next=` before it reaches `Location`.
 ///
 /// Only same-origin relative paths pass, so a post-login redirect
 /// cannot be pointed at another site. The check itself lives in
-/// [`crate::auth_decorators::safe_next`]. Message keys are dropped, so
+/// [`crate::auth::decorators::safe_next`]. Message keys are dropped, so
 /// `next` cannot carry text onto the page.
 fn sanitize_next(next: Option<&str>) -> String {
-    next.and_then(crate::auth_decorators::safe_next)
+    next.and_then(crate::auth::decorators::safe_next)
         .map_or_else(|| "/".to_owned(), flash::strip_from_next)
 }
 
@@ -2656,7 +2661,7 @@ async fn org_impersonate(
     // Mint the short-lived URL handoff token. Includes a random
     // single-use `jti` and the slug, both checked at redemption.
     use super::impersonation_handoff as handoff;
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
         return redirect_with_error(&slug, "the tenant row has no id");
     };
     let mut payload = handoff::HandoffPayload::new(
@@ -2665,7 +2670,7 @@ async fn org_impersonate(
         handoff::HANDOFF_TTL_SECS,
         handoff::PasswordFingerprint::of(&tenant_secret, &op.password_hash),
     );
-    payload.iat = crate::session::issued_at(op.sessions_revoked_at);
+    payload.iat = crate::auth::signed_cookie::issued_at(op.sessions_revoked_at);
     let token = handoff::mint(&tenant_secret, &payload);
 
     // Build the redirect: tenant host, the handoff path, and the token.
@@ -2824,7 +2829,7 @@ mod field_text_tests {
         super::insert_field_text_as(
             &mut ctx,
             "user",
-            <crate::tenancy::User as crate::core::Model>::SCHEMA,
+            <crate::auth::User as crate::core::Model>::SCHEMA,
         );
         let line = r#"{{ user_label.email | default(value="Email") }}"#;
         let out = tera::Tera::one_off(line, &ctx, false).expect("renders");
@@ -2964,7 +2969,7 @@ mod redirect_to_login_tests {
         assert_eq!(loc, "/login?next=%2Forgs%2Facme%20edit%3Ftab%3D1%26x%3D2");
         let next = loc.strip_prefix("/login?next=").unwrap();
         assert_eq!(
-            crate::url_codec::url_decode(next),
+            crate::http::url_codec::url_decode(next),
             "/orgs/acme edit?tab=1&x=2"
         );
     }
@@ -3276,7 +3281,7 @@ mod unsaved_operator_tests {
 
     async fn audit_rows(pool: &crate::sql::Pool) -> usize {
         use crate::sql::FetcherPool as _;
-        crate::audit::AuditLog::objects()
+        crate::orm::audit::AuditLog::objects()
             .fetch(pool)
             .await
             .unwrap()
@@ -3287,7 +3292,7 @@ mod unsaved_operator_tests {
     #[tokio::test]
     async fn an_unsaved_operator_writes_no_audit_row() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::testkit::create_tables_for::<crate::audit::AuditLog>(&pool)
+        crate::testkit::create_tables_for::<crate::orm::audit::AuditLog>(&pool)
             .await
             .unwrap();
         let r = record_registry_audit(

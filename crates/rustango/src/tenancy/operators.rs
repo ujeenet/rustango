@@ -57,6 +57,7 @@ impl From<crate::sql::ExecError> for OperatorError {
 
 /// What [`set_active`] did.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     Changed,
     /// Already in the requested state — reported, not an error, so a retried
@@ -209,7 +210,7 @@ async fn deactivate_unless_last(
 ) -> Result<Outcome, OperatorError> {
     use crate::sql::FetcherTx as _;
     // A registry change commits on its own, never with a caller's block.
-    let mut tx = crate::sql::write_transaction(registry).await?;
+    let mut tx = crate::sql::own_transaction(registry).await?;
     // A locking read: MySQL sees the latest rows, PG re-checks `active`.
     let active = Operator::objects()
         .where_(Operator::active.eq(true))
@@ -227,7 +228,7 @@ async fn deactivate_unless_last(
     }
     // Only these two columns, so a concurrent password reset stands; the
     // stamp is read under the lock, so it only moves forward.
-    let cutoff = crate::session::logout_cutoff_at(current.sessions_revoked_at, 0);
+    let cutoff = crate::auth::signed_cookie::logout_cutoff_at(current.sessions_revoked_at, 0);
     let update = Operator::objects()
         .where_(Operator::id.eq(id))
         .update()

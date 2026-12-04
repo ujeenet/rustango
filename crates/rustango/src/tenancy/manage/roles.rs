@@ -9,9 +9,10 @@ use std::io::Write;
 
 use sqlx::Database;
 
+use crate::auth::{permissions, User};
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
-use crate::tenancy::{auth_backends, permissions, Org, User};
+use crate::tenancy::{auth_backends, Org};
 
 use super::super::error::TenancyError;
 use super::super::pools::TenantPools;
@@ -78,7 +79,7 @@ where
     // tiny per-tenant role count (usually < 10) the perf delta is
     // unnoticeable, and the code stays tri-dialect without per-
     // dialect SQL.
-    use crate::tenancy::permissions::{Role, RolePermission};
+    use crate::auth::permissions::{Role, RolePermission};
     let roles: Vec<Role> = Role::objects().fetch(&pool).await?;
     if roles.is_empty() {
         writeln!(w, "(no roles on tenant `{slug}`)")?;
@@ -308,7 +309,8 @@ where
         .map_err(TenancyError::Driver)?;
     let user_id = user_id_by_username(&username, &pool).await?;
     let token =
-        auth_backends::create_api_key_signed(mac_key, user_id, &label, expires_at, &pool).await?;
+        auth_backends::create_api_key_signed(mac_key, user_id.get(), &label, expires_at, &pool)
+            .await?;
 
     if source == Some(crate::tenancy::session::KeySource::DevFile) {
         writeln!(
@@ -430,7 +432,10 @@ where
     Ok(pools.operator_pool_dyn(&org).await?.0)
 }
 
-async fn user_id_by_username(username: &str, pool: &crate::sql::Pool) -> Result<i64, TenancyError> {
+async fn user_id_by_username(
+    username: &str,
+    pool: &crate::sql::Pool,
+) -> Result<permissions::UserId, TenancyError> {
     let rows = User::objects()
         .where_(User::username.eq(username.to_owned()))
         .fetch(pool)
@@ -438,11 +443,14 @@ async fn user_id_by_username(username: &str, pool: &crate::sql::Pool) -> Result<
     rows.into_iter()
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("user `{username}` not found")))
-        .and_then(|u| u.id.require().map_err(Into::into))
+        .and_then(|u| u.user_id().map_err(Into::into))
 }
 
-async fn role_id_by_name(name: &str, pool: &crate::sql::Pool) -> Result<i64, TenancyError> {
-    use crate::tenancy::permissions::Role;
+async fn role_id_by_name(
+    name: &str,
+    pool: &crate::sql::Pool,
+) -> Result<permissions::RoleId, TenancyError> {
+    use crate::auth::permissions::Role;
     let rows = Role::objects()
         .where_(Role::name.eq(name.to_owned()))
         .fetch(pool)
@@ -450,5 +458,5 @@ async fn role_id_by_name(name: &str, pool: &crate::sql::Pool) -> Result<i64, Ten
     rows.into_iter()
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("role `{name}` not found")))
-        .and_then(|r| r.id.require().map_err(Into::into))
+        .and_then(|r| r.role_id().map_err(Into::into))
 }

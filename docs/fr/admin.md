@@ -524,7 +524,7 @@ l'utilisateur connecté, comme la console opérateur : demandez à un autre admi
 
 Décocher **active** dans l'admin horodate aussi `sessions_revoked_at`. Une
 écriture ORM directe sur `active` ne le fait pas ; dans votre propre code,
-utilisez `rustango::session::deactivate::<AdminUser>(&pool, id)` (ou
+utilisez `rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (ou
 `Operator`, `User`), pour qu'une réactivation ultérieure ne ranime aucun ancien
 cookie.
 

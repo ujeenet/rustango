@@ -239,14 +239,14 @@ impl ContextColumn {
                 Some(ty) if *ty == want => true,
                 Some(ty) => {
                     tracing::warn!(
-                        "rustango_jobs.context is `{ty}`, not `{want}`; jobs run as `system`. \
+                        target: "rustango::jobs::pg", "rustango_jobs.context is `{ty}`, not `{want}`; jobs run as `system`. \
                          Fix the column type, then restart (#1229)."
                     );
                     false
                 }
                 None => {
                     tracing::warn!(
-                        "rustango_jobs has no `context` column; jobs run as `system`. \
+                        target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
                          Call PgJobQueue::ensure_table_pool, then restart (#1229)."
                     );
                     false
@@ -729,7 +729,7 @@ impl JobQueue for PgJobQueue {
             SqlValue::DateTime(opts.run_at().unwrap_or(now)),
             SqlValue::DateTime(now),
         ];
-        if let Some(ctx) = crate::task_context::TaskContext::capture().to_stored() {
+        if let Some(ctx) = crate::core::task_context::TaskContext::capture().to_stored() {
             if self.context_column.present(&self.pool).await {
                 cols.push("context");
                 binds.push(SqlValue::Json(ctx));
@@ -933,7 +933,7 @@ async fn worker_loop(
                 }
             }
             Err(e) => {
-                tracing::error!(error = %e, "job queue pickup failed");
+                tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue pickup failed");
                 tokio::select! {
                     () = tokio::time::sleep(poll_interval) => {}
                     () = stop.wait() => {}
@@ -948,8 +948,12 @@ async fn sweep_loop(pool: Pool, older_than: Duration, every: Duration, mut stop:
     while !stop.is_set() {
         match PgJobQueue::reclaim_stuck_jobs_pool(&pool, older_than).await {
             Ok(0) => {}
-            Ok(n) => tracing::warn!(reclaimed = n, "unlocked jobs a dead worker left locked"),
-            Err(e) => tracing::error!(error = %e, "stuck-job sweep failed"),
+            Ok(n) => {
+                tracing::warn!(target: "rustango::jobs::pg", reclaimed = n, "unlocked jobs a dead worker left locked")
+            }
+            Err(e) => {
+                tracing::error!(target: "rustango::jobs::pg", error = %e, "stuck-job sweep failed")
+            }
         }
         tokio::select! {
             () = tokio::time::sleep(every) => {}
@@ -968,7 +972,7 @@ struct PickedJob {
     /// Set at dispatch; with `id` it names the job even across a recreated table.
     created_at: Option<DateTime<Utc>>,
     /// The enqueuer's context, empty on a table without the column.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
 }
 
 async fn pick_one(
@@ -977,7 +981,7 @@ async fn pick_one(
     with_context: bool,
     queue: QueueFilter<'_>,
 ) -> Result<Option<PickedJob>, sqlx::Error> {
-    use crate::task_context::TaskContext;
+    use crate::core::task_context::TaskContext;
     let now: DateTime<Utc> = local_now();
     // The lease starts on the database's clock, as the heartbeat and the
     // reclaim read it.
@@ -1139,15 +1143,17 @@ async fn pick_one(
 /// The row is already locked here: an unreadable `created_at` only narrows
 /// the job id to the row id.
 fn decode_created_at(got: Result<DateTime<Utc>, sqlx::Error>) -> Option<DateTime<Utc>> {
-    got.map_err(|e| tracing::warn!(error = %e, "unreadable job created_at"))
-        .ok()
+    got.map_err(
+        |e| tracing::warn!(target: "rustango::jobs::pg", error = %e, "unreadable job created_at"),
+    )
+    .ok()
 }
 
 /// The row is already locked here: a bad `context` value must not stop
 /// the job, so it runs with no context instead.
 fn decode_context<T>(got: Result<Option<T>, sqlx::Error>) -> Option<T> {
     got.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "unreadable job context; running as system");
+        tracing::warn!(target: "rustango::jobs::pg", error = %e, "unreadable job context; running as system");
         None
     })
 }
@@ -1163,7 +1169,7 @@ async fn run_one(
     let entry = registry.lock().await.lookup(&job.name);
     let Some(entry) = entry else {
         // This process cannot run it; the pickup must not spend an attempt.
-        tracing::warn!(job = %job.name, id = job.id, "no handler registered — leaving locked");
+        tracing::warn!(target: "rustango::jobs::pg", job = %job.name, id = job.id, "no handler registered — leaving locked");
         give_back_attempt(pool, worker, job.id).await;
         return;
     };
@@ -1190,7 +1196,7 @@ async fn run_one(
     let (outcome, held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
     if !held {
         // Another worker may own the row now; its outcome is not ours to write.
-        tracing::warn!(id = job.id, worker = %worker.id, "job lease lost; result dropped");
+        tracing::warn!(target: "rustango::jobs::pg", id = job.id, worker = %worker.id, "job lease lost; result dropped");
         return;
     }
 
@@ -1270,12 +1276,12 @@ async fn heartbeat(pool: &Pool, worker_id: &str, id: i64) -> bool {
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker_id.to_owned())];
     match crate::sql::raw_execute_pool(pool, &sql, binds).await {
         Ok(0) => {
-            tracing::warn!(id, worker = worker_id, "job lease lost while running");
+            tracing::warn!(target: "rustango::jobs::pg", id, worker = worker_id, "job lease lost while running");
             false
         }
         Ok(_) => true,
         Err(e) => {
-            tracing::error!(id, error = %e, "job heartbeat failed");
+            tracing::error!(target: "rustango::jobs::pg", id, error = %e, "job heartbeat failed");
             true
         }
     }
@@ -1308,7 +1314,7 @@ async fn release_worker_rows(pool: &Pool, worker_id: &str) {
     );
     let binds = vec![SqlValue::String(worker_id.to_owned())];
     if let Err(e) = crate::sql::raw_execute_pool(pool, &sql, binds).await {
-        tracing::error!(worker = worker_id, error = %e, "releasing an aborted job failed");
+        tracing::error!(target: "rustango::jobs::pg", worker = worker_id, error = %e, "releasing an aborted job failed");
     }
 }
 
@@ -1324,16 +1330,20 @@ async fn unpick(pool: &Pool, worker: &Worker, id: i64) {
     );
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker.id.clone())];
     if let Err(e) = crate::sql::raw_execute_pool(pool, &sql, binds).await {
-        tracing::error!(id, worker = %worker.id, error = %e, "releasing an unrun job failed");
+        tracing::error!(target: "rustango::jobs::pg", id, worker = %worker.id, error = %e, "releasing an unrun job failed");
     }
 }
 
 /// Log a finishing write that failed or found the lease gone.
 fn log_finish(what: &str, id: i64, worker: &Worker, res: Result<u64, crate::sql::ExecError>) {
     match res {
-        Ok(0) => tracing::warn!(id, worker = %worker.id, "job lease lost; {what} skipped"),
+        Ok(0) => {
+            tracing::warn!(target: "rustango::jobs::pg", id, worker = %worker.id, "job lease lost; {what} skipped")
+        }
         Ok(_) => {}
-        Err(e) => tracing::error!(id, error = %e, "job {what} failed"),
+        Err(e) => {
+            tracing::error!(target: "rustango::jobs::pg", id, error = %e, "job {what} failed")
+        }
     }
 }
 
@@ -1415,7 +1425,7 @@ async fn handle_dead_letter(
             .await;
     } else {
         tracing::error!(
-            job = entry.name,
+            target: "rustango::jobs::pg", job = entry.name,
             attempts = job.attempt,
             error,
             "job queue dead-letter (no callback configured)"

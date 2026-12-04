@@ -3,7 +3,7 @@
 //! Slices [#1318] and [#1320] produce a stream of events. Holding them
 //! only in memory fails two ways that matter:
 //!
-//! **Replay.** [`crate::sse::EventBus`] is a `tokio::sync::broadcast`
+//! **Replay.** [`crate::http::sse::EventBus`] is a `tokio::sync::broadcast`
 //! wrapper, so a subscriber sees only what is sent *after* it connects.
 //! Provisioning starts on a POST and the browser connects on the *next*
 //! request — the opening steps are gone before anyone is listening, and
@@ -41,6 +41,7 @@ use super::error::TenancyError;
 /// be added without a migration, and so a human reading the table with
 /// `psql` can see what it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RunState {
     /// Accepted, not started. The state a webhook returns on.
     Pending,
@@ -140,6 +141,7 @@ impl RunKind {
 #[derive(crate::Model, Debug, Clone, Serialize)]
 #[rustango(
     table = "rustango_provisioning_runs",
+    app = "tenancy",
     access = "open",
     scope = "registry",
     display = "slug",
@@ -241,6 +243,7 @@ pub struct ProvisioningRun {
 #[derive(crate::Model, Debug, Clone, Serialize)]
 #[rustango(
     table = "rustango_provisioning_events",
+    app = "tenancy",
     access = "open",
     scope = "registry",
     display = "message",
@@ -426,12 +429,12 @@ impl RunLog {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let reference = format!("{}.{n}", self.run_id);
         let body = tracing::error_span!(
-            "provisioning_run",
+            target: "rustango::tenancy::provision_store", "provisioning_run",
             org = slug,
             run_id = self.run_id,
             reference = %reference
         )
-        .in_scope(|| crate::error::server_error_body("tenancy::provisioning_run", cause));
+        .in_scope(|| crate::error::body::server_error_body("tenancy::provisioning_run", cause));
         refs.insert(slug.to_owned(), reference.clone());
         RunText(format!("{what} ({body}; ref {reference})"))
     }
@@ -582,45 +585,6 @@ pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(),
         .execute_pool(registry)
         .await?;
     Ok(())
-}
-
-/// [`append_event_text`] with untyped text, stored as given.
-///
-/// # Errors
-/// A registry write failure.
-#[deprecated(note = "use append_event_text / finish_run_text")]
-pub async fn append_event(
-    registry: &Pool,
-    run_id: i64,
-    seq: i64,
-    step: &str,
-    status: &str,
-    message: &str,
-) -> Result<(), TenancyError> {
-    append_event_text(
-        registry,
-        run_id,
-        seq,
-        step,
-        status,
-        &RunText(message.to_owned()),
-    )
-    .await
-}
-
-/// [`finish_run_text`] with untyped text, stored as given.
-///
-/// # Errors
-/// A registry write failure.
-#[deprecated(note = "use append_event_text / finish_run_text")]
-pub async fn finish_run(
-    registry: &Pool,
-    run_id: i64,
-    state: RunState,
-    error: Option<&str>,
-) -> Result<(), TenancyError> {
-    let error = error.map(|e| RunText(e.to_owned()));
-    finish_run_text(registry, run_id, state, error.as_ref()).await
 }
 
 /// Close a run. Only a `running` run changes, so one already closed as

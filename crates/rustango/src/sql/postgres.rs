@@ -373,22 +373,39 @@ impl Dialect for Postgres {
     }
 
     /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
+    /// `confdelsetcols` (15+) and `conenforced` (18+) are read through
+    /// `to_jsonb(c)`, so an older server without them answers NULL.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT n.nspname::text, r.relname::text, c.conname::text, a.attname::text, \
-             fn.nspname::text, fr.relname::text, fa.attname::text, \
-             c.confdeltype::text, c.confupdtype::text, c.confmatchtype::text, \
-             c.condeferrable, c.condeferred, c.convalidated, \
-             n.nspname = COALESCE($3, current_schema()), fn.nspname = COALESCE($3, current_schema()) \
+            "SELECT NULLIF(n.nspname::text, COALESCE($3, current_schema()::text)), r.relname::text, \
+             c.conname::text, a.attname::text, \
+             NULLIF(fn.nspname::text, COALESCE($3, current_schema()::text)), fr.relname::text, \
+             fa.attname::text, \
+             CASE c.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' \
+             WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END, \
+             CASE c.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' \
+             WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END, \
+             CASE WHEN c.confmatchtype = 'f' THEN ' MATCH FULL' ELSE '' END, \
+             concat(CASE WHEN c.condeferred THEN ' DEFERRABLE INITIALLY DEFERRED' \
+             WHEN c.condeferrable THEN ' DEFERRABLE' END, \
+             CASE WHEN to_jsonb(c)->>'conenforced' = 'false' THEN ' NOT ENFORCED' \
+             WHEN NOT c.convalidated THEN ' NOT VALID' END), \
+             (SELECT to_json(array_agg(sa.attname::text ORDER BY s.ord))::text \
+             FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(to_jsonb(c)->'confdelsetcols') = 'array' \
+             THEN to_jsonb(c)->'confdelsetcols' ELSE '[]'::jsonb END) WITH ORDINALITY AS s(attnum, ord) \
+             JOIN pg_attribute sa ON sa.attrelid = c.conrelid AND sa.attnum = s.attnum::int2) \
              FROM pg_constraint c \
+             CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(attnum, fattnum, ord) \
              JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace \
-             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] \
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
              JOIN pg_class fr ON fr.oid = c.confrelid JOIN pg_namespace fn ON fn.oid = fr.relnamespace \
-             JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[1] \
-             WHERE c.contype = 'f' AND cardinality(c.conkey) = 1 \
-             AND ((c.conrelid = to_regclass($1) AND a.attname = $2) \
-             OR (c.confrelid = to_regclass($1) AND fa.attname = $2)) \
-             ORDER BY n.nspname, r.relname, c.conname",
+             JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = k.fattnum \
+             WHERE c.contype = 'f' AND (\
+             (c.conrelid = to_regclass($1) AND EXISTS (SELECT 1 FROM pg_attribute x \
+             WHERE x.attrelid = c.conrelid AND x.attnum = ANY (c.conkey) AND x.attname = $2)) \
+             OR (c.confrelid = to_regclass($1) AND EXISTS (SELECT 1 FROM pg_attribute x \
+             WHERE x.attrelid = c.confrelid AND x.attnum = ANY (c.confkey) AND x.attname = $2))) \
+             ORDER BY n.nspname, r.relname, c.conname, k.ord",
         )
     }
 
@@ -619,6 +636,16 @@ impl Dialect for Postgres {
             }
         }
         Ok(())
+    }
+
+    fn set_tx_settings_sql(&self, n: usize) -> Option<String> {
+        let calls: Vec<String> = (0..n)
+            .map(|i| {
+                let (name, value) = (self.placeholder(2 * i + 1), self.placeholder(2 * i + 2));
+                format!("set_config({name}, {value}, true)")
+            })
+            .collect();
+        Some(format!("SELECT {}", calls.join(", ")))
     }
 
     fn acquire_session_lock_sql(&self) -> Option<String> {

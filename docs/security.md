@@ -62,7 +62,7 @@ Security headers tell the browser how to protect your users (block clickjacking,
 > Deep dive: [Middleware](middleware.md) covers how layers work, ordering, the full built-in catalog, and writing your own (locale-, timezone-aware, headers, CSRF).
 
 ```rust
-use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
 
 let app = router.security_headers(SecurityHeadersLayer::strict());
 ```
@@ -122,7 +122,7 @@ After verifying no console errors → flip `csp_report_only(false)` to enforce.
 CORS controls which other websites are allowed to call your API from a browser. By default browsers block these calls; you opt specific origins back in. List your real front-end domains in production and never open it up to everyone.
 
 ```rust
-use rustango::cors::{CorsLayer, CorsRouterExt};
+use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 
 // Production
 let layer = CorsLayer::new()
@@ -151,7 +151,7 @@ Use `.allow_origins([...])` with the origins you actually serve. That path is un
 Rate limiting caps how many requests a client can make in a window of time. Use it to slow down brute-force logins, scraping, and abuse. You can limit per IP, per API key, or globally for one expensive endpoint.
 
 ```rust
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 // Per-IP
 router.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)));
@@ -170,7 +170,7 @@ When exhausted: `429 Too Many Requests` with `Retry-After` header. Every success
 > Mount `RealIpLayer` **and tell it which hops to believe**:
 >
 > ```rust
-> use rustango::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
+> use rustango::middleware::real_ip::{HeaderStrategy, RealIpLayer, RealIpRouterExt};
 >
 > app.rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
 >    .real_ip(
@@ -189,7 +189,7 @@ When exhausted: `429 Too Many Requests` with `Retry-After` header. Every success
 
 ### Built-in login limits
 
-Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. A refused login gets `429` with `Retry-After`, and the same answer whether or not the account exists.
+Every built-in password login (admin, operator console, tenant admin, JWT `/auth/login`) goes through `rustango::auth::login_throttle` before the user lookup. It checks, in order, a per-username lock (5 failures, 15 min) that counts unknown usernames the same as real ones, a per-IP limit (20 failed logins/min; IPv6 counts per /64) and a global limit per login (600 failed logins/min each for the admin, the operator console and every tenant). A successful login does not count against the limits. A username that signed in from an IP in the last 30 days skips a spent global limit from that IP, so a spray from many IPs cannot lock every user out. From that IP it also counts on its own username lock, so another client's bad passwords cannot lock the user out; its per-IP limit still applies. Once the user row is found, the lock also follows the stored username, so spellings the database treats as equal (MySQL matches `alicé` to `alice`) share one lock. HTTP Basic and API keys have their own scope and only count failures. A refused login gets `429` with `Retry-After`, and the same answer whether or not the account exists.
 
 Behind a reverse proxy, mount `RealIpLayer` with your proxies as shown above; a `Cli` app calls `Cli::with_trusted_proxies(["127.0.0.1/32"])?` or sets `[server] trusted_proxies = ["127.0.0.1/32"]` instead (code wins; an invalid entry stops boot). Without it every client has the proxy's address and shares one per-IP bucket; a warning is logged once when forwarding headers arrive.
 
@@ -203,8 +203,8 @@ Tune them under `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `login_globa
 
 ```rust
 use rustango::cache::RedisCache;
-use rustango::rate_limit::KeyBy;
-use rustango::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
+use rustango::middleware::rate_limit::KeyBy;
+use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt};
 
 let cache: rustango::cache::BoxedCache =
     std::sync::Arc::new(RedisCache::new("redis://localhost").await?);
@@ -232,7 +232,7 @@ It counts in fixed windows, so a burst across a window edge can reach twice the 
 Lock down sensitive routes (like your admin) to a known set of IP addresses, or block specific abusers. An allowlist permits only the listed networks; a blocklist denies the listed ones.
 
 ```rust
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt};
 
 // Internal admin only
 let admin_router = admin_router
@@ -268,7 +268,7 @@ proxy named in `RealIpLayer::trust_proxies` forwarded the request, else the
 connecting socket. A forwarded header from anyone else is ignored.
 
 ```rust
-use rustango::real_ip::ClientAddr;
+use rustango::middleware::real_ip::ClientAddr;
 
 async fn sign_in(ClientAddr(ip): ClientAddr) { /* … */ }        // 500 without ConnectInfo
 async fn audit(ip: Option<ClientAddr>) { /* … */ }             // None without ConnectInfo
@@ -312,7 +312,7 @@ it on your own routes, not around the admin, whose forms carry cookie tokens.
 
 ```rust
 use rustango::forms::csrf::CsrfConfig;
-use rustango::sessions::{CurrentSession, SessionLayer, SessionStore};
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
 
 let api = Router::new()
     .route("/api/csrf", get(|s: CurrentSession| async move { s.csrf_token() }))
@@ -447,7 +447,7 @@ impl AuthBackend for OAuthBackend {
 Never store passwords as plain text. Hash them on signup with `hash`, and on login compare the attempt with `verify`. Use `strength_score` to reject weak passwords before you ever hash them.
 
 ```rust
-use rustango::passwords::{hash, verify, strength_score, StrengthIssue};
+use rustango::auth::passwords::{hash, verify, strength_score, StrengthIssue};
 
 // Signup
 let issues = strength_score(&new_password);
@@ -537,7 +537,7 @@ jwt.revoke(&access_token).await;     // adds JTI to blacklist; false if the toke
 jwt.revoke(&refresh_token).await;
 ```
 
-The default in-memory blacklist (`InMemoryJtiStore`) cleans out expired entries on its own, but it lives in one process and forgets every revocation on restart. For multi-process deployments, install a shared, durable store via `JwtLifecycle::new(secret).with_jti_store(store)` — `store` is any `Arc<dyn JtiStore>`. Only `InMemoryJtiStore` ships, so you write the Redis- or DB-backed one yourself. Without a shared store, a token you revoke on one replica can still be replayed on another until it expires. All of these are `async` since v0.52 — `verify_*`, `refresh*` and `revoke` await the store, so a durable store can be a single conditional write instead of an eventually-consistent cache with a background flusher.
+By default the blacklist is a `DbJtiStore`: one `rustango_used_jti` table in the registry database, so a revocation is seen by every replica and survives a restart. `auth_routes` and the MCP router bind it to the registry of the tenant context they serve; until a request does, the lifecycle refuses every token. A `JwtLifecycle` used outside those routers needs its own store via `.with_jti_store(store)` — `Arc::new(DbJtiStore::new(registry_pool))`, or `InMemoryJtiStore` for a single process only (it forgets revocations on restart and other replicas never see them). A refresh is one conditional insert, so of two concurrent refreshes of one token exactly one wins. `verify_*`, `refresh*` and `revoke` are `async` because they await the store.
 
 > **Deep dive:** [JWT auth API](auth-jwt-api.md) — the built-in `/api/auth/login|refresh|logout|me` router, sliding refresh, and the JTI revocation store. For a single self-managed token, see [JWT (standalone)](auth-jwt.md). To gate browser/API routes by login, see [access decorators](auth-decorators.md).
 
@@ -548,7 +548,7 @@ The default in-memory blacklist (`InMemoryJtiStore`) cleans out expired entries 
 API keys let scripts and services authenticate without a username, password, or session — handy for machine-to-machine access. You generate a key, show it to the user once, and store only its prefix and hash.
 
 ```rust
-use rustango::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
 
 // Issuance
 let (full_token, prefix, hash) = generate_key_async().await?;
@@ -573,7 +573,7 @@ These keys work directly with the multi-tenancy `ApiKeyBackend` — both use the
 TOTP is the 6-digit code from an authenticator app — a second factor on top of the password. You generate a secret per user, show it as a QR code to enroll, then verify the code they type on each login. It follows the RFC 6238 standard.
 
 ```rust
-use rustango::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
@@ -604,7 +604,7 @@ The operator console has the same second factor, optional per operator or requir
 A signed URL carries a tamper-proof signature, so you can trust it without a session — perfect for magic-link logins, password resets, and time-limited download links. You `sign` a URL (optionally with an expiry) and `verify` it when the user clicks.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 use std::time::Duration;
 
 // Issue a 1-hour magic-link login URL
@@ -647,7 +647,7 @@ Stripe and Slack do not sign the body alone: they sign a timestamp joined to it,
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_signature, SignatureFormat};
+use rustango::http::webhook::{verify_signature, SignatureFormat};
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.
@@ -705,7 +705,7 @@ Rustango's own deliveries carry `X-Webhook-Signature-V2`, signed over the id, ev
 
 ```rust
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
+use rustango::http::webhook::{verify_delivery, DeliveryHeaders, SignatureFormat};
 
 fn check(secret: &[u8], headers: &HeaderMap, body: &Bytes) -> StatusCode {
     let h = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -743,7 +743,7 @@ URL) must not reach your private network or the cloud metadata endpoint. Send it
 through `outbound::Egress` (the `http-client` feature):
 
 ```rust
-use rustango::outbound::Egress;
+use rustango::http::outbound::Egress;
 
 let target = Egress::public()?.check(&user_url).await?; // TargetError::Blocked if private
 let resp = target.request(reqwest::Method::GET).send().await?;
@@ -803,7 +803,7 @@ It reuses an inbound `X-Request-Id` only from a proxy named in `RealIpLayer::tru
 In handlers:
 
 ```rust
-async fn handler(id: rustango::request_id::RequestId) -> String {
+async fn handler(id: rustango::middleware::request_id::RequestId) -> String {
     tracing::info!(req_id = %id.0, "handling /me");
     format!("req {}", id.0)
 }
@@ -828,7 +828,7 @@ Your `config/*.toml` files are committed to git, so keep passwords out of them t
 Read the secrets your own code needs at runtime through the `Secrets` trait, which abstracts over where they actually live. (A "trait" is Rust's version of an interface.) The built-in `EnvSecrets` reads from environment variables.
 
 ```rust
-use rustango::secrets::{Secrets, EnvSecrets, BoxedSecrets};
+use rustango::crypto::secrets::{Secrets, EnvSecrets, BoxedSecrets};
 use std::sync::Arc;
 
 // Env vars (with optional prefix)
@@ -881,7 +881,7 @@ A couple of end-to-end flows still need gluing together from the primitives belo
 Already shipped (don't reach for a workaround):
 
 - **OAuth2 / OIDC social login** — `oauth2::providers` ships Google, GitHub, Microsoft, GitLab, and Discord helpers (plus `OAuth2Provider::from_discovery` for any OIDC provider), and `oauth2::router::oauth2_router` mounts the login + callback routes; your `OnAuthSuccess` hook finds the user by `AuthSuccess::identity_key()` and sets the session cookie.
-- **Per-account lockout** — `rustango::account_lockout::Lockout` (cache-backed; `is_locked` / `record_failure` / `clear`, configurable `max_attempts` + `lockout_duration`).
+- **Per-account lockout** — `rustango::auth::account_lockout::Lockout` (cache-backed; `is_locked` / `record_failure` / `clear`, configurable `max_attempts` + `lockout_duration`).
 - **CSP report endpoint** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Distributed rate limiting** — `rate_limit_cache::CacheRateLimitLayer` (see [Rate limiting requests](#rate-limiting-requests)).
 

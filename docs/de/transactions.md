@@ -98,6 +98,12 @@ Task und ein separat verbundener Pool (auch auf dieselbe Datenbank). Sie sehen
 die Schreibvorgänge des Blocks nicht und können auf Sperren warten, die der
 Block hält.
 
+`transaction_pool` und `write_transaction` auf dem Pool des Blocks liefern
+`ExecError::InAtomic`: Eine zweite Transaktion sähe die Zeilen des Blocks nicht
+und würde auf einem Pool mit einer Verbindung ewig warten. Nutzen Sie ein
+verschachteltes `atomic`, oder `own_transaction(&pool)` für Arbeit, die
+unabhängig vom Block committen muss. Es nimmt eine zweite Verbindung.
+
 Ein `DatabaseCache` auf dem Pool des Blocks liest im Block und stellt seine
 Schreibvorgänge bis zum Ende des Blocks zurück; dort lehnt er `incr`, `add`
 und DDL ab. Eine Änderung an der Tenancy-Registry in einem Block auf dem
@@ -279,8 +285,9 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   Ohne Stufe nutzt der Block den Server-Standard (PostgreSQL: read committed;
   MySQL: repeatable read).
 - **Einstellungen** (`TxSetting`) gibt es nur auf PostgreSQL, zum Beispiel
-  `app.account_id` für Row-Security-Policies. Jede wird mit
-  `set_config(name, value, true)` gesetzt und ist am Ende des Blocks weg. Der
+  `app.account_id` für Row-Security-Policies. Alle werden nach `BEGIN` in
+  einer Anweisung mit `set_config(name, value, true)` gesetzt und sind am Ende
+  des Blocks weg. Derselbe Name zweimal behält den letzten Wert. Der
   Wert wird gebunden. Der Name muss Punkte enthalten (`prefix.name`) und jeder
   Teil ein schlichter Bezeichner sein, also liefern `search_path` oder `role`
   `ExecError::InvalidTxSetting`. Auf MySQL und SQLite liefern Einstellungen
@@ -295,6 +302,8 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
 Block auf `pool` (oder einem Klon davon) steckt, sodass ORM-Aufrufe mit `pool`
 auf dessen Transaktion laufen. Außerhalb und für jeden anderen Pool ist es
 `false`. In einem fehlgeschlagenen oder früh beendeten Block bleibt es `true`.
+Eine schreibende Anfrage unter `atomic_requests` zählt als Block; ein mit
+`tokio::spawn` gestarteter Task und `outside_atomic`-Arbeit nicht.
 
 ## Get or create in einer Transaktion
 
@@ -518,7 +527,7 @@ oder 3xx ist, oder ein Panic rollt jeden Schreibvorgang zurück, den der
 Handler dort gemacht hat.
 
 ```rust
-use rustango::atomic_request::AtomicRequests;
+use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{AtomicOptions, Isolation};
 
 // Tenancy: each block runs on the request's tenant pool.

@@ -21,11 +21,11 @@ use super::helpers::{
     render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
     url_filterable, FormLayout, ListQuery,
 };
-use super::object_permissions::AdminWrite;
 use super::queryset_hooks::{LinkedWrite, RowScope};
 use super::render;
 use super::templates::render_with_chrome;
 use super::urls::{ActionPerm, AppState, CREATE_SEGMENT};
+use crate::auth::object_permissions::AdminWrite;
 
 /// Render a `data.<key>` cell: read a JSON column at the given key
 /// path and emit an HTML-escaped scalar.
@@ -79,7 +79,7 @@ fn render_json_path_cell(
 fn render_gfk_cell(
     row: &serde_json::Value,
     gr: &crate::core::GenericRelation,
-    ct_map: &HashMap<i64, crate::contenttypes::ContentType>,
+    ct_map: &HashMap<i64, crate::orm::contenttypes::ContentType>,
     admin_prefix: &str,
 ) -> String {
     let ct_id = row
@@ -115,7 +115,7 @@ async fn gfk_ct_map(
     state: &AppState,
     rows: &[serde_json::Value],
     relations: impl Iterator<Item = &'static crate::core::GenericRelation>,
-) -> HashMap<i64, crate::contenttypes::ContentType> {
+) -> HashMap<i64, crate::orm::contenttypes::ContentType> {
     use crate::sql::FetcherPool as _;
     let mut needed: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     for gr in relations {
@@ -129,11 +129,12 @@ async fn gfk_ct_map(
     }
     // One round trip; ids are bounded by the page size.
     let ids = needed.into_iter().map(SqlValue::I64).collect();
-    let cts: Vec<crate::contenttypes::ContentType> = crate::contenttypes::ContentType::objects()
-        .filter_op("id", Op::In, SqlValue::List(ids))
-        .fetch(&state.pool)
-        .await
-        .unwrap_or_default();
+    let cts: Vec<crate::orm::contenttypes::ContentType> =
+        crate::orm::contenttypes::ContentType::objects()
+            .filter_op("id", Op::In, SqlValue::List(ids))
+            .fetch(&state.pool)
+            .await
+            .unwrap_or_default();
     cts.into_iter()
         .filter(|ct| lookup_model(state, &ct.table).is_some())
         .filter_map(|ct| Some((*ct.id.get()?, ct)))
@@ -205,7 +206,7 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
     // Same permission gate and row scope as the `/__audit` feed.
     let recent = match state.audit_reader() {
         Some(reader) => reader
-            .list(&crate::audit::AuditFilter::default(), 10, 0)
+            .list(&crate::orm::audit::AuditFilter::default(), 10, 0)
             .await
             .unwrap_or_default(),
         None => Vec::new(),
@@ -216,8 +217,8 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
             let action_url = format!(
                 "{}/{}/{}",
                 state.config.admin_prefix,
-                crate::url_codec::url_encode(&entry.entity_table),
-                crate::url_codec::url_encode(&entry.entity_pk),
+                crate::http::url_codec::url_encode(&entry.entity_table),
+                crate::http::url_codec::url_encode(&entry.entity_pk),
             );
             serde_json::json!({
                 "table": entry.entity_table,
@@ -249,7 +250,7 @@ const DEFAULT_PAGE_SIZE: i64 = 50;
 
 /// Deepest row the admin list may skip to: staff page deeper than a public
 /// list, but an unbounded `OFFSET` is still a full scan per request.
-pub(crate) const ADMIN_MAX_OFFSET: usize = 10 * crate::list_params::DEFAULT_MAX_OFFSET;
+pub(crate) const ADMIN_MAX_OFFSET: usize = 10 * crate::query::list_params::DEFAULT_MAX_OFFSET;
 
 /// Reserved query parameters; everything else is treated as a per-field filter.
 const RESERVED_PARAMS: &[&str] = &[
@@ -347,7 +348,7 @@ fn is_link_href(url: &str) -> bool {
 
 /// A search or filter value, refused as a 400 when it holds `\0`.
 fn nul_free(value: &str) -> Result<&str, AdminError> {
-    crate::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
+    crate::query::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
 }
 
 #[allow(clippy::too_many_lines)] // mostly linear HTML emission; splitting hurts readability
@@ -366,9 +367,9 @@ pub(crate) async fn table_view(
     } else {
         admin_cfg.list_per_page as i64
     };
-    let page = crate::list_params::parse_page(&params);
-    let offset = crate::list_params::check_offset(
-        crate::list_params::page_offset(page, page_size),
+    let page = crate::query::list_params::parse_page(&params);
+    let offset = crate::query::list_params::check_offset(
+        crate::query::list_params::page_offset(page, page_size),
         ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -579,13 +580,13 @@ pub(crate) async fn table_view(
         )
         .await?;
         has_next_skipped = after.iter().any(|row| {
-            crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+            crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
         });
     }
     // The detail page's "view" hook hides a row here too (#2231); the
     // PK filter above already did, unless the table was too big to scan.
     rows.retain(|row| {
-        crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     });
 
     let fk_map = fk_map_for_rows(&state, &parts, model, &rows).await?;
@@ -651,7 +652,7 @@ pub(crate) async fn table_view(
                     })
                     .or_else(|| {
                         tracing::warn!(
-                            table = model.table,
+                            target: "rustango::admin::views", table = model.table,
                             name = %name,
                             "list_display names `{name}`, which is not a field, a \
                              registered computed field, a generic_fk, or a dotted \
@@ -749,8 +750,8 @@ pub(crate) async fn table_view(
             // A detail URL needs a pk. Rows without one keep plain
             // cell content.
             // A trashed row has no detail page.
-            let pk_path =
-                (!pk_raw.is_empty() && !trashed).then(|| crate::url_codec::url_encode(&pk_raw));
+            let pk_path = (!pk_raw.is_empty() && !trashed)
+                .then(|| crate::http::url_codec::url_encode(&pk_raw));
             let detail_href = pk_path.as_ref().map(|pk| {
                 format!(
                     "{prefix}/{table}/{pk}",
@@ -949,7 +950,7 @@ pub(crate) async fn table_view(
         "plural": if total == 1 { "" } else { "s" },
         "read_only": read_only,
         "can_add": state.can_add(model.table)
-            && crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None),
+            && crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -1185,10 +1186,10 @@ async fn compute_facets(
     Ok(out)
 }
 
-use crate::object_permissions::ViewHookRows;
+use crate::auth::object_permissions::ViewHookRows;
 
 /// The table's "view" hook over every row matching `filters` and `search`,
-/// as one PK filter; see [`crate::object_permissions::view_hook_rows`].
+/// as one PK filter; see [`crate::auth::object_permissions::view_hook_rows`].
 async fn view_hook_rows(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -1196,10 +1197,11 @@ async fn view_hook_rows(
     filters: &[Filter],
     search: Option<&SearchClause>,
 ) -> Result<ViewHookRows, AdminError> {
-    let hooks = (parts, crate::object_permissions::Hooks::All);
+    let hooks = (parts, crate::auth::object_permissions::Hooks::All);
     let query = (WhereExpr::and_predicates(filters.to_vec()), search.cloned());
     // The PK list shares the bind budget with the filters' own lists.
-    let budget = crate::list_params::in_values_budget(state.pool.dialect().max_bind_params());
+    let budget =
+        crate::query::list_params::in_values_budget(state.pool.dialect().max_bind_params());
     let used: usize = filters
         .iter()
         .map(|f| match &f.value {
@@ -1208,7 +1210,10 @@ async fn view_hook_rows(
         })
         .sum();
     let limits = (state.view_hook_scan_cap(), budget.saturating_sub(used));
-    Ok(crate::object_permissions::view_hook_rows(&state.pool, hooks, model, query, limits).await?)
+    Ok(
+        crate::auth::object_permissions::view_hook_rows(&state.pool, hooks, model, query, limits)
+            .await?,
+    )
 }
 
 /// One facet value: the stored key, its URL form, the FK display name and the count.
@@ -1326,7 +1331,7 @@ async fn fk_map_for_rows(
     let mut map = fk_map_from_joined_rows_json(state, model, rows);
     for t in fk_display_targets(state, model) {
         // The join gives the name only; an FK on another column needs the pk too.
-        if !crate::admin::object_permissions::has_hook(t.target.table, "view")
+        if !crate::auth::object_permissions::has_hook(t.target.table, "view")
             && t.other_pk().is_none()
         {
             continue;
@@ -1369,7 +1374,7 @@ async fn fk_display_names(
     let scope = RowScope::of(target, parts);
     // A target row its "view" hook denies keeps its raw key (#2231);
     // the hook needs the whole row, not just the two columns.
-    let view_hooked = crate::admin::object_permissions::has_hook(target.table, "view");
+    let view_hooked = crate::auth::object_permissions::has_hook(target.table, "view");
     let pk_field = target.primary_key();
     let columns: Vec<&'static FieldSchema> = if view_hooked {
         target.scalar_fields().collect()
@@ -1387,7 +1392,7 @@ async fn fk_display_names(
         )
         .await?;
         names.extend(rows.iter().filter_map(|row| {
-            if !crate::admin::object_permissions::is_allowed(target.table, "view", parts, Some(row))
+            if !crate::auth::object_permissions::is_allowed(target.table, "view", parts, Some(row))
             {
                 return None;
             }
@@ -1712,7 +1717,7 @@ pub(crate) fn post_save_redirect(
 ) -> String {
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
-        let pk = crate::url_codec::url_encode(pk_value);
+        let pk = crate::http::url_codec::url_encode(pk_value);
         format!("{admin_prefix}/{table}/{pk}")
     } else if form.contains_key("_addanother") {
         // `/new`, not `/add` — that is the route `urls.rs` mounts.
@@ -1830,7 +1835,7 @@ pub(crate) async fn autocomplete_view(
         results.extend(
             rows.into_iter()
                 .filter(|row| {
-                    crate::admin::object_permissions::is_allowed(
+                    crate::auth::object_permissions::is_allowed(
                         model.table,
                         "view",
                         &parts,
@@ -1890,7 +1895,7 @@ pub(crate) async fn detail_view(
     })?;
 
     // A row the `view` hook hides reads as absent: a 403 would confirm it exists.
-    if !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
 
@@ -2028,7 +2033,7 @@ pub(crate) async fn detail_view(
             "label_plural": model.display_label_plural(),
         },
         // Links carry the key as one encoded segment or query value.
-        "pk_path": crate::url_codec::url_encode(&pk_text),
+        "pk_path": crate::http::url_codec::url_encode(&pk_text),
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
@@ -2050,11 +2055,11 @@ pub(crate) async fn detail_view(
 /// then hides the section.
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
-    let user_id: i64 = pk_raw.parse().ok()?;
-    let roles = crate::tenancy::permissions::user_roles_qs_pool(user_id, &state.pool)
+    let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
+    let roles = crate::auth::permissions::user_roles_qs_pool(user_id, &state.pool)
         .await
         .ok()?;
-    let perms = crate::tenancy::permissions::user_permissions_pool(user_id, &state.pool)
+    let perms = crate::auth::permissions::user_permissions_pool(user_id, &state.pool)
         .await
         .ok()?;
     let roles_ctx = roles
@@ -2089,7 +2094,7 @@ pub(crate) async fn create_form(
     }
     // `has_add_permission(request)` hook. No row exists yet, so the
     // hook gets `None`.
-    if !crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "add",
@@ -2116,11 +2121,11 @@ pub(crate) async fn create_form(
 async fn preload_gfk_cts(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-) -> Vec<crate::contenttypes::ContentType> {
+) -> Vec<crate::orm::contenttypes::ContentType> {
     if model.generic_relations.is_empty() {
         return Vec::new();
     }
-    crate::contenttypes::ContentType::all_ordered(&state.pool)
+    crate::orm::contenttypes::ContentType::all_ordered(&state.pool)
         .await
         .unwrap_or_default()
 }
@@ -2158,7 +2163,7 @@ pub(crate) async fn create_submit(
         });
     }
     // `has_add_permission(request)` hook.
-    if !crate::admin::object_permissions::is_allowed(model.table, "add", &parts, None) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "add",
@@ -2193,14 +2198,21 @@ pub(crate) async fn create_submit(
         }
     };
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
-    super::object_permissions::default_locked_flags(model, &locked.superuser_only, &mut collected);
+    crate::auth::object_permissions::default_locked_flags(
+        model,
+        &locked.superuser_only,
+        &mut collected,
+    );
     if let Err(e) = super::derived_fields::apply(model.table, &mut collected, None).await {
         return Ok(refused(e.as_str().to_owned()).await);
     }
     #[cfg(feature = "sso")]
-    if let Some(msg) =
-        crate::sso::link::admin_source_refusal(model.table, state.config.database, &collected, None)
-    {
+    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
+        model.table,
+        state.config.database,
+        &collected,
+        None,
+    ) {
         return Ok(refused(msg).await);
     }
     let write = LinkedWrite {
@@ -2238,7 +2250,7 @@ pub(crate) async fn create_submit(
         .position(|c| *c == pk_field.column)
         .map(|i| query.values[i].to_display_string())
         .unwrap_or_default();
-    crate::signals::admin::send_admin_pre_save(crate::signals::admin::AdminSaveContext {
+    crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,
         pk: typed_pk,
         change: false,
@@ -2246,7 +2258,7 @@ pub(crate) async fn create_submit(
     })
     .await;
     // An `audit(...)` model's entry commits with the INSERT, as on edit (#2101).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
@@ -2255,7 +2267,7 @@ pub(crate) async fn create_submit(
             Ok(tx) => tx,
             Err(e) => return Ok(refused(write_error(model, &e)).await),
         };
-        let written = crate::audit::insert_one_with_entry_tx(
+        let written = crate::orm::audit::insert_one_with_entry_tx(
             &mut tx,
             &query,
             pk_field,
@@ -2264,7 +2276,7 @@ pub(crate) async fn create_submit(
                 super::audit::admin_audit_entry(
                     model,
                     &pk,
-                    crate::audit::AuditOp::Create,
+                    crate::orm::audit::AuditOp::Create,
                     &audit_form,
                 )
             },
@@ -2324,12 +2336,14 @@ pub(crate) async fn create_submit(
     let pk_value = pk.to_display_string();
     // `save_model` hook. It fires only on admin writes, not on every
     // ORM insert, so it is a seam for admin-only side effects.
-    crate::signals::admin::send_admin_post_save(crate::signals::admin::AdminSaveContext {
-        table: model.table,
-        pk: pk_value.clone(),
-        change: false,
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_save(
+        crate::orm::signals::admin::AdminSaveContext {
+            table: model.table,
+            pk: pk_value.clone(),
+            change: false,
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
     Ok(Redirect::to(&target).into_response())
@@ -2352,7 +2366,7 @@ fn claim_refusal(
 /// table, constraint and SQL (#2345); that goes to the log under an id.
 fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecError) -> String {
     use crate::sql::Refusal;
-    if super::errors::missing_table(e).is_some_and(|t| t == crate::audit::AUDIT_TABLE) {
+    if super::errors::missing_table(e).is_some_and(|t| t == crate::orm::audit::AUDIT_TABLE) {
         return "audit table missing — run `manage migrate`".to_owned();
     }
     // Checked before any SQL ran (max_length, min/max, validators): no driver text.
@@ -2443,7 +2457,7 @@ fn deactivates_self(
     let user_tables = [
         super::user::AdminUser::SCHEMA.table,
         #[cfg(feature = "tenancy")]
-        crate::tenancy::auth::User::SCHEMA.table,
+        crate::auth::User::SCHEMA.table,
     ];
     let (Some(session), Some(row)) = (super::session::from_extensions(&parts.extensions), before)
     else {
@@ -2511,7 +2525,7 @@ pub(crate) async fn edit_form(
 ) -> Result<Response, AdminError> {
     // No `{table}.change`: the save would be refused, so show the read-only detail.
     if state.is_read_only(resolve_model(&state, &table)?.table) {
-        let pk = crate::url_codec::url_encode(&pk_raw);
+        let pk = crate::http::url_codec::url_encode(&pk_raw);
         let detail = format!("{}/{table}/{pk}", state.config.admin_prefix);
         return Ok(Redirect::to(&detail).into_response());
     }
@@ -2530,10 +2544,10 @@ pub(crate) async fn edit_form(
     })?;
 
     // Hidden is a 404, then the `change` hook a 403, before any inline panel loads.
-    if !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(&row)) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
-    if !crate::admin::object_permissions::is_allowed(model.table, "change", &parts, Some(&row)) {
+    if !crate::auth::object_permissions::is_allowed(model.table, "change", &parts, Some(&row)) {
         return Err(AdminError::Forbidden {
             table: model.table.to_owned(),
             action: "change",
@@ -2672,12 +2686,12 @@ pub(crate) async fn update_submit(
     .await?;
     // Missing, outside the queryset hooks' scope, or hidden by the `view` hook.
     let hidden = |row: &serde_json::Value| {
-        !crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        !crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     };
     if pre_update_row.as_ref().is_none_or(hidden) {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     }
-    if !crate::admin::object_permissions::is_allowed(
+    if !crate::auth::object_permissions::is_allowed(
         model.table,
         "change",
         &parts,
@@ -2724,7 +2738,7 @@ pub(crate) async fn update_submit(
         return Ok(refused(e.as_str().to_owned()).await);
     }
     #[cfg(feature = "sso")]
-    if let Some(msg) = crate::sso::link::admin_source_refusal(
+    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
         model.table,
         state.config.database,
         &collected,
@@ -2784,7 +2798,7 @@ pub(crate) async fn update_submit(
             value: pk_value.clone(),
         }),
     };
-    crate::signals::admin::send_admin_pre_save(crate::signals::admin::AdminSaveContext {
+    crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,
         pk: pk_text.clone(),
         change: true,
@@ -2799,7 +2813,7 @@ pub(crate) async fn update_submit(
     // `with_source(User { id })` gives a "who changed what" trail. An
     // `audit(...)` model's entry commits with the UPDATE (#2060); others
     // keep the best-effort emit after it.
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     // Parent and inline writes share one transaction: a refused inline
     // row rolls the parent back too (#2339).
     // An extra host is checked after its UPDATE: retried once, as on create.
@@ -2825,7 +2839,7 @@ pub(crate) async fn update_submit(
             Err(e) => return Ok(refused(write_error(model, &e)).await),
         };
         // `change` judged again on the row locked here: the read above may be stale.
-        if crate::object_permissions::Hooks::All.judges(model.table, Some("change")) {
+        if crate::auth::object_permissions::Hooks::All.judges(model.table, Some("change")) {
             let pks = std::slice::from_ref(&pk_value);
             let scope = RowScope::of(model, &parts);
             let at = (model, pk_field);
@@ -2858,7 +2872,7 @@ pub(crate) async fn update_submit(
                 return Err(e.into());
             }
         };
-        let written = crate::audit::update_one_with_row_diff_tx(
+        let written = crate::orm::audit::update_one_with_row_diff_tx(
             &mut tx,
             &query,
             before_select.clone(),
@@ -2868,8 +2882,8 @@ pub(crate) async fn update_submit(
         )
         .await;
         let deferred = match written {
-            Ok(crate::audit::RowDiffWrite::Written { deferred }) => deferred,
-            Ok(crate::audit::RowDiffWrite::Gone) => {
+            Ok(crate::orm::audit::RowDiffWrite::Written { deferred }) => deferred,
+            Ok(crate::orm::audit::RowDiffWrite::Gone) => {
                 rollback_quietly(tx, model.table).await;
                 return Err(AdminError::RowNotFound { table, pk: pk_raw });
             }
@@ -2956,12 +2970,14 @@ pub(crate) async fn update_submit(
     super::audit::emit_many_best_effort(&state, &applied.audit, "inline").await;
     // The `post_save` hook fires after the commit and the audit
     // emit. `change = true` marks this as an edit, not a create.
-    crate::signals::admin::send_admin_post_save(crate::signals::admin::AdminSaveContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        change: true,
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_save(
+        crate::orm::signals::admin::AdminSaveContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            change: true,
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     for row in applied.signals {
         row.send(false, &state).await;
@@ -3014,7 +3030,7 @@ pub(super) async fn admits_written(
         .cloned()
         .map(WhereExpr::Predicate)
         .collect();
-    crate::object_permissions::Hooks::All
+    crate::auth::object_permissions::Hooks::All
         .admits_written(tx, parts, (model, pk_field, pk), &scope, written.hook())
         .await
 }
@@ -3067,14 +3083,14 @@ pub(crate) async fn delete_submit(
     )
     .await?;
     let Some(before_row) = before_row.filter(|row| {
-        crate::admin::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
+        crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
     }) else {
         return Err(AdminError::RowNotFound { table, pk: pk_raw });
     };
 
     // `has_delete_permission(request, obj)` hook. It **must** run
     // before any soft-delete UPDATE or hard DELETE.
-    if !crate::admin::object_permissions::is_allowed(
+    if !crate::auth::object_permissions::is_allowed(
         model.table,
         "delete",
         &parts,
@@ -3087,20 +3103,22 @@ pub(crate) async fn delete_submit(
     }
 
     let audit_op = if model.soft_delete_column.is_some() {
-        crate::audit::AuditOp::SoftDelete
+        crate::orm::audit::AuditOp::SoftDelete
     } else {
-        crate::audit::AuditOp::Delete
+        crate::orm::audit::AuditOp::Delete
     };
 
-    crate::signals::admin::send_admin_pre_delete(crate::signals::admin::AdminDeleteContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_pre_delete(
+        crate::orm::signals::admin::AdminDeleteContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
     // An `audit(...)` model's entry commits with the write, as on edit (#2390).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     #[cfg(feature = "sso")]
     let links = user_links(&state, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
@@ -3146,7 +3164,7 @@ pub(crate) async fn delete_submit(
     let written = if let Some(col) = model.soft_delete_column {
         let now = Some(chrono::Utc::now());
         let mut stamp =
-            crate::soft_delete::__mark_query(model, col, pk_field.column, pk_value, now);
+            crate::orm::soft_delete::__mark_query(model, col, pk_field.column, pk_value, now);
         stamp.where_clause = scope.constrain(stamp.where_clause);
         crate::sql::update_tx(&mut tx, &stamp).await
     } else {
@@ -3184,23 +3202,25 @@ pub(crate) async fn delete_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, pk_raw));
     }
-    if emit == crate::audit::DiffEmit::InTx {
-        if let Err(e) = crate::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
+    if emit == crate::orm::audit::DiffEmit::InTx {
+        if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
     tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::audit::DiffEmit::Deferred {
+    if emit == crate::orm::audit::DiffEmit::Deferred {
         super::audit::emit_best_effort(&state, &entry).await;
     }
     // The `delete_model` hook fires after the delete and the audit
     // emit, in both soft and hard delete mode.
-    crate::signals::admin::send_admin_post_delete(crate::signals::admin::AdminDeleteContext {
-        table: model.table,
-        pk: pk_text.clone(),
-        tenant: state.config.tenant.clone(),
-    })
+    crate::orm::signals::admin::send_admin_post_delete(
+        crate::orm::signals::admin::AdminDeleteContext {
+            table: model.table,
+            pk: pk_text.clone(),
+            tenant: state.config.tenant.clone(),
+        },
+    )
     .await;
     Ok(Redirect::to(&list_url).into_response())
 }
@@ -3214,7 +3234,7 @@ async fn refuse_cascade(
     tx: &mut crate::sql::PoolTx<'_>,
     query: &DeleteQuery,
 ) -> Result<(), AdminError> {
-    use crate::object_permissions::{cascade, Hooks};
+    use crate::auth::object_permissions::{cascade, Hooks};
     let denied = cascade_denied(state, query.model);
     let rows = query.where_clause.clone();
     match cascade::cascade_refusal(tx, (parts, Hooks::All), query.model, rows, &denied).await? {
@@ -3231,8 +3251,11 @@ async fn refuse_cascade(
 pub(super) fn cascade_denied(
     state: &AppState,
     model: &crate::core::ModelSchema,
-) -> Vec<(&'static str, crate::object_permissions::cascade::Cascaded)> {
-    crate::object_permissions::cascade::cascade_tables(model)
+) -> Vec<(
+    &'static str,
+    crate::auth::object_permissions::cascade::Cascaded,
+)> {
+    crate::auth::object_permissions::cascade::cascade_tables(model)
         .into_iter()
         .filter(|(t, how)| !state.allows(t, how.perm()))
         .collect()
@@ -3243,11 +3266,11 @@ pub(super) fn cascade_denied(
 async fn user_links(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
-) -> Result<Option<crate::sso::link::UserLinks>, AdminError> {
+) -> Result<Option<crate::auth::sso::link::UserLinks>, AdminError> {
     if model.soft_delete_column.is_some() {
         return Ok(None);
     }
-    Ok(crate::sso::link::UserLinks::of(&state.pool, model.table).await?)
+    Ok(crate::auth::sso::link::UserLinks::of(&state.pool, model.table).await?)
 }
 
 /// A failed hard delete: a 409 naming who still points at the row when
@@ -3283,7 +3306,9 @@ fn refused_delete(
         "{} is still referenced by {by}; delete or change those first.",
         model.name
     );
-    if crate::errors::accepts_html(&parts.headers) && !parts.headers.contains_key("hx-request") {
+    if crate::http::error_pages::accepts_html(&parts.headers)
+        && !parts.headers.contains_key("hx-request")
+    {
         let ctx = serde_json::json!({
             "model": {
                 "name": model.name,
@@ -3352,7 +3377,7 @@ pub(crate) async fn action_submit(
     // raw body into a `Vec` of pairs instead.
     let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&body)
         .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
-    crate::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
+    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
         .map_err(|e| AdminError::BadRequest(e.to_string()))?;
 
     // The bottom action bar posts `action_bottom` so it does not
@@ -3440,7 +3465,12 @@ pub(crate) async fn action_submit(
     // refused row refuses the whole action.
     let (perm, named) = row_perms(&write, &action);
     let judged = read.into_iter().map(|row| {
-        let v = crate::object_permissions::Hooks::All.judge(model.table, &parts, &row, Some(perm));
+        let v = crate::auth::object_permissions::Hooks::All.judge(
+            model.table,
+            &parts,
+            &row,
+            Some(perm),
+        );
         (row, v)
     });
     let mut before_rows = admitted_rows(&parts, model, judged, (perm, named))?;
@@ -3452,9 +3482,9 @@ pub(crate) async fn action_submit(
 
     let is_delete = matches!(write, BulkWrite::Delete);
     let audit_op = match (is_delete, model.soft_delete_column) {
-        (true, Some(_)) => crate::audit::AuditOp::SoftDelete,
-        (true, None) => crate::audit::AuditOp::Delete,
-        (false, _) => crate::audit::AuditOp::Update,
+        (true, Some(_)) => crate::orm::audit::AuditOp::SoftDelete,
+        (true, None) => crate::orm::audit::AuditOp::Delete,
+        (false, _) => crate::orm::audit::AuditOp::Update,
     };
 
     // Per-row admin signals: delete for `delete_selected`, an edit for every other action.
@@ -3486,7 +3516,7 @@ pub(crate) async fn action_submit(
         BulkWrite::Restore(col) => Some(BuiltinWrite::Mark(*col, None)),
     };
     // An `audit(...)` model's entries commit with the write (#2390).
-    let emit = crate::audit::DiffEmit::for_model(model);
+    let emit = crate::orm::audit::DiffEmit::for_model(model);
     #[cfg(feature = "sso")]
     let links = match builtin {
         Some(BuiltinWrite::HardDelete) => user_links(&state, model).await?,
@@ -3525,7 +3555,7 @@ pub(crate) async fn action_submit(
             unreachable!("only a custom action has no built-in write")
         };
         // The principal the hooks saw, and only the rows they passed.
-        let actor = crate::object_permissions::Actor::of(&parts);
+        let actor = crate::auth::object_permissions::Actor::of(&parts);
         let ctx = super::ActionCtx::new(
             &mut tx,
             &pk_values,
@@ -3538,14 +3568,14 @@ pub(crate) async fn action_submit(
             rollback_quietly(tx, model.table).await;
             return Err(e);
         }
-        if emit == crate::audit::DiffEmit::InTx {
-            if let Err(e) = crate::audit::emit_in_tx(&mut tx, &entries).await {
+        if emit == crate::orm::audit::DiffEmit::InTx {
+            if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
                 rollback_quietly(tx, model.table).await;
                 return Err(e.into());
             }
         }
         tx.commit().await.map_err(crate::sql::ExecError::from)?;
-        if emit == crate::audit::DiffEmit::Deferred {
+        if emit == crate::orm::audit::DiffEmit::Deferred {
             super::audit::emit_many_best_effort(&state, &entries, &action).await;
         }
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -3595,14 +3625,14 @@ pub(crate) async fn action_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, String::new()));
     }
-    if emit == crate::audit::DiffEmit::InTx {
-        if let Err(e) = crate::audit::emit_in_tx(&mut tx, &entries).await {
+    if emit == crate::orm::audit::DiffEmit::InTx {
+        if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
             rollback_quietly(tx, model.table).await;
             return Err(e.into());
         }
     }
     tx.commit().await.map_err(crate::sql::ExecError::from)?;
-    if emit == crate::audit::DiffEmit::Deferred {
+    if emit == crate::orm::audit::DiffEmit::Deferred {
         super::audit::emit_many_best_effort(&state, &entries, &action).await;
     }
     send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
@@ -3624,7 +3654,7 @@ async fn lock_judged(
     let mut admitted = Vec::with_capacity(pks.len());
     for chunk in pks.chunks(BULK_WRITE_CHUNK) {
         let q = scope.by_pk_in(model, pk_field.column, chunk.to_vec());
-        let judged = crate::object_permissions::Hooks::All
+        let judged = crate::auth::object_permissions::Hooks::All
             .judge_locked_rows(tx, parts, q, Some(perm))
             .await?;
         admitted.extend(admitted_rows(parts, model, judged, (perm, named))?);
@@ -3637,10 +3667,10 @@ async fn lock_judged(
 pub(super) fn admitted_rows(
     parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
-    judged: impl IntoIterator<Item = (serde_json::Value, crate::object_permissions::Verdict)>,
+    judged: impl IntoIterator<Item = (serde_json::Value, crate::auth::object_permissions::Verdict)>,
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<serde_json::Value>, AdminError> {
-    crate::object_permissions::Hooks::All
+    crate::auth::object_permissions::Hooks::All
         .admit_rows(model.table, parts, judged, named)
         .map_err(|_| AdminError::Forbidden {
             table: model.table.to_owned(),
@@ -3707,7 +3737,7 @@ async fn send_row_signals(
     is_delete: bool,
     pre: bool,
 ) {
-    use crate::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
+    use crate::orm::signals::admin::{self as sig, AdminDeleteContext, AdminSaveContext};
     let tenant = || state.config.tenant.clone();
     for pk in pks {
         let pk = pk.clone();

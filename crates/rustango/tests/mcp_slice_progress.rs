@@ -10,9 +10,9 @@ use serde_json::json;
 #[derive(serde::Deserialize)]
 struct WorkInput {}
 
-impl rustango::openapi::OpenApiSchema for WorkInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
+impl rustango::api::openapi::OpenApiSchema for WorkInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
     }
 }
 
@@ -72,7 +72,7 @@ async fn progress_notifications_are_emitted_for_a_progress_token() {
     while let Ok(frame) = rx.try_recv() {
         assert_eq!(
             frame.tenant,
-            rustango::tenancy::TenantSlug::new(1, "acme").namespace()
+            rustango::core::tenant::TenantSlug::new(1, "acme").namespace()
         );
         assert_eq!(frame.agent_id, Some(1));
         let v: serde_json::Value = serde_json::from_str(&frame.body).unwrap();

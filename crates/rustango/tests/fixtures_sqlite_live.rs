@@ -6,7 +6,7 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::fixtures::{load_all_pool, Fixture};
+use rustango::orm::fixtures::{load_all_pool, Fixture};
 use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 

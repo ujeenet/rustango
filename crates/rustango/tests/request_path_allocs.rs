@@ -57,7 +57,7 @@ fn translate_allocates_only_its_result() {
 fn dictsort_copies_only_the_list() {
     let _serial = serial();
     let mut tera = tera::Tera::default();
-    rustango::default_filters::register_filters(&mut tera);
+    rustango::templates::default_filters::register_filters(&mut tera);
     let list = serde_json::Value::Array(
         (0..200)
             .map(|i| serde_json::json!({ "name": format!("n{:03}", (i * 7919) % 200) }))
@@ -101,7 +101,7 @@ fn tags() -> serde_json::Value {
 #[cfg(feature = "sessions")]
 #[test]
 fn session_get_decodes_in_place() {
-    let mut s = rustango::sessions::Session::new();
+    let mut s = rustango::auth::session_store::Session::new();
     s.set("tags", tags());
     typed_read_costs_one_decode(|| s.get("tags"), &tags());
 }
@@ -109,7 +109,7 @@ fn session_get_decodes_in_place() {
 #[cfg(feature = "jwt")]
 #[test]
 fn jwt_claim_get_decodes_in_place() {
-    let mut c = rustango::jwt::Claims::empty();
+    let mut c = rustango::auth::jwt::Claims::empty();
     c.set("tags", tags());
     typed_read_costs_one_decode(|| c.get("tags"), &tags());
 }

@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::auth_decorators::{login_required, safe_next, superuser_required_or_403};
+use rustango::auth::decorators::{login_required, safe_next, superuser_required_or_403};
 use tower::ServiceExt;
 
 async fn protected() -> &'static str {

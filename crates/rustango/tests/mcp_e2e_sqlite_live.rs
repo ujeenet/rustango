@@ -40,10 +40,10 @@ struct EchoInput {
     message: String,
 }
 
-impl rustango::openapi::OpenApiSchema for EchoInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("message", rustango::openapi::Schema::string())
+impl rustango::api::openapi::OpenApiSchema for EchoInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("message", rustango::api::openapi::Schema::string())
             .required(["message"])
     }
 }
@@ -96,7 +96,7 @@ async fn full_agent_loop() {
     // 3. Grant the skill to the agent.
     grant_skill_pool(
         &pool,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "e2e-bot",
         "greeter",
     )
@@ -126,13 +126,14 @@ async fn full_agent_loop() {
     let (skills, tools) = resolve_agent_grants_pool(&pool, agent_id).await.unwrap();
     assert_eq!(skills, vec!["greeter"]);
     assert_eq!(tools, vec!["echo"]);
-    let jwt = Arc::new(JwtLifecycle::new(
-        b"e2e-secret-at-least-32-bytes-long!!".to_vec(),
-    ));
+    let jwt = Arc::new(
+        JwtLifecycle::new(b"e2e-secret-at-least-32-bytes-long!!".to_vec())
+            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+    );
     let token = issue_agent_token(
         &jwt,
         agent_id,
-        &rustango::tenancy::TenantSlug::new(1, "acme"),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
         None,
@@ -141,9 +142,13 @@ async fn full_agent_loop() {
     .expect("issue");
 
     // 6. Verify the token (what the guarded endpoint does each request).
-    let agent = verify_agent_token(&jwt, &token, &rustango::tenancy::TenantSlug::new(1, "acme"))
-        .await
-        .expect("verify");
+    let agent = verify_agent_token(
+        &jwt,
+        &token,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .await
+    .expect("verify");
     assert_eq!(agent.tools, vec!["echo"]);
 
     // 7. tools/list shows only the granted tool.

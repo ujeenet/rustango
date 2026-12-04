@@ -7,10 +7,11 @@
 use std::path::Path;
 
 use rustango::core::{ModelEntry, ModelScope};
+use rustango::manage::migrate as manage;
 use rustango::migrate::{
     make_migrations_for_app_with, make_migrations_for_scope_with, make_migrations_from_with,
-    make_migrations_scoped_with, make_migrations_with, manage, DropAndAdd, MigrateError,
-    MigrationScope, SchemaSnapshot,
+    make_migrations_scoped_with, make_migrations_with, DropAndAdd, MigrateError, MigrationScope,
+    SchemaSnapshot,
 };
 use rustango::sql::{Auto, Pool};
 use rustango::Model;

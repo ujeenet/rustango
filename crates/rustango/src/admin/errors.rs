@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::json;
 
-use crate::api_errors::ApiError;
+use crate::http::api_errors::ApiError;
 
 use super::forms::FormError;
 
@@ -212,12 +212,12 @@ applied yet for this tenant / database.</p>
 </body></html>
 "##,
                     table = html_escape(&table),
-                    nonce = crate::csp_nonce::nonce_attr(),
+                    nonce = crate::middleware::csp_nonce::nonce_attr(),
                 );
                 // Its migrate hint beats a generic error page.
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    crate::errors::KeepBody,
+                    crate::http::error_pages::KeepBody,
                     Html(body),
                 )
                     .into_response()
@@ -237,7 +237,7 @@ applied yet for this tenant / database.</p>
                     .with_details(json!({ "table": table, "action": action })),
             ),
             Self::CascadeForbidden { table, action } => {
-                let msg = crate::object_permissions::cascade::refusal_message(&table, action);
+                let msg = crate::auth::object_permissions::cascade::refusal_message(&table, action);
                 page_message(
                     &msg,
                     ApiError::forbidden(msg.clone())
@@ -271,7 +271,7 @@ applied yet for this tenant / database.</p>
 
 /// The JSON body, plus words for an error page to show a browser.
 fn page_message(message: &str, body: ApiError) -> Response {
-    (crate::errors::Message::new(message), body).into_response()
+    (crate::http::error_pages::Message::new(message), body).into_response()
 }
 
 /// Short id put in both the log line and the client response, so an
@@ -299,7 +299,7 @@ mod tests {
     /// #1703 — the table-missing page's inline style carries the CSP nonce.
     #[tokio::test]
     async fn table_missing_page_style_carries_the_nonce() {
-        let res = crate::csp_nonce::scoped("N0nce", async {
+        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
             AdminError::TableMissing { table: "t".into() }.into_response()
         })
         .await;

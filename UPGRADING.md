@@ -157,6 +157,204 @@ untouched.
 
 ---
 
+## 0.80.0
+
+- `PrivilegeReport::backend` is a `DialectKind` (was `&'static str`), `RequiredRights::rights` takes one, and `RightsReport::backend()` returns one: compare with `DialectKind::Mysql` etc., or call `.name()` for the old text. `DbServer::backend` is a `BackendKind` (was `String`) and `DbServer::backend_kind()` is gone: use the field. The `backend` column is unchanged, so no migration.
+- `Cli::api()` handlers in single-database serving extract `Extension<rustango::sql::Pool>` on every backend. On Postgres `Extension<sqlx::PgPool>` still works but is deprecated and goes in 0.90.0: change the extractor; `Pool::as_postgres()` returns the sqlx pool. Under `Cli::tenancy` neither is injected: use the `Tenant` extractor for the tenant's pool.
+- `TenantPool::Schema { schema, registry }`: `registry` is now an opaque `RegistryPool`, not a `PgPool`. Match with `Schema { schema, .. }`; for the pool use `TenantPools::acquire` or `scoped_pool`. `TenantPool::pool()` is deprecated, as it returns the registry pool for a schema tenant: use `TenantPools::acquire`, or `TenantPool::database()` for a database-mode tenant.
+- ViewSet JSON writes and `ModelFormFor::from_json` refuse a non-string value on a string field, a number on a bool or binary field, and an array or object outside JSON, array, range, hstore, vector and geometry fields (a ViewSet 400, a `from_json` field error). Send such values as JSON strings.
+- Engine v1 on MySQL (any retype or resize) and Postgres (a retype to a type that no longer compares) drops the FKs on and to the column, composite ones and ones no model declares included, and adds them back at the end as they were. One that cannot follow the new type, such as a column of a table no model owns, fails the migration: Postgres rolls back; MySQL logs the statements that restore the rest. Retype such a column in the same migration (`RunSQL`).
+- `transaction_pool` and `write_transaction` inside an `atomic` block on the same pool now return `ExecError::InAtomic`. Use a nested `atomic` to join the block, or `own_transaction` for work that must commit on its own.
+- `ForeignKey::get` on a model that several FKs target through different `on` columns matches the column the key's type fits, and returns `ExecError::AmbiguousForeignKeyTarget` when it fits several (it used the PK). Load such rows with a query on the `on` column. `ExecError` has a new variant.
+- JWT revocations now go to `DbJtiStore` (table `rustango_used_jti`, created by `migrate-registry`) on the registry of the request's tenant context, for `auth_routes::JwtAuth`, `JwtLifecycle` and the MCP routers. A `JwtLifecycle` used outside those routers refuses every token until you call `.with_jti_store(...)`: `Arc::new(DbJtiStore::new(registry))`, or `Arc::new(InMemoryJtiStore::new())` for one process.
+- `JwtBackend` now checks revocations by default (the same registry `DbJtiStore`) and its tokens carry a `jti`, so a logout ends them. Outside a `require_auth` tenant request it refuses tokens with a `jti` until you call `.with_jti_store(...)` with the store your `JwtLifecycle` uses.
+- `JtiBlacklist::shared()` is gone: build `JtiBlacklist::with_store(Arc::new(DbJtiStore::new(registry)))`.
+
+- The permission functions (`has_perm_pool`, `assign_role_pool`, `grant_role_perm_pool`, `set_user_perm_pool`, the `_for_model` and `_tx` forms, …) take `UserId` / `RoleId` instead of `i64`, and the role creators return `RoleId`. There is no `From<i64>`: wrap a raw id with `UserId::new` / `RoleId::new`, or take it from the row with `user.user_id()?` / `role.role_id()?`; `.get()` reads the raw value.
+
+  ```rust
+  // before
+  assign_role_pool(user.id.require()?, role_id, &pool).await?;
+  has_perm_pool(session_uid, "post.change", &pool).await?;
+  // after
+  let role_id: RoleId = create_role_pool("editor", "", &pool).await?;
+  assign_role_pool(user.user_id()?, role_id, &pool).await?;
+  has_perm_pool(UserId::new(session_uid), "post.change", &pool).await?;
+  ```
+
+- The doc-hidden `rustango::__uuid`, `__tracing`, `__chrono`, `__serde`, `__serde_json`, `__rust_decimal`, `__axum` and `__private_runtime` are gone; derives reach the crate through `rustango::__rt` (also hidden, not public API). Code that named them depends on the crate directly instead.
+
+- `rustango::sql::LoadRelatedMy`, `LoadRelatedSqlite` and `MysqlAutoIdSet` are no longer public; derives still implement them. `DecodeModel`, `LoadRelated`, `FkPkAccess`, `HasPkValue`, `AssignAutoPkPool` and the `Maybe*` markers are hidden from the docs and may change: in generic code bound on `QuerySet<T>: FetcherPool<T>` (or the other extension traits) instead.
+
+- Every public enum is now `#[non_exhaustive]`, as are output-only structs (reports, outcomes, events, observer contexts such as `PruneReport`, `TenantMigrationReport`, `PostSaveContext`, `ConnectDiagnosis`, `JobDeadLetter`). The ones left closed are the value wrappers `Auto` and `ForeignKey`, and enums fixed by a spec (`SameSite`, `ChangeFreq`, `Weight`, `ParameterIn`, `NullsOrder`, `CursorDirection`). Add a `_ =>` arm to a `match` on one of the enums (`Pool`, `DialectKind`, `TenantPool`, `Operation`, `MigrationEvent`, and the rest), and write `..` in a pattern that destructures one of the structs. You can no longer build these structs with a literal outside the crate.
+
+Removed (each was `#[deprecated]`):
+
+- Derived `<child>_set_pool`, `save_pool`, `delete_pool`, `insert_pool`: drop the `_pool` suffix (`save`, `delete`, `insert`, `<child>_set`).
+- `audit::emit_one_pool` / `emit_many_pool`: use `audit::emit_one` / `emit_many`.
+- `ViewSet::router_pool`: use `ViewSet::router`.
+- `MediaManager::new_pool`: use `MediaManager::new`. `pool_dyn`: use `pool()`. `list_collections`: use `list_collections_paged`.
+- `AccessLogLayer::trust_proxy_headers`: use `use_real_ip`.
+- `session::load_session_secret_for_tier`: use `try_load_session_secret_for_tier` and report the error.
+- `tenancy::member_auth::find_or_provision_member` and `MemberSignIn`: call `sso::policy::admit` with `ResolvedProvider::effective_policy()` and `TenantAccounts(pool)`.
+- `tenancy::authenticate_user` (PostgreSQL connection): use `authenticate_user_pool`.
+- `admin::session::is_superuser`: use `auth::object_permissions::is_superuser`. `admin::AdminQuerySetHook`: use `auth::object_permissions::QuerySetScope`. `admin::AdminObjectPermission`: use `auth::object_permissions::ObjectPermission`.
+- `admin::totp_store::confirmed_secret`: use `confirmed_secret_checked`.
+- `tenancy::provision_store::append_event` / `finish_run`: use `append_event_text` / `finish_run_text`.
+
+- `rustango::manage` now exists without the `manage` feature; it then holds only `manage::migrate`, the migration CLI. `Cli` and the commands still need `manage`.
+
+### Module moves in 0.80.0
+
+Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. The old modules are `#[deprecated]`: rustc warns on `use rustango::<old>::*` and `use rustango::<old>;`, but not on a path to an item inside (`rustango::<old>::Item`), so check your code against the table. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
+
+| old path | new path |
+|---|---|
+| `rustango::test_client` | `rustango::testkit::client` |
+| `rustango::test_server` | `rustango::testkit::server` |
+| `rustango::test_assertions` | `rustango::testkit::assertions` |
+| `rustango::test_filter` | `rustango::testkit::filter` |
+| `rustango::test_data` | `rustango::testkit::data` |
+| `rustango::test_factory` | `rustango::testkit::factory` |
+| `rustango::test_settings` | `rustango::testkit::settings` |
+| `rustango::test_db` | `rustango::testkit::db` |
+| `rustango::numberformat` | `rustango::text::numberformat` |
+| `rustango::timesince` | `rustango::text::timesince` |
+| `rustango::dateformat` | `rustango::text::dateformat` |
+| `rustango::dateparse` | `rustango::text::dateparse` |
+| `rustango::dates` | `rustango::text::dates` |
+| `rustango::http_date` | `rustango::text::http_date` |
+| `rustango::base36` | `rustango::text::base36` |
+| `rustango::base62` | `rustango::text::base62` |
+| `rustango::lorem` | `rustango::text::lorem` |
+| `rustango::csv` | `rustango::text::csv` |
+| `rustango::signing` | `rustango::crypto::signing` |
+| `rustango::signed_url` | `rustango::crypto::signed_url` |
+| `rustango::secrets` | `rustango::crypto::secrets` |
+| `rustango::sealed` | `rustango::crypto::sealed` |
+| `rustango::random` | `rustango::crypto::random` |
+| `rustango::cors` | `rustango::middleware::cors` |
+| `rustango::rate_limit` | `rustango::middleware::rate_limit` |
+| `rustango::rate_limit_cache` | `rustango::middleware::rate_limit_cache` |
+| `rustango::request_id` | `rustango::middleware::request_id` |
+| `rustango::ip_filter` | `rustango::middleware::ip_filter` |
+| `rustango::host_validation` | `rustango::middleware::host_validation` |
+| `rustango::ssl_redirect` | `rustango::middleware::ssl_redirect` |
+| `rustango::body_limit` | `rustango::middleware::body_limit` |
+| `rustango::request_timeout` | `rustango::middleware::request_timeout` |
+| `rustango::atomic_request` | `rustango::middleware::atomic_request` |
+| `rustango::real_ip` | `rustango::middleware::real_ip` |
+| `rustango::idempotency` | `rustango::middleware::idempotency` |
+| `rustango::maintenance` | `rustango::middleware::maintenance` |
+| `rustango::trailing_slash` | `rustango::middleware::trailing_slash` |
+| `rustango::method_override` | `rustango::middleware::method_override` |
+| `rustango::security_headers` | `rustango::middleware::security_headers` |
+| `rustango::csp_nonce` | `rustango::middleware::csp_nonce` |
+| `rustango::compression` | `rustango::middleware::compression` |
+| `rustango::etag` | `rustango::middleware::etag` |
+| `rustango::access_log` | `rustango::middleware::access_log` |
+| `rustango::tenant_log` | `rustango::middleware::tenant_log` |
+| `rustango::tracing_layer` | `rustango::middleware::tracing_layer` |
+| `rustango::server_timing` | `rustango::middleware::server_timing` |
+| `rustango::debug_panel` | `rustango::middleware::debug_panel` |
+| `rustango::livereload` | `rustango::middleware::livereload` |
+| `rustango::errors` | `rustango::http::error_pages` |
+| `rustango::api_errors` | `rustango::http::api_errors` |
+| `rustango::problem_details` | `rustango::http::problem_details` |
+| `rustango::content_negotiation` | `rustango::http::content_negotiation` |
+| `rustango::cookies` | `rustango::http::cookies` |
+| `rustango::http_methods` | `rustango::http::methods` |
+| `rustango::http_query` | `rustango::http::query_string` |
+| `rustango::params` | `rustango::http::params` |
+| `rustango::shortcuts` | `rustango::http::shortcuts` |
+| `rustango::redirects` | `rustango::http::redirects` |
+| `rustango::urls` | `rustango::http::urls` |
+| `rustango::url_codec` | `rustango::http::url_codec` |
+| `rustango::csv_response` | `rustango::http::csv_response` |
+| `rustango::messages` | `rustango::http::messages` |
+| `rustango::sse` | `rustango::http::sse` |
+| `rustango::ws` | `rustango::http::ws` |
+| `rustango::webhook` | `rustango::http::webhook` |
+| `rustango::http_client` | `rustango::http::http_client` |
+| `rustango::outbound` | `rustango::http::outbound` |
+| `rustango::static_files` | `rustango::http::static_files` |
+| `rustango::health` | `rustango::http::health` |
+| `rustango::template_views` | `rustango::templates::views` |
+| `rustango::template_debug` | `rustango::templates::debug` |
+| `rustango::template_context_processors` | `rustango::templates::context_processors` |
+| `rustango::template_extensions` | `rustango::templates::extensions` |
+| `rustango::default_filters` | `rustango::templates::default_filters` |
+| `rustango::humanize` | `rustango::templates::humanize` |
+| `rustango::sitemaps` | `rustango::templates::sitemaps` |
+| `rustango::syndication` | `rustango::templates::syndication` |
+| `rustango::flatpages` | `rustango::templates::flatpages` |
+| `rustango::serializer` | `rustango::api::serializer` |
+| `rustango::openapi` | `rustango::api::openapi` |
+| `rustango::jsonapi` | `rustango::api::jsonapi` |
+| `rustango::api_version` | `rustango::api::api_version` |
+| `rustango::pagination` | `rustango::api::pagination` |
+| `rustango::viewset` | `rustango::api::viewset` |
+| `rustango::audit` | `rustango::orm::audit` |
+| `rustango::contenttypes` | `rustango::orm::contenttypes` |
+| `rustango::soft_delete` | `rustango::orm::soft_delete` |
+| `rustango::composite_pk` | `rustango::orm::composite_pk` |
+| `rustango::inheritance` | `rustango::orm::inheritance` |
+| `rustango::manager` | `rustango::orm::manager` |
+| `rustango::casts` | `rustango::orm::casts` |
+| `rustango::prunable` | `rustango::orm::prunable` |
+| `rustango::fixtures` | `rustango::orm::fixtures` |
+| `rustango::databases` | `rustango::orm::databases` |
+| `rustango::signals` | `rustango::orm::signals` |
+| `rustango::access` | `rustango::auth::access` |
+| `rustango::passwords` | `rustango::auth::passwords` |
+| `rustango::password_hashers` | `rustango::auth::password_hashers` |
+| `rustango::password_validators` | `rustango::auth::password_validators` |
+| `rustango::jwt` | `rustango::auth::jwt` |
+| `rustango::jti_store` | `rustango::auth::jti_store` |
+| `rustango::totp` | `rustango::auth::totp` |
+| `rustango::passkey` | `rustango::auth::passkey` |
+| `rustango::hmac_auth` | `rustango::auth::hmac_auth` |
+| `rustango::api_keys` | `rustango::auth::api_keys` |
+| `rustango::bearer` | `rustango::auth::bearer` |
+| `rustango::auth_decorators` | `rustango::auth::decorators` |
+| `rustango::auth_flows` | `rustango::auth::flows` |
+| `rustango::permissions` | `rustango::auth::permissions` |
+| `rustango::object_permissions` | `rustango::auth::object_permissions` |
+| `rustango::account_lockout` | `rustango::auth::account_lockout` |
+| `rustango::login_field` | `rustango::auth::login_field` |
+| `rustango::login_throttle` | `rustango::auth::login_throttle` |
+| `rustango::oauth2` | `rustango::auth::oauth2` |
+| `rustango::session` | `rustango::auth::signed_cookie` |
+| `rustango::sessions` | `rustango::auth::session_store` |
+| `rustango::sso` | `rustango::auth::sso` |
+| `rustango::list_params` | `rustango::query::list_params` |
+| `rustango::validators` | `rustango::core::validators` |
+| `rustango::task_context` | `rustango::core::task_context` |
+| `rustango::clock` | `rustango::core::clock` |
+| `rustango::cache_fragment` | `rustango::cache::fragment` |
+| `rustango::cache_page` | `rustango::cache::page` |
+| `rustango::feature_flags` | `rustango::cache::feature_flags` |
+| `rustango::distributed_lock` | `rustango::cache::distributed_lock` |
+| `rustango::email_jobs` | `rustango::email::jobs` |
+| `rustango::mailable` | `rustango::email::mailable` |
+| `rustango::email_templates` | `rustango::email::templates` |
+| `rustango::webhook_delivery` | `rustango::jobs::webhook_delivery` |
+| `rustango::uploads` | `rustango::storage::uploads` |
+| `rustango::shutdown` | `rustango::server::shutdown` |
+| `rustango::welcome` | `rustango::server::welcome` |
+| `rustango::extractors` | `rustango::tenancy::extractors` |
+| `rustango::tenancy::{Org, OrgGeneration, StorageMode, BackendKind, org_generation}` | `rustango::core::tenant::…` |
+| `rustango::tenancy::{TenantSlug, RequestTenant, TenantPathPrefix}` | `rustango::core::tenant::…` |
+| `rustango::tenancy::request_tenant` | `rustango::core::tenant` |
+| `rustango::tenancy::permissions` | `rustango::auth::permissions` |
+| `rustango::tenancy::{has_perm_pool, create_role_pool, user_roles_pool, …, UserId, RoleId}` | `rustango::auth::permissions::…` |
+| `rustango::tenancy::principal` | `rustango::auth::principal` |
+| `rustango::tenancy::{User, Principal, OptionalPrincipal, PrincipalKind, AuthenticatedUser, CurrentUser}` | `rustango::auth::…` |
+| `rustango::admin::object_permissions::{AdminWrite, AdminSuperuserFields}` | `rustango::auth::object_permissions::…` |
+| `rustango::migrate::manage` | `rustango::manage::migrate` |
+
+---
+
 ## 0.73.0
 
 - `Op` has a new variant, `SameInstant` (`Op` is `#[non_exhaustive]`; add a wildcard arm to exhaustive matches).

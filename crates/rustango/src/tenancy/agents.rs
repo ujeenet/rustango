@@ -1,9 +1,9 @@
 //! Tenant-scoped **MCP agent** identity (epic #1013, Slice 2 / #1015).
 //!
 //! An `Agent` is a first-class machine identity that lives in a tenant's
-//! database (modeled like [`crate::tenancy::User`], not owned by one).
+//! database (modeled like [`crate::auth::User`], not owned by one).
 //! It authenticates with a `prefix.secret` credential — generated +
-//! verified by [`crate::api_keys`] — and exchanges it for a short-lived
+//! verified by [`crate::auth::api_keys`] — and exchanges it for a short-lived
 //! scoped JWT (see [`crate::mcp::auth`]).
 //!
 //! Every model here is `#[derive(Model)]`, `managed`, and lives on a
@@ -21,7 +21,7 @@ use crate::sql::{Auto, ExecError, Pool};
 /// never stored or returned in the clear.
 #[derive(crate::Model, Clone)]
 #[rustango(
-    table = "rustango_agents", access = "admin_only",
+    table = "rustango_agents", app = "tenancy", access = "admin_only",
     display = "name",
     admin(
         list_display = "name, user_id, active, secret_prefix, created_at",
@@ -106,7 +106,7 @@ impl Agent {
 // An agent is minted by `create_agent_pool`, which shows the secret once;
 // an admin form could only store a row nobody can use (#1763).
 #[cfg(feature = "admin")]
-crate::object_permissions::register_framework_object_permission!(
+crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_agents",
     "add",
     |_, _| false
@@ -342,6 +342,7 @@ pub async fn authenticate_agent_by_prefix_pool(
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_agent_skills",
+    app = "tenancy",
     access = "open",
     display = "codename",
     admin(
@@ -382,7 +383,7 @@ pub struct AgentSkill {
 
 /// One tool name belonging to a skill.
 #[derive(crate::Model, Debug, Clone)]
-#[rustango(table = "rustango_agent_skill_tools", access = "open")]
+#[rustango(table = "rustango_agent_skill_tools", app = "tenancy", access = "open")]
 pub struct AgentSkillTool {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -402,6 +403,7 @@ pub struct AgentSkillTool {
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_agent_grants",
+    app = "tenancy",
     access = "admin_only",
     unique_together = "agent_id, skill_id",
     admin(list_display = "agent_id, skill_id", ordering = "agent_id")
@@ -433,6 +435,7 @@ pub struct AgentGrant {
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_agent_skill_permissions",
+    app = "tenancy",
     access = "open",
     unique_together = "skill_id, permission_codename",
     admin(list_display = "skill_id, permission_codename", ordering = "skill_id")
@@ -858,7 +861,7 @@ pub async fn unmap_skill_from_permission_pool(
 /// Propagates DB / permission-lookup errors.
 async fn user_entitled_skill_ids(
     pool: &Pool,
-    owner: &crate::tenancy::User,
+    owner: &crate::auth::User,
 ) -> Result<Option<Vec<i64>>, AgentError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -866,8 +869,8 @@ async fn user_entitled_skill_ids(
     if owner.is_superuser {
         return Ok(None);
     }
-    let uid = owner.id.require()?;
-    let perms = super::permissions::permissions_of_active_user(uid, pool).await?;
+    let uid = owner.user_id()?;
+    let perms = crate::auth::permissions::permissions_of_active_user(uid, pool).await?;
     if perms.is_empty() {
         return Ok(Some(Vec::new()));
     }
@@ -920,7 +923,7 @@ pub async fn resolve_user_agent_grants_pool(
 async fn user_key_grants(
     pool: &Pool,
     agent: &Agent,
-    owner: &crate::tenancy::User,
+    owner: &crate::auth::User,
 ) -> Result<(Vec<String>, Vec<String>), AgentError> {
     if !owner.active {
         return Ok((Vec::new(), Vec::new()));
@@ -958,9 +961,9 @@ async fn fetch_agent(pool: &Pool, agent_id: i64) -> Result<Option<Agent>, AgentE
         .next())
 }
 
-async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<crate::tenancy::User>, AgentError> {
+async fn fetch_user(pool: &Pool, user_id: i64) -> Result<Option<crate::auth::User>, AgentError> {
     use crate::sql::FetcherPool as _;
-    Ok(crate::tenancy::User::objects()
+    Ok(crate::auth::User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1238,7 +1241,7 @@ pub async fn agent_auth_state_pool(
 pub async fn agent_owner_is_active_pool(pool: &Pool, user_id: i64) -> Result<bool, AgentError> {
     use crate::sql::FetcherPool as _;
 
-    Ok(crate::tenancy::User::objects()
+    Ok(crate::auth::User::objects()
         .filter("id", user_id)
         .limit(1)
         .fetch(pool)
@@ -1279,7 +1282,7 @@ pub async fn agent_token_still_valid_pool(
 /// these rows, so a request reads each of them once. Never cache one.
 pub(crate) struct LiveAgent {
     pub(crate) agent: Agent,
-    owner: Option<crate::tenancy::User>,
+    owner: Option<crate::auth::User>,
 }
 
 impl LiveAgent {
@@ -1326,7 +1329,11 @@ impl LiveAgent {
 /// A resource attached to a skill (epic #1013, Slice 5 / #1018). The body is
 /// carried in `data.text`; `mime` is the advertised MIME type.
 #[derive(crate::Model, Debug, Clone)]
-#[rustango(table = "rustango_agent_skill_resources", access = "open")]
+#[rustango(
+    table = "rustango_agent_skill_resources",
+    app = "tenancy",
+    access = "open"
+)]
 pub struct AgentSkillResource {
     #[rustango(primary_key)]
     pub id: Auto<i64>,

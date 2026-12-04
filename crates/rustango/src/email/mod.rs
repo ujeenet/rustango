@@ -998,6 +998,26 @@ fn smtp_from_settings(_s: &crate::config::MailSettings) -> Result<BoxedMailer, M
     ))
 }
 
+/// Send email off the request path through the [`crate::jobs`] queue, so a
+/// temporary SMTP failure retries instead of failing the handler.
+/// See [`jobs::register_email_job`] + [`jobs::dispatch_email`].
+#[cfg(all(feature = "email", feature = "jobs"))]
+pub mod jobs;
+
+/// Laravel-shape `Mailable` trait — an email type as a struct that owns its
+/// template and recipient logic. Pairs with
+/// [`templates::EmailRenderer`] and [`jobs`].
+/// See [`mailable::Mailable`].
+#[cfg(all(feature = "email", feature = "admin"))]
+pub mod mailable;
+
+/// Tera-rendered email helpers — bridge [`crate::email`] mailers and
+/// the Tera templating engine. Each email = `<name>.subject.txt` +
+/// `<name>.txt` + optional `<name>.html`. See
+/// [`templates::EmailRenderer`].
+#[cfg(all(feature = "email", feature = "admin"))]
+pub mod templates;
+
 #[cfg(test)]
 mod tests {
     use super::*;

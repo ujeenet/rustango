@@ -31,16 +31,16 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::extractors::{SessionUser, Tenant};
-use rustango::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
-use rustango::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
+use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
+use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::jobs::JobQueue as _;
-use rustango::real_ip::RealIpRouterExt as _;
+use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
-use rustango::template_views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
 use rustango::tenancy::{AuthenticatedUser, DefaultTenantDb, Org};
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -225,8 +225,9 @@ async fn may_change_orders(
     t: &Tenant<DefaultTenantDb>,
     user: &AuthenticatedUser,
 ) -> Result<(), (StatusCode, String)> {
-    let codename = rustango::permissions::codename_for::<Order>("change");
-    let allowed = rustango::tenancy::permissions::has_perm_pool(user.id, &codename, t.pool())
+    let codename = rustango::auth::permissions::codename_for::<Order>("change");
+    let uid = rustango::auth::permissions::UserId::new(user.id);
+    let allowed = rustango::auth::permissions::has_perm_pool(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;
     if allowed {
@@ -287,8 +288,8 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 /// SSO users `bootstrap.sh` created. Idempotent.
 async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
     use rustango::sql::{Auto, FetcherPool as _};
-    use rustango::sso::SsoProvider;
-    use rustango::tenancy::auth::User;
+    use rustango::auth::sso::SsoProvider;
+    use rustango::auth::User;
     probes::gate()?;
     let pool = t.pool();
     let err = |e: &dyn std::fmt::Display| rustango::server_error(e);
@@ -310,7 +311,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
             kind: "oidc".into(),
             issuer_url: Some(issuer.clone()),
             client_id: "soak-client".into(),
-            client_secret: rustango::casts::Cast::new("soak-client-secret".into()),
+            client_secret: rustango::orm::casts::Cast::new("soak-client-secret".into()),
             enabled: true,
             sort_order: 0,
             scopes: None,
@@ -358,7 +359,8 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
                 "rustango_sso_links.change",
                 "rustango_sso_links.view",
             ] {
-                rustango::tenancy::permissions::set_user_perm_pool(id, code, true, pool)
+                let uid = rustango::auth::permissions::UserId::new(id);
+                rustango::auth::permissions::set_user_perm_pool(uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
             }
@@ -375,7 +377,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
 
 /// The proxies whose `X-Forwarded-For` this deployment believes, from
 /// `TRUSTED_PROXIES` (comma-separated CIDRs). Unset trusts none.
-fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
+fn real_ip_layer() -> rustango::middleware::real_ip::RealIpLayer {
     let nets: Vec<String> = std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
@@ -383,7 +385,7 @@ fn real_ip_layer() -> rustango::real_ip::RealIpLayer {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
-    let layer = rustango::real_ip::RealIpLayer::default();
+    let layer = rustango::middleware::real_ip::RealIpLayer::default();
     if nets.is_empty() {
         return layer;
     }
@@ -408,7 +410,7 @@ fn storefront(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/shop/products", get(views::storefront))
         .layer(
-            rustango::cache_page::CachePageLayer::new(cache)
+            rustango::cache::page::CachePageLayer::new(cache)
                 .timeout(std::time::Duration::from_secs(30))
                 .key_prefix(&cache_namespace())
                 .vary_on(["host"]),

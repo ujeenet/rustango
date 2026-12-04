@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rustango::signals::{
+use rustango::orm::signals::{
     clear_all, connect_post_delete, connect_post_save, connect_pre_delete, connect_pre_save,
     disconnect_post_save, disconnect_pre_save, receiver_count, send_post_delete, send_post_save,
     send_pre_delete, send_pre_save, PostSaveContext,

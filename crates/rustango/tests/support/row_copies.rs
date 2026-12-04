@@ -124,7 +124,7 @@ pub struct RcPostOut {
     pub score: i64,
 }
 
-impl rustango::serializer::ModelSerializer for RcPostOut {
+impl rustango::api::serializer::ModelSerializer for RcPostOut {
     type Model = RcPost;
     fn from_model(m: &RcPost) -> Self {
         Self {
@@ -296,7 +296,7 @@ pub fn tera() -> Arc<tera::Tera> {
 
 /// A ListView page of [`PAGE`] posts with both FK names resolved.
 pub fn list_view_app(pool: Pool) -> axum::Router {
-    rustango::template_views::ListView::for_model(RcPost::SCHEMA)
+    rustango::templates::views::ListView::for_model(RcPost::SCHEMA)
         .allow_anonymous()
         .page_size(PAGE)
         .order_by("id", false)
@@ -307,18 +307,18 @@ pub fn list_view_app(pool: Pool) -> axum::Router {
 
 /// [`list_view_app`] under middleware that adds an [`ExtraContext`].
 ///
-/// [`ExtraContext`]: rustango::template_views::ExtraContext
+/// [`ExtraContext`]: rustango::templates::views::ExtraContext
 pub fn list_view_extra_app(pool: Pool) -> axum::Router {
     let mut extra = tera::Context::new();
     extra.insert("site_name", "Row copies");
-    list_view_app(pool).layer(axum::Extension(rustango::template_views::ExtraContext(
+    list_view_app(pool).layer(axum::Extension(rustango::templates::views::ExtraContext(
         extra,
     )))
 }
 
 /// A ViewSet page of [`PAGE`] posts, default projection.
 pub fn viewset_app(pool: Pool) -> axum::Router {
-    rustango::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .router("/api/posts", pool)
@@ -326,7 +326,7 @@ pub fn viewset_app(pool: Pool) -> axum::Router {
 
 /// A ViewSet page of [`PAGE`] posts through a serializer.
 pub fn viewset_serializer_app(pool: Pool) -> axum::Router {
-    rustango::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
+    rustango::api::viewset::ViewSet::for_model(RcPost::SCHEMA, POST_FIELDS)
         .allow_anonymous()
         .page_size(PAGE)
         .serializer::<RcPostOut>()

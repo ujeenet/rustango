@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::storage::{BoxedStorage, LocalStorage, StorageError};
 
-use super::org::Org;
+use crate::core::tenant::Org;
 
 /// Env var for the brand storage root. Default: `./var/brand`.
 pub const BRAND_STORAGE_ROOT_ENV: &str = "RUSTANGO_BRAND_STORAGE_DIR";
@@ -95,6 +95,7 @@ pub enum BrandError {
 /// Which brand asset is being saved. Used to pick the stable on-disk
 /// filename so a re-upload overwrites the previous one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BrandAssetKind {
     Logo,
     Favicon,
@@ -310,7 +311,7 @@ pub(crate) async fn brand_asset_response(
         // Unauthenticated route; a storage error can name the bucket or path.
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body(context, &e),
+            crate::error::body::server_error_body(context, &e),
         )
             .into_response(),
     }
@@ -460,15 +461,6 @@ pub(crate) fn brand_asset_url_at(
         return Some(direct);
     }
     Some(format!("{brand_url}/{slug}/{p}"))
-}
-
-/// Held by lib tests that set the brand env vars, so they don't interleave.
-#[cfg(test)]
-pub(crate) fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-    static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(test)]
@@ -698,12 +690,10 @@ mod tests {
         assert_eq!(none, "#b04a2c");
     }
 
-    use super::env_guard;
-
     #[tokio::test]
     async fn save_and_load_round_trip_in_memory() {
-        let _g = env_guard();
-        std::env::remove_var(MAX_BRAND_BYTES_ENV);
+        let mut g = crate::error::test_env::lock();
+        g.remove(MAX_BRAND_BYTES_ENV);
         use crate::storage::InMemoryStorage;
         let storage: BoxedStorage = Arc::new(InMemoryStorage::new());
         let bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes";
@@ -725,9 +715,9 @@ mod tests {
 
     #[tokio::test]
     async fn save_rejects_oversize() {
-        let _g = env_guard();
+        let mut g = crate::error::test_env::lock();
         // Force a tiny cap.
-        std::env::set_var(MAX_BRAND_BYTES_ENV, "10");
+        g.set(MAX_BRAND_BYTES_ENV, "10");
         let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
         let bytes = vec![0_u8; 100];
         let err = save_brand_asset(
@@ -739,7 +729,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        std::env::remove_var(MAX_BRAND_BYTES_ENV);
+        g.remove(MAX_BRAND_BYTES_ENV);
         assert!(matches!(err, BrandError::TooLarge { .. }), "got: {err}");
     }
 

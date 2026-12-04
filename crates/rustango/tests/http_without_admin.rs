@@ -9,9 +9,11 @@
     not(feature = "admin")
 ))]
 
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
-use rustango::static_files::{static_router, StaticFiles};
-use rustango::test_client::TestClient;
+use rustango::http::static_files::{static_router, StaticFiles};
+use rustango::middleware::security_headers::{
+    CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt,
+};
+use rustango::testkit::client::TestClient;
 
 #[tokio::test]
 async fn a_wasm_app_serves_with_its_csp_and_no_admin() {

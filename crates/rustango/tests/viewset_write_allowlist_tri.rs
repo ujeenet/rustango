@@ -7,9 +7,9 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::viewset::ViewSet;
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

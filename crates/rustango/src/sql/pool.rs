@@ -101,6 +101,7 @@ impl PoolError {
 /// A wrapper around any sqlx pool rustango supports. Cloning is
 /// cheap: sqlx already keeps the pool behind an `Arc`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Pool {
     #[cfg(feature = "postgres")]
     Postgres(sqlx::PgPool),
@@ -117,8 +118,16 @@ pub enum Pool {
 #[derive(Clone)]
 pub(crate) struct PoolId(Pool);
 
+#[cfg(test)]
+thread_local! {
+    /// [`PoolId::of`] calls on this thread, so a test can pin a path to none.
+    pub(crate) static POOL_IDS_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl PoolId {
     pub(crate) fn of(pool: &Pool) -> Self {
+        #[cfg(test)]
+        POOL_IDS_TAKEN.with(|n| n.set(n.get() + 1));
         Self(pool.clone())
     }
 
@@ -1149,16 +1158,10 @@ impl From<sqlx::SqlitePool> for Pool {
 mod tuning_tests {
     use super::*;
 
-    /// The env knobs are process-global, so these serialize.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        use std::sync::{Mutex, OnceLock};
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn clear() {
+    /// The env knobs are process-global, so these serialize; every
+    /// knob is cleared first and restored on drop.
+    fn env_lock() -> crate::error::test_env::EnvGuard {
+        let mut g = crate::error::test_env::lock();
         for k in [
             MAX_CONNECTIONS_ENV,
             MIN_CONNECTIONS_ENV,
@@ -1168,8 +1171,9 @@ mod tuning_tests {
             TEST_BEFORE_ACQUIRE_ENV,
             IDLE_PING_ENV,
         ] {
-            std::env::remove_var(k);
+            g.remove(k);
         }
+        g
     }
 
     /// With nothing configured, every setting stays `None` and sqlx
@@ -1177,7 +1181,6 @@ mod tuning_tests {
     #[test]
     fn an_unconfigured_process_changes_nothing_but_the_acquire_timeout() {
         let _g = env_lock();
-        clear();
         let t = merge_env_over(PoolTuning::default());
         assert_eq!(t.max_connections, None);
         assert_eq!(t.min_connections, None);
@@ -1192,7 +1195,6 @@ mod tuning_tests {
     #[test]
     fn settings_are_carried_through_when_no_env_is_set() {
         let _g = env_lock();
-        clear();
         let from_toml = PoolTuning {
             max_connections: Some(50),
             min_connections: Some(5),
@@ -1209,14 +1211,12 @@ mod tuning_tests {
     #[test]
     fn the_acquire_ping_is_off_by_default() {
         let _g = env_lock();
-        clear();
         assert!(!merge_env_over(PoolTuning::default()).test_before_acquire);
     }
 
     #[test]
     fn the_acquire_ping_env_beats_settings_and_ignores_junk() {
-        let _g = env_lock();
-        clear();
+        let mut g = env_lock();
         let on = PoolTuning {
             test_before_acquire: true,
             ..PoolTuning::default()
@@ -1227,47 +1227,42 @@ mod tuning_tests {
             ("FALSE", false),
             ("junk", true),
         ] {
-            std::env::set_var(TEST_BEFORE_ACQUIRE_ENV, raw);
+            g.set(TEST_BEFORE_ACQUIRE_ENV, raw);
             assert_eq!(merge_env_over(on).test_before_acquire, want, "{raw:?}");
         }
         for raw in ["true", "1", "on", "yes"] {
-            std::env::set_var(TEST_BEFORE_ACQUIRE_ENV, raw);
+            g.set(TEST_BEFORE_ACQUIRE_ENV, raw);
             assert!(
                 merge_env_over(PoolTuning::default()).test_before_acquire,
                 "{raw:?}"
             );
         }
-        clear();
     }
 
     /// A deploy-time override must not need a config change.
     #[test]
     fn env_wins_over_settings() {
-        let _g = env_lock();
-        clear();
-        std::env::set_var(MAX_CONNECTIONS_ENV, "99");
+        let mut g = env_lock();
+        g.set(MAX_CONNECTIONS_ENV, "99");
         let t = merge_env_over(PoolTuning {
             max_connections: Some(50),
             ..PoolTuning::default()
         });
-        clear();
         assert_eq!(t.max_connections, Some(99));
     }
 
     /// A typo must not set a bound to zero, nor fail the boot.
     #[test]
     fn an_unparseable_or_zero_value_is_ignored_not_obeyed() {
-        let _g = env_lock();
-        clear();
+        let mut g = env_lock();
         for bad in ["nonsense", "0", "-1", ""] {
-            std::env::set_var(MAX_CONNECTIONS_ENV, bad);
+            g.set(MAX_CONNECTIONS_ENV, bad);
             let t = merge_env_over(PoolTuning {
                 max_connections: Some(20),
                 ..PoolTuning::default()
             });
             assert_eq!(t.max_connections, Some(20), "{bad:?} should be ignored");
         }
-        clear();
     }
 
     /// A zero bound from `[database]` is ignored like the env's, not applied:
@@ -1275,7 +1270,6 @@ mod tuning_tests {
     #[test]
     fn zero_bounds_from_settings_are_ignored() {
         let _g = env_lock();
-        clear();
         let t = merge_env_over(PoolTuning {
             max_connections: Some(0),
             min_connections: Some(0),
@@ -1296,12 +1290,10 @@ mod tuning_tests {
 
     #[test]
     fn seconds_become_durations() {
-        let _g = env_lock();
-        clear();
-        std::env::set_var(IDLE_TIMEOUT_ENV, "300");
-        std::env::set_var(IDLE_PING_ENV, "20");
+        let mut g = env_lock();
+        g.set(IDLE_TIMEOUT_ENV, "300");
+        g.set(IDLE_PING_ENV, "20");
         let t = merge_env_over(PoolTuning::default());
-        clear();
         assert_eq!(t.idle_timeout, Some(Duration::from_secs(300)));
         assert_eq!(t.idle_ping_after, Some(Duration::from_secs(20)));
     }
@@ -1313,11 +1305,10 @@ mod tuning_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_configured_size_reaches_the_pool_itself() {
-        let _g = env_lock();
-        clear();
-        std::env::set_var(MAX_CONNECTIONS_ENV, "37");
-        std::env::set_var(MIN_CONNECTIONS_ENV, "3");
-        std::env::set_var(ACQUIRE_TIMEOUT_ENV, "11");
+        let mut g = env_lock();
+        g.set(MAX_CONNECTIONS_ENV, "37");
+        g.set(MIN_CONNECTIONS_ENV, "3");
+        g.set(ACQUIRE_TIMEOUT_ENV, "11");
 
         // Compare against the tuning in force, not the env vars just
         // set: another test may already have sealed it, and then the
@@ -1340,7 +1331,6 @@ mod tuning_tests {
                 .unwrap_or_else(|| Duration::from_secs(ACQUIRE_TIMEOUT_DEFAULT_SECS)),
             "acquire_timeout"
         );
-        clear();
     }
 
     /// The ping setting reaches every backend's pool, and the
@@ -1348,7 +1338,6 @@ mod tuning_tests {
     #[tokio::test]
     async fn the_acquire_ping_setting_reaches_every_backend() {
         let _g = env_lock();
-        clear();
         let want = tuning().test_before_acquire;
         let mut seen = Vec::new();
         #[cfg(feature = "postgres")]
@@ -1400,7 +1389,7 @@ mod tuning_tests {
             .expect("build a tenant pool");
             assert_eq!(p.options().get_test_before_acquire(), want, "tenant pool");
             let pools = crate::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                crate::tenancy::BackendKind::Sqlite,
+                crate::core::tenant::BackendKind::Sqlite,
             );
             let p = pools
                 .build_pool("sqlite::memory:")

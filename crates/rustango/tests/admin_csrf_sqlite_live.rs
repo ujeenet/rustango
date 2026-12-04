@@ -62,7 +62,9 @@ async fn pool() -> Pool {
 fn app_with_session_auth(pool: Pool) -> axum::Router {
     rustango::admin::Builder::new(pool)
         .admin_prefix("")
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build()
 }
 
@@ -442,7 +444,7 @@ async fn a_signed_in_admin_passes_the_session_gate() {
 /// 2 MiB default save.
 #[tokio::test]
 async fn a_form_over_2_mib_saves_under_a_raised_body_limit() {
-    use rustango::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+    use rustango::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
     let (app, cookie, token) = signed_in().await;
     let app = app.body_limit(BodyLimitLayer::new(8 << 20));
     let big = "a".repeat(3 << 20);
@@ -567,7 +569,7 @@ async fn the_translation_editor_saves_with_its_rendered_token() {
 /// #1694 — logout reads the session cookie, so the signal names the user.
 #[tokio::test]
 async fn logout_signal_names_the_signed_in_user() {
-    use rustango::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
+    use rustango::orm::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
     use std::sync::{Arc, Mutex};
     let (app, cookie, token) = signed_in().await;
     let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();

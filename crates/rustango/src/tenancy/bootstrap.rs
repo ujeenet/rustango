@@ -20,6 +20,7 @@ use super::error::TenancyError;
 /// Outcome of [`init_tenancy`]. Both lists are always empty now — the
 /// framework ships no bootstrap migrations to materialize.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct InitTenancyReport {
     /// Migration names freshly written (always empty).
     pub written: Vec<String>,

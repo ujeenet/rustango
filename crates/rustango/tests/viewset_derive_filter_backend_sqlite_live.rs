@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustango::api::viewset::ViewSetFilter;
 use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, Pool};
-use rustango::viewset::ViewSetFilter;
 use rustango::{Model, ViewSet};
 use tower::ServiceExt;
 

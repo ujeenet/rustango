@@ -109,7 +109,9 @@ async fn admin_cannot_deactivate_themselves(pool: &Pool) {
     let other = seed(pool, "other").await;
     let app = rustango::admin::Builder::new(pool.clone())
         .admin_prefix("")
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![9u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![9u8; 32],
+        ))
         .build();
     let login = format!("_csrf=t&username={}&password={PASSWORD}", me.username);
     let (status, body, cookie) = send(&app, "POST", "/login", login, "").await;

@@ -19,13 +19,13 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::sqlx;
-use rustango::sql::Pool;
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, auto_create_permissions_pool, get_or_create_role_pool, grant_role_perm_pool,
     user_permissions_pool,
 };
-use rustango::tenancy::User;
+use rustango::auth::User;
+use rustango::sql::sqlx;
+use rustango::sql::Pool;
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -118,8 +118,8 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
     }
     // #2061: the reserved codenames too, as `auto_create_permissions_pool` seeds.
     for codename in [
-        rustango::tenancy::permissions::ACCESS_ADMIN_CODENAME,
-        rustango::audit::VIEW_CODENAME,
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        rustango::orm::audit::VIEW_CODENAME,
     ] {
         let n: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM rustango_permissions WHERE codename = $1")
@@ -179,13 +179,20 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     grant_role_perm_pool(role_id, "rustango_users.view", &pool.clone().into())
         .await
         .unwrap();
-    assign_role_pool(user_id, role_id, &pool.clone().into())
-        .await
-        .unwrap();
+    assign_role_pool(
+        rustango::auth::permissions::UserId::new(user_id),
+        role_id,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
-    let perms = user_permissions_pool(user_id, &pool.clone().into())
-        .await
-        .unwrap();
+    let perms = user_permissions_pool(
+        rustango::auth::permissions::UserId::new(user_id),
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
     assert!(
         perms.iter().any(|p| p == "rustango_users.view"),
         "user should have rustango_users.view in effective set; got {perms:?}"

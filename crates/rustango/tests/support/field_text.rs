@@ -10,7 +10,7 @@ pub fn assert_shows(html: &str, schema: &rustango::core::ModelSchema, field: &st
         .unwrap_or_else(|| panic!("{}.{field}", schema.table));
     let label = format!(r#"<label for="{input_id}">{}</label>"#, f.display_label());
     assert!(html.contains(&label), "no `{label}` in:\n{html}");
-    let help = rustango::template_extensions::help_html(f.help_text.expect("help_text"));
+    let help = rustango::templates::extensions::help_html(f.help_text.expect("help_text"));
     assert!(
         html.contains(&help),
         "no help text of `{field}` in:\n{html}"

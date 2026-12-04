@@ -1,19 +1,20 @@
 //! SSO link table, provider reads and exact matching on every backend.
 
 #![cfg(all(feature = "sso", feature = "tenancy"))]
-// Covers the legacy member helper until it is removed.
-#![allow(deprecated)]
 
-use rustango::casts::{Cast, EncryptedString};
-use rustango::oauth2::NormalizedUser;
-use rustango::sql::{Auto, Pool};
-use rustango::sso::link::{
+use rustango::auth::oauth2::NormalizedUser;
+use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
-use rustango::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
-use rustango::tenancy::member_auth::{find_or_provision_member, MemberSignIn};
-use rustango::tenancy::User;
+use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
+use rustango::auth::User;
+use rustango::orm::casts::{Cast, EncryptedString};
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
+
+#[path = "support/member_sign_in.rs"]
+mod member_sign_in;
+use member_sign_in::{find_or_provision_app_member, MemberSignIn};
 
 /// `rustango_sso_providers` as deployed before `allow_email_link` existed.
 #[derive(Model, Debug, Clone)]
@@ -49,7 +50,7 @@ async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-link-tri-key");
     drop_table(pool, "rustango_sso_links").await;
     rustango::testkit::matrix::fresh_table::<SsoProvider>(pool).await;
-    rustango::sso::link::ensure_table(pool)
+    rustango::auth::sso::link::ensure_table(pool)
         .await
         .expect("links table");
     // `rustango_users` and the permission tables are shared with other
@@ -233,13 +234,13 @@ async fn email_match_is_exact(pool: &Pool) {
     // ASCII case is ignored, whatever the stored case.
     let p = profile("g-jose", &format!("jose{n}@example.com"));
     assert_eq!(
-        find_or_provision_member(pool, &key, true, &p, false).await,
+        find_or_provision_app_member(pool, &key, true, &p, false).await,
         Ok(MemberSignIn::Member(jose))
     );
     // An accent is not: never a link to `jose`, never a second account the
     // database would call the same.
     let p = profile("g-accent", &format!("josé{n}@example.com"));
-    let got = find_or_provision_member(pool, &key, true, &p, true).await;
+    let got = find_or_provision_app_member(pool, &key, true, &p, true).await;
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
         assert_eq!(got, Ok(MemberSignIn::NotLinked), "ai_ci collides");
     } else {
@@ -305,7 +306,7 @@ async fn a_hand_made_link_gets_its_key(pool: &Pool) {
     let stored = SsoLink::objects().fetch(pool).await.unwrap();
     assert_eq!(
         stored[0].key_sha256,
-        rustango::sso::link::key_sha256(key.issuer(), "sub-hand")
+        rustango::auth::sso::link::key_sha256(key.issuer(), "sub-hand")
     );
 }
 
@@ -413,13 +414,13 @@ fn policy_lock() -> &'static tokio::sync::Mutex<()> {
 /// (an imported `created_at` looks the same).
 async fn a_link_older_than_its_account(pool: &Pool) {
     use chrono::{TimeDelta, Utc};
-    use rustango::sso::link::{set_stale_links, StaleLinks};
+    use rustango::auth::sso::link::{set_stale_links, StaleLinks};
     let _g = policy_lock().lock().await;
     let key = app_key();
     let p = profile("sub-old", "new@example.com");
     let reused = Account::new(42, false, true).with_created_at(Utc::now());
     assert_eq!(
-        rustango::sso::link::stale_links(),
+        rustango::auth::sso::link::stale_links(),
         StaleLinks::Drop,
         "the default"
     );
@@ -488,7 +489,7 @@ async fn a_link_older_than_its_account(pool: &Pool) {
     create_link(pool, &key, "sub-tenant", uid).await.unwrap();
     age_link(pool, "sub-tenant").await;
     let p3 = profile("sub-tenant", &email);
-    let got = find_or_provision_member(pool, &key, false, &p3, false).await;
+    let got = find_or_provision_app_member(pool, &key, false, &p3, false).await;
     assert!(matches!(got, Ok(MemberSignIn::NotLinked)), "{got:?}");
     assert!(linked_user(pool, &key, "sub-tenant")
         .await
@@ -721,7 +722,7 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             provider_id: team.id.get().copied().unwrap(),
             issuer: issuer.into(),
             subject: "sub-1".into(),
-            key_sha256: rustango::sso::link::key_sha256(issuer, "sub-1"),
+            key_sha256: rustango::auth::sso::link::key_sha256(issuer, "sub-1"),
             user_id: 1,
             created_at: Auto::default(),
             provisioned: false,
@@ -902,6 +903,7 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
         rustango::sql::DialectKind::Sqlite => {
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?"
         }
+        _ => unreachable!("unhandled variant"),
     };
     let rows: Vec<(Option<String>,)> =
         rustango::sql::raw_query_pool(sql, vec![SqlValue::String(NAME.into())], pool)

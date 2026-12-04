@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::template_views::TemplateView;
+use rustango::templates::views::TemplateView;
 use serde_json::json;
 use tera::Tera;
 use tower::ServiceExt;
@@ -132,7 +132,7 @@ async fn form_view_shows_form_wide_errors() {
     let mut tera = Tera::default();
     tera.add_raw_template("tv_pair.html", "{{ errors.__all__ | join(sep=\";\") }}")
         .unwrap();
-    let app = rustango::template_views::FormView::<PairForm>::for_form(|_f| async { Ok(()) })
+    let app = rustango::templates::views::FormView::<PairForm>::for_form(|_f| async { Ok(()) })
         .template("tv_pair.html")
         .router("/pair", Arc::new(tera));
     let resp = app
@@ -164,7 +164,7 @@ async fn form_view_refuses_a_nul_byte() {
     const CSRF: &str = "tv-form-token-tv-form-token-tv-form-token-x";
     let mut tera = Tera::default();
     tera.add_raw_template("tv_note.html", "note").unwrap();
-    let app = rustango::template_views::FormView::<NoteForm>::for_form(|_f| async {
+    let app = rustango::templates::views::FormView::<NoteForm>::for_form(|_f| async {
         panic!("the handler ran")
     })
     .template("tv_note.html")

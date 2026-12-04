@@ -63,7 +63,7 @@ async fn inspectdb_emits_model_with_auto_pk_max_length_and_fk_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".to_owned()],
@@ -115,7 +115,7 @@ async fn inspectdb_filters_by_table_flag_on_mysql() {
         return;
     };
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec![
@@ -168,7 +168,7 @@ async fn inspectdb_reads_column_type_and_quotes_defaults_on_mysql() {
     .await
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".into(), "--table".into(), "insp_coltype".into()],
@@ -233,7 +233,7 @@ async fn inspectdb_emits_view_with_marker_and_definition_on_mysql() {
     .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         std::path::Path::new("./migrations"),
         vec!["inspectdb".to_owned()],

@@ -17,8 +17,8 @@ fn fake_db_org(slug: &str, url: &str) -> Org {
         o.id = Auto::default();
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url.to_owned());
     })
 }
@@ -58,7 +58,7 @@ async fn tenant_pools_sqlite_rejects_schema_mode() {
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);
 
     let mut org = fake_db_org("schemy", "sqlite::memory:");
-    org.storage_mode = rustango::tenancy::StorageMode::Schema;
+    org.storage_mode = rustango::core::tenant::StorageMode::Schema;
     org.schema_name = Some("schemy".into());
 
     let err = pools.database_pool_for_org(&org).await;

@@ -12,7 +12,7 @@
 
 use super::keyspace::{Area, KeySpace};
 use super::{BoxedCache, CacheError, ScopedCache};
-use crate::tenancy::{RequestTenant, TenantSlug};
+use crate::core::tenant::{RequestTenant, TenantSlug};
 
 /// A root cache and the request's tenant. Cheap to clone.
 #[derive(Clone)]
@@ -75,21 +75,26 @@ impl CacheScope {
 
     /// Locks of this tenant; process-wide for a global scope.
     #[must_use]
-    pub fn locks(&self) -> crate::distributed_lock::DistributedLock {
-        crate::distributed_lock::DistributedLock::in_space(self.root.clone(), self.space.clone())
+    pub fn locks(&self) -> crate::cache::distributed_lock::DistributedLock {
+        crate::cache::distributed_lock::DistributedLock::in_space(
+            self.root.clone(),
+            self.space.clone(),
+        )
     }
 
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]
-    pub fn sessions(&self) -> crate::sessions::SessionStore {
-        crate::sessions::SessionStore::new(self.root.clone()).in_space(self.space.clone())
+    pub fn sessions(&self) -> crate::auth::session_store::SessionStore {
+        crate::auth::session_store::SessionStore::new(self.root.clone())
+            .in_space(self.space.clone())
     }
 
     /// Feature flags with this tenant's per-user overrides.
     #[must_use]
-    pub fn flags(&self) -> crate::feature_flags::FeatureFlags {
-        crate::feature_flags::FeatureFlags::new(self.root.clone()).in_space(self.space.clone())
+    pub fn flags(&self) -> crate::cache::feature_flags::FeatureFlags {
+        crate::cache::feature_flags::FeatureFlags::new(self.root.clone())
+            .in_space(self.space.clone())
     }
 
     /// Delete every key of this tenant from the root, in every area.

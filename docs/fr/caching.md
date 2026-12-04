@@ -327,7 +327,7 @@ chaque cache qui les contient. La purge y supprime toutes les zones
 
 ## Mettre en cache des pages entières
 
-`CachePageLayer::new(cache)` (dans `rustango::cache_page`) stocke les réponses
+`CachePageLayer::new(cache)` (dans `rustango::cache::page`) stocke les réponses
 GET dans n'importe quel `BoxedCache` ; `.timeout(dur)` fixe leur durée (60 s
 par défaut). Il est sûr par défaut :
 

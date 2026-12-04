@@ -490,7 +490,7 @@ Admin darum.
 
 Das Abwählen von **active** im Admin setzt auch `sessions_revoked_at`. Ein direkter
 ORM-Schreibzugriff auf `active` tut das nicht; nutze in deinem eigenen Code
-`rustango::session::deactivate::<AdminUser>(&pool, id)` (oder `Operator`, `User`),
+`rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (oder `Operator`, `User`),
 damit eine spätere Reaktivierung kein altes Cookie wiederbelebt.
 
 ---

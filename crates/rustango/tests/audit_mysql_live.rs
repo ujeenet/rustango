@@ -20,7 +20,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::audit::{
+use rustango::orm::audit::{
     self, cleanup_keep_last_n_pool, cleanup_older_than_pool, emit_many, emit_one,
     ensure_table_pool, fetch_for_entity_pool, AuditOp, AuditSource, PendingEntry,
 };

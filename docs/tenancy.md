@@ -115,7 +115,7 @@ one connection for the request):
 
 ```rust
 use axum::http::StatusCode;
-use rustango::extractors::TenantScope;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::sql::CounterPool as _;
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
@@ -370,8 +370,8 @@ drops. An `Org` with no id (one not read from the registry) has no
 
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
-use rustango::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::tenancy::extractors::TenantScope;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` only for an Org that was not read from the registry.

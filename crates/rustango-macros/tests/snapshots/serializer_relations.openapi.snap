@@ -1,0 +1,273 @@
+impl ::rustango::__rt::serializer::ModelSerializer for CommentSerializer {
+    type Model = Comment;
+    fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
+        ::std::vec![
+            ("post", ::rustango::__rt::serializer::relation_table(| __m : & Comment | &
+            __m.post)), ("parent", ::rustango::__rt::serializer::relation_table(| __m : &
+            Comment | & __m.parent)), ("replies", << ReplySerializer as
+            ::rustango::__rt::serializer::ModelSerializer > ::Model as
+            ::rustango::__rt::core::Model > ::SCHEMA.table), ("author",
+            ::rustango::__rt::serializer::relation_table(| __m : & Comment | & __m
+            .author))
+        ]
+    }
+    fn from_model(model: &Self::Model) -> Self {
+        Self {
+            id: ::core::clone::Clone::clone(&model.id),
+            post: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.post,
+                |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model(
+                    __loaded,
+                ),
+                ::core::default::Default::default,
+            ),
+            parent: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.parent,
+                |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model(
+                    __loaded,
+                ),
+                || {
+                    ::core::panic!(
+                        "{}",
+                        "nested(strict) serializer for `parent` requires `model.parent` to be loaded — call .get(&pool).await? or .select_related(\"parent\") on the model first"
+                    )
+                },
+            ),
+            replies: ::std::vec::Vec::new(),
+            author: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.author,
+                |__loaded| ::core::clone::Clone::clone(&__loaded.name),
+                ::core::default::Default::default,
+            ),
+        }
+    }
+    fn writable_fields() -> &'static [&'static str] {
+        &["id"]
+    }
+    fn writable_source_fields() -> &'static [&'static str] {
+        &["id"]
+    }
+    fn readable_source_fields() -> &'static [&'static str] {
+        &["id"]
+    }
+    fn readable_fields() -> &'static [&'static str] {
+        &["id"]
+    }
+    fn from_writable_json(
+        __body: &::rustango::__rt::serde_json::Value,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::forms::FormErrors> {
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
+        let __obj = __body.as_object();
+        let __out = Self {
+            id: match __obj.and_then(|__o| __o.get("id")) {
+                ::core::option::Option::Some(__v) => {
+                    match ::rustango::__rt::serde_json::from_value::<
+                        i64,
+                    >(::core::clone::Clone::clone(__v)) {
+                        ::core::result::Result::Ok(__x) => __x,
+                        ::core::result::Result::Err(__e) => {
+                            __errors.add("id".to_owned(), __e.to_string());
+                            ::core::default::Default::default()
+                        }
+                    }
+                }
+                ::core::option::Option::None => ::core::default::Default::default(),
+            },
+            post: ::core::default::Default::default(),
+            parent: ::core::default::Default::default(),
+            replies: ::core::default::Default::default(),
+            author: ::core::default::Default::default(),
+        };
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(__out)
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+    fn validate_patch(
+        __stored: &Self::Model,
+        __body: &::rustango::__rt::serde_json::Value,
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
+        let __obj = __body.as_object();
+        #[allow(unused_mut)]
+        let mut __merged = <Self as ::rustango::__rt::serializer::ModelSerializer>::from_model(
+            __stored,
+        );
+        if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get("id")) {
+            match ::rustango::__rt::serde_json::from_value::<
+                i64,
+            >(::core::clone::Clone::clone(__v)) {
+                ::core::result::Result::Ok(__x) => __merged.id = __x,
+                ::core::result::Result::Err(__e) => {
+                    __errors.add("id".to_owned(), __e.to_string());
+                }
+            }
+        }
+        if !__errors.is_empty() {
+            return ::core::result::Result::Err(__errors);
+        }
+        __merged.__rustango_validate_patch(__obj)
+    }
+    fn validate(
+        &self,
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
+        let __sent = |_: &str| true;
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
+        if __sent("id") {
+            let __sf = <Comment as ::rustango::__rt::core::Model>::SCHEMA.field("id");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__rt::serde_json::to_value(&self.id)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
+                "id",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::__rt::forms::validators::check_model_rules(
+                "id",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+}
+impl CommentSerializer {
+    #[doc(hidden)]
+    fn __rustango_validate_patch(
+        &self,
+        __obj: ::core::option::Option<
+            &::rustango::__rt::serde_json::Map<
+                ::std::string::String,
+                ::rustango::__rt::serde_json::Value,
+            >,
+        >,
+    ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
+        let __sent = |__n: &str| __obj.is_some_and(|__o| __o.contains_key(__n));
+        let mut __errors = ::rustango::__rt::forms::FormErrors::default();
+        if __sent("id") {
+            let __sf = <Comment as ::rustango::__rt::core::Model>::SCHEMA.field("id");
+            let __max_length: ::core::option::Option<usize> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max_length).map(|__n| __n as usize));
+            let __min_length: ::core::option::Option<usize> = ::core::option::Option::None;
+            let __min: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.min));
+            let __max: ::core::option::Option<i64> = ::core::option::Option::None
+                .or_else(|| __sf.and_then(|__f| __f.max));
+            let __choices = __sf.and_then(|__f| __f.choices);
+            let __v = ::rustango::__rt::serde_json::to_value(&self.id)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null);
+            ::rustango::__rt::forms::validators::check_value(
+                "id",
+                &__v,
+                __max_length,
+                __min_length,
+                __min,
+                __max,
+                __choices,
+                &mut __errors,
+            );
+            ::rustango::__rt::forms::validators::check_model_rules(
+                "id",
+                &__v,
+                __sf,
+                &mut __errors,
+            );
+        }
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(())
+        } else {
+            ::core::result::Result::Err(__errors)
+        }
+    }
+}
+impl ::rustango::__rt::serde::Serialize for CommentSerializer {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: ::rustango::__rt::serde::Serializer,
+    {
+        use ::rustango::__rt::serde::ser::SerializeStruct;
+        let mut __state = serializer
+            .serialize_struct("CommentSerializer", 0usize + 1 + 1 + 1 + 1 + 1)?;
+        __state.serialize_field("id", &self.id)?;
+        __state.serialize_field("post", &self.post)?;
+        __state.serialize_field("parent", &self.parent)?;
+        __state.serialize_field("replies", &self.replies)?;
+        __state.serialize_field("author", &self.author)?;
+        __state.end()
+    }
+}
+impl ::rustango::__rt::openapi::OpenApiSchema for CommentSerializer {
+    fn openapi_schema() -> ::rustango::__rt::openapi::Schema {
+        ::rustango::__rt::openapi::Schema::object()
+            .property(
+                "id",
+                <i64 as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema()
+                    .field_limits(
+                        <Comment as ::rustango::__rt::core::Model>::SCHEMA.field("id"),
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                        ::core::option::Option::None,
+                    ),
+            )
+            .property(
+                "post",
+                <PostSerializer as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema(),
+            )
+            .property(
+                "parent",
+                <Option<
+                    ParentSerializer,
+                > as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema()
+                    .nullable(),
+            )
+            .property(
+                "replies",
+                <Vec<
+                    ReplySerializer,
+                > as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema(),
+            )
+            .property(
+                "author",
+                <String as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema(),
+            )
+            .required(["id", "post", "replies", "author"])
+    }
+}
+impl CommentSerializer {
+    /// Populate this `many` field by mapping each parent model
+    /// through the inner serializer's `from_model`. Call after
+    /// fetching the M2M / one-to-many children since
+    /// `from_model` itself can't await an SQL query.
+    pub fn set_replies(
+        &mut self,
+        models: &[<ReplySerializer as ::rustango::__rt::serializer::ModelSerializer>::Model],
+    ) -> &mut Self {
+        self.replies = models
+            .iter()
+            .map(
+                <ReplySerializer as ::rustango::__rt::serializer::ModelSerializer>::from_model,
+            )
+            .collect();
+        self
+    }
+}

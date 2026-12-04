@@ -21,7 +21,7 @@ const DECIDED: &str = "require_decided(";
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
     (
-        "api_version.rs",
+        "api/api_version.rs",
         "VersionStrategy",
         "as_layer",
         "a layer that tags the API version; the router it wraps decides access",
@@ -57,31 +57,31 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "the admin signs users in and checks codenames per model",
     ),
     (
-        "debug_panel/mod.rs",
+        "middleware/debug_panel/mod.rs",
         "",
         "debug_router",
         "takes a `RouteAccess` argument, so it cannot mount undecided",
     ),
     (
-        "health.rs",
+        "http/health.rs",
         "",
         "health_router",
         "liveness and readiness probes carry no data",
     ),
     (
-        "health.rs",
+        "http/health.rs",
         "HealthRouter",
         "into_router",
         "liveness and readiness probes carry no data",
     ),
     (
-        "livereload.rs",
+        "middleware/livereload.rs",
         "",
         "livereload_router",
         "serves a build version for development reloads",
     ),
     (
-        "livereload.rs",
+        "middleware/livereload.rs",
         "",
         "livereload_router_with",
         "serves a build version for development reloads",
@@ -147,13 +147,13 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "takes a `RouteAccess` argument, so it cannot mount undecided",
     ),
     (
-        "oauth2/router.rs",
+        "auth/oauth2/router.rs",
         "",
         "oauth2_router",
         "the sign-in flow itself; it is how a user authenticates",
     ),
     (
-        "openapi/router.rs",
+        "api/openapi/router.rs",
         "",
         "openapi_router",
         "serves the API description, no rows",
@@ -165,31 +165,31 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "wraps the caller's router; that router decides access",
     ),
     (
-        "security_headers.rs",
+        "middleware/security_headers.rs",
         "",
         "csp_report_router",
         "receives browser CSP reports, which carry no credentials",
     ),
     (
-        "static_files.rs",
+        "http/static_files.rs",
         "",
         "static_router",
         "serves public build assets",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "FormView",
         "router",
         "runs the app's own handler, which owns its access",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "RedirectView",
         "router",
         "answers with a redirect, no rows",
     ),
     (
-        "template_views.rs",
+        "templates/views.rs",
         "TemplateView",
         "router",
         "renders a fixed template, no rows",
@@ -267,13 +267,13 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "verifies the webhook signature on every request",
     ),
     (
-        "testkit/mod.rs",
+        "testkit/support.rs",
         "",
         "with_strict_csp",
         "test helper that wraps the caller's router",
     ),
     (
-        "welcome.rs",
+        "server/welcome.rs",
         "",
         "welcome_router",
         "the static welcome page of a new project",
@@ -650,12 +650,12 @@ fn every_public_router_builder_declares_access() {
 fn the_model_surfaces_are_decided() {
     let found = builders();
     for (file, ty) in [
-        ("viewset/mod.rs", "ViewSet"),
-        ("template_views.rs", "ListView"),
-        ("template_views.rs", "DetailView"),
-        ("template_views.rs", "CreateView"),
-        ("template_views.rs", "UpdateView"),
-        ("template_views.rs", "DeleteView"),
+        ("api/viewset/mod.rs", "ViewSet"),
+        ("templates/views.rs", "ListView"),
+        ("templates/views.rs", "DetailView"),
+        ("templates/views.rs", "CreateView"),
+        ("templates/views.rs", "UpdateView"),
+        ("templates/views.rs", "DeleteView"),
     ] {
         for name in ["router", "tenant_router"] {
             let key = (file.to_owned(), ty.to_owned(), name.to_owned());

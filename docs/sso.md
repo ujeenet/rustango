@@ -38,9 +38,9 @@ admin, who adds the `SsoLink` row in the admin; the refusal log line names
 the subject. (The member flow, below, can also create an account for an
 unknown email; that is off by default.)
 
-> **Source:** the admin-independent core `rustango::sso` (`SsoProvider`,
+> **Source:** the admin-independent core `rustango::auth::sso` (`SsoProvider`,
 > `build_provider`, `verified_email`, `ResolvedSso`, `SsoError`), the link
-> table `rustango::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), the
+> table `rustango::auth::sso::link` (`SsoLink`, `ProviderKey`, `sign_in`), the
 > bare-admin wiring `rustango::admin::sso`, per-tenant/console SSO
 > (shared providers: the registry table `rustango_shared_sso_providers`,
 > edited in the operator console), and member SSO
@@ -233,15 +233,15 @@ auto-admin, so an end-user (member) login can build without pulling in
 
 | Feature | Pulls in | Gives you |
 |---|---|---|
-| `sso` | `oauth2`, `casts` | The admin-independent core: `rustango::sso` — the OIDC / social OAuth handshake, the DB-backed `SsoProvider` model (secret encrypted at rest via `casts`), and the member flow (`tenancy::member_auth`, with `tenancy`). |
+| `sso` | `oauth2`, `casts` | The admin-independent core: `rustango::auth::sso` — the OIDC / social OAuth handshake, the DB-backed `SsoProvider` model (secret encrypted at rest via `casts`), and the member flow (`tenancy::member_auth`, with `tenancy`). |
 | `admin-sso` | `admin`, `sso` | The above **plus** the bare-admin login wiring (`rustango::admin::sso`) — SSO buttons on the admin login page that mint the admin session. |
 
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.73", features = ["admin-sso"] }
+rustango = { version = "0.80", features = ["admin-sso"] }
 # Member (end-user) SSO without the auto-admin:
-rustango = { version = "0.73", features = ["tenancy", "sso"] }
+rustango = { version = "0.80", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` and the historical `admin::sso::*` core paths are
@@ -344,7 +344,7 @@ reused after a restore, say) is deleted, and sign-in goes on as if unlinked.
 A link whose user no longer exists is deleted at the next sign-in, and
 deleting a user in the admin deletes its links.
 When account `created_at` values are imported or backfilled after their
-links, `rustango::sso::link::set_stale_links(StaleLinks::Warn)` only logs a
+links, `rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` only logs a
 warning and still signs in.
 
 With the `totp` feature, a bare-admin user with a confirmed TOTP device
@@ -364,7 +364,7 @@ The surfaces above sign people in to an **admin**. `tenancy::member_auth`
 is the member-facing analogue: it logs an end-user into a tenant's own
 user pool (`rustango_users`) and mints a **member session**, so a gym
 member / SaaS customer can "Sign in with Google" without touching the
-admin. It reuses the exact same `rustango::sso` core and the tenant's own
+admin. It reuses the exact same `rustango::auth::sso` core and the tenant's own
 `SsoProvider` rows — only the session it mints differs, which is why it
 lives behind the `sso` feature (not `admin-sso`) and needs no auto-admin.
 
@@ -411,9 +411,7 @@ Differences from the admin flow:
   `sso::policy::admit` with `AdmitRequest::new(pool, Surface::Member,
   &ProviderKey::app(issuer), &policy, &Identity::from_profile(profile))` and
   `tenancy::member_auth::TenantAccounts(pool)`; the `EffectivePolicy` it
-  passes is the sign-in policy, so put its rules there. The deprecated
-  `find_or_provision_member` still applies a tenant provider's rules, but an
-  app key has none: with `auto_provision` it signs up any verified email.
+  passes is the sign-in policy, so put its rules there.
 - **Its own session cookie.** The member cookie
   (`rustango_member_session`) is **domain-separated** from the tenant /
   admin session cookies: the signed message carries a per-domain tag and

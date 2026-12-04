@@ -50,11 +50,14 @@ use base64::Engine;
 use super::error::TenancyError;
 use super::password;
 
+pub use crate::auth::user::User;
+
 /// Registry-scoped operator. Single identity domain for the main app
 /// administrator(s); not visible to tenants.
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_operators",
+    app = "tenancy",
     access = "admin_only",
     display = "username",
     scope = "registry",
@@ -106,101 +109,6 @@ pub struct Operator {
 }
 
 redacted_debug!(Operator { id, username, active, created_at, password_changed_at, sessions_revoked_at; password_hash });
-
-/// Per-tenant user. Lives in the tenant's storage (schema or
-/// dedicated DB). `is_superuser = true` elevates to org-admin inside
-/// the tenant — never grants access to `/operator`.
-#[derive(Model, Clone)]
-#[rustango(
-    table = "rustango_users",
-    access = "open",
-    display = "username",
-    admin(
-        list_display = "username, is_superuser, active, created_at",
-        search_fields = "username",
-        ordering = "username",
-        readonly_fields = "created_at, password_changed_at, sessions_revoked_at",
-        formfield_overrides = "password_hash: password",
-    )
-)]
-pub struct User {
-    #[rustango(primary_key)]
-    pub id: rustango::sql::Auto<i64>,
-    /// Login handle. Unique within this tenant.
-    #[rustango(max_length = 64, unique)]
-    #[rustango(help_text = "Login name, e.g. `alice`. Unique within the tenant.")]
-    #[rustango(verbose_name = "Username")]
-    pub username: String,
-    /// PHC-format Argon2id hash.
-    #[rustango(max_length = 255)]
-    #[rustango(
-        help_text = "Argon2id hash of the password; the password itself is never stored. Set with `create-user`, the password pages or a set-password link."
-    )]
-    #[rustango(verbose_name = "Password hash")]
-    pub password_hash: String,
-    /// Email used to link an external SSO identity (OIDC / social
-    /// OAuth) to this tenant user. Both the admin/tenant-console login
-    /// and the member login match the IdP's verified email against this
-    /// column; `None` means the account can't sign in via SSO. Unique
-    /// within the tenant, but multiple `NULL`s are allowed.
-    ///
-    /// `#[cfg(feature = "sso")]`-gated (the admin-independent SSO core,
-    /// which `admin-sso` also enables) — enabling/disabling SSO generates
-    /// an Add/DropColumn migration for this column.
-    #[cfg(feature = "sso")]
-    #[rustango(max_length = 254, unique)]
-    #[rustango(
-        help_text = "Address that links an SSO sign-in to this account: the IdP's verified email must match. Empty means the account cannot use SSO. Unique within the tenant."
-    )]
-    #[rustango(verbose_name = "Email")]
-    pub email: Option<String>,
-    /// Org-admin within this tenant. Renders write-buttons, allows
-    /// edit/delete; non-superusers see read-only views (admin
-    /// authorization is the v0.6.x story; slice 6 stores the flag).
-    #[rustango(
-        help_text = "Security: a superuser passes every permission check in this tenant, whatever their roles say."
-    )]
-    #[rustango(verbose_name = "Superuser")]
-    pub is_superuser: bool,
-    /// Soft-disable.
-    #[rustango(
-        help_text = "Off: the user cannot sign in and their sessions end. The account stays."
-    )]
-    #[rustango(verbose_name = "Active")]
-    pub active: bool,
-    #[rustango(help_text = "When the row was created. Set by the database.")]
-    #[rustango(verbose_name = "Created at")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    /// Flexible per-user metadata bag. Store preferences, onboarding
-    /// state, app-specific attributes — anything that doesn't need its
-    /// own column. Never read by the framework itself.
-    #[rustango(default = "'{}'")]
-    #[rustango(
-        help_text = "Free-form JSON for your app, e.g. `{\"theme\": \"dark\"}`. The framework never reads it. Default `{}`."
-    )]
-    #[rustango(verbose_name = "Data")]
-    pub data: serde_json::Value,
-    /// Timestamp of the last password rotation (v0.28.4, #77).
-    /// Set on every reset / change-password verb. Sessions whose
-    /// `iat` is strictly less than this value are rejected by
-    /// `validate_session`. `None` for accounts that haven't
-    /// rotated since v0.28.4 — those sessions stay valid until
-    /// they expire normally.
-    #[rustango(
-        help_text = "When the password last changed. Security: sessions issued before it are refused."
-    )]
-    #[rustango(verbose_name = "Password changed at")]
-    pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Stamped on logout: sessions issued at or before it are refused, on
-    /// every device (#1855).
-    #[rustango(
-        help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
-    )]
-    #[rustango(verbose_name = "Sessions revoked at")]
-    pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-redacted_debug!(User { id, username, is_superuser, active, created_at, data, password_changed_at, sessions_revoked_at; password_hash });
 
 // The admin form's password is hashed here; a change also stamps
 // `password_changed_at`, which ends the user's older sessions.
@@ -268,7 +176,7 @@ inventory::submit! {
 
 // One role must not grant superuser or take another account (#2521).
 // Ungated: `tenancy` implies `admin`, so a tenancy build always locks these.
-crate::admin::object_permissions::lock_user_credentials!(User, "rustango_users");
+crate::auth::object_permissions::lock_user_credentials!(User, "rustango_users");
 #[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Add, [email]);
 #[cfg(feature = "sso")]
@@ -347,7 +255,7 @@ impl PasswordVerified<User> {
         if let Some(new) = upgrade {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_rehash(
                         pool,
                         <User as crate::core::Model>::SCHEMA,
                         id,
@@ -356,7 +264,7 @@ impl PasswordVerified<User> {
                     )
                     .await;
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -371,10 +279,15 @@ impl PasswordVerified<User> {
             let model = <User as crate::core::Model>::SCHEMA;
             match row.id.require() {
                 Ok(id) => {
-                    let q =
-                        crate::passwords::rehash_update(model, id, &row.password_hash, &new, None);
+                    let q = crate::auth::passwords::rehash_update(
+                        model,
+                        id,
+                        &row.password_hash,
+                        &new,
+                        None,
+                    );
                     let applied = crate::sql::update_on(&mut *conn, &q).await;
-                    row.password_hash = crate::passwords::rehash_applied(
+                    row.password_hash = crate::auth::passwords::rehash_applied(
                         applied,
                         model,
                         id,
@@ -382,7 +295,7 @@ impl PasswordVerified<User> {
                         new,
                     );
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -397,7 +310,7 @@ impl PasswordVerified<Operator> {
         if let Some(new) = upgrade {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_rehash(
                         registry,
                         <Operator as crate::core::Model>::SCHEMA,
                         id,
@@ -406,7 +319,7 @@ impl PasswordVerified<Operator> {
                     )
                     .await;
                 }
-                Err(e) => crate::passwords::rehash_unsaved(e),
+                Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
         }
         row
@@ -461,50 +374,8 @@ pub(crate) async fn check_operator_password(
     if !op.active || !password_ok {
         return Ok(None);
     }
-    let upgrade = crate::passwords::rehash_async(password, &op.password_hash).await;
+    let upgrade = crate::auth::passwords::rehash_async(password, &op.password_hash).await;
     Ok(Some(PasswordVerified { row: op, upgrade }))
-}
-
-/// Look up a tenant user by username and verify the password.
-///
-/// `conn` must be already scoped to the tenant — typically obtained
-/// via [`super::TenantPools::acquire`] (schema mode pre-sets
-/// `search_path`; database mode is naturally scoped to the tenant
-/// DB).
-///
-/// Same return semantics as [`authenticate_operator_pool`]: `Ok(None)`
-/// for unknown user, wrong password, or inactive row; `Ok(Some(_))`
-/// only on a successful match.
-///
-/// v0.38 — kept as the PG-only entry point that runs against a raw
-/// `&mut PgConnection` for schema-mode tenants whose `search_path` is
-/// set on the connection. New code on any backend should reach for
-/// [`authenticate_user_pool`] instead, which takes the unified
-/// [`crate::sql::Pool`] enum and works on PG / SQLite / MySQL.
-/// It matches `username` only, whatever `[auth] login_field` says.
-///
-/// **Warning:** it does not apply the tenant's SSO password rules
-/// (`sso_only`, `password_login`), so a user meant to sign in only
-/// through SSO gets in with a password. Use [`authenticate_user_pool`].
-///
-/// # Errors
-/// A database error.
-#[cfg(feature = "postgres")]
-#[deprecated(
-    since = "0.61.15",
-    note = "bypasses SSO password rules; use authenticate_user_pool"
-)]
-pub async fn authenticate_user(
-    conn: &mut PgConnection,
-    username: &str,
-    password: &str,
-) -> Result<Option<PasswordVerified<User>>, TenancyError> {
-    // Through the ORM, so every column (cut-offs included) decodes or errors.
-    let rows: Vec<User> = User::objects()
-        .where_(User::username.eq(username.to_owned()))
-        .fetch_on(&mut *conn)
-        .await?;
-    check_user_password(None, rows.into_iter().next(), password).await
 }
 
 /// Tri-dialect tenant user login, with the SSO password rules (v0.38). Takes the
@@ -550,7 +421,7 @@ pub(crate) async fn password_login_allowed(
 ) -> bool {
     #[cfg(feature = "sso")]
     {
-        crate::sso::lifecycle::password_login_allowed(pool, registry, user).await
+        crate::auth::sso::lifecycle::password_login_allowed(pool, registry, user).await
     }
     #[cfg(not(feature = "sso"))]
     {
@@ -580,7 +451,7 @@ async fn check_user_password(
             return Ok(None);
         }
     }
-    let upgrade = crate::passwords::rehash_async(password, &user.password_hash).await;
+    let upgrade = crate::auth::passwords::rehash_async(password, &user.password_hash).await;
     Ok(Some(PasswordVerified { row: user, upgrade }))
 }
 
@@ -696,7 +567,7 @@ mod tests {
     /// A tenancy build locks the tenant user's superuser grant and password.
     #[test]
     fn tenancy_registers_user_field_locks() {
-        use crate::admin::object_permissions::{superuser_fields, AdminWrite};
+        use crate::auth::object_permissions::{superuser_fields, AdminWrite};
         let add = superuser_fields("rustango_users", AdminWrite::Add);
         assert!(add.contains(&"is_superuser"), "{add:?}");
         let change = superuser_fields("rustango_users", AdminWrite::Change);

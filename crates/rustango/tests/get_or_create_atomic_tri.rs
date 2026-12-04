@@ -52,6 +52,7 @@ async fn other_pool(pool: &Pool) -> Pool {
                 .await
                 .unwrap(),
         ),
+        _ => unreachable!("unhandled variant"),
     }
 }
 

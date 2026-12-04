@@ -35,9 +35,9 @@ use http::request::Parts;
 use http::HeaderName;
 
 use super::error::TenancyError;
-use super::org::Org;
 use super::resolver_cache::{Breaker, Cached, GenerationPoll, HostTtlCache};
 use super::unresolved::TenantRegistry;
+use crate::core::tenant::Org;
 use crate::sql::PoolId;
 use std::sync::{Arc, PoisonError};
 
@@ -255,7 +255,7 @@ struct RegistryState {
     id_cache: HostTtlCache<Arc<Org>>,
     /// Last `rustango_orgs` fingerprint seen, so this pod notices another
     /// pod's writes without a shared cache. See [`sync_org_generation`].
-    org_gen: GenerationPoll<super::org::OrgGeneration>,
+    org_gen: GenerationPoll<crate::core::tenant::OrgGeneration>,
     /// Same as `org_gen`, for `rustango_org_hosts`.
     host_gen: GenerationPoll<super::org_host::Generation>,
     /// Fails fast while the registry is unreachable. Tenant resolution runs
@@ -392,7 +392,9 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
                 if registry_is_down(st) {
                     return Ok(None);
                 }
-                super::org::generation(registry).await.map(Some)
+                crate::core::tenant::org_generation(registry)
+                    .await
+                    .map(Some)
             },
             |e| {
                 st.registry_down.open();
@@ -970,8 +972,8 @@ impl OrgResolver for ChainResolver {
                     // The one funnel every request path goes through —
                     // extractors, tenant admin, operator console. Publish
                     // the identity here and every log line downstream can
-                    // name it. See `crate::tenant_log`.
-                    crate::tenant_log::record(&org.slug, org.id.get().copied());
+                    // name it. See `crate::middleware::tenant_log`.
+                    crate::middleware::tenant_log::record(&org.slug, org.id.get().copied());
                     return Ok(Some(org));
                 }
                 None => continue,
@@ -996,7 +998,7 @@ fn is_apex(host: &str, apex: &str) -> bool {
 }
 
 /// Pull the host name from the request, normalised by
-/// [`crate::urls::normalize_host`] (no port, lowercase, no trailing dot).
+/// [`crate::http::urls::normalize_host`] (no port, lowercase, no trailing dot).
 /// Tries the `Host` header, then `uri.host()` (HTTP/2 `:authority`,
 /// absolute-form URIs).
 ///
@@ -1014,10 +1016,10 @@ fn host_from_parts(parts: &Parts) -> Option<String> {
 fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
     if let Some(value) = headers.get(http::header::HOST) {
         if let Ok(s) = value.to_str() {
-            return crate::urls::normalize_host(s);
+            return crate::http::urls::normalize_host(s);
         }
     }
-    uri.host().and_then(crate::urls::normalize_host)
+    uri.host().and_then(crate::http::urls::normalize_host)
 }
 
 /// How long a recorded failure suppresses further attempts.

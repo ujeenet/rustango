@@ -121,7 +121,7 @@ Dans un handler, prenez `TenantScope` (ne garde aucune connexion) ou
 
 ```rust
 use axum::http::StatusCode;
-use rustango::extractors::TenantScope;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::sql::CounterPool as _;
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
@@ -345,8 +345,8 @@ registry) n'a pas de `TenantSlug`, et l'authentification la refuse.
 
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
-use rustango::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::tenancy::extractors::TenantScope;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` seulement pour une Org qui n'a pas été lue depuis le registry.

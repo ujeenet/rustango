@@ -4,7 +4,7 @@
 //!
 //! It takes a plain `&Pool`, with no tenancy resolver, writes to
 //! `rustango_admin_users` (creating the table if needed), and hashes
-//! the password with `crate::passwords::hash_async`.
+//! the password with `crate::auth::passwords::hash_async`.
 //!
 //! Usage:
 //!
@@ -140,7 +140,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     }
 
     // ---- hash + insert -------------------------------------------
-    let hash = crate::passwords::hash_async(&plain)
+    let hash = crate::auth::passwords::hash_async(&plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("password hash failed: {e}")))?;
     let mut user = AdminUser {
@@ -256,7 +256,7 @@ pub async fn change_password_cmd<W: Write + Send>(
         ));
     }
     let user = admin_named(pool, "change-password", &username).await?;
-    let ok = crate::passwords::verify_async(&current, &user.password_hash)
+    let ok = crate::auth::passwords::verify_async(&current, &user.password_hash)
         .await
         .map_err(|e| MigrateError::Validation(format!("change-password: {e}")))?;
     if !ok {
@@ -350,7 +350,8 @@ pub async fn reset_admin_totp_cmd<W: Write + Send>(
     let id = admin_id(&user)?;
     // A session opened with the lost device must not outlive it. Ended
     // first, so a retry after a failed write still ends them.
-    crate::session::revoke_sessions::<AdminUser>(pool, id, user.sessions_revoked_at, 0).await?;
+    crate::auth::signed_cookie::revoke_sessions::<AdminUser>(pool, id, user.sessions_revoked_at, 0)
+        .await?;
     if reset_in::<AdminTotp>(pool, id).await? == 0 {
         writeln!(
             w,
@@ -419,10 +420,10 @@ async fn store_password(
     user: &AdminUser,
     plain: &str,
 ) -> Result<(), MigrateError> {
-    let hash = crate::passwords::hash_async(plain)
+    let hash = crate::auth::passwords::hash_async(plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("{verb}: password hash failed: {e}")))?;
-    let q = crate::passwords::rehash_update(
+    let q = crate::auth::passwords::rehash_update(
         AdminUser::SCHEMA,
         admin_id(user)?,
         &user.password_hash,
@@ -440,8 +441,8 @@ async fn store_password(
 
 /// One `source = cli` audit row on the admin user's own entry.
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
-    use crate::audit::{AuditOp, AuditSource, PendingEntry};
-    crate::audit::ensure_table_pool(pool).await?;
+    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+    crate::orm::audit::ensure_table_pool(pool).await?;
     let entry = PendingEntry {
         entity_table: AdminUser::SCHEMA.table,
         entity_pk: admin_id(user)?.to_string(),
@@ -449,6 +450,6 @@ async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<()
         source: AuditSource::Custom("cli".into()),
         changes: serde_json::json!({ "action": action }),
     };
-    crate::audit::emit_one(pool, &entry).await?;
+    crate::orm::audit::emit_one(pool, &entry).await?;
     Ok(())
 }

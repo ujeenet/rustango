@@ -320,14 +320,14 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
         };
         l.insert(pool).await.expect("line");
     }
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
-    rustango::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
+    rustango::orm::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
         .await
         .expect("clear audit rows");
     for i in 0..21 {
-        let mut e = rustango::audit::AuditLog {
+        let mut e = rustango::orm::audit::AuditLog {
             id: Auto::default(),
             entity_table: "aed_sorder".into(),
             entity_pk: o.to_string(),
@@ -358,7 +358,7 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
 
 /// Queries one admin POST runs.
 async fn post_counting(pool: &Pool, uri: &str, form: &str) -> (StatusCode, usize) {
-    use rustango::test_assertions::QueryCounter;
+    use rustango::testkit::assertions::QueryCounter;
     QueryCounter::scope(async {
         let (status, _) = send(pool, "POST", uri, form).await;
         (status, QueryCounter::current())
@@ -409,7 +409,7 @@ fn signal_lock() -> &'static tokio::sync::Mutex<()> {
 
 /// Inline child writes send one admin signal per row, pre and post.
 async fn inline_child_writes_send_admin_signals(pool: &Pool) {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     use std::sync::{Arc, Mutex};
     let mut o = SOrder {
         id: Auto::default(),
@@ -606,7 +606,7 @@ fn shown(html: &str, name: &str) -> String {
 fn encode(pairs: &[(&str, String)]) -> String {
     pairs
         .iter()
-        .map(|(k, v)| format!("{k}={}", rustango::url_codec::url_encode(v)))
+        .map(|(k, v)| format!("{k}={}", rustango::http::url_codec::url_encode(v)))
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -773,7 +773,7 @@ async fn untouched_unknown_choice_is_kept(pool: &Pool) {
 /// A plain field sent as shown still overwrites a change made after the
 /// form loaded: only lossy prefills are left out of the UPDATE.
 async fn stale_form_still_wins(pool: &Pool) {
-    use rustango::signals::admin as sig;
+    use rustango::orm::signals::admin as sig;
     let mut d = Doc {
         id: Auto::default(),
         name: "a".into(),
@@ -875,7 +875,7 @@ async fn slug_name(pool: &Pool, slug: &str) -> Option<String> {
 async fn string_pk_links_are_encoded(pool: &Pool) {
     seed_slugs(pool).await;
     for slug in AWKWARD_SLUGS {
-        let enc = rustango::url_codec::url_encode(slug);
+        let enc = rustango::http::url_codec::url_encode(slug);
         let (status, html) = send(pool, "GET", &format!("/aed_slug/{enc}"), "").await;
         assert_eq!(status, StatusCode::OK, "{slug}: {html}");
         for link in [
@@ -921,7 +921,7 @@ async fn string_fk_cell_link_is_encoded(pool: &Pool) {
     let (status, html) = send(pool, "GET", "/aed_slugref", "").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     for slug in AWKWARD_SLUGS {
-        let enc = rustango::url_codec::url_encode(slug);
+        let enc = rustango::http::url_codec::url_encode(slug);
         let link = format!(r#"href="/aed_slug/{enc}""#);
         assert!(html.contains(&link), "{slug}: no {link} in {html}");
     }
@@ -931,7 +931,7 @@ async fn string_fk_cell_link_is_encoded(pool: &Pool) {
 /// read-only detail page instead of a form whose save is refused.
 async fn read_only_edit_link_shows_detail(pool: &Pool) {
     seed_slugs(pool).await;
-    let enc = rustango::url_codec::url_encode("a/b");
+    let enc = rustango::http::url_codec::url_encode("a/b");
     let builders = [
         rustango::admin::Builder::new(pool.clone()).with_user_perms(["aed_slug.view".to_owned()]),
         rustango::admin::Builder::new(pool.clone()).read_only(["aed_slug"]),
@@ -1338,7 +1338,9 @@ async fn bare_admin_serves_the_favicon_it_links(pool: &Pool) {
     assert_eq!(kind.as_deref(), Some("image/png"));
     // Served before the session gate.
     let gated = rustango::admin::Builder::new(pool.clone())
-        .with_session_auth(rustango::session::SessionSecret::from_bytes(vec![7u8; 32]))
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
         .build();
     let gated = axum::Router::new().nest("/__admin", gated);
     let req = Request::builder()

@@ -9,8 +9,8 @@ nimmt wahlweise einen Namen oder einen fertigen Pfad entgegen.
 
 [![Benannte Reverse-URLs: register_url! benennt ein Muster, reverse() baut die URL in Rust, und {{ url(...) }} baut die URL in einem Template](../img/urls.png)](../img/urls.png)
 
-> **Quelle:** `rustango::urls` (`register_url!`, `reverse`, `reverse_owned`,
-> `all_routes`, `duplicates`, `register_url_tag`) und `rustango::shortcuts`
+> **Quelle:** `rustango::http::urls` (`register_url!`, `reverse`, `reverse_owned`,
+> `all_routes`, `duplicates`, `register_url_tag`) und `rustango::http::shortcuts`
 > (`resolve_url`, `redirect_to_view`).
 
 > **Ein Begriff hier neu?** *Route*, *Reverse*, *Namespacing* — siehe das
@@ -55,7 +55,7 @@ gegebenen Werte (jeden prozentkodiert) und gibt die URL zurück:
 
 ```rust
 use std::collections::HashMap;
-use rustango::urls::reverse;
+use rustango::http::urls::reverse;
 
 let mut params = HashMap::new();
 params.insert("id", "42".to_string());
@@ -67,7 +67,7 @@ Für dynamische Schlüssel (z. B. aus einer Anfrage zusammengesetzte Werte) nimm
 `reverse_owned` `HashMap<String, String>` statt `HashMap<&str, String>`:
 
 ```rust
-use rustango::urls::reverse_owned;
+use rustango::http::urls::reverse_owned;
 let url = reverse_owned("post-detail", &owned_params)?;
 ```
 
@@ -84,7 +84,7 @@ einmalig auf Ihrer `Tera`-Instanz beim Setup (sie liegt hinter dem
 `template_views`-Feature):
 
 ```rust
-rustango::urls::register_url_tag(&mut tera);
+rustango::http::urls::register_url_tag(&mut tera);
 ```
 
 Rufen Sie dann `url(name=..., <param>=...)` in einem beliebigen Template auf —
@@ -106,7 +106,7 @@ Um das Ergebnis in einer Variablen festzuhalten, verwenden Sie Teras `{% set %}`
 Ein `null`-Argument (meist eine undefinierte Template-Variable) schlägt lautstark
 fehl, statt stillschweigend eine kaputte URL zu erzeugen.
 
-Für Query-Strings fügt `rustango::urls::register_querystring_filter(&mut tera)` den
+Für Query-Strings fügt `rustango::http::urls::register_querystring_filter(&mut tera)` den
 Filter `querystring` hinzu. Er nimmt die aktuelle Query und überschreibt Schlüssel:
 `{{ qs | querystring(page=2) }}`. Ein `null`-Wert entfernt einen Schlüssel, und ein
 leeres Ergebnis ist der leere String, ohne hängendes `?`.
@@ -115,12 +115,12 @@ leeres Ergebnis ist der leere String, ohne hängendes `?`.
 
 ## Redirect per Name
 
-`rustango::shortcuts` liefert Redirect-Helfer, die auf Routennamen arbeiten,
+`rustango::http::shortcuts` liefert Redirect-Helfer, die auf Routennamen arbeiten,
 sodass Handler niemals ein `Location` fest verdrahten:
 
 ```rust
 use std::collections::HashMap;
-use rustango::shortcuts::{redirect_to_view, resolve_url};
+use rustango::http::shortcuts::{redirect_to_view, resolve_url};
 
 // redirect('post-detail', id=42) → 302 Location: /posts/42
 let mut params = HashMap::new();
@@ -139,13 +139,13 @@ let url = resolve_url("post-detail", &params)?;  // name  → "/posts/42"
 let url = resolve_url("/dashboard", &params)?;   // path  → "/dashboard" (as-is)
 ```
 
-(Für rohe Redirects zu einer bekannten URL gibt `rustango::shortcuts::redirect(url)`
+(Für rohe Redirects zu einer bekannten URL gibt `rustango::http::shortcuts::redirect(url)`
 ein schlichtes `302` zurück.)
 
 **`resolve_url` gibt nie eine fremde URL zurück.** `http://evil.example` und
 `//evil.example` sind keine Routennamen und scheitern mit `UnknownName`. Für einen
 gewollten Redirect auf eine absolute URL prüfen Sie sie mit
-`rustango::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
+`rustango::http::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
 und geben sie direkt an `redirect`.
 
 ---
@@ -186,7 +186,7 @@ jeden Namen zurück, der mehr als einmal registriert wurde (ansonsten gilt
 „erster gewinnt“ — beim Booten wert zu asserten):
 
 ```rust
-use rustango::urls::{all_routes, duplicates};
+use rustango::http::urls::{all_routes, duplicates};
 
 for route in all_routes() {
     println!("{} → {}", route.name, route.pattern);
@@ -201,7 +201,7 @@ assert!(dups.is_empty(), "duplicate URL names: {dups:?}");
 ## Fehler
 
 `reverse` / `reverse_owned` / `resolve_url` / `redirect_to_view` geben
-`Result<_, rustango::urls::ReverseError>` zurück:
+`Result<_, rustango::http::urls::ReverseError>` zurück:
 
 | Variante | Wann |
 |---|---|
@@ -244,7 +244,7 @@ eine Regex-Engine.
 
 Die Form `{int:id}` wird nur als **Portierungshilfe** für `reverse()` akzeptiert:
 Der Builder teilt den Platzhalter an `:` und behält nur den Namen, verwirft das
-Typpräfix ([`urls.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/urls.rs)). Das lässt `reverse()` auf
+Typpräfix ([`urls.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/http/urls.rs)). Das lässt `reverse()` auf
 einem Muster laufen, das wortwörtlich aus einer typisierten Routendefinition
 eines anderen Frameworks kopiert wurde — aber nichts validiert, dass der
 gelieferte Wert tatsächlich eine Ganzzahl ist.

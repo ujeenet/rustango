@@ -9,7 +9,7 @@ mod doc_snippet;
 
 // doc-snippet:start
 use axum::{body::Bytes, http::HeaderMap, http::StatusCode};
-use rustango::webhook::{verify_signature, SignatureFormat};
+use rustango::http::webhook::{verify_signature, SignatureFormat};
 
 /// Stripe sends `Stripe-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`
 /// and signs `"{t}.{body}"`, not the body alone.

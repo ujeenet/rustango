@@ -1,0 +1,33 @@
+impl PostViewSet {
+    /// Build an `axum::Router` with the six standard REST endpoints
+    /// for this ViewSet, mounted at `prefix`.
+    ///
+    /// Accepts any backend's pool — a `sqlx::PgPool`,
+    /// `SqlitePool`, `MySqlPool`, or the [`rustango::sql::Pool`]
+    /// enum — because they all `Into<Pool>` (#1273). This is why
+    /// the derive no longer names `PgPool`, which would not
+    /// exist on a project built without the `postgres` feature.
+    pub fn router(
+        prefix: &str,
+        pool: impl ::core::convert::Into<::rustango::__rt::sql::Pool>,
+    ) -> ::rustango::__rt::axum::Router {
+        ::rustango::__rt::viewset::ViewSet::for_model(
+                <Post as ::rustango::__rt::core::Model>::SCHEMA,
+                &["id", "title", "body", "author_id"],
+            )
+            .filter_fields(&["author_id"])
+            .filter_backend(OwnerOnly)
+            .search_fields(&["title", "body"])
+            .ordering(&[("id", true)])
+            .page_size(20usize)
+            .permissions(::rustango::__rt::viewset::ViewSetPerms {
+                list: ::std::vec!["post.view".to_owned()],
+                retrieve: ::std::vec!["post.view".to_owned()],
+                create: ::std::vec!["post.add".to_owned()],
+                update: ::std::vec!["post.change".to_owned()],
+                destroy: ::std::vec!["post.delete".to_owned()],
+            })
+            .serializer::<PostSerializer>()
+            .router(prefix, pool.into())
+    }
+}

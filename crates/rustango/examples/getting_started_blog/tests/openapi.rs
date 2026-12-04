@@ -8,9 +8,9 @@ use axum::http::{header, Request, StatusCode};
 use getting_started_blog::blog::models::Post;
 use getting_started_blog::post_serializer::PostSerializer;
 use rustango::core::Model; // brings `Post::SCHEMA` into scope
-use rustango::openapi::router::openapi_router;
-use rustango::openapi::{OpenApiSchema, OpenApiSpec, SecurityScheme};
-use rustango::viewset::ViewSet;
+use rustango::api::openapi::router::openapi_router;
+use rustango::api::openapi::{OpenApiSchema, OpenApiSpec, SecurityScheme};
+use rustango::api::viewset::ViewSet;
 use tower::ServiceExt;
 
 /// Build a full spec: serializer-derived schema + viewset-derived CRUD paths.

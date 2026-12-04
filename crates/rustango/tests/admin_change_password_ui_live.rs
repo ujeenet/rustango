@@ -72,7 +72,7 @@ async fn change_password_anonymous_redirects_to_login() {
         o.slug = slug.clone();
         o.display_name = "Test".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url.clone());
         o.schema_name = None;
         o.host_pattern = Some(host_pattern.clone());
@@ -129,7 +129,7 @@ async fn change_password_authenticated_get_renders_form() {
         o.slug = slug.clone();
         o.display_name = "Test".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url.clone());
         o.schema_name = None;
         o.host_pattern = Some(host_pattern.clone());
@@ -158,7 +158,7 @@ async fn change_password_authenticated_get_renders_form() {
 
     let payload = TenantSessionPayload::new(
         user_id,
-        &rustango::tenancy::TenantSlug::of(&org).expect("org id"),
+        &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
     );
@@ -216,7 +216,7 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
         o.slug = slug.clone();
         o.display_name = "Test".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url.clone());
         o.schema_name = None;
         o.host_pattern = Some(host_pattern.clone());
@@ -244,7 +244,7 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
 
     let payload = TenantSessionPayload::new(
         user_id,
-        &rustango::tenancy::TenantSlug::of(&org).expect("org id"),
+        &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
     );
@@ -306,7 +306,7 @@ async fn change_password_post_rejects_wrong_current() {
         o.slug = slug.clone();
         o.display_name = "Test".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url.clone());
         o.schema_name = None;
         o.host_pattern = Some(host_pattern.clone());
@@ -334,7 +334,7 @@ async fn change_password_post_rejects_wrong_current() {
 
     let payload = TenantSessionPayload::new(
         user_id,
-        &rustango::tenancy::TenantSlug::of(&org).expect("org id"),
+        &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
     );
@@ -408,7 +408,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
         o.slug = slug.clone();
         o.display_name = "Test".into();
         o.storage_mode = StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.database_url = Some(url.clone());
         o.schema_name = None;
         o.host_pattern = Some(host_pattern.clone());
@@ -441,7 +441,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
     let now_ts = chrono::Utc::now().timestamp();
     let mut payload = TenantSessionPayload::new(
         user_id,
-        &rustango::tenancy::TenantSlug::of(&org).expect("org id"),
+        &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
     );
@@ -518,6 +518,6 @@ fn new_password_inputs(html: &str) -> Vec<&str> {
 fn min_length_attr() -> String {
     format!(
         r#"minlength="{}""#,
-        rustango::password_validators::BUILTIN_FORM_MIN_LENGTH
+        rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     )
 }

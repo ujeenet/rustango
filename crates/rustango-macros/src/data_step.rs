@@ -49,7 +49,7 @@ pub(crate) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
         ));
     }
     let root = crate::rustango_root();
-    let v2 = quote!(#root::migrate::v2);
+    let v2 = quote!(#root::__rt::migrate::v2);
     // The impl's own tokens: what the code hash covers (helpers it calls are not).
     let code = quote!(#imp).to_string();
     let down = if has("down") {
@@ -79,7 +79,7 @@ pub(crate) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
             ) -> #v2::StepFuture<'a> {
                 ::std::boxed::Box::pin(#name::up(ctx, batch))
             }
-            #root::inventory::submit! {
+            #root::__rt::inventory::submit! {
                 #v2::DataStep {
                     app: #app,
                     id: #id,

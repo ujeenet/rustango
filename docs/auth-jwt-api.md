@@ -10,7 +10,7 @@ ships that as `JwtLifecycle` — and a batteries-included router that mounts
 
 > **Source:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) and `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::jti_store` (`JtiStore`, `InMemoryJtiStore`) — behind `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — behind `jwt` +
 > `tenancy`.
 >
 > **Runnable version:** the token engine is covered by the tested
@@ -81,10 +81,8 @@ With `Cli::with_csrf()`, a cookie-less JSON or Bearer call to the default
 `/api/auth` prefix needs no CSRF token; see [Protecting against CSRF](security.md#protecting-against-csrf)
 for the rule and for another prefix.
 
-Build **one** `JwtAuth` and pass clones of it everywhere. Each instance has its
-own in-memory revocation list, so with two, a logout on the router is not seen
-by `require_bearer` and the token keeps working until it expires. A shared
-`jti_store` (Redis, database) removes that split too.
+Build **one** `JwtAuth` and pass clones of it everywhere: clones share the
+revocation store and the refresh rate limit.
 
 `require_bearer` and `/me` accept only tokens minted by `/login` or `/refresh`,
 and refuse them once the user logs out anywhere or changes password.
@@ -103,7 +101,7 @@ server refuses to start. The `Config` fields:
 | `refresh_reuse_grace_secs` | `10` | retry window after a rotation; `0` treats every reuse as theft |
 | `refresh_per_minute` | `30` | refreshes per user per minute in this process; past it a 429; `0` turns it off |
 | `session_secret` | `None` | explicit signing key instead of `RUSTANGO_SESSION_SECRET` |
-| `jti_store` | `None` | revocation store; `None` is the in-memory one |
+| `jti_store` | `None` | revocation store; `None` is a `DbJtiStore` on the request's registry |
 | `extra_claims` | `None` | hook that adds claims to both tokens at login and on every refresh |
 
 `extra_claims` gets a `ClaimsContext` (`user_id`, `username`, `is_superuser`,
@@ -195,7 +193,7 @@ replaying an already-rotated token revokes the whole chain. A retry within about
 `Config::refresh_reuse_grace_secs` (10–20 s) of the rotation only gets a 401, so an
 honest client that sent two refreshes stays logged in; the cost is that a thief who
 replays inside that window does not trigger the revoke. Revocation is only as strong
-as the JTI store (an in-memory one forgets on restart).
+as the JTI store (an `InMemoryJtiStore` forgets on restart).
 
 ---
 
@@ -229,16 +227,19 @@ The body is optional, so clients written against the older endpoint keep
 working unchanged — they simply revoke less. Send it. Both halves are pinned to
 the calling tenant, so one subdomain cannot revoke another's token.
 
-The blacklist lives in a pluggable `JtiStore`. The default `InMemoryJtiStore` is
-**single-process and loses revocations on restart** — fine for one instance. Any
-multi-replica deployment MUST install a shared, durable store (Redis / DB) so a
-logout on one replica is honored by all:
+The blacklist lives in a pluggable `JtiStore`. The default is a `DbJtiStore`
+(the `rustango_used_jti` table in the registry database), so a logout on one
+replica is honored by all and survives a restart. `JwtAuth` and the MCP router
+bind it to the registry of the tenant context they serve; until a request does,
+the lifecycle refuses every token. A `JwtLifecycle` used anywhere else needs a
+store of its own:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 use std::sync::Arc;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // swap for Redis in prod
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
@@ -247,9 +248,8 @@ a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B sees A's revocation
 ```
 
-> Without a shared store, `/logout` is best-effort: a revoked token may still be
-> accepted on another replica until its natural expiry. This is the single most
-> important production setting for JWT auth.
+> `InMemoryJtiStore` is the opt-in for a single process: it forgets revocations
+> on restart, and a token revoked there is still accepted on another replica.
 
 ### Writing a durable store
 
@@ -260,7 +260,7 @@ query — no background flusher, no convergence window during which a revoked
 and native `async fn` in traits is not dyn-compatible):
 
 ```rust
-use rustango::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore};
 
 impl JtiStore for PgJtiStore {
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
@@ -332,7 +332,7 @@ Custom claims survive `refresh` (carried onto the new pair) unless you use
 
   Before 0.57.5 they were two
   segments with no header, signed over the payload alone — readable by nothing
-  but rustango, and rejected even by `rustango::jwt::decode`. If you wrote a
+  but rustango, and rejected even by `rustango::auth::jwt::decode`. If you wrote a
   custom verifier to work around that, you can drop it.
 
   Since 0.62.0 a two-segment token is refused, by `JwtLifecycle` and

@@ -186,7 +186,7 @@ impl CommandSet {
 pub struct CommandContext {
     pool: Pool,
     #[cfg(feature = "tenancy")]
-    tenant: Option<(crate::tenancy::Org, Pool)>,
+    tenant: Option<(crate::core::tenant::Org, Pool)>,
     #[cfg(feature = "tenancy")]
     tenants: Option<Arc<dyn TenantLookup>>,
     #[cfg(feature = "config")]
@@ -223,7 +223,7 @@ impl CommandContext {
     /// The `--tenant <slug>` org, when one was passed.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub fn tenant(&self) -> Option<&crate::tenancy::Org> {
+    pub fn tenant(&self) -> Option<&crate::core::tenant::Org> {
         self.tenant.as_ref().map(|(org, _)| org)
     }
 
@@ -242,7 +242,7 @@ impl CommandContext {
     pub async fn tenant_by_slug(
         &self,
         slug: &str,
-    ) -> Result<(crate::tenancy::Org, Pool), CommandError> {
+    ) -> Result<(crate::core::tenant::Org, Pool), CommandError> {
         let lookup = self
             .tenants
             .as_ref()
@@ -271,8 +271,9 @@ pub(crate) trait TenantLookup: Send + Sync {
         slug: &'a str,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<(crate::tenancy::Org, Pool), crate::tenancy::TenancyError>>
-                + Send
+            dyn Future<
+                    Output = Result<(crate::core::tenant::Org, Pool), crate::tenancy::TenancyError>,
+                > + Send
                 + 'a,
         >,
     >;
@@ -288,8 +289,9 @@ where
         slug: &'a str,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<(crate::tenancy::Org, Pool), crate::tenancy::TenancyError>>
-                + Send
+            dyn Future<
+                    Output = Result<(crate::core::tenant::Org, Pool), crate::tenancy::TenancyError>,
+                > + Send
                 + 'a,
         >,
     > {

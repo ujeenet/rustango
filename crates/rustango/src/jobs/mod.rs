@@ -119,7 +119,7 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     ///
     /// **Which ambient context reaches here depends on the queue.**
     /// [`tokio::spawn`] inherits no `tokio::task_local!` state, so the
-    /// queue must carry it — see [`crate::task_context::TaskContext`].
+    /// queue must carry it — see [`crate::core::task_context::TaskContext`].
     ///
     /// Both queues carry the enqueuer's audit source and active
     /// timezone. `PgJobQueue` keeps them in `rustango_jobs.context`,
@@ -600,7 +600,7 @@ struct JobEnvelope {
     /// workers are spawned once at `start()` — by then the caller is
     /// long gone and there is nothing to inherit. The context has to
     /// travel with the job.
-    context: crate::task_context::TaskContext,
+    context: crate::core::task_context::TaskContext,
     /// A parked retry's due time; it survives a shutdown and restart.
     not_before: Option<tokio::time::Instant>,
     unique: Option<UniqueKey>,
@@ -908,6 +908,7 @@ pub type DeadLetterFn =
     Arc<dyn Fn(JobDeadLetter) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct JobDeadLetter {
     pub name: &'static str,
     pub payload: serde_json::Value,
@@ -920,7 +921,7 @@ pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     let name = dl.name;
     if let Err(panic) = crate::panic_guard::catch_unwind(cb(dl)).await {
         let msg = crate::panic_guard::panic_message(&*panic);
-        tracing::error!(job = name, panic = msg, "dead-letter callback panicked");
+        tracing::error!(target: "rustango::jobs", job = name, panic = msg, "dead-letter callback panicked");
     }
 }
 
@@ -1092,7 +1093,7 @@ impl JobQueue for InMemoryJobQueue {
             max_attempts: max_attempts(payload),
             // Captured here, at the hand-off. A worker is spawned at
             // boot and has no caller to inherit from.
-            context: crate::task_context::TaskContext::capture(),
+            context: crate::core::task_context::TaskContext::capture(),
             not_before,
             unique: opts.unique,
         };
@@ -1115,7 +1116,7 @@ impl JobQueue for InMemoryJobQueue {
                 lock(&ledger).commit(&id);
                 if let Err(e) = enqueue(&tx, &pending, envelope) {
                     lock(&ledger).finish(&id);
-                    tracing::error!(error = %e, "job dispatched in a committed block was lost");
+                    tracing::error!(target: "rustango::jobs", error = %e, "job dispatched in a committed block was lost");
                 }
             });
             return Ok(Enqueued::Queued(id));
@@ -1168,7 +1169,7 @@ impl JobQueue for InMemoryJobQueue {
             // Still counted in `pending`; back on the queue for the next
             // start, with the run spent as on the DB queue.
             if let Some(mut job) = current[n].lock().unwrap().take() {
-                tracing::warn!(job = job.name, "job aborted at shutdown; re-queued");
+                tracing::warn!(target: "rustango::jobs", job = job.name, "job aborted at shutdown; re-queued");
                 lock(&self.ledger).requeue(&job.id);
                 job.attempt += 1;
                 let _ = self.tx.send(job);
@@ -1386,9 +1387,15 @@ async fn dead_letter_job(
         // The callback sees who enqueued the job, as the job did.
         job.context.install(deliver_dead_letter(cb, dl)).await;
     } else {
-        tracing::error!(job = job.name, attempts, error = %error, "job dead-lettered");
+        tracing::error!(target: "rustango::jobs", job = job.name, attempts, error = %error, "job dead-lettered");
     }
 }
+
+/// Outbound webhook delivery — POSTs HMAC-signed JSON through the
+/// background job queue, so retries with backoff come for free. See
+/// [`webhook_delivery::WebhookSubscription`].
+#[cfg(feature = "webhook-delivery")]
+pub mod webhook_delivery;
 
 #[cfg(test)]
 mod tests {
@@ -1607,7 +1614,7 @@ mod tests {
     ///
     #[tokio::test]
     async fn a_job_sees_the_context_of_whoever_enqueued_it() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
 
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1649,7 +1656,7 @@ mod tests {
     /// system — it does not invent an actor.
     #[tokio::test]
     async fn a_job_enqueued_outside_any_scope_is_system() {
-        use crate::audit::current_source;
+        use crate::orm::audit::current_source;
 
         static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1796,7 +1803,7 @@ mod tests {
     /// #1229 — the dead-letter callback runs as the job's enqueuer.
     #[tokio::test]
     async fn dead_letter_callback_sees_the_enqueuer() {
-        use crate::audit::{current_source, with_source, AuditSource};
+        use crate::orm::audit::{current_source, with_source, AuditSource};
         let q = InMemoryJobQueue::with_workers(1);
         q.register::<AlwaysFail>().await;
         let seen: Arc<Mutex<Option<String>>> = Arc::default();

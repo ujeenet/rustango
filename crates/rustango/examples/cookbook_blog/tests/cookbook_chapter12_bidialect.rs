@@ -34,6 +34,7 @@ async fn fresh_table(p: &Pool) {
     let raw = match p {
         Pool::Postgres(_) => unreachable!("MYSQL_TEST_URL should yield Pool::Mysql"),
         Pool::Mysql(my) => my,
+        _ => unreachable!("MySQL pool expected"),
     };
     raw.execute("DROP TABLE IF EXISTS cookbook_rating").await.unwrap();
     raw.execute(
@@ -108,6 +109,7 @@ async fn fresh_author_table(p: &Pool) {
     let raw = match p {
         Pool::Postgres(_) => unreachable!("MYSQL_TEST_URL"),
         Pool::Mysql(my) => my,
+        _ => unreachable!("MySQL pool expected"),
     };
     raw.execute("DROP TABLE IF EXISTS cookbook_author").await.unwrap();
     raw.execute(

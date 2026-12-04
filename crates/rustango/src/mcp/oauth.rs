@@ -25,8 +25,8 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::extractors::TenantScope;
-use crate::login_throttle::{ClientIp, LoginRefused};
+use crate::auth::login_throttle::{ClientIp, LoginRefused};
+use crate::tenancy::extractors::TenantScope;
 
 use super::auth::{mint_agent_jwt, MintError};
 use super::router::AuthedMcpState;
@@ -119,7 +119,7 @@ fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let creds = String::from_utf8(decoded).ok()?;
     let (id, secret) = creds.split_once(':')?;
-    let decode = crate::url_codec::url_decode_strict;
+    let decode = crate::http::url_codec::url_decode_strict;
     Some((decode(id)?, decode(secret)?))
 }
 
@@ -165,7 +165,7 @@ async fn oauth_token_in(
             "missing client credentials (HTTP Basic or client_id/client_secret)",
         );
     };
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return oauth_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",

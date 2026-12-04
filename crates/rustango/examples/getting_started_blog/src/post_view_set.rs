@@ -2,7 +2,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::sql::Pool;
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 use crate::blog::auth::{require_user_for_writes, AuthorFromToken};
 use crate::blog::models::Post;

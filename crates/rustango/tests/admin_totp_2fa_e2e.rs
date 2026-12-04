@@ -13,9 +13,9 @@
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{totp_store, AdminUser, Builder};
-use rustango::session::SessionSecret;
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::auth::totp::TotpSecret;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
-use rustango::totp::TotpSecret;
 use tower::ServiceExt as _;
 
 // `Builder::build()` merges the login/protected routes at the router
@@ -154,7 +154,7 @@ async fn enrolled_user_is_gated_by_the_totp_code() {
     assert!(!sess, "no session with a wrong TOTP code");
 
     // Correct password + correct code → session granted (303 redirect).
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
     let (status, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
     assert!(sess, "valid code grants a session (status {status})");
     assert_eq!(status, StatusCode::SEE_OTHER, "success redirects");
@@ -166,7 +166,7 @@ async fn a_used_code_cannot_sign_in_again() {
     let (pool, secret) = seed().await;
     let app = router(pool);
     let csrf = fetch_csrf(&app).await;
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
     let (_s, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
     assert!(sess, "first use signs in");
     let (_s, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
@@ -281,7 +281,7 @@ async fn the_enrollment_code_cannot_sign_in() {
         .await
         .expect("pending device");
     let secret = TotpSecret::from_base32(&device.secret_base32).unwrap();
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
 
     let resp = app
         .clone()
@@ -358,7 +358,7 @@ async fn reenroll_needs_a_current_code() {
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
     let now = unix_now();
-    let code = rustango::totp::generate_at(&secret, now, 30, 6);
+    let code = rustango::auth::totp::generate_at(&secret, now, 30, 6);
     let session = session_cookie(&app, &csrf, "erin1776", &code).await;
     let cookies = format!("rustango_csrf={csrf}; {session}");
 
@@ -381,7 +381,7 @@ async fn reenroll_needs_a_current_code() {
         assert!(!html.contains("Setup key"), "re-enroll started by {body}");
     }
 
-    let next = rustango::totp::generate_at(&secret, now + 30, 30, 6);
+    let next = rustango::auth::totp::generate_at(&secret, now + 30, 30, 6);
     let html = totp_page(
         &app,
         &cookies,
@@ -399,7 +399,7 @@ async fn wrong_reenroll_codes_lock_the_account() {
     let app = router(pool);
     let csrf = fetch_csrf(&app).await;
     let now = unix_now();
-    let code = rustango::totp::generate_at(&secret, now, 30, 6);
+    let code = rustango::auth::totp::generate_at(&secret, now, 30, 6);
     let session = session_cookie(&app, &csrf, "dave1776", &code).await;
     let reenroll = |code: String| {
         app.clone().oneshot(
@@ -412,7 +412,7 @@ async fn wrong_reenroll_codes_lock_the_account() {
                 .unwrap(),
         )
     };
-    let next = rustango::totp::generate_at(&secret, now + 30, 30, 6);
+    let next = rustango::auth::totp::generate_at(&secret, now + 30, 30, 6);
     let wrong = if next == "000000" { "111111" } else { "000000" };
     for n in 0..5 {
         let r = reenroll(wrong.to_owned()).await.unwrap();
@@ -434,10 +434,10 @@ async fn an_unfinished_reenroll_keeps_the_old_code() {
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
     let now = unix_now();
-    let code = rustango::totp::generate_at(&secret, now, 30, 6);
+    let code = rustango::auth::totp::generate_at(&secret, now, 30, 6);
     let session = session_cookie(&app, &csrf, "fay1756", &code).await;
     let cookies = format!("rustango_csrf={csrf}; {session}");
-    let next = rustango::totp::generate_at(&secret, now + 30, 30, 6);
+    let next = rustango::auth::totp::generate_at(&secret, now + 30, 30, 6);
     let html = totp_page(
         &app,
         &cookies,
@@ -474,12 +474,12 @@ async fn a_pending_reenroll_key_is_shown_once_and_promotes() {
         &app,
         &csrf,
         "gus1756",
-        &rustango::totp::generate_at(&old, now, 30, 6),
+        &rustango::auth::totp::generate_at(&old, now, 30, 6),
     )
     .await;
     let cookies = format!("rustango_csrf={csrf}; {session}");
 
-    let current = rustango::totp::generate_at(&old, now + 30, 30, 6);
+    let current = rustango::auth::totp::generate_at(&old, now + 30, 30, 6);
     let reset = totp_page(
         &app,
         &cookies,
@@ -507,7 +507,7 @@ async fn a_pending_reenroll_key_is_shown_once_and_promotes() {
     );
 
     let fresh = TotpSecret::from_base32(&pending).unwrap();
-    let code = rustango::totp::generate_at(&fresh, now, 30, 6);
+    let code = rustango::auth::totp::generate_at(&fresh, now, 30, 6);
     let done = totp_page(
         &app,
         &cookies,
@@ -525,7 +525,7 @@ async fn a_pending_reenroll_key_is_shown_once_and_promotes() {
         Some(pending.clone()),
         "the old factor is still the confirmed one"
     );
-    let new_next = rustango::totp::generate_at(&fresh, now + 30, 30, 6);
+    let new_next = rustango::auth::totp::generate_at(&fresh, now + 30, 30, 6);
     let (_s, sess) = login(&app, &csrf, "gus1756", "correct horse", &new_next).await;
     assert!(sess, "the new factor must sign in");
 }
@@ -587,7 +587,7 @@ async fn wrong_password_never_reaches_the_totp_step() {
     let csrf = fetch_csrf(&app).await;
 
     // Even with a valid code, a wrong password fails (no session).
-    let code = rustango::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, 30, 6);
     let (_s, sess) = login(&app, &csrf, "alice", "wrong", &code).await;
     assert!(!sess, "wrong password is rejected regardless of the code");
 }
@@ -603,7 +603,7 @@ async fn fresh_install_login_works_without_the_enroll_page() {
         .expect("sqlite");
     let pool: Pool = p.into();
     let dir = tempfile::tempdir().unwrap();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         dir.path(),
         ["migrate".to_owned()],
@@ -629,7 +629,7 @@ async fn fresh_install_login_works_without_the_enroll_page() {
 
 /// `totp_failed` audit rows for `user_id`.
 async fn failed_rows(pool: &Pool, user_id: i64) -> usize {
-    rustango::audit::AuditLog::objects()
+    rustango::orm::audit::AuditLog::objects()
         .filter("entity_pk", user_id.to_string())
         .fetch(pool)
         .await
@@ -643,7 +643,9 @@ async fn failed_rows(pool: &Pool, user_id: i64) -> usize {
 #[tokio::test]
 async fn wrong_codes_at_login_and_enroll_are_audited() {
     let (pool, _alice) = seed().await;
-    rustango::audit::ensure_table_pool(&pool).await.unwrap();
+    rustango::orm::audit::ensure_table_pool(&pool)
+        .await
+        .unwrap();
     let (id, _secret) = enrolled_user(&pool, "frank1715").await;
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
@@ -665,7 +667,7 @@ async fn wrong_codes_at_login_and_enroll_are_audited() {
         .find(|c| {
             ![now - 30, now, now + 30]
                 .iter()
-                .any(|t| *c == rustango::totp::generate_at(&secret, *t, 30, 6))
+                .any(|t| *c == rustango::auth::totp::generate_at(&secret, *t, 30, 6))
         })
         .unwrap();
     totp_page(

@@ -23,14 +23,14 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
-use rustango::extractors::TenantContext;
 use rustango::sql::{sqlx, Auto};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
     session::SessionSecret, ChainResolver, HeaderResolver, StorageMode, TenantPools,
     TenantPoolsConfig,
 };
-use rustango::viewset::ViewSet;
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;
 
@@ -257,7 +257,7 @@ async fn unknown_tenants_are_throttled() {
 /// Tenant template views on the same model, for the bad-URL-PK 404 (#1950).
 #[cfg(feature = "template_views")]
 fn template_views_router() -> axum::Router {
-    use rustango::template_views::{CreateView, DeleteView, DetailView, UpdateView};
+    use rustango::templates::views::{CreateView, DeleteView, DetailView, UpdateView};
     let mut t = tera::Tera::default();
     t.add_raw_template("page.html", "page").unwrap();
     t.add_raw_template("form.html", "form {{ form.errors | json_encode() | safe }}")

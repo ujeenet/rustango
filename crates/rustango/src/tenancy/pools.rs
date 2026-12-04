@@ -45,8 +45,8 @@ use tokio::sync::RwLock;
 use tracing::Instrument as _;
 
 use super::error::TenancyError;
-use super::org::{Org, StorageMode};
 use super::secrets::{ChainSecretsResolver, SecretsResolver, TenantSecrets};
+use crate::core::tenant::{Org, StorageMode};
 
 /// Configuration for [`TenantPools`].
 #[derive(Debug, Clone)]
@@ -222,6 +222,7 @@ impl Default for TenantPoolsConfig {
 /// pre-warm; consumers needing them should subscribe to the
 /// `crate::tenancy::pools` target.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct PrewarmReport {
     /// Number of active database-mode tenants the registry returned.
     pub total_active: usize,
@@ -323,7 +324,14 @@ impl RegistryConnect for sqlx::MySql {
     }
 }
 
+/// The registry pool a schema-mode [`TenantPool`] rides on. Opaque: the
+/// framework builds and reads it, app code only sees the schema name.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone)]
+pub struct RegistryPool(PgPool);
+
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TenantPool<DB: Database = DefaultTenantDb> {
     /// Tenant data is in a schema in the (Postgres) registry DB. The
     /// pool is the registry pool; the schema name is set on each
@@ -331,7 +339,10 @@ pub enum TenantPool<DB: Database = DefaultTenantDb> {
     /// by language — `SET search_path` doesn't exist on MySQL or
     /// SQLite. Constructed only by `impl TenantPools<sqlx::Postgres>`.
     #[cfg(feature = "postgres")]
-    Schema { schema: String, registry: PgPool },
+    Schema {
+        schema: String,
+        registry: RegistryPool,
+    },
     /// Tenant data is in a dedicated DB. Pool is owned by this variant
     /// and shared via `Arc` so callers can clone cheaply.
     Database { pool: Arc<sqlx::Pool<DB>> },
@@ -369,22 +380,32 @@ impl<DB: Database> TenantPool<DB> {
             false
         }
     }
+
+    /// The dedicated pool of a database-mode tenant; `None` in schema
+    /// mode, whose rows are reached through [`TenantPools::acquire`].
+    #[must_use]
+    pub fn database(&self) -> Option<&sqlx::Pool<DB>> {
+        match self {
+            Self::Database { pool } => Some(pool),
+            #[cfg(feature = "postgres")]
+            Self::Schema { .. } => None,
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
 impl TenantPool<sqlx::Postgres> {
-    /// PG-typed pool accessor — schema-mode returns the shared
-    /// registry pool, database-mode returns the dedicated tenant
-    /// pool. Callers running through the pool **without first issuing
-    /// `SET search_path`** will hit the wrong schema in schema-mode;
-    /// prefer [`TenantPools::acquire`].
-    ///
-    /// PG-only — use the per-variant accessors below for non-PG
-    /// `TenantPool<DB>` instances (database-mode only).
+    /// Schema mode returns the shared registry pool, whose connections
+    /// carry no tenant `search_path` or role: queries there reach the
+    /// registry, not the tenant. Database mode returns the tenant pool.
+    #[deprecated(
+        since = "0.80.0",
+        note = "schema mode returns the registry pool; use `TenantPools::acquire`, or `database()` for a database-mode tenant"
+    )]
     #[must_use]
     pub fn pool(&self) -> &PgPool {
         match self {
-            Self::Schema { registry, .. } => registry,
+            Self::Schema { registry, .. } => &registry.0,
             Self::Database { pool } => pool,
         }
     }
@@ -571,7 +592,7 @@ fn shared_error(e: &TenancyError) -> TenancyError {
 /// many start per minute, from [`TenantPoolsConfig`].
 pub(crate) struct BuildGate {
     slots: tokio::sync::Semaphore,
-    per_minute: Option<crate::rate_limit::RateLimitLayer>,
+    per_minute: Option<crate::middleware::rate_limit::RateLimitLayer>,
     wait: std::time::Duration,
 }
 
@@ -585,7 +606,10 @@ impl BuildGate {
         Self {
             slots: tokio::sync::Semaphore::new(slots),
             per_minute: (config.max_pool_builds_per_minute > 0).then(|| {
-                crate::rate_limit::RateLimitLayer::global(config.max_pool_builds_per_minute, minute)
+                crate::middleware::rate_limit::RateLimitLayer::global(
+                    config.max_pool_builds_per_minute,
+                    minute,
+                )
             }),
             wait: config.database_pool_acquire_timeout,
         }
@@ -1277,7 +1301,7 @@ pub trait TenantPoolInvalidator: Send + Sync {
     /// without it ever reaching a browser.
     fn resolved_database_url<'a>(
         &'a self,
-        org: &'a super::org::Org,
+        org: &'a crate::core::tenant::Org,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<String, super::error::TenancyError>>
@@ -1373,7 +1397,7 @@ where
 
     fn resolved_database_url<'a>(
         &'a self,
-        org: &'a super::org::Org,
+        org: &'a crate::core::tenant::Org,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<String, super::error::TenancyError>>
@@ -1535,7 +1559,7 @@ impl<DB: Database> TenantPools<DB> {
         }
         // Cache miss — instrument so the cold path is visible in
         // tracing output. (#60, v0.27.7)
-        let span = tracing::info_span!("tenant_pool_init", slug = %org.slug, mode = "database");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "database");
         // `.instrument`, not `enter()`: a guard held across `.await`
         // tags other tasks' events with this tenant (#1884).
         async {
@@ -1734,7 +1758,7 @@ where
     /// are surfaced in [`PrewarmReport`] without aborting the loop.
     pub async fn prewarm_database_tenants(&self) -> Result<PrewarmReport, TenancyError> {
         use crate::core::Column as _;
-        let span = tracing::info_span!("tenant_pools_prewarm");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pools_prewarm");
         async {
             let started = std::time::Instant::now();
             let registry_pool = self.registry_pool();
@@ -1818,7 +1842,7 @@ impl TenantPools<sqlx::Postgres> {
                 let schema = org.effective_schema().to_owned();
                 Ok(TenantPool::Schema {
                     schema,
-                    registry: self.registry.clone(),
+                    registry: RegistryPool(self.registry.clone()),
                 })
             }
             StorageMode::Database => {
@@ -1846,9 +1870,10 @@ impl TenantPools<sqlx::Postgres> {
         match self.pool_for_org(org).await? {
             // No cache: a pool per call would connect per request.
             // A tenant role logs in on its own, so it cannot borrow a registry connection.
-            TenantPool::Schema { schema, registry }
-                if self.config.max_cached_scoped_pools == 0 && !self.config.schema_tenant_roles =>
-            {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } if self.config.max_cached_scoped_pools == 0 && !self.config.schema_tenant_roles => {
                 // Two registry round trips per acquire; caching scoped pools avoids them.
                 let timeout = self.config.database_pool_acquire_timeout;
                 let path = TenantSearchPath::open(&registry, &schema, FallThrough::Refuse, timeout)
@@ -1869,7 +1894,10 @@ impl TenantPools<sqlx::Postgres> {
                     .await?;
                 Ok(tc)
             }
-            TenantPool::Schema { schema, registry } => {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } => {
                 let pool = self
                     .schema_mode_pool(org, schema.clone(), registry, PoolUse::Held)
                     .await?;
@@ -1930,7 +1958,10 @@ impl TenantPools<sqlx::Postgres> {
     /// the schema-mode dedicated pool build.
     pub async fn scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
         match self.pool_for_org(org).await? {
-            TenantPool::Schema { schema, registry } => {
+            TenantPool::Schema {
+                schema,
+                registry: RegistryPool(registry),
+            } => {
                 self.schema_mode_pool(org, schema, registry, PoolUse::Queries)
                     .await
             }
@@ -1983,7 +2014,7 @@ impl TenantPools<sqlx::Postgres> {
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
-        let span = tracing::info_span!("tenant_pool_init", slug = %org.slug, mode = "schema");
+        let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "schema");
         async {
             let connect_start = std::time::Instant::now();
             // Bounded like the tenant pool's own acquire: the registry may not answer.
@@ -2122,7 +2153,7 @@ impl TenantPools<sqlx::Postgres> {
     /// Use `secret` for tenant role passwords instead of reading
     /// `RUSTANGO_TENANT_ROLE_SECRET`, as from a secret manager.
     #[must_use]
-    pub fn tenant_role_secret(self, secret: crate::session::SessionSecret) -> Self {
+    pub fn tenant_role_secret(self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         self.tenant_role_secrets(secret, None)
     }
 
@@ -2131,8 +2162,8 @@ impl TenantPools<sqlx::Postgres> {
     #[must_use]
     pub fn tenant_role_secrets(
         self,
-        current: crate::session::SessionSecret,
-        previous: Option<crate::session::SessionSecret>,
+        current: crate::auth::signed_cookie::SessionSecret,
+        previous: Option<crate::auth::signed_cookie::SessionSecret>,
     ) -> Self {
         let cell = std::sync::OnceLock::new();
         let _ = cell.set(Ok(super::schema_role::RoleSecrets { current, previous }));
@@ -3083,8 +3114,8 @@ mod tests {
     fn cold_sqlite_org() -> Org {
         crate::testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::tenancy::StorageMode::Database;
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.storage_mode = crate::core::tenant::StorageMode::Database;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
             o.database_url = Some("sqlite::memory:".into());
         })
     }
@@ -3318,7 +3349,7 @@ mod tests {
     fn cold_schema_org() -> Org {
         crate::testkit::org_with(|o| {
             o.slug = "cold".into();
-            o.storage_mode = crate::tenancy::StorageMode::Schema;
+            o.storage_mode = crate::core::tenant::StorageMode::Schema;
             o.schema_name = Some("cold".into());
         })
     }
@@ -3413,12 +3444,12 @@ mod tests {
         );
         let org = crate::testkit::org_with(|o| {
             o.slug = "leaky".into();
-            o.storage_mode = crate::tenancy::StorageMode::Database;
+            o.storage_mode = crate::core::tenant::StorageMode::Database;
             o.database_url = Some("ref".into());
         });
         let (res, ()) = tokio::join!(pools.pool_for_database_mode(&org), async {
             tokio::task::yield_now().await;
-            tracing::info!("other-task-event");
+            tracing::info!(target: "rustango::tenancy::pools::tests", "other-task-event");
             gate.notify_one();
         });
         assert!(res.is_err());

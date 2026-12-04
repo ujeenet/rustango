@@ -11,8 +11,8 @@ der Server ihren Parametern vertrauen kann, ohne irgendetwas zu speichern.
 
 > **Ein Begriff hier neu für Sie?** *HMAC*, *Token*, *Ablauf* — siehe das [Glossar](glossary.md).
 
-> **Quelle:** `rustango::signed_url` (`sign`, `verify`, `SignedUrlError`) und
-> `rustango::auth_flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
+> **Quelle:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) und
+> `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — hinter den Features `signed_url` / `auth_flows`
 > (standardmäßig aktiv; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
 >
@@ -40,7 +40,7 @@ URL, nicht `req.uri()` (ohne Schema und Host). `verify` berechnet sie neu: Manip
 falsche Secret oder lassen Sie sie ablaufen, und sie schlägt fehl.
 
 ```rust
-use rustango::signed_url::{sign, verify, SignedUrlError};
+use rustango::crypto::signed_url::{sign, verify, SignedUrlError};
 
 let url = "https://app.example.com/files/42?user_id=7";
 let signed = sign(url, secret, None);     // None = never expires
@@ -55,7 +55,7 @@ Fügen Sie eine TTL hinzu, und ein abgelaufener Link wird abgewiesen (`sign_at` 
 nehmen explizite Unix-Sekunden für deterministische Tests):
 
 ```rust
-use rustango::signed_url::{sign_at, verify_at, SignedUrlError};
+use rustango::crypto::signed_url::{sign_at, verify_at, SignedUrlError};
 
 let signed = sign_at(url, secret, Some(100));         // expires at t=100
 assert!(verify_at(&signed, secret, 50).is_ok());      // before → ok
@@ -76,7 +76,7 @@ Reset-Token nicht als Magic Link wiederverwendet werden kann) und kodieren die B
 
 ```rust
 use std::time::Duration;
-use rustango::auth_flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -142,7 +142,7 @@ bestehen.
 Übergeben Sie einen Cache, und das Token wird bei der ersten Verwendung verbraucht:
 
 ```rust
-use rustango::auth_flows::confirm_password_reset_single_use;
+use rustango::auth::flows::confirm_password_reset_single_use;
 
 let user_id = confirm_password_reset_single_use(
     &t, &url, "a-brand-new-strong-password", secret, &cache,
@@ -166,7 +166,7 @@ Verifizierung beide zurückerhalten und bestätigen können, dass die Adresse im
 integrierten DB-Schreibvorgang — Sie setzen Ihre eigene Spalte „verifiziert“:
 
 ```rust
-use rustango::auth_flows::EmailVerification;
+use rustango::auth::flows::EmailVerification;
 
 // On signup:
 let url = EmailVerification::issue(&scope, callback, user_id, &email, secret, Duration::from_secs(86_400));
@@ -186,7 +186,7 @@ eine [Session](auth-sessions.md). Halten Sie die TTL kurz (10–30 Min) und mach
 **einmalig nutzbar** (nächster Abschnitt), denn der Link *ist* die Zugangsberechtigung:
 
 ```rust
-use rustango::auth_flows::MagicLink;
+use rustango::auth::flows::MagicLink;
 
 let url = MagicLink::issue(&scope, callback, &email, secret, Duration::from_secs(900));
 mailer.send(&Email::new().to(&email).subject("Your sign-in link").body(&url)).await?;

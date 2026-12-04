@@ -15,11 +15,11 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
+use rustango::auth::permissions::set_user_perm_pool;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
     create_api_key, ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, ModelBackend,
 };
-use rustango::tenancy::permissions::set_user_perm_pool;
 use rustango::tenancy::{CurrentUser, RouterAuthExt};
 use tower::ServiceExt;
 
@@ -75,7 +75,7 @@ async fn setup() -> (Pool, i64) {
                 .await;
     }
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift).
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users");
     rustango::testkit::migrate_framework(&pool)
@@ -88,9 +88,14 @@ async fn setup() -> (Pool, i64) {
     seed_user(&pool, "alice", "s3cret").await;
     seed_user(&pool, "bob", "bobpw").await;
     let alice_id = user_id(&pool, "alice").await;
-    set_user_perm_pool(alice_id, "post.add", true, &pool)
-        .await
-        .expect("grant perm");
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(alice_id),
+        "post.add",
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant perm");
     (pool, alice_id)
 }
 
@@ -152,13 +157,13 @@ impl rustango::tenancy::OrgResolver for SoleTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(rustango::testkit::org_with(|o| {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = "sole".into();
             o.display_name = "sole".into();
-            o.storage_mode = rustango::tenancy::StorageMode::Database;
-            o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+            o.storage_mode = rustango::core::tenant::StorageMode::Database;
+            o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
             o.database_url = Some(SOLE_TENANT_URL.to_owned());
         })))
     }
@@ -173,10 +178,10 @@ fn app() -> Router {
     // The chain: HTTP Basic (ModelBackend) first, then Bearer API key.
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
 
-    let ctx = Arc::new(rustango::extractors::DatabaseTenantContext {
+    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext {
         pools: Arc::new(
             rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                rustango::tenancy::BackendKind::Sqlite,
+                rustango::core::tenant::BackendKind::Sqlite,
             )
             .with_url_template(SOLE_TENANT_URL),
         ),

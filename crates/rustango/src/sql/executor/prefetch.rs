@@ -569,7 +569,8 @@ mod tests {
     struct HandWritten;
 
     impl Model for HandWritten {
-        const SCHEMA: &'static ModelSchema = <crate::contenttypes::ContentType as Model>::SCHEMA;
+        const SCHEMA: &'static ModelSchema =
+            <crate::orm::contenttypes::ContentType as Model>::SCHEMA;
     }
 
     impl HasPkValue for HandWritten {
@@ -611,7 +612,8 @@ mod tests {
     struct Keyed(SqlValue);
 
     impl Model for Keyed {
-        const SCHEMA: &'static ModelSchema = <crate::contenttypes::ContentType as Model>::SCHEMA;
+        const SCHEMA: &'static ModelSchema =
+            <crate::orm::contenttypes::ContentType as Model>::SCHEMA;
     }
 
     impl HasPkValue for Keyed {

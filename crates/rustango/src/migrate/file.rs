@@ -78,6 +78,7 @@ pub struct Migration {
 /// Where a migration runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum MigrationScope {
     /// Runs once against the registry database. For registry-only
     /// tables such as `rustango_orgs` or `rustango_operators`.
@@ -107,6 +108,7 @@ fn default_atomic() -> bool {
 /// `{"schema": …}` / `{"data": …}` / `{"callback": …}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Operation {
     /// A schema change, in the same shape as the diff IR
     /// ([`SchemaChange`]). Rendered by `render_changes` at apply time.

@@ -21,7 +21,7 @@ use axum::routing::get;
 use axum::Router;
 use http::request::Parts;
 use http::Request;
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt, TenantField};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt, TenantField};
 use rustango::sql::Pool;
 use rustango::tenancy::{ChainResolver, OrgResolver};
 use rustango::testkit::CaptureWriter;
@@ -48,8 +48,8 @@ async fn registry() -> (Pool, tempfile::TempDir) {
         o.id = rustango::sql::Auto::Unset;
         o.slug = "acme".into();
         o.display_name = "Acme".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some("acme.app.test".into());
     });
@@ -134,13 +134,13 @@ async fn the_resolver_publishes_the_tenant_to_the_log_context() {
     let _g = lock().lock().await;
     let (pool, _dir) = registry().await;
 
-    let seen = rustango::tenant_log::scope(async {
+    let seen = rustango::middleware::tenant_log::scope(async {
         let org = ChainResolver::standard("app.test")
             .resolve(&parts_for_host("acme.app.test"), &pool)
             .await
             .expect("resolve");
         assert!(org.is_some(), "the seeded host must resolve");
-        rustango::tenant_log::current()
+        rustango::middleware::tenant_log::current()
     })
     .await;
 
@@ -205,7 +205,7 @@ async fn tenant_field_id_logs_the_org_id_instead_of_the_slug() {
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn the_request_span_carries_the_tenant() {
-    use rustango::tracing_layer::TracingLayer;
+    use rustango::middleware::tracing_layer::TracingLayer;
     use tower::ServiceBuilder;
 
     let _g = lock().lock().await;
@@ -277,7 +277,7 @@ async fn tenant_field_off_never_labels() {
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn the_builder_access_log_names_the_client_behind_a_trusted_proxy() {
-    use rustango::real_ip::RealIpLayer;
+    use rustango::middleware::real_ip::RealIpLayer;
     use rustango::sql::sqlx;
     let _g = lock().lock().await;
     let dir = tempfile::tempdir().expect("tempdir");

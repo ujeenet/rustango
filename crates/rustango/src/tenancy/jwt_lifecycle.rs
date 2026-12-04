@@ -7,14 +7,16 @@
 //! - **Token type claim** (`"typ": "access"` or `"typ": "refresh"`)
 //! - **JWT ID** (`"jti"`) for individual token revocation
 //! - **Sliding refresh**: each `refresh()` issues a new pair (rotates jti)
-//! - **In-memory blacklist** for revocations (replace with cache-backed storage in production)
+//! - **Revocations in the registry database** by default, shared by every replica
 //!
 //! ## Quick start
 //!
 //! ```ignore
 //! use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 //!
-//! let jwt = JwtLifecycle::new(b"my-signing-key".to_vec());
+//! // Outside `auth_routes` / the MCP router, give it a store.
+//! let jwt = JwtLifecycle::new(b"my-signing-key".to_vec())
+//!     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 //!
 //! // Login: issue both tokens
 //! let pair = jwt.issue_pair(user_id);
@@ -42,10 +44,11 @@ use std::sync::Arc;
 
 use base64::Engine;
 
-use crate::jti_store::{InMemoryJtiStore, JtiStore};
+use crate::auth::jti_store::{JtiFuture, JtiStore};
 
 /// One issued access+refresh pair. `Debug` hides both.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct JwtTokenPair {
     pub access: String,
     pub refresh: String,
@@ -116,7 +119,7 @@ pub const CLAIM_ORG_ID: &str = "org_id";
 /// Write the `tenant` and `org_id` claims that bind a user token to `tenant`.
 pub(crate) fn write_tenant_claims(
     claims: &mut serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) {
     claims.insert(CLAIM_TENANT.to_owned(), tenant.slug.clone().into());
     claims.insert(CLAIM_ORG_ID.to_owned(), tenant.org_id.into());
@@ -128,7 +131,7 @@ pub(crate) fn write_tenant_claims(
 #[non_exhaustive]
 pub enum UserTokenScope<'a> {
     /// A resolved tenant: the `tenant` and `org_id` claims must equal its own.
-    Tenant(&'a crate::tenancy::TenantSlug),
+    Tenant(&'a crate::core::tenant::TenantSlug),
     /// No tenant resolved: only a token with no `tenant` claim.
     Unscoped,
 }
@@ -155,7 +158,7 @@ impl UserTokenScope<'_> {
 /// `tenant`: the one tenant-binding check for user and agent tokens alike.
 pub(crate) fn check_tenant_claims(
     claims: &serde_json::Map<String, serde_json::Value>,
-    tenant: &crate::tenancy::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) -> Result<(), &'static str> {
     match claims.get(CLAIM_TENANT).map(serde_json::Value::as_str) {
         Some(Some(slug)) if slug == tenant.slug => {
@@ -197,14 +200,120 @@ pub const DEFAULT_ACCESS_TTL_SECS: i64 = 900;
 pub const DEFAULT_REFRESH_TTL_SECS: i64 = 7 * 24 * 3600;
 
 /// JWT manager with access + refresh tokens and a pluggable JTI
-/// revocation store. v0.48 — the store is `Arc<dyn JtiStore>` so
-/// multi-instance deployments can share state via a Redis- or DB-
-/// backed impl. Default ctor wires up [`InMemoryJtiStore`].
+/// revocation store. By default revocations go to the registry database
+/// of the tenant context a framework router serves it under; see
+/// [`Self::with_jti_store`].
 pub struct JwtLifecycle {
     secret: SigningKey,
     pub access_ttl_secs: i64,
     pub refresh_ttl_secs: i64,
-    jti_store: Arc<dyn JtiStore>,
+    revocations: Revocations,
+}
+
+/// Where a lifecycle's or `JwtBackend`'s spent token ids live.
+pub(crate) enum Revocations {
+    /// The registry of the first request's tenant context; every token is
+    /// refused until a request binds it.
+    Registry(std::sync::OnceLock<Arc<dyn JtiStore>>, Holder),
+    /// Set with [`JwtLifecycle::with_jti_store`].
+    Given(Arc<dyn JtiStore>),
+}
+
+/// Which side holds a [`Revocations`]: the one that revokes or the one that checks.
+#[derive(Clone, Copy)]
+pub(crate) enum Holder {
+    Lifecycle = 0,
+    Backend = 1,
+}
+
+/// Set once a side is given its own store, so the other side's default can warn.
+static GIVEN: [std::sync::atomic::AtomicBool; 2] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
+
+impl Revocations {
+    /// The registry default, unbound until a request binds it.
+    pub(crate) fn registry(holder: Holder) -> Self {
+        Self::Registry(std::sync::OnceLock::new(), holder)
+    }
+
+    /// A store set by the app for `holder`'s side.
+    pub(crate) fn given(store: Arc<dyn JtiStore>, holder: Holder) -> Self {
+        GIVEN[holder as usize].store(true, std::sync::atomic::Ordering::Relaxed);
+        Self::Given(store)
+    }
+
+    /// Bind the default store to `registry`. The first binding wins; a
+    /// given store is kept.
+    pub(crate) fn bind_registry(&self, registry: &crate::sql::Pool) {
+        if let Self::Registry(cell, _) = self {
+            if self.is_split() {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        target: "rustango::tenancy",
+                        "a JwtLifecycle or JwtBackend has its own JTI store while the other \
+                         uses the registry default: revocations written to one are unseen by \
+                         the other. Pass the same store to both `with_jti_store`"
+                    );
+                });
+            }
+            cell.get_or_init(|| super::used_jti::default_store(registry.clone()));
+        }
+    }
+
+    /// `true` for a default while the other side was given its own store.
+    fn is_split(&self) -> bool {
+        let Self::Registry(_, holder) = self else {
+            return false;
+        };
+        let other = match holder {
+            Holder::Lifecycle => Holder::Backend,
+            Holder::Backend => Holder::Lifecycle,
+        };
+        GIVEN[other as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The store; an unbound default refuses every token.
+    pub(crate) fn store(&self) -> &dyn JtiStore {
+        self.bound().unwrap_or(&Unbound)
+    }
+
+    /// The store a write can land in; `None` while the default is unbound.
+    pub(crate) fn bound(&self) -> Option<&dyn JtiStore> {
+        match self {
+            Self::Given(store) => Some(&**store),
+            Self::Registry(cell, _) => cell.get().map(|store| &**store),
+        }
+    }
+}
+
+/// The store of a lifecycle no request has bound: refuses every token.
+struct Unbound;
+
+impl Unbound {
+    fn refuse<'a>(answer: bool) -> JtiFuture<'a, bool> {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::error!(
+                target: "rustango::tenancy",
+                "JWT revocation store used outside a tenant request is unbound; \
+                 refusing tokens. Call `with_jti_store`"
+            );
+        });
+        Box::pin(std::future::ready(answer))
+    }
+}
+
+impl JtiStore for Unbound {
+    fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, bool> {
+        Self::refuse(true)
+    }
+
+    fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> JtiFuture<'a, bool> {
+        Self::refuse(false)
+    }
 }
 
 /// The HMAC key: given, or resolved on the first token so building a
@@ -240,7 +349,7 @@ impl JwtLifecycle {
             secret: SigningKey::Lazy(std::sync::OnceLock::new(), load),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
-            jti_store: Arc::new(InMemoryJtiStore::new()),
+            revocations: Revocations::registry(Holder::Lifecycle),
         }
     }
 
@@ -273,34 +382,42 @@ impl JwtLifecycle {
             secret: SigningKey::Ready(secret),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
-            jti_store: Arc::new(InMemoryJtiStore::new()),
+            revocations: Revocations::registry(Holder::Lifecycle),
         }
     }
 
-    /// Swap the JTI store. v0.48 — pass any `Arc<dyn JtiStore>` for
-    /// multi-instance revocation correctness. Without this, two
-    /// rustango processes have independent blacklists and a token
-    /// revoked on instance A can still be replayed on instance B
-    /// within the token's TTL window.
+    /// Swap the JTI store.
     ///
-    /// **Production guidance (audit L5):** the default
-    /// [`InMemoryJtiStore`] is single-process and loses all revocations
-    /// on restart. Any deployment with more than one replica — or that
-    /// needs revocations to survive a restart — MUST install a shared,
-    /// durable store here (Redis / database), keyed by `jti` with the
-    /// entry's TTL set to the token's remaining lifetime. Otherwise
-    /// `/logout` (revoke) is best-effort and a revoked token may still be
-    /// accepted elsewhere until it expires naturally.
+    /// The default is a [`DbJtiStore`](crate::tenancy::DbJtiStore) on the
+    /// registry of the tenant context `auth_routes` or the MCP router
+    /// serves this lifecycle under, bound on its first request; until then
+    /// every token is refused and every revoke fails. The first binding is
+    /// kept for the lifecycle's life, so it serves one registry: an app with
+    /// several registries passes a store here. Used anywhere else, pass one too:
+    /// [`InMemoryJtiStore`](crate::auth::jti_store::InMemoryJtiStore) only for a
+    /// single process, as a revocation there is unseen by other replicas.
     #[must_use]
     pub fn with_jti_store(mut self, store: Arc<dyn JtiStore>) -> Self {
-        self.jti_store = store;
+        self.revocations = Revocations::given(store, Holder::Lifecycle);
         self
+    }
+
+    /// [`Self::new`] with an in-memory store, for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(secret: Vec<u8>) -> Self {
+        Self::new(secret).with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
+    }
+
+    /// Bind the default store to `registry`. The first binding wins; a
+    /// store set with [`Self::with_jti_store`] is kept.
+    pub(crate) fn bind_registry(&self, registry: &crate::sql::Pool) {
+        self.revocations.bind_registry(registry);
     }
 
     /// `true` when revocations live in this process only.
     #[must_use]
     pub fn jti_store_is_process_local(&self) -> bool {
-        self.jti_store.is_process_local()
+        self.jti_store().is_process_local()
     }
 
     /// Override the access token TTL (in seconds).
@@ -370,7 +487,7 @@ impl JwtLifecycle {
     /// invalid, expired, blacklisted, or wrong type.
     ///
     /// Async since v0.52 — the revocation check consults the
-    /// [`crate::jti_store::JtiStore`], which may be a durable backend (#1191).
+    /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend (#1191).
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
         let claims = self.verify_token(token).await?;
@@ -461,12 +578,21 @@ impl JwtLifecycle {
     /// The one write of a revocation: `mark_used` is `false` both for "already
     /// there" and for a failed write, so a store that also cannot read the key
     /// back failed. An `exp` already past needs no entry: the token is dead,
-    /// and a TTL store refuses a TTL of zero or less.
+    /// and a TTL store refuses a TTL of zero or less. An unbound default
+    /// stores nothing, so it fails.
     async fn record_revoked(&self, key: &str, exp: i64) -> Result<(), RevokeFailed> {
         if exp <= chrono::Utc::now().timestamp() {
             return Ok(());
         }
-        if self.jti_store.mark_used(key, exp).await || self.jti_store.is_used(key).await {
+        let Some(store) = self.revocations.bound() else {
+            tracing::error!(
+                target: "rustango::tenancy",
+                "JWT revocation store is unbound outside a tenant request; nothing \
+                 was revoked. Call `with_jti_store`"
+            );
+            return Err(RevokeFailed);
+        };
+        if store.mark_used(key, exp).await || store.is_used(key).await {
             Ok(())
         } else {
             Err(RevokeFailed)
@@ -478,7 +604,7 @@ impl JwtLifecycle {
     /// (e.g. a Redis-backed [`JtiStore`]) return 0. v0.48.
     #[must_use]
     pub async fn blacklist_size(&self) -> usize {
-        self.jti_store.approx_size().await.unwrap_or(0)
+        self.jti_store().approx_size().await.unwrap_or(0)
     }
 
     // ------------------------------------------------------------------ internals
@@ -506,8 +632,11 @@ impl JwtLifecycle {
         payload.insert("typ".into(), serde_json::Value::String(typ.into()));
 
         // The one HS256 codec; the key length is asserted at construction.
-        crate::jwt::encode(&crate::jwt::Claims::from_map(payload), self.secret.bytes())
-            .expect("JwtLifecycle signing key is >= 32 bytes")
+        crate::auth::jwt::encode(
+            &crate::auth::jwt::Claims::from_map(payload),
+            self.secret.bytes(),
+        )
+        .expect("JwtLifecycle signing key is >= 32 bytes")
     }
 
     async fn verify_token(&self, token: &str) -> Option<JwtClaims> {
@@ -526,7 +655,7 @@ impl JwtLifecycle {
         if claims.typ != REFRESH_TYP {
             return None;
         }
-        self.jti_store
+        self.jti_store()
             .mark_used(&claims.jti, claims.exp)
             .await
             .then_some(claims)
@@ -537,6 +666,12 @@ impl JwtLifecycle {
     pub(crate) fn decode_refresh(&self, token: &str) -> Option<JwtClaims> {
         self.decode_unexpired(token)
             .filter(|c| c.typ == REFRESH_TYP)
+    }
+
+    /// An access token's claims by signature, expiry and `typ`, with no
+    /// store lookup: the caller checks revocation with [`revoked_in`].
+    pub(crate) fn decode_access(&self, token: &str) -> Option<JwtClaims> {
+        self.decode_unexpired(token).filter(|c| c.typ == ACCESS_TYP)
     }
 
     /// Mark a refresh-token family dead until `exp` (#1854). Only as
@@ -555,12 +690,12 @@ impl JwtLifecycle {
     /// Record a refresh attempt on a token not yet redeemed, in a
     /// `grace`-second time bucket (#1854).
     pub(crate) async fn note_refresh_attempt(&self, jti: &str, grace: i64) {
-        if grace <= 0 || self.jti_store.is_used(jti).await {
+        if grace <= 0 || self.jti_store().is_used(jti).await {
             return;
         }
         let now = chrono::Utc::now().timestamp();
         let key = grace_key(jti, now / grace);
-        let _ = self.jti_store.mark_used(&key, now + 2 * grace).await;
+        let _ = self.jti_store().mark_used(&key, now + 2 * grace).await;
     }
 
     /// `true` when a refresh of `jti` began while it was still unredeemed,
@@ -570,20 +705,20 @@ impl JwtLifecycle {
             return false;
         }
         let bucket = chrono::Utc::now().timestamp() / grace;
-        self.jti_store.is_used(&grace_key(jti, bucket)).await
-            || self.jti_store.is_used(&grace_key(jti, bucket - 1)).await
+        self.jti_store().is_used(&grace_key(jti, bucket)).await
+            || self.jti_store().is_used(&grace_key(jti, bucket - 1)).await
     }
 
     /// The store revocations and refresh families live in.
     pub(crate) fn jti_store(&self) -> &dyn JtiStore {
-        &*self.jti_store
+        self.revocations.store()
     }
 
     /// Signature and expiry, no store lookup. Expiry comes first, so an
     /// expired token never costs a round trip to a durable backend.
     fn decode_unexpired(&self, token: &str) -> Option<JwtClaims> {
         let claims = self.decode_signed(token)?;
-        (crate::clock::unix_now_for_expiry() < claims.exp).then_some(claims)
+        (crate::core::clock::unix_now_for_expiry() < claims.exp).then_some(claims)
     }
 
     /// Decode + verify signature only — does NOT check expiry or blacklist.
@@ -591,7 +726,7 @@ impl JwtLifecycle {
     /// JTI, and at logout to end its family (#2419).
     pub(crate) fn decode_signed(&self, token: &str) -> Option<JwtClaims> {
         // Three segments only: the older two-part shape is gone.
-        let mut payload = crate::jwt::verify(token, self.secret.bytes())
+        let mut payload = crate::auth::jwt::verify(token, self.secret.bytes())
             .ok()?
             .into_map();
 
@@ -622,13 +757,21 @@ impl JwtLifecycle {
         // unusable for slightly longer), and harmless: the token
         // verify path rejects expired tokens before this check is
         // ever consulted.
-        self.jti_store.is_used(jti).await
+        self.jti_store().is_used(jti).await
     }
 }
 
 /// `true` when refresh family `fam` was revoked in `store` (#1854).
 pub(crate) async fn family_revoked_in(store: &dyn JtiStore, fam: &str) -> bool {
     store.is_used(&family_key(fam)).await
+}
+
+/// `true` when token `jti` or refresh family `fam` was revoked in `store`,
+/// in one lookup.
+pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Option<&str>) -> bool {
+    let fam = fam.map(family_key);
+    let keys: Vec<&str> = jti.into_iter().chain(fam.as_deref()).collect();
+    !keys.is_empty() && store.any_used(&keys).await
 }
 
 /// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
@@ -675,7 +818,44 @@ mod tests {
     /// issuing path had no floor: they exercised it exclusively with a
     /// key it should never have accepted.
     fn jwt() -> JwtLifecycle {
-        JwtLifecycle::new(b"test-secret-at-least-32-bytes-ok!".to_vec())
+        JwtLifecycle::for_test(b"test-secret-at-least-32-bytes-ok!".to_vec())
+    }
+
+    /// No store given: revocations go to the registry, never this process.
+    #[test]
+    fn the_default_store_is_not_process_local() {
+        assert!(!JwtLifecycle::new(vec![7u8; 32]).jti_store_is_process_local());
+    }
+
+    /// Before a request binds the registry, every token is refused.
+    #[tokio::test]
+    async fn an_unbound_lifecycle_refuses_tokens() {
+        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let pair = j.issue_pair(1);
+        assert!(j.verify_access(&pair.access).await.is_none());
+        assert!(j.refresh(&pair.refresh).await.is_none());
+    }
+
+    /// A store given to one side only makes the other side's default warn.
+    #[test]
+    fn a_store_on_one_side_only_is_flagged() {
+        let given = || Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let _lifecycle = Revocations::given(given(), Holder::Lifecycle);
+        assert!(Revocations::registry(Holder::Backend).is_split());
+        let _backend = Revocations::given(given(), Holder::Backend);
+        assert!(Revocations::registry(Holder::Lifecycle).is_split());
+        assert!(!Revocations::given(given(), Holder::Lifecycle).is_split());
+    }
+
+    /// An unbound default stores nothing, so a revoke there must not report success.
+    #[tokio::test]
+    async fn an_unbound_lifecycle_fails_to_revoke() {
+        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let pair = j.issue_pair(1);
+        assert_eq!(j.try_revoke(&pair.access).await, Err(RevokeFailed));
+        assert!(!j.revoke(&pair.access).await);
+        let fam = j.decode_refresh(&pair.refresh).expect("refresh decodes");
+        assert_eq!(j.revoke_family(&fam.jti, fam.exp).await, Err(RevokeFailed));
     }
 
     #[test]
@@ -753,13 +933,17 @@ mod tests {
     /// never yields, which hides the check-then-mark race.
     struct YieldingStore(std::sync::Mutex<std::collections::HashSet<String>>);
     impl JtiStore for YieldingStore {
-        fn is_used<'a>(&'a self, jti: &'a str) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
                 self.0.lock().unwrap().contains(jti)
             })
         }
-        fn mark_used<'a>(&'a self, jti: &'a str, _: i64) -> crate::jti_store::JtiFuture<'a, bool> {
+        fn mark_used<'a>(
+            &'a self,
+            jti: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
                 self.0.lock().unwrap().insert(jti.to_owned())
@@ -1003,7 +1187,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_jti_store_makes_revoke_visible_across_handles() {
-        use crate::jti_store::{InMemoryJtiStore, JtiStore};
+        use crate::auth::jti_store::{InMemoryJtiStore, JtiStore};
         let secret = b"shared-test-secret-32-bytes-long".to_vec();
         let shared: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
 

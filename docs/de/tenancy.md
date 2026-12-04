@@ -118,7 +118,7 @@ Im Handler nimmst du `TenantScope` (hält keine Verbindung) oder `Tenant`
 
 ```rust
 use axum::http::StatusCode;
-use rustango::extractors::TenantScope;
+use rustango::tenancy::extractors::TenantScope;
 use rustango::sql::CounterPool as _;
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
@@ -344,8 +344,8 @@ keinen `TenantSlug`, und die Anmeldung lehnt sie ab.
 
 ```rust
 use rustango::cache::{BoxedCache, CacheScope};
-use rustango::extractors::TenantScope;
-use rustango::tenancy::TenantSlug;
+use rustango::tenancy::extractors::TenantScope;
+use rustango::core::tenant::TenantSlug;
 
 fn tenant_cache(cache: BoxedCache, t: &TenantScope) -> Option<BoxedCache> {
     // `None` nur für eine Org, die nicht aus der Registry gelesen wurde.

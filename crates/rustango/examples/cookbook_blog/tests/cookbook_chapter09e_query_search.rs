@@ -24,15 +24,15 @@
 //!
 //! Run: `cargo test --test cookbook_chapter09e_query_search`
 //!
-//! [`QueryRouterExt::query`]: rustango::http_query::QueryRouterExt::query
-//! [`Params<T>`]: rustango::params::Params
-//! [`TestClient`]: rustango::test_client::TestClient
+//! [`QueryRouterExt::query`]: rustango::http::query_string::QueryRouterExt::query
+//! [`Params<T>`]: rustango::http::params::Params
+//! [`TestClient`]: rustango::testkit::client::TestClient
 
 use axum::routing::get;
 use axum::Router;
-use rustango::http_query::QueryRouterExt as _;
-use rustango::params::Params;
-use rustango::test_client::TestClient;
+use rustango::http::query_string::QueryRouterExt as _;
+use rustango::http::params::Params;
+use rustango::testkit::client::TestClient;
 use serde::Deserialize;
 
 // --------------------------------------------------------------------------

@@ -26,7 +26,7 @@ fn login_for(db: &DatabaseName) -> Login {
 fn as_user(url: &str, user: &str, password: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
-    let enc = rustango::url_codec::url_encode;
+    let enc = rustango::http::url_codec::url_encode;
     format!("{scheme}://{}:{}@{host}", enc(user), enc(password))
 }
 
@@ -254,7 +254,7 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
         .server_version
         .as_deref()
         .is_some_and(|v| !v.is_empty()));
-    if report.backend == "postgres" {
+    if report.backend == rustango::sql::DialectKind::Postgres {
         assert!(report.pg_major.is_some_and(|m| m >= 15), "{report:?}");
     } else {
         assert_eq!(report.pg_major, None);

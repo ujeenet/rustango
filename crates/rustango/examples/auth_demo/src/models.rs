@@ -16,7 +16,7 @@ pub struct User {
     pub username: String,
     #[rustango(max_length = 254)]
     pub email: String,
-    /// argon2id PHC string from `rustango::passwords::hash` — never plaintext.
+    /// argon2id PHC string from `rustango::auth::passwords::hash` — never plaintext.
     #[rustango(max_length = 255)]
     pub password_hash: String,
     pub is_active: bool,

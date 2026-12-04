@@ -5,8 +5,8 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::contenttypes;
 use rustango::core::Model as _;
+use rustango::orm::contenttypes;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
@@ -103,7 +103,7 @@ async fn seed_post_with_tag(pool: &Pool, post_title: &str, tag_name: &str) -> (i
 
 /// Tag an existing Post (by pk) without creating a new one.
 async fn add_tag_for_post(pool: &Pool, post_pk: i64, tag_name: &str) -> i64 {
-    let ct = rustango::contenttypes::ContentType::get_for_model::<Post>(pool)
+    let ct = rustango::orm::contenttypes::ContentType::get_for_model::<Post>(pool)
         .await
         .unwrap()
         .unwrap();

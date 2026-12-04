@@ -11,8 +11,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
+use rustango::auth::login_field::LoginField;
 use rustango::core::Column as _;
-use rustango::login_field::LoginField;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::{find_login_user, login_key, TenantSlug, User};
@@ -144,7 +144,7 @@ async fn the_lock_follows_the_email(pool: &Pool) {
     assert_eq!(login_key(LoginField::Email, &user), email);
     assert_eq!(login_key(LoginField::Username, &user), name);
 
-    for i in 0..rustango::account_lockout::DEFAULT_MAX_ATTEMPTS {
+    for i in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
         let spelled = if i % 2 == 0 {
             email.to_uppercase()
         } else {

@@ -18,9 +18,9 @@
 //!
 //! Run: `DATABASE_URL=... cargo test --test cookbook_chapter06b_user_extractors -- --test-threads=1 --nocapture`
 //!
-//! [`SessionUser`]: rustango::extractors::SessionUser
-//! [`CurrentUser`]: rustango::tenancy::CurrentUser
-//! [`AuthenticatedUser`]: rustango::tenancy::AuthenticatedUser
+//! [`SessionUser`]: rustango::tenancy::extractors::SessionUser
+//! [`CurrentUser`]: rustango::auth::CurrentUser
+//! [`AuthenticatedUser`]: rustango::auth::AuthenticatedUser
 //! [`ApiKeyBackend`]: rustango::tenancy::auth_backends::ApiKeyBackend
 
 use std::process::{Child, Command, Stdio};
@@ -34,7 +34,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use http_body_util::BodyExt as _;
-use rustango::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPoolOptions};
+use rustango::sql::sqlx;
 use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend, ModelBackend};
 use rustango::tenancy::{CurrentUser, RouterAuthExt};
 use tower::ServiceExt as _;
@@ -155,26 +155,16 @@ impl rustango::tenancy::OrgResolver for CookbookTenant {
         &self,
         _parts: &axum::http::request::Parts,
         _registry: &rustango::sql::Pool,
-    ) -> Result<Option<rustango::tenancy::Org>, rustango::tenancy::TenancyError> {
+    ) -> Result<Option<rustango::core::tenant::Org>, rustango::tenancy::TenancyError> {
         Ok(Some(rustango::testkit::org_with(|o| {
             o.id = rustango::sql::Auto::Set(1);
             o.slug = TENANT.to_owned();
             o.display_name = TENANT.to_owned();
-            o.storage_mode = rustango::tenancy::StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.database_url = None;
         })))
     }
-}
-
-async fn tenant_pool(db: &str) -> sqlx::PgPool {
-    let opts: PgConnectOptions = db.parse().expect("parse db url");
-    let opts = opts.options([("search_path", &format!("{TENANT},public") as &str)]);
-    PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(opts)
-        .await
-        .expect("tenant pool connect")
 }
 
 // ============================================================================
@@ -366,10 +356,6 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     let api_key = parse_api_key(&out);
     assert!(api_key.contains('.'), "api key must be `prefix.secret`");
 
-    // Build a tenant-scoped pool (schema mode → set `search_path` so
-    // `rustango_users` / `rustango_api_keys` resolve to the tenant's
-    // schema) for the require_auth middleware below.
-    let pool = tenant_pool(&db).await;
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
     async fn profile(CurrentUser(user): CurrentUser) -> axum::response::Response {
         match user {
@@ -386,7 +372,7 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     }
     // `require_auth` takes no pool as of 0.57.11. The tenant context
     // below is what it reads instead, per request.
-    let ctx = std::sync::Arc::new(rustango::extractors::TenantContext {
+    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext {
         pools: std::sync::Arc::new(rustango::tenancy::TenantPools::new(
             sqlx::PgPool::connect(&db).await.expect("registry pool"),
         )),

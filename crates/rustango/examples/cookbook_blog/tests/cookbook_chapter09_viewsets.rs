@@ -12,7 +12,7 @@ use cookbook_blog::apps::blog::models::Author;
 use http_body_util::BodyExt;
 use rustango::core::Model as _;
 use rustango::sql::sqlx;
-use rustango::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 use tower::ServiceExt;
 
 fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }

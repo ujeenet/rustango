@@ -77,8 +77,8 @@ mod credential_tests {
     #[test]
     fn user_hash_and_org_url_are_credentials_and_refused() {
         use crate::core::Model as _;
-        let user = crate::tenancy::User::SCHEMA;
-        let org = crate::tenancy::Org::SCHEMA;
+        let user = crate::auth::User::SCHEMA;
+        let org = crate::core::tenant::Org::SCHEMA;
         assert!(user.field("password_hash").unwrap().is_credential());
         assert!(org.field("database_url").unwrap().is_credential());
         assert!(
@@ -155,7 +155,7 @@ mod tests {
         ));
         #[cfg(feature = "passkey")]
         expect.push((
-            <crate::passkey::WebauthnCredential as Model>::SCHEMA,
+            <crate::auth::passkey::WebauthnCredential as Model>::SCHEMA,
             TableAccess::Never,
         ));
         #[cfg(feature = "mcp")]
@@ -172,27 +172,27 @@ mod tests {
         #[cfg(feature = "sso")]
         expect.extend([
             (
-                <crate::sso::SsoProvider as Model>::SCHEMA,
+                <crate::auth::sso::SsoProvider as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
             (
-                <crate::sso::SsoLink as Model>::SCHEMA,
+                <crate::auth::sso::SsoLink as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
             (
-                <crate::sso::policy::SsoInvite as Model>::SCHEMA,
+                <crate::auth::sso::policy::SsoInvite as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
             (
-                <crate::sso::policy::SsoSharedOverride as Model>::SCHEMA,
+                <crate::auth::sso::policy::SsoSharedOverride as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
             (
-                <crate::sso::policy::SsoTenantPolicy as Model>::SCHEMA,
+                <crate::auth::sso::policy::SsoTenantPolicy as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
             (
-                <crate::sso::policy::SsoLandingRule as Model>::SCHEMA,
+                <crate::auth::sso::policy::SsoLandingRule as Model>::SCHEMA,
                 TableAccess::AdminOnly,
             ),
         ]);

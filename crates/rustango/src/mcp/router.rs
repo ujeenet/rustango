@@ -4,7 +4,7 @@
 //! - [`router`] for one tenant: it holds the app's
 //!   [`crate::sql::Pool`].
 //! - [`tenant_router`] for many: it holds no pool, because the
-//!   [`crate::extractors::Tenant`] extractor resolves one per
+//!   [`crate::tenancy::extractors::Tenant`] extractor resolves one per
 //!   request.
 //! - [`secure_tenant_router`], and
 //!   `secure_tenant_router_from_settings` behind the `config`
@@ -19,8 +19,8 @@ use axum::extract::FromRequestParts;
 use axum::routing::{get, post};
 use axum::Router;
 
-use crate::extractors::{Tenant, TenantArg, TenantScope};
 use crate::sql::sqlx::Database;
+use crate::tenancy::extractors::{Tenant, TenantArg, TenantScope};
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
 
 use super::auth::{agent_token, default_jwt, post_authed};
@@ -174,12 +174,12 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
 
     // An empty allow-list means no CORS layer, so same-origin only.
     if !settings.allowed_origins.is_empty() {
-        use crate::cors::{CorsLayer, CorsRouterExt};
+        use crate::middleware::cors::{CorsLayer, CorsRouterExt};
         router = router.cors(CorsLayer::new().allow_origins(settings.allowed_origins.clone()));
     }
     // Per-IP limit, counted over a 60-second window.
     if let Some(rpm) = settings.rate_limit() {
-        use crate::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
         router = router.rate_limit(RateLimitLayer::per_ip(
             rpm.get(),
             std::time::Duration::from_secs(60),
@@ -187,15 +187,15 @@ fn secure_router_from_settings<T: TenantArg<AuthedMcpState>>(
     }
     // Body cap on every MCP route.
     {
-        use crate::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt};
         router = router.body_limit(BodyLimitLayer::new(settings.max_body_bytes()));
     }
     router
 }
 
 /// [`secure_tenant_router`] with a [`JwtLifecycle`] you supply, for a
-/// stable secret, your own TTLs, or a shared `JtiStore` so revoking a
-/// token affects every instance. Tests issue and revoke through this.
+/// stable secret, your own TTLs, or your own `JtiStore`; by default
+/// revocations live in the registry. Tests issue and revoke through this.
 ///
 /// The notification stream is always mounted here. Use the settings
 /// variant to gate it.
@@ -239,11 +239,11 @@ fn authed_routes<T: TenantArg<AuthedMcpState>>(state: AuthedMcpState, enable_sse
         // Tokens, and refusals of them: no cache keeps either.
         .route(
             TOKEN_PATH,
-            post(agent_token::<T>).layer(map_response(crate::vary::token_reply)),
+            post(agent_token::<T>).layer(map_response(crate::http::vary::token_reply)),
         )
         .route(
             OAUTH_TOKEN_PATH,
-            post(oauth::oauth_token::<T>).layer(map_response(crate::vary::token_reply)),
+            post(oauth::oauth_token::<T>).layer(map_response(crate::http::vary::token_reply)),
         )
         .route(
             "/.well-known/oauth-protected-resource",

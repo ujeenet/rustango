@@ -38,10 +38,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use tera::Context;
 
 use super::{inject_op_brand, withheld, withheld_in, ConsoleState};
+use crate::core::tenant::{BackendKind, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
-use crate::tenancy::org::{BackendKind, StorageMode};
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
 use crate::tenancy::provision_store::{self as store, RunState};
@@ -134,7 +134,7 @@ async fn render_form(
     );
     super::insert_field_text(
         &mut ctx,
-        <crate::tenancy::Org as crate::core::Model>::SCHEMA,
+        <crate::core::tenant::Org as crate::core::Model>::SCHEMA,
     );
     super::insert_field_text_as(
         &mut ctx,
@@ -144,7 +144,7 @@ async fn render_form(
     super::insert_field_text_as(
         &mut ctx,
         "user",
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
     );
     render(state, "op_orgs_new.html", &ctx)
 }
@@ -976,7 +976,7 @@ async fn render_run(
     super::insert_field_text_as(
         &mut ctx,
         "user",
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
     );
     render(state, "op_provision_run.html", &ctx)
 }
@@ -1055,7 +1055,7 @@ pub(super) async fn provision_run_stream(
     Extension(_op): Extension<auth::Operator>,
     Path(run_id): Path<i64>,
     Query(q): Query<StreamQuery>,
-    shutdown: crate::shutdown::Shutdown,
+    shutdown: crate::server::shutdown::Shutdown,
     headers: HeaderMap,
     // `impl IntoResponse` rather than naming `Sse<impl Stream<…>>`:
     // the `Stream` trait lives in `futures-core`, which is in the tree
@@ -1126,7 +1126,7 @@ pub(super) async fn provision_run_stream(
                 Err(e) => {
                     // Driver text is logged, not streamed (#2193).
                     let msg = withheld_in(
-                        &tracing::error_span!("operator_console", run_id),
+                        &tracing::error_span!(target: "rustango::tenancy::operator_console::provisioning", "operator_console", run_id),
                         "operator_console::provision_stream",
                         "Could not read the run",
                         &e,

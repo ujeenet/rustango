@@ -26,7 +26,7 @@
 //!
 //! Run: `cargo test --test cookbook_chapter07g_nested_serializer`
 
-use rustango::serializer::ModelSerializer;
+use rustango::api::serializer::ModelSerializer;
 use rustango::sql::{Auto, ForeignKey};
 use rustango::Model;
 use rustango::Serializer;

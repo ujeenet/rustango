@@ -8,7 +8,7 @@
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rustango::test_client::TestClient;
+use rustango::testkit::client::TestClient;
 use serde_json::json;
 
 /// The app under test — a tiny router. In a real project this is your

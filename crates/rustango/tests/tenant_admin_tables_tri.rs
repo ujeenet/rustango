@@ -203,6 +203,7 @@ async fn database_mode_tenant_admin(backend: Backend) {
             assert!(r.expect("tenants").all_ok());
             pools.scoped_pool_dyn(&org).await.unwrap()
         }
+        _ => unreachable!("unhandled variant"),
     };
     assert_passkeys_on_tenant_only(&tenant, &registry).await;
     let router = tenant_admin(tenant);
@@ -239,7 +240,7 @@ async fn single_database_admin(backend: Backend) {
     let dir = tmp.path().join("app/migrations");
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
+    rustango::manage::migrate::run_with_writer(&pool, &dir, ["migrate".to_owned()], &mut out)
         .await
         .expect("migrate");
     let router = rustango::admin::Builder::new(pool.clone())
@@ -261,7 +262,7 @@ async fn single_database_admin(backend: Backend) {
     assert_no_passkey_admin(&router).await;
     // `migrate` creates the passkey store sign-in reads (#2364).
     #[cfg(feature = "passkey")]
-    rustango::passkey::for_user(&pool, 1)
+    rustango::auth::passkey::for_user(&pool, 1)
         .await
         .expect("passkey table");
 }
@@ -271,11 +272,13 @@ async fn single_database_admin(backend: Backend) {
 async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
     #[cfg(feature = "passkey")]
     {
-        rustango::passkey::for_user(tenant, 1)
+        rustango::auth::passkey::for_user(tenant, 1)
             .await
             .expect("tenant passkey table");
         assert!(
-            rustango::passkey::for_user(registry, 1).await.is_err(),
+            rustango::auth::passkey::for_user(registry, 1)
+                .await
+                .is_err(),
             "the registry holds a passkey table"
         );
     }
@@ -306,7 +309,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         async move {
             let mut out = Vec::new();
             let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-            rustango::migrate::manage::run_with_writer(&pool, &dir, args, &mut out)
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
                 .await
                 .map(|()| String::from_utf8(out).unwrap())
         }
@@ -404,8 +407,8 @@ async fn schema_mode_tenant_admin() {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
@@ -459,8 +462,8 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         let mut org = rustango::testkit::org_with(|o| {
             o.slug = slug.into();
             o.display_name = slug.into();
-            o.storage_mode = rustango::tenancy::StorageMode::Schema;
-            o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+            o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+            o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
             o.schema_name = Some(slug.into());
             o.database_url = None;
         });
@@ -474,20 +477,22 @@ async fn schema_mode_passkeys_stay_per_tenant() {
     assert!(report.all_ok(), "{report:?}");
     let a = pools.scoped_pool_dyn(&orgs[0]).await.unwrap();
     let b = pools.scoped_pool_dyn(&orgs[1]).await.unwrap();
-    rustango::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
+    rustango::auth::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
         .await
         .expect("enroll on tenant a");
-    assert!(rustango::passkey::by_credential_id(&a, "cred-a")
+    assert!(rustango::auth::passkey::by_credential_id(&a, "cred-a")
         .await
         .unwrap()
         .is_some());
-    let on_b = rustango::passkey::by_credential_id(&b, "cred-a").await;
+    let on_b = rustango::auth::passkey::by_credential_id(&b, "cred-a").await;
     assert!(
         matches!(on_b, Ok(None)),
         "tenant b sees a's passkey: {on_b:?}"
     );
     assert!(
-        rustango::passkey::for_user(&registry, 7).await.is_err(),
+        rustango::auth::passkey::for_user(&registry, 7)
+            .await
+            .is_err(),
         "the registry holds a passkey table"
     );
 }

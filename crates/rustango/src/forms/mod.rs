@@ -58,6 +58,9 @@ use crate::core::{
     UpdateQuery, WhereExpr,
 };
 
+/// Write-body members typed as sent, shared by ViewSet and ModelForm JSON.
+pub(crate) mod body;
+
 #[cfg(feature = "csrf")]
 pub mod csrf;
 
@@ -234,7 +237,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<
         // The raw pairs first: a typed form may drop or coerce a field.
         let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&bytes)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
-        crate::list_params::reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+        crate::query::list_params::reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
         let status = if is_get {
@@ -267,7 +270,7 @@ impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> axum::extract::FromR
         let raw = axum::extract::RawPathParams::from_request_parts(parts, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        crate::list_params::reject_nul_in(raw.iter().map(|(_, v)| v))
+        crate::query::list_params::reject_nul_in(raw.iter().map(|(_, v)| v))
             .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state)
             .await
@@ -293,7 +296,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<
         let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        crate::list_params::reject_nul_json(&value)
+        crate::query::list_params::reject_nul_json(&value)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
         // A body of the wrong shape is a 422, as `axum::Json` answers it.
         serde_json::from_value(value)
@@ -330,7 +333,7 @@ pub fn parse_pk_string(field: &FieldSchema, raw: &str) -> Result<SqlValue, FormE
             .map(SqlValue::I64)
             .map_err(|e| make_parse_err("i64", &e)),
         // Postgres refuses NUL in text: no key may carry one to a query.
-        FieldType::String => crate::list_params::reject_nul(raw)
+        FieldType::String => crate::query::list_params::reject_nul(raw)
             .map(|k| SqlValue::String(k.to_owned()))
             .map_err(|e| make_parse_err("String", &e)),
         FieldType::Uuid => uuid::Uuid::parse_str(raw)
@@ -440,7 +443,7 @@ pub(crate) fn parse_body_value(
 fn seal_input(field: &FieldSchema, value: SqlValue) -> Result<SqlValue, FormError> {
     match value {
         SqlValue::String(plain) if field.cast == Some(crate::core::FieldCast::Sealed) => {
-            crate::casts::encrypt(plain.as_bytes())
+            crate::orm::casts::encrypt(plain.as_bytes())
                 .map(SqlValue::String)
                 .map_err(|e| FormError::Seal {
                     field: field.name.to_owned(),
@@ -652,9 +655,9 @@ fn parse_plain(
 /// caller may store (Postgres refuses it); the inner one is text that is not JSON.
 fn json_text(
     raw: &str,
-) -> Result<Result<serde_json::Value, serde_json::Error>, crate::list_params::NulInValue> {
+) -> Result<Result<serde_json::Value, serde_json::Error>, crate::query::list_params::NulInValue> {
     match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(v) => crate::list_params::reject_nul_json(&v).map(|()| Ok(v)),
+        Ok(v) => crate::query::list_params::reject_nul_json(&v).map(|()| Ok(v)),
         Err(e) => Ok(Err(e)),
     }
 }
@@ -855,7 +858,7 @@ pub struct ModelForm {
 /// The superuser-only fields a form locks until `acting_superuser(true)`.
 #[cfg(feature = "admin")]
 fn default_locks(schema: &'static ModelSchema, update: bool) -> Vec<&'static str> {
-    use crate::admin::object_permissions::{superuser_fields, AdminWrite};
+    use crate::auth::object_permissions::{superuser_fields, AdminWrite};
     let action = if update {
         AdminWrite::Change
     } else {
@@ -1079,7 +1082,7 @@ impl ModelForm {
         #[cfg(feature = "admin")]
         if self.pk_value.is_none() && !self.locked.is_empty() {
             let mut pairs: Vec<_> = columns.into_iter().zip(values).collect();
-            crate::admin::object_permissions::default_locked_flags(
+            crate::auth::object_permissions::default_locked_flags(
                 self.schema,
                 &self.locked,
                 &mut pairs,
@@ -1214,7 +1217,7 @@ impl PreparedSave {
                     value: pk_val.clone(),
                 }),
             };
-            crate::audit::update(pool, &query).await?;
+            crate::orm::audit::update(pool, &query).await?;
             return Ok(pk_val);
         }
 
@@ -1236,7 +1239,7 @@ impl PreparedSave {
             generated: vec![],
         };
         // Audited models write their `create` row in the insert's transaction (#1821).
-        Ok(crate::audit::insert(pool, &query, self.pk_field).await?)
+        Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
     }
 }
 
@@ -1245,6 +1248,7 @@ impl PreparedSave {
 /// Field types supported in a [`DynamicForm`] schema.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DynamicFieldType {
     Text,
     Textarea,
@@ -1513,7 +1517,7 @@ impl DynamicForm {
                     // `validate_url` takes http(s) only, so script schemes fail too.
                     if field.field_type == DynamicFieldType::Url
                         && !raw_str.is_empty()
-                        && crate::validators::validate_url(raw_str).is_err()
+                        && crate::core::validators::validate_url(raw_str).is_err()
                     {
                         errors.add(&field.name, "Enter a valid URL.");
                     }
@@ -1657,7 +1661,7 @@ fn is_strict_email(s: &str) -> bool {
     let parses = crate::email::is_address(s);
     #[cfg(not(feature = "email"))]
     let parses = true;
-    parses && crate::validators::validate_email(s).is_ok()
+    parses && crate::core::validators::validate_email(s).is_ok()
 }
 
 #[cfg(test)]
@@ -1853,15 +1857,12 @@ pub struct ModelFormFor<T: crate::core::Model> {
 impl<T: crate::core::Model> ModelFormFor<T> {
     /// Parse + validate a JSON object against `T::SCHEMA`. Convenience
     /// over [`Self::parse`] for apps with JSON request bodies (most
-    /// REST handlers): walks the JSON object, stringifies each value,
-    /// and dispatches to the same per-field parser the form-encoded
-    /// path uses.
+    /// REST handlers): each value keeps its JSON type, as a ViewSet body.
     ///
-    /// A missing key or `null` is absent; `null` on a NOT NULL Bool is an error. Strings pass through
-    /// directly; numbers/bools/Arrays/objects get JSON-stringified
-    /// then parsed by `parse_form_value` via the field's declared
-    /// type — so an i64 field accepts both `42` and `"42"`. A JSON
-    /// field stores the value as sent: `"42"` stays a string.
+    /// A missing key or `null` is absent; `null` on a NOT NULL Bool is an error.
+    /// A string is parsed by the field's type, so an i64 field accepts both
+    /// `42` and `"42"`; a number, bool, array or object that does not fit
+    /// (`42` on a string field) is an error. A JSON field stores the value as sent.
     ///
     /// A number sent to a Decimal field has already been read as an f64
     /// here; [`Self::from_json_slice`] keeps its digits.
@@ -1904,7 +1905,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             }
         };
         let mut rejected = FormErrors::default();
-        let mut payload: HashMap<String, String> = HashMap::with_capacity(obj.len());
+        let mut members: body::BodyMap = HashMap::with_capacity(obj.len());
         for (k, v) in obj {
             let Some(field) = T::SCHEMA.scalar_fields().find(|f| f.name == k.as_str()) else {
                 rejected.add(k.clone(), "unknown field");
@@ -1920,33 +1921,14 @@ impl<T: crate::core::Model> ModelFormFor<T> {
                 rejected.add(k.clone(), "This field may not be null.");
                 continue;
             }
-            // serde_json::Value -> String for parse_form_value's
-            // string-keyed contract:
-            //   - null  → absent
-            //   - String→ raw inner value (no JSON quotes)
-            //   - other → compact JSON serialization (numbers,
-            //             bools, arrays, objects)
-            match v {
-                serde_json::Value::Null => {}
-                // A Json field stores the value itself: `"dark"` stays a string.
-                other if field.ty == crate::core::FieldType::Json => {
-                    payload.insert(k.clone(), other.to_string());
-                }
-                serde_json::Value::String(s) => {
-                    payload.insert(k.clone(), s.clone());
-                }
-                serde_json::Value::Number(n) => {
-                    payload.insert(
-                        k.clone(),
-                        json_number_text(field, n, raw.and_then(|r| r.get(k)).copied()),
-                    );
-                }
-                other => {
-                    payload.insert(k.clone(), other.to_string());
-                }
+            // `null` reads as absent.
+            if !v.is_null() {
+                let raw = raw.and_then(|r| r.get(k)).copied();
+                members.insert(k.clone(), body::BodyValue::from_json(v, Some(field), raw));
             }
         }
-        match Self::parse_with(&payload, Encoding::Json) {
+        let read = |f: &FieldSchema| body::read_member(f, members.get(f.name), Encoding::Json);
+        match Self::parse_with(read) {
             Ok(form) if rejected.is_empty() => Ok(form),
             Ok(_) => Err(rejected),
             Err(mut errors) => {
@@ -1970,12 +1952,11 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     /// parse, bound-violation). Multi-error: every issue is reported
     /// together so callers can render a complete error summary.
     pub fn parse(payload: &HashMap<String, String>) -> Result<Self, FormErrors> {
-        Self::parse_with(payload, Encoding::Form)
+        Self::parse_with(|f| parse_form_value(f, payload.get(f.name).map(String::as_str)))
     }
 
     fn parse_with(
-        payload: &HashMap<String, String>,
-        encoding: Encoding,
+        read: impl Fn(&FieldSchema) -> Result<crate::core::SqlValue, FormError>,
     ) -> Result<Self, FormErrors> {
         let mut errors = FormErrors::default();
         let mut columns = Vec::new();
@@ -1985,8 +1966,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             if !field.accepts_input(crate::core::WriteKind::Insert) {
                 continue;
             }
-            let raw = payload.get(field.name).map(String::as_str);
-            match parse_body_value(field, raw, encoding) {
+            match read(field) {
                 Ok(value) => {
                     if let Err(bound_err) =
                         crate::core::validate_value(T::SCHEMA.table, field, &value)
@@ -2235,18 +2215,15 @@ mod model_form_tests {
         assert!(mf.columns().contains(&"body"));
     }
 
+    /// A number on a string field is refused, not stored as its text; `"42"` fits.
     #[test]
-    fn from_json_handles_numeric_values() {
-        // i64-typed fields accept both `42` and `"42"`. Use the
-        // existing Post struct: title is string-typed so cover the
-        // numeric path with a string→number-stringified round trip.
+    fn from_json_keeps_a_numbers_type() {
         let v = serde_json::json!({ "title": 42 });
-        // 42 → "42" → SqlValue::String("42") → fits a String field.
+        let err = ModelFormFor::<Post>::from_json(&v).expect_err("a number is no string");
+        assert!(!err.get("title").is_empty(), "{err:?}");
+        let v = serde_json::json!({ "title": "42" });
         let mf: ModelFormFor<Post> = ModelFormFor::<Post>::from_json(&v).expect("valid");
-        match mf.values().iter().find(|_| true).unwrap() {
-            crate::core::SqlValue::String(s) => assert_eq!(s, "42"),
-            other => panic!("expected stringified value, got {other:?}"),
-        }
+        assert_eq!(mf.values()[0], SqlValue::String("42".to_owned()));
     }
 
     #[test]

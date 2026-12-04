@@ -5,7 +5,7 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::contenttypes;
+use rustango::orm::contenttypes;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

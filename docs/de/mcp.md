@@ -67,7 +67,7 @@ MCP ist das optionale `mcp`-Feature (standardmäßig aus). Schalten Sie es ein:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.73", features = ["mcp"] }
+rustango = { version = "0.80", features = ["mcp"] }
 ```
 
 Es zieht `tenancy` (Agenten/Skills), `sse` (den Benachrichtigungsstrom),
@@ -100,11 +100,11 @@ rustango::register_mcp_tool!(
 #[derive(serde::Deserialize)]
 struct AddInput { a: i64, b: i64 }
 
-impl rustango::openapi::OpenApiSchema for AddInput {
-    fn openapi_schema() -> rustango::openapi::Schema {
-        rustango::openapi::Schema::object()
-            .property("a", rustango::openapi::Schema::integer())
-            .property("b", rustango::openapi::Schema::integer())
+impl rustango::api::openapi::OpenApiSchema for AddInput {
+    fn openapi_schema() -> rustango::api::openapi::Schema {
+        rustango::api::openapi::Schema::object()
+            .property("a", rustango::api::openapi::Schema::integer())
+            .property("b", rustango::api::openapi::Schema::integer())
             .required(["a", "b"])
     }
 }
@@ -182,7 +182,7 @@ und `ping`; ein Aufruf ohne Token erhält `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.73.0" },
+    "serverInfo": { "name": "rustango", "version": "0.80.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -214,7 +214,7 @@ create_skill_pool(&pool, "calculator", "Calculator", "does arithmetic",
                   "You are a precise calculator.", &["add".into()]).await?;
 
 // 3. Grant it to the agent in tenant "acme".
-grant_skill_pool(&pool, &rustango::tenancy::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
+grant_skill_pool(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
 Der Client tauscht sein Credential gegen ein **tenant-gepinntes, scoped JWT** an

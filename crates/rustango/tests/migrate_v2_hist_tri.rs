@@ -8,7 +8,6 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
-use rustango::audit::{self, AuditLog};
 use rustango::core::{
     CountQuery, FieldSchema, FieldType, Model as _, ModelEntry, ModelSchema, SelectQuery, SqlValue,
 };
@@ -16,8 +15,9 @@ use rustango::migrate::v2::testing::{end, session};
 use rustango::migrate::v2::{leaked_bytes, HistError, HistTable, StepCtx};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect};
 use rustango::migrate::{SchemaSnapshot, TableSnapshot};
+use rustango::orm::audit::{self, AuditLog};
 use rustango::sql::{CounterPool as _, Pool};
-use rustango::test_assertions::query_counter::assert_num_queries;
+use rustango::testkit::assertions::query_counter::assert_num_queries;
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{tri_dialect_test, Model};
 use serde_json::json;
@@ -361,8 +361,10 @@ async fn audit_rows(pool: &Pool) -> i64 {
 /// On an audited generic-M2M owner, a historical delete and update are one
 /// statement each, add no audit row and leave the junction alone.
 async fn hist_writes_on_an_audited_generic_m2m_owner(pool: &Pool) {
-    rustango::contenttypes::ensure_seeded(pool).await.unwrap();
-    rustango::contenttypes::clear_cache();
+    rustango::orm::contenttypes::ensure_seeded(pool)
+        .await
+        .unwrap();
+    rustango::orm::contenttypes::clear_cache();
     for id in 1..=2 {
         let mut a = S1Gaudited {
             id,

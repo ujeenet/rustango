@@ -67,7 +67,7 @@ errores de validación o de E/S. Ejecuta `cargo run -- --help` (o
 ## Todos los verbos
 
 Las secciones siguientes explican en detalle los verbos habituales. Esta tabla
-es la lista **completa**, tomada de los dos dispatchers (`migrate/manage/mod.rs` y
+es la lista **completa**, tomada de los dos dispatchers (`manage/migrate/mod.rs` y
 `tenancy/manage/mod.rs`) en vez de la prosa — así que un verbo que falte en la
 guía sigue siendo localizable aquí. Ejecuta `<verb> --help` para sus banderas;
 el texto de ayuda manda, esta página no.
@@ -841,7 +841,7 @@ Imprime la versión del framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.73.0
+rustango 0.80.0
 ```
 
 ### `about`
@@ -853,7 +853,7 @@ Incluye esto en los tickets de soporte cuando algo va mal.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.73.0
+  version:        0.80.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

@@ -110,7 +110,7 @@ pub(crate) async fn handle_message(
 /// then filters the shared bus, so an agent never sees another
 /// agent's or another tenant's frames. It ends at the JWT's `exp`, or
 /// within a minute of a revoke.
-pub(crate) fn sse_handler<T: Into<crate::extractors::TenantScope>>(
+pub(crate) fn sse_handler<T: Into<crate::tenancy::extractors::TenantScope>>(
     t: T,
     axum::extract::State(state): axum::extract::State<AuthedMcpState>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
@@ -122,7 +122,7 @@ pub(crate) fn sse_handler<T: Into<crate::extractors::TenantScope>>(
 }
 
 async fn sse_in(
-    t: crate::extractors::TenantScope,
+    t: crate::tenancy::extractors::TenantScope,
     jwt: std::sync::Arc<JwtLifecycle>,
     uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
@@ -134,10 +134,11 @@ async fn sse_in(
     // Accept both bearer shapes the JSON-RPC POST accepts. See
     // `auth::authenticate_bearer` for why this stream must not be
     // stricter than the endpoint next to it.
-    let ip = crate::login_throttle::ClientIp::from_parts(&extensions, &headers);
-    let Some(tenant) = crate::tenancy::TenantSlug::of(&t.org) else {
+    let ip = crate::auth::login_throttle::ClientIp::from_parts(&extensions, &headers);
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
+    jwt.bind_registry(t.registry());
     let authed = super::auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);
     let (agent, exp) = match authed.await {
         Ok(v) => v,
@@ -148,7 +149,7 @@ async fn sse_in(
         agent,
         exp.map(|exp| JwtBound { jwt, exp }),
         StreamCaps::from_env(),
-        crate::shutdown::Shutdown::from_extensions(&extensions),
+        crate::server::shutdown::Shutdown::from_extensions(&extensions),
     )
 }
 
@@ -198,7 +199,7 @@ fn open_capped(
     agent: super::McpAgent,
     token: Option<JwtBound>,
     caps: StreamCaps,
-    shutdown: crate::shutdown::Shutdown,
+    shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
     let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id, caps) else {
@@ -245,7 +246,7 @@ impl StreamCaps {
 }
 
 /// Open streams by `(tenant, agent)` and by tenant, the tenant being its
-/// [`crate::tenancy::TenantSlug::namespace`], so one tenant's count, or a
+/// [`crate::core::tenant::TenantSlug::namespace`], so one tenant's count, or a
 /// purged tenant's with the same slug, never touches another's.
 #[derive(Default)]
 struct OpenStreams {
@@ -326,7 +327,7 @@ fn agent_sse(
     token: Option<JwtBound>,
     recheck_every: Duration,
     slot: StreamSlot,
-    shutdown: crate::shutdown::Shutdown,
+    shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     use tokio::sync::broadcast::error::RecvError;
     // Own tenant's channel: another tenant's burst cannot make it lag.
@@ -364,7 +365,7 @@ fn agent_sse(
                         // A DB blip must not drop every open stream: retry next tick.
                         Err(e) => {
                             failed += 1;
-                            tracing::warn!(error = %e, failed, "mcp sse liveness re-check failed");
+                            tracing::warn!(target: "rustango::mcp::transport", error = %e, failed, "mcp sse liveness re-check failed");
                             if failed >= MAX_RECHECK_ERRORS {
                                 break;
                             }
@@ -410,7 +411,7 @@ fn jsonrpc_id_string(id: &Value) -> String {
 #[cfg(all(test, feature = "sqlite", feature = "testkit"))]
 mod tests {
     use super::*;
-    use crate::shutdown::Shutdown;
+    use crate::server::shutdown::Shutdown;
     use crate::tenancy::{create_agent_pool, rotate_agent_secret_pool};
 
     type World = (
@@ -426,14 +427,14 @@ mod tests {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
         let bot = create_agent_pool(&pool, "bot").await.unwrap();
-        let ip = crate::login_throttle::ClientIp::default();
+        let ip = crate::auth::login_throttle::ClientIp::default();
         let bearer = if raw_key {
             bot.token
         } else {
             let Ok(minted) = super::super::auth::mint_agent_jwt(
                 &jwt,
                 &pool,
-                &crate::tenancy::TenantSlug::new(1, "acme"),
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
                 "bot",
                 &bot.token,
                 &ip,
@@ -447,7 +448,7 @@ mod tests {
         let Ok((agent, exp)) = super::super::auth::authenticate_bearer_until(
             &jwt,
             &pool,
-            &crate::tenancy::TenantSlug::new(1, "acme"),
+            &crate::core::tenant::TenantSlug::new(1, "acme"),
             &bearer,
             &ip,
         )
@@ -459,7 +460,7 @@ mod tests {
     }
 
     fn jwt() -> JwtLifecycle {
-        JwtLifecycle::new(b"unit-secret-at-least-32-bytes-long!!".to_vec())
+        JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec())
     }
 
     const NO_CAP: StreamCaps = StreamCaps {
@@ -635,7 +636,7 @@ mod tests {
         use http_body_util::BodyExt as _;
         let (pool, agent, token, _) = world(jwt(), false).await;
         let own = agent.tenant_binding();
-        let heir = crate::tenancy::TenantSlug::new(own.org_id + 1, own.slug.clone());
+        let heir = crate::core::tenant::TenantSlug::new(own.org_id + 1, own.slug.clone());
         let agent_id = agent.agent_id;
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_tools_list_changed(&heir, Some(agent_id));
@@ -714,7 +715,7 @@ mod tests {
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
-        use crate::extractors::DatabaseTenantContext;
+        use crate::tenancy::extractors::DatabaseTenantContext;
         use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
         let (pool, _, _, _) = world(jwt(), false).await;
         assert!(Liveness::of(&pool, &axum::http::Extensions::new())
@@ -741,7 +742,7 @@ mod tests {
         let tenant = agent.tenant_binding();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_resources_list_changed(&tenant, None);
-        let other = crate::tenancy::TenantSlug::new(99, "other-tenant");
+        let other = crate::core::tenant::TenantSlug::new(99, "other-tenant");
         for _ in 0..1000 {
             super::super::notifications::notify_tools_list_changed(&other, None);
         }

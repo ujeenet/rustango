@@ -16,8 +16,8 @@ tenant's traffic from another's.
 > **Source:** `rustango::logging` (`setup`, `setup_for_env`, `Setup`,
 > `Rotation`, `DEFAULT_FILTER`) — the module is ungated, but every installer
 > needs the `runtime` feature. `Setup::from_settings` also needs `config`.
-> `rustango::access_log`, `rustango::tenant_log`, `rustango::tracing_layer`
-> and `rustango::request_id` need `manage`, `admin` or `tenancy`.
+> `rustango::middleware::access_log`, `rustango::middleware::tenant_log`, `rustango::middleware::tracing_layer`
+> and `rustango::middleware::request_id` need `manage`, `admin` or `tenancy`.
 >
 > **Runnable version:** the settings and defaults here are pinned by
 > [`logging_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/logging_doc.rs)
@@ -150,6 +150,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::request_timeout` | Per-request timeout |
 | `rustango::scheduler` | Cron / scheduled tasks |
 | `rustango::server` | Server boot and shutdown |
+| `rustango::session` | Session and secret key files: loaded, generated, permissions tightened |
 | `rustango::sessions` | Session store failures in `SessionLayer` |
 | `rustango::shutdown` | Signal handling and shutdown hooks |
 | `rustango::sql` | Query execution |
@@ -181,10 +182,10 @@ Console changes also go to `rustango::tenancy::operator_console::action`,
 one event per change, so `RUST_LOG=rustango::tenancy::operator_console::action=info`
 shows them alone.
 
-Those are the targets the framework names explicitly. Events that don't name
-one inherit their module path, which gives the same shape —
-`rustango::access_log` and `rustango::tracing_layer` are reachable exactly like
-the rows above.
+Those are the subsystem targets. Every other framework event pins the module
+path it was written in, which gives the same shape — `rustango::access_log` and
+`rustango::tracing_layer` are reachable exactly like the rows above, and keep
+their target when code moves.
 
 > **A target is a string, not a path.** `target: "crate::cache"` compiles
 > happily and then sits in a namespace no filter matches. Forty-eight call
@@ -366,7 +367,7 @@ daemonized process, where nothing reads stdout anyway.
 One event per completed request, with the fields an operator greps:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 
 let app = router.access_log(AccessLogLayer::default());
 ```
@@ -418,7 +419,7 @@ blank, so "no tenant" reads differently from a field that went missing.
 
 Nothing to wire: `ChainResolver` publishes the identity when it resolves one,
 and the access log reads it back. The mechanism is
-[`rustango::tenant_log`](https://docs.rs/rustango/latest/rustango/tenant_log/),
+[`rustango::middleware::tenant_log`](https://docs.rs/rustango/latest/rustango/middleware/tenant_log/),
 a per-request slot that exists because tenant identity lives in an extractor —
 inside the handler, below the middleware that needs to log it.
 
@@ -426,7 +427,7 @@ The slug is operator-chosen and is often the customer's name. When logs leave
 your infrastructure, label by id instead:
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, TenantField};
+use rustango::middleware::access_log::{AccessLogLayer, TenantField};
 
 AccessLogLayer::default().tenant_field(TenantField::Id)     // tenant=42
 AccessLogLayer::default().tenant_field(TenantField::Both)   // tenant=acme#42
@@ -444,7 +445,7 @@ AccessLogLayer::default().tenant_field(TenantField::Off)    // tenant=-
 so a collector needs no attribute-renaming rules:
 
 ```rust,ignore
-use rustango::tracing_layer::TracingLayer;
+use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceBuilder;
 
 let app = ServiceBuilder::new().layer(TracingLayer::new()).service(router);

@@ -29,10 +29,7 @@
 //!
 //! Each CRUD method now ships under a **bare name** (`all`, `add`,
 //! `remove`, `set`, `clear`, `contains`) that takes a `&Pool` and
-//! dispatches per-backend through [`crate::sql::Pool`]. The legacy
-//! `_pool` aliases (`all_pool` etc.) stay as `#[deprecated]`
-//! forwarders so existing call sites still compile — they emit one
-//! warning each and will be removed in a future major version.
+//! dispatches per-backend through [`crate::sql::Pool`].
 //!
 //! The pre-#891 `&PgPool`-typed wrappers (`fn all(&self, &PgPool)`
 //! etc.) have been removed; the v0.34-era source-compat window
@@ -107,7 +104,7 @@ impl M2MManager {
         // (#1208) — these statements were unconditional while the module is not.
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Add,
+            crate::orm::signals::m2m::M2mAction::Add,
             src,
             vec![dst.clone()],
             SetDiff {
@@ -134,7 +131,7 @@ impl M2MManager {
         // #410 — fire m2m_changed after successful junction-row remove.
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Remove,
+            crate::orm::signals::m2m::M2mAction::Remove,
             src,
             vec![dst.clone()],
             SetDiff {
@@ -164,7 +161,7 @@ impl M2MManager {
         let locks = self.source_locks(&src);
         if locks.is_empty() {
             tracing::warn!(
-                through = self.through,
+                target: "rustango::sql::m2m", through = self.through,
                 src_col = self.src_col,
                 "M2M set: no registered source model, so concurrent sets are not serialized"
             );
@@ -185,7 +182,7 @@ impl M2MManager {
         };
         // `dst_pks` is the new full set (may be empty when `set([])` was called).
         #[cfg(feature = "signals")]
-        self.signal(crate::signals::m2m::M2mAction::Set, src, dsts, diff)
+        self.signal(crate::orm::signals::m2m::M2mAction::Set, src, dsts, diff)
             .await;
         #[cfg(not(feature = "signals"))]
         let _ = diff;
@@ -204,7 +201,7 @@ impl M2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Clear,
+            crate::orm::signals::m2m::M2mAction::Clear,
             src,
             Vec::new(),
             SetDiff::default(),
@@ -236,12 +233,12 @@ impl M2MManager {
     #[cfg(feature = "signals")]
     async fn signal(
         &self,
-        action: crate::signals::m2m::M2mAction,
+        action: crate::orm::signals::m2m::M2mAction,
         src: SqlValue,
         dst_pks: Vec<SqlValue>,
         diff: SetDiff,
     ) {
-        let ctx = crate::signals::m2m::M2mChangedContext::new(
+        let ctx = crate::orm::signals::m2m::M2mChangedContext::new(
             action,
             self.through,
             self.src_col,
@@ -250,7 +247,7 @@ impl M2MManager {
             dst_pks,
         )
         .with_diff(diff.added, diff.removed);
-        crate::signals::m2m::send_m2m_changed(ctx).await;
+        crate::orm::signals::m2m::send_m2m_changed(ctx).await;
     }
 
     /// The manager does not name its source (a new pub field would break
@@ -658,7 +655,7 @@ fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
 /// junction (`taggables(tag_id, taggable_id, taggable_type)`) and one
 /// related set (`Tag`). Every query is scoped to the owning model's
 /// `content_type_id`, resolved from [`Self::src_schema`] via
-/// [`crate::contenttypes::ContentType::get_for_schema`] (cached).
+/// [`crate::orm::contenttypes::ContentType::get_for_schema`] (cached).
 ///
 /// The `content_type_id` column is bound as an `i64`; a non-integer one is
 /// not supported yet (#2050).
@@ -703,7 +700,7 @@ pub(crate) fn generic_m2m_links(query: &DeleteQuery) -> Vec<DeleteQuery> {
     };
     let app = model.resolved_app_label().unwrap_or("project");
     let name = owner.name.to_ascii_lowercase();
-    let ct = <crate::contenttypes::ContentType as crate::core::Model>::SCHEMA;
+    let ct = <crate::orm::contenttypes::ContentType as crate::core::Model>::SCHEMA;
     let mut ct_ids = SelectQuery::new(ct).where_clause(WhereExpr::and_predicates(vec![
         eq("app_label", SqlValue::String(app.to_owned())),
         eq("model_name", SqlValue::String(name)),
@@ -769,7 +766,7 @@ impl GenericM2MManager {
     /// Resolve the owning model's `content_type_id`, erroring clearly
     /// when the content type hasn't been seeded.
     async fn ct_id(&self, pool: &Pool) -> Result<i64, ExecError> {
-        crate::contenttypes::ContentType::get_for_schema(pool, self.src_schema)
+        crate::orm::contenttypes::ContentType::get_for_schema(pool, self.src_schema)
             .await?
             .and_then(|ct| ct.id.get().copied())
             .ok_or(ExecError::ContentTypeNotRegistered {
@@ -786,12 +783,12 @@ impl GenericM2MManager {
     #[cfg(feature = "signals")]
     async fn signal(
         &self,
-        action: crate::signals::m2m::M2mAction,
+        action: crate::orm::signals::m2m::M2mAction,
         ct: i64,
         dst_pks: Vec<SqlValue>,
         diff: SetDiff,
     ) {
-        let ctx = crate::signals::m2m::M2mChangedContext::new(
+        let ctx = crate::orm::signals::m2m::M2mChangedContext::new(
             action,
             self.through,
             self.pk_col,
@@ -801,7 +798,7 @@ impl GenericM2MManager {
         )
         .with_content_type(ct)
         .with_diff(diff.added, diff.removed);
-        crate::signals::m2m::send_m2m_changed(ctx).await;
+        crate::orm::signals::m2m::send_m2m_changed(ctx).await;
     }
 
     /// Related PKs linked to this instance (scoped to its content type),
@@ -834,7 +831,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Add,
+            crate::orm::signals::m2m::M2mAction::Add,
             ct,
             vec![dst.clone()],
             SetDiff {
@@ -861,7 +858,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Remove,
+            crate::orm::signals::m2m::M2mAction::Remove,
             ct,
             vec![dst.clone()],
             SetDiff {
@@ -917,7 +914,7 @@ impl GenericM2MManager {
             return Ok(());
         };
         #[cfg(feature = "signals")]
-        self.signal(crate::signals::m2m::M2mAction::Set, ct, dsts, diff)
+        self.signal(crate::orm::signals::m2m::M2mAction::Set, ct, dsts, diff)
             .await;
         #[cfg(not(feature = "signals"))]
         let _ = (ct, diff);
@@ -935,7 +932,7 @@ impl GenericM2MManager {
         }
         #[cfg(feature = "signals")]
         self.signal(
-            crate::signals::m2m::M2mAction::Clear,
+            crate::orm::signals::m2m::M2mAction::Clear,
             ct,
             Vec::new(),
             SetDiff::default(),

@@ -38,8 +38,8 @@ tenancy = ["orm/tenancy"]
 #
 # This crate intentionally declares ZERO direct deps on
 # `serde` / `serde_json` / `tracing` — every macro emit that used
-# to need them now routes through `rustango::__serde` /
-# `__serde_json` / `__tracing` (#142 follow-up). If a regression
+# to need them now routes through `rustango::__rt::serde` /
+# `__rt::serde_json` / `__rt::tracing`. If a regression
 # re-introduces a hardcoded `::serde::...` etc. emit, this
 # crate's build will break, which is the whole point of keeping
 # it here.
@@ -48,12 +48,10 @@ tenancy = ["orm/tenancy"]
 # - `chrono` — referenced in user-typed struct fields
 #   (`pub created_at: chrono::DateTime<chrono::Utc>`); not just
 #   macro-emitted. Real apps using DateTime columns need chrono
-#   as a direct dep anyway. The macro-side `__chrono` re-export
-#   still removes the dep requirement when the user only uses
-#   chrono via the macro's `auto_now` write paths.
+#   as a direct dep anyway.
 # - `sqlx` — still emitted as `#root::sql::sqlx::...` so routed
 #   through orm — no direct dep needed.
-# - `uuid` — routed through `__uuid` — no direct dep needed.
+# - `uuid` — routed through `__rt::uuid` — no direct dep needed.
 # - `rust_decimal` — 1 site; not yet routed (future follow-up).
-orm = { package = "rustango", path = "../rustango", version = "0.73.0" }
+orm = { package = "rustango", path = "../rustango", version = "0.80.0" }
 chrono = { workspace = true }

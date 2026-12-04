@@ -186,7 +186,7 @@ Puedes **mezclar las tres** en un mismo queryset.
 
 ```rust
 use axum::http::StatusCode;
-use rustango::api_errors::ApiError;
+use rustango::http::api_errors::ApiError;
 
 async fn handler() -> Result<Json<Post>, ApiError> {
     let post = Post::objects().find(1, &pool).await
@@ -291,7 +291,7 @@ backend: `default-features = false, features = ["batteries", "sqlite"]`. La alte
 Para adelgazar un binario que no necesita todo, desactiva los valores por defecto y lista solo lo que uses:
 
 ```toml
-rustango = { version = "0.73", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

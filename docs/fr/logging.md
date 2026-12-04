@@ -18,8 +18,8 @@ comment distinguer le trafic d'un locataire de celui d'un autre.
 > **Source :** `rustango::logging` (`setup`, `setup_for_env`, `Setup`,
 > `Rotation`, `DEFAULT_FILTER`) — le module n'est pas derrière une feature, mais
 > chaque installateur requiert la feature `runtime`. `Setup::from_settings`
-> requiert en plus `config`. `rustango::access_log`, `rustango::tenant_log`,
-> `rustango::tracing_layer` et `rustango::request_id` requièrent `manage`,
+> requiert en plus `config`. `rustango::middleware::access_log`, `rustango::middleware::tenant_log`,
+> `rustango::middleware::tracing_layer` et `rustango::middleware::request_id` requièrent `manage`,
 > `admin` **ou** `tenancy`.
 >
 > **Version exécutable :** les réglages et valeurs par défaut présentés ici sont
@@ -157,6 +157,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::request_timeout` | Délai par requête |
 | `rustango::scheduler` | Cron / tâches planifiées |
 | `rustango::server` | Démarrage et arrêt du serveur |
+| `rustango::session` | Fichiers de clé de session et secrets : chargés, générés, droits resserrés |
 | `rustango::sessions` | Échecs du stockage de sessions dans `SessionLayer` |
 | `rustango::shutdown` | Gestion des signaux et hooks d'arrêt |
 | `rustango::sql` | Exécution des requêtes |
@@ -188,10 +189,10 @@ Les modifications faites dans la console vont aussi vers
 `rustango::tenancy::operator_console::action`, un événement par modification ;
 `RUST_LOG=rustango::tenancy::operator_console::action=info` les montre seules.
 
-Ce sont les targets que le framework nomme explicitement. Les événements qui
-n'en nomment aucun héritent de leur chemin de module, ce qui donne la même forme
-— `rustango::access_log` et `rustango::tracing_layer` s'atteignent exactement
-comme les lignes ci-dessus.
+Ce sont les targets de sous-système. Les autres événements du framework fixent
+le chemin de module où ils sont écrits, ce qui donne la même forme —
+`rustango::access_log` et `rustango::tracing_layer` s'atteignent exactement
+comme les lignes ci-dessus, et gardent leur target quand le code bouge.
 
 > **Un target est une chaîne, pas un chemin.** `target: "crate::cache"` compile
 > sans broncher puis se retrouve dans un espace de noms qu'aucun filtre ne
@@ -379,7 +380,7 @@ de toute façon.
 Un événement par requête terminée, avec les champs qu'un exploitant recherche :
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 
 let app = router.access_log(AccessLogLayer::default());
 ```
@@ -433,7 +434,7 @@ bien que « pas de locataire » se lit différemment d'un champ qui s'est perdu.
 
 Rien à câbler : `ChainResolver` publie l'identité dès qu'il en résout une, et le
 journal d'accès la relit. Le mécanisme est
-[`rustango::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenant_log.rs),
+[`rustango::middleware::tenant_log`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/middleware/tenant_log.rs),
 un emplacement par requête, nécessaire parce que l'identité du locataire vit
 dans un extracteur — à l'intérieur du handler, sous le middleware qui a besoin
 de la journaliser.
@@ -442,7 +443,7 @@ Le slug est choisi par l'exploitant et c'est souvent le nom du client. Quand les
 logs quittent votre infrastructure, étiquetez plutôt par identifiant :
 
 ```rust,ignore
-use rustango::access_log::{AccessLogLayer, TenantField};
+use rustango::middleware::access_log::{AccessLogLayer, TenantField};
 
 AccessLogLayer::default().tenant_field(TenantField::Id)     // tenant=42
 AccessLogLayer::default().tenant_field(TenantField::Both)   // tenant=acme#42
@@ -460,7 +461,7 @@ AccessLogLayer::default().tenant_field(TenantField::Off)    // tenant=-
 si bien qu'un collecteur n'a besoin d'aucune règle de renommage d'attributs :
 
 ```rust,ignore
-use rustango::tracing_layer::TracingLayer;
+use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceBuilder;
 
 let app = ServiceBuilder::new().layer(TracingLayer::new()).service(router);

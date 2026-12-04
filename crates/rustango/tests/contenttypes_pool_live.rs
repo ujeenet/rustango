@@ -11,7 +11,7 @@
 
 #![cfg(feature = "sqlite")]
 
-use rustango::contenttypes::{self, ContentType};
+use rustango::orm::contenttypes::{self, ContentType};
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
@@ -182,7 +182,7 @@ async fn all_pool_returns_seeded_rows_alphabetically() {
 async fn for_target_pool_constructs_generic_fk_on_sqlite() {
     let pool = sqlite_pool().await;
     contenttypes::ensure_seeded(&pool).await.expect("seed");
-    let gfk = rustango::contenttypes::GenericForeignKey::for_target::<Post>(&pool, 42)
+    let gfk = rustango::orm::contenttypes::GenericForeignKey::for_target::<Post>(&pool, 42)
         .await
         .expect("for_target_pool");
     assert_eq!(gfk.object_pk, 42);

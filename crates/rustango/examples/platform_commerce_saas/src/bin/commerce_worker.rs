@@ -54,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(tenants = queues.slugs().len(), "worker draining");
 
     // SIGINT *and* SIGTERM — `docker stop` sends the latter (#1409).
-    rustango::shutdown::shutdown_signal().await;
+    rustango::server::shutdown::shutdown_signal().await;
 
     tracing::info!("signal received, draining every tenant's queue");
     supervisor::shutdown_all(&queues).await;

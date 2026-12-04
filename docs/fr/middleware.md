@@ -12,7 +12,7 @@ votre routeur.
 
 > **Source :** le middleware est bâti sur [`tower::Layer`](https://docs.rs/tower) +
 > `axum::middleware::from_fn`. Les composants intégrés se répartissent dans
-> `rustango::{access_log, rate_limit, cors, security_headers, request_id, …}`,
+> `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > plus `rustango::forms::csrf` (la feature `csrf`) et `rustango::i18n`
 > (`middleware::LocaleMiddleware`, `timezone`). La plupart sont activés par
 > défaut.
@@ -55,7 +55,7 @@ Il existe deux formes, et vous utiliserez les deux :
    pas :
 
    ```rust
-   use rustango::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
+   use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt};
 
    // La méthode RouterExt est la seule forme — le nom finit par `Layer`, mais
    // le type n'implémente pas `tower::Layer`.
@@ -337,7 +337,7 @@ Referrer-Policy, et une Content-Security-Policy optionnelle — sur chaque
 réponse, en une ligne.
 
 ```rust
-use rustango::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 
 let app = Router::new()
     .route("/", get(|| async { "ok" }))
@@ -449,7 +449,7 @@ Optez pour un **`tower::Layer`** complet lorsque le middleware est réutilisable
 et configurable — quand vous le distribueriez comme partie d'une bibliothèque.
 Le pattern est une petite structure `Layer` qui construit un `Service`, plus
 (par convention) un trait d'extension `…RouterExt` pour le one-liner.
-`rustango::request_id` est la plus petite référence complète à copier :
+`rustango::middleware::request_id` est la plus petite référence complète à copier :
 
 - `RequestIdLayer` — le layer configurable (`::default()`, `.always_generate()`),
 - `RequestId` — un extracteur `FromRequestParts` pour que les handlers puissent

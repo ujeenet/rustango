@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
+use rustango::auth::login_throttle::{ClientIp, LoginLimits, LoginScope, LoginThrottle};
 use rustango::cache::{BoxedCache, DatabaseCache};
-use rustango::login_throttle::{ClientIp, LoginLimits, LoginScope, LoginThrottle};
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
 

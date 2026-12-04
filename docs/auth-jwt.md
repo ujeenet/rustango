@@ -2,13 +2,13 @@
 
 A JSON Web Token is a **stateless** credential: a signed, self-contained string
 the client sends on every request, that your server verifies with a secret —
-no per-request database or cache lookup. **Rustango**'s `rustango::jwt` module is
+no per-request database or cache lookup. **Rustango**'s `rustango::auth::jwt` module is
 the minimal building block: `encode` to sign claims, `decode` to verify and read
 them back, HS256 under the hood.
 
 [![Standalone JWT in Rustango: Claims carry sub/exp/custom fields, encode() signs with a shared secret, decode() verifies signature + expiry](img/auth-jwt.png)](img/auth-jwt.png)
 
-> **Source:** `rustango::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
+> **Source:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
 > `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (on by default).
 > For a batteries-included access+refresh **API** with revocation, see
 > [JWT auth API](auth-jwt-api.md).
@@ -36,7 +36,7 @@ them back, HS256 under the hood.
 ## Quick start
 
 ```rust
-use rustango::jwt::{Claims, encode, decode};
+use rustango::auth::jwt::{Claims, encode, decode};
 use std::time::Duration;
 
 // HS256 is symmetric — the same secret signs and verifies. Must be >= 32 bytes.
@@ -56,7 +56,7 @@ let roles: Vec<String> = verified.get("roles").unwrap();
 
 ## When to use standalone JWT
 
-Reach for `rustango::jwt` when you want a plain signed token and will handle the
+Reach for `rustango::auth::jwt` when you want a plain signed token and will handle the
 lifecycle yourself:
 
 - **Magic-link / one-time tokens** — a few claims (user id, purpose, short `exp`).
@@ -106,7 +106,7 @@ missing or wrong-typed claim).
 ## Verifying a token
 
 ```rust
-use rustango::jwt::{decode, JwtError};
+use rustango::auth::jwt::{decode, JwtError};
 
 match decode(&token, secret) {
     Ok(claims) => { /* trust claims.subject() etc. */ }
@@ -175,7 +175,7 @@ expiry — useful only to peek at a claim (e.g. a key id) so you can pick the ri
 secret, then call `decode` for real.
 
 ```rust
-let peek = rustango::jwt::decode_unverified(&token)?;   // NOT trusted
+let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NOT trusted
 let kid = peek.get::<String>("kid");
 // ... look up the secret for `kid`, then verify properly:
 let claims = decode(&token, &resolved_secret)?;

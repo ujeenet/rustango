@@ -1,0 +1,4 @@
+# The macros crate's clippy settings: the length cap the split keeps to, and
+# the database and spec names its docs use as words.
+too-many-lines-threshold = 300
+doc-valid-idents = ["MySQL", "SQLite", "PostgreSQL", "PostGIS", "OpenAPI", "UUIDv4", "UUIDv7", "SeaORM", ".."]

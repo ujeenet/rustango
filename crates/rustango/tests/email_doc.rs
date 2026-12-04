@@ -148,7 +148,7 @@ mod queued_app {
 
         use axum::{http::StatusCode, routing::post, Extension, Json, Router};
         use rustango::email::Email;
-        use rustango::email_jobs::dispatch_email;
+        use rustango::email::jobs::dispatch_email;
         use rustango::jobs::{InMemoryJobQueue, JobError};
         use serde::Deserialize;
 
@@ -224,14 +224,14 @@ mod queued_main {
     use super::queued_app as myblog;
     use super::urls;
     use std::sync::Arc;
-    use rustango::email_jobs::{register_email_job, EmailJobConfig};
+    use rustango::email::jobs::{register_email_job, EmailJobConfig};
     use rustango::jobs::{InMemoryJobQueue, JobQueue};
 
     async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // doc-snippet:start
         // src/main.rs, inside run(). Add at the top of the file:
         //   use std::sync::Arc;
-        //   use rustango::email_jobs::{register_email_job, EmailJobConfig};
+        //   use rustango::email::jobs::{register_email_job, EmailJobConfig};
         //   use rustango::jobs::{InMemoryJobQueue, JobQueue};
         let _ = dotenvy::dotenv();
         let loaded = rustango::config::Settings::load_from_env();
@@ -264,7 +264,7 @@ mod queued_main {
 #[rustfmt::skip]
 async fn render_welcome(mailer: rustango::email::BoxedMailer) -> Result<(), Box<dyn std::error::Error>> {
     // doc-snippet:start
-    use rustango::email_templates::EmailRenderer;
+    use rustango::email::templates::EmailRenderer;
     use tera::Context;
 
     // Once, at boot. Share it with handlers as Arc<EmailRenderer>, like the mailer.
@@ -319,7 +319,7 @@ async fn the_contact_handler_sends_through_the_extension_mailer() {
 #[tokio::test]
 async fn the_queued_contact_handler_answers_at_once_and_a_worker_sends() {
     use axum::http::StatusCode;
-    use rustango::email_jobs::{register_email_job, EmailJobConfig};
+    use rustango::email::jobs::{register_email_job, EmailJobConfig};
     use rustango::jobs::{InMemoryJobQueue, JobQueue};
 
     let mailer = std::sync::Arc::new(InMemoryMailer::new());

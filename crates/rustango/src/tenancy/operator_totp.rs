@@ -7,8 +7,8 @@
 //! sign-in) creates it, so it never joins the migration graph.
 
 use crate::admin::totp_store::{self as store, DeviceTable, Stored};
+use crate::auth::totp::TotpSecret;
 use crate::sql::{ExecError, Pool};
-use crate::totp::TotpSecret;
 use crate::Model;
 
 /// One operator's TOTP device. `confirmed = false` is an enrollment not
@@ -16,6 +16,7 @@ use crate::Model;
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_operator_totp",
+    app = "tenancy",
     access = "never",
     managed = false,
     scope = "registry"
@@ -74,7 +75,7 @@ impl DeviceTable for OperatorTotp {
     const PENDING: &'static str = "pending_secret";
 
     fn seal(owner: i64, secret: &TotpSecret) -> Result<String, ExecError> {
-        crate::aead::encrypt(&secret.0, &aad(owner))
+        crate::crypto::aead::encrypt(&secret.0, &aad(owner))
             .map(|b64| format!("{SEALED_V1}{b64}"))
             .map_err(|_| {
                 ExecError::Driver(sqlx::Error::Configuration(
@@ -85,8 +86,8 @@ impl DeviceTable for OperatorTotp {
 
     fn open(owner: i64, stored: &str) -> Option<TotpSecret> {
         let b64 = stored.strip_prefix(SEALED_V1)?;
-        let bytes = crate::aead::decrypt(b64, &aad(owner)).ok()?;
-        (bytes.len() >= crate::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
+        let bytes = crate::crypto::aead::decrypt(b64, &aad(owner)).ok()?;
+        (bytes.len() >= crate::auth::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
     }
 
     fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send {
@@ -98,8 +99,9 @@ impl DeviceTable for OperatorTotp {
 /// current key, for `reseal-tenant-secrets`.
 pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
     let b64 = stored.strip_prefix(SEALED_V1).ok_or("not a sealed value")?;
-    let plain = crate::aead::decrypt(b64, &aad(operator_id)).map_err(|e| format!("{e:?}"))?;
-    crate::aead::encrypt(&plain, &aad(operator_id))
+    let plain =
+        crate::crypto::aead::decrypt(b64, &aad(operator_id)).map_err(|e| format!("{e:?}"))?;
+    crate::crypto::aead::encrypt(&plain, &aad(operator_id))
         .map(|b64| format!("{SEALED_V1}{b64}"))
         .map_err(|e| format!("cannot seal: {e:?}"))
 }
@@ -186,7 +188,7 @@ pub(crate) async fn reset(
 ) -> Result<u64, ExecError> {
     let id = operator.id.require()?;
     // Sessions end first, so a retry after a failed write still ends them.
-    crate::session::revoke_sessions::<crate::tenancy::auth::Operator>(
+    crate::auth::signed_cookie::revoke_sessions::<crate::tenancy::auth::Operator>(
         pool,
         id,
         operator.sessions_revoked_at,

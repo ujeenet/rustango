@@ -264,7 +264,7 @@ async fn hidden_child_is_not_rendered_or_written(pool: &Pool) {
 /// A non-superuser create that sets a locked NOT NULL field is a 403,
 /// single or bulk, and writes nothing.
 async fn viewset_create_with_a_locked_required_field_is_forbidden(pool: &Pool) {
-    let app = rustango::viewset::ViewSet::for_model(
+    let app = rustango::api::viewset::ViewSet::for_model(
         <Key as rustango::core::Model>::SCHEMA,
         &["id", "owner_id", "label"],
     )

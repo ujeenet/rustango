@@ -48,7 +48,7 @@ where
             if skip {
                 return Ok(None);
             }
-            crate::sso::lifecycle::deactivate_idle(&pool, Some(&registry))
+            crate::auth::sso::lifecycle::deactivate_idle(&pool, Some(&registry))
                 .await
                 .map(Some)
         }

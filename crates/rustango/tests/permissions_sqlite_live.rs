@@ -12,13 +12,13 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::sql::{sqlx, Auto, Pool};
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, clear_user_perm_pool, create_role_pool, get_or_create_role_pool,
     grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool, has_perm_pool, remove_role_pool,
     revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool,
-    user_roles_qs_pool,
+    user_roles_qs_pool, UserId,
 };
+use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -46,7 +46,7 @@ async fn sqlite_pool() -> Pool {
     pool
 }
 
-async fn make_user(pool: &Pool, name: &str) -> i64 {
+async fn make_user(pool: &Pool, name: &str) -> UserId {
     let Pool::Sqlite(sq) = pool else {
         unreachable!()
     };
@@ -63,7 +63,7 @@ async fn make_user(pool: &Pool, name: &str) -> i64 {
         .fetch_one(sq)
         .await
         .expect("fetch id");
-    id
+    UserId::new(id)
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn deactivated_user_with_role_grant_has_no_perm() {
         unreachable!()
     };
     sqlx::query("UPDATE rustango_users SET active = 0 WHERE id = ?")
-        .bind(uid)
+        .bind(uid.get())
         .execute(sq)
         .await
         .expect("deactivate");
@@ -325,32 +325,32 @@ async fn typed_facade_has_perm_for_model_pool_routes_through_codename() {
     let role_id = create_role_pool("typed", "", &pool).await.expect("role");
     // Build the codename via the typed facade's helper, grant via the
     // string codename, verify the typed lookup matches.
-    let codename = rustango::permissions::codename_for::<Post>("change");
+    let codename = rustango::auth::permissions::codename_for::<Post>("change");
     assert_eq!(codename, "perm_sqlite_blog_post.change");
     grant_role_perm_pool(role_id, &codename, &pool)
         .await
         .expect("grant");
     assign_role_pool(uid, role_id, &pool).await.expect("assign");
 
-    let ok = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool)
+    let ok = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool)
         .await
         .expect("has_perm_for_model_pool");
     assert!(ok, "typed facade should agree with raw codename lookup");
 
     // Same shape for grant + revoke.
     let role2 = create_role_pool("typed2", "", &pool).await.expect("role2");
-    rustango::permissions::grant_role_perm_for_model_pool::<Post>(role2, "delete", &pool)
+    rustango::auth::permissions::grant_role_perm_for_model_pool::<Post>(role2, "delete", &pool)
         .await
         .expect("grant typed");
     assign_role_pool(uid, role2, &pool).await.expect("assign 2");
-    let ok = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "delete", &pool)
+    let ok = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "delete", &pool)
         .await
         .expect("has typed delete");
     assert!(ok);
-    rustango::permissions::revoke_role_perm_for_model_pool::<Post>(role2, "delete", &pool)
+    rustango::auth::permissions::revoke_role_perm_for_model_pool::<Post>(role2, "delete", &pool)
         .await
         .expect("revoke typed");
-    let gone = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "delete", &pool)
+    let gone = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "delete", &pool)
         .await
         .expect("has typed delete after revoke");
     assert!(!gone, "after typed revoke the perm should be gone");
@@ -365,28 +365,29 @@ async fn typed_facade_set_and_clear_user_perm_for_model_pool() {
     let uid = make_user(&pool, "ivy_set_clear_typed").await;
 
     // Explicit grant via the typed facade.
-    rustango::permissions::set_user_perm_for_model_pool::<Post>(uid, "approve", true, &pool)
+    rustango::auth::permissions::set_user_perm_for_model_pool::<Post>(uid, "approve", true, &pool)
         .await
         .expect("set_user_perm_for_model_pool grant");
-    let ok = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
+    let ok = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
         .await
         .expect("has after grant");
     assert!(ok, "typed grant should win when no role denies");
 
     // Flip to denial.
-    rustango::permissions::set_user_perm_for_model_pool::<Post>(uid, "approve", false, &pool)
+    rustango::auth::permissions::set_user_perm_for_model_pool::<Post>(uid, "approve", false, &pool)
         .await
         .expect("set_user_perm_for_model_pool deny");
-    let denied = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
-        .await
-        .expect("has after deny");
+    let denied =
+        rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
+            .await
+            .expect("has after deny");
     assert!(!denied, "explicit denial should flip the answer");
 
     // Clear via typed facade.
-    rustango::permissions::clear_user_perm_for_model_pool::<Post>(uid, "approve", &pool)
+    rustango::auth::permissions::clear_user_perm_for_model_pool::<Post>(uid, "approve", &pool)
         .await
         .expect("clear_user_perm_for_model_pool");
-    let gone = rustango::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
+    let gone = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "approve", &pool)
         .await
         .expect("has after clear");
     assert!(!gone, "after clear with no role, user has no perm");
@@ -399,7 +400,7 @@ async fn auto_create_permissions_pool_seeds_codenames_on_sqlite() {
     // for every `(table, action)` pair from every `#[derive(Model)]`
     // that opts into permissions. Idempotent — re-running is a no-op.
     let pool = sqlite_pool().await;
-    rustango::tenancy::permissions::auto_create_permissions_pool(&pool)
+    rustango::auth::permissions::auto_create_permissions_pool(&pool)
         .await
         .expect("auto_create_permissions_pool");
     // Spot-check: the four CRUD codenames for the local Post model
@@ -422,7 +423,7 @@ async fn auto_create_permissions_pool_seeds_codenames_on_sqlite() {
         .fetch_one(sq)
         .await
         .expect("count before");
-    rustango::tenancy::permissions::auto_create_permissions_pool(&pool)
+    rustango::auth::permissions::auto_create_permissions_pool(&pool)
         .await
         .expect("idempotent second call");
     let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rustango_permissions")

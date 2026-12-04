@@ -34,7 +34,7 @@ async fn build_pool() -> Pool {
     )
     .await
     .expect("create");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     pool

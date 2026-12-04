@@ -5,7 +5,7 @@
 //! checks (`FieldType` vs `SqlValue`) live elsewhere.
 
 use super::{FieldSchema, QueryError, SqlValue};
-use crate::validators::{self as v, ValidationError};
+use crate::core::validators::{self as v, ValidationError};
 
 /// Check one bound value against the rules declared on its field.
 ///

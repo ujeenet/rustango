@@ -479,8 +479,8 @@ async fn own_extra_hosts_are_not_a_clash_and_case_is_ignored() {
 /// database, or tenant migrations run over the registry.
 #[tokio::test]
 async fn no_path_points_a_tenant_at_the_registry_database() {
+    use rustango::core::tenant::{BackendKind, StorageMode};
     use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-    use rustango::tenancy::{BackendKind, StorageMode};
     let b = boot().await;
     b.tenant("acme").await;
     let registry = b.url.replace("?mode=rwc", "");

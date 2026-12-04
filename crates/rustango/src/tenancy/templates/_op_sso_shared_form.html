@@ -24,7 +24,7 @@
       <th><label for="sso_kind">{{ label.kind }}</label></th>
       <td>
         <select id="sso_kind" name="kind">
-          {% for k in kinds %}<option value="{{ k.0 }}"{% if f.kind == k.0 %} selected{% endif %}>{{ k.1 }}</option>{% endfor %}
+          {% for k in kinds %}<option value="{{ k[0] }}"{% if f.kind == k[0] %} selected{% endif %}>{{ k[1] }}</option>{% endfor %}
         </select>
         <div class="field-helper">{{ help.kind | help_html | safe }}</div>
         {% if not creating %}<div class="field-helper">Changing the kind or issuer URL unlinks the users who signed in through this provider.</div>{% endif %}

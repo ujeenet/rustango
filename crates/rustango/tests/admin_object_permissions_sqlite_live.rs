@@ -176,7 +176,7 @@ async fn bulk_pool(deleted: bool) -> Pool {
     )
     .await
     .expect("create");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     let at = if deleted {
@@ -223,7 +223,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1&_selected=2";
     assert_eq!(run_action(&pool, form).await, StatusCode::FORBIDDEN);
     assert_eq!(live_ids(&pool).await, vec![1, 2], "nothing deleted");
-    let audit = rustango::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
     assert!(
         audit.unwrap().is_empty(),
         "a refused action writes no audit row"
@@ -232,7 +232,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1";
     assert_eq!(run_action(&pool, form).await, StatusCode::SEE_OTHER);
     assert_eq!(live_ids(&pool).await, vec![2]);
-    let audit = rustango::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
     assert_eq!(audit.unwrap().len(), 1, "the allowed delete is audited");
 }
 
@@ -301,21 +301,21 @@ pub struct OpCtx {
 }
 
 /// The actor each `view` hook call saw; owner 7's rows are hidden.
-static HOOK_ACTORS: std::sync::Mutex<Vec<rustango::object_permissions::Actor>> =
+static HOOK_ACTORS: std::sync::Mutex<Vec<rustango::auth::object_permissions::Actor>> =
     std::sync::Mutex::new(Vec::new());
 
 fn ctx_view(parts: &axum::http::request::Parts, row: Option<&Value>) -> bool {
     HOOK_ACTORS
         .lock()
         .unwrap()
-        .push(rustango::object_permissions::Actor::of(parts));
+        .push(rustango::auth::object_permissions::Actor::of(parts));
     row.and_then(|r| r.get("owner_id").and_then(Value::as_i64)) != Some(7)
 }
 rustango::register_object_permission!("op_ctx", "view", ctx_view);
 
 type CtxSeen = (
     Vec<rustango::core::SqlValue>,
-    rustango::object_permissions::Actor,
+    rustango::auth::object_permissions::Actor,
     String,
     String,
     Option<std::net::IpAddr>,
@@ -379,7 +379,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
         !hooks.is_empty() && hooks.iter().all(|a| a == actor),
         "{hooks:?} vs {actor:?}"
     );
-    assert_eq!(actor, &rustango::object_permissions::Actor::OpenAdmin);
+    assert_eq!(actor, &rustango::auth::object_permissions::Actor::OpenAdmin);
     assert_eq!(
         (method.as_str(), path.as_str()),
         ("POST", "/op_ctx/__action")
@@ -493,7 +493,7 @@ async fn run_purge(perms: Option<&[&str]>, form: &'static str) -> StatusCode {
     rustango::sql::raw_execute_pool(&pool, "INSERT INTO op_purge (id) VALUES (1)", Vec::new())
         .await
         .expect("seed");
-    rustango::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table_pool(&pool)
         .await
         .expect("audit table");
     let mut b = rustango::admin::Builder::new(pool)
@@ -568,8 +568,8 @@ pub struct OpShared {
 
 /// Visible only when the request is marked as no tenant's.
 fn only_global(parts: &axum::http::request::Parts, _row: Option<&Value>) -> bool {
-    rustango::tenancy::RequestTenant::get(&parts.extensions)
-        == Some(&rustango::tenancy::RequestTenant::Global)
+    rustango::core::tenant::RequestTenant::get(&parts.extensions)
+        == Some(&rustango::core::tenant::RequestTenant::Global)
 }
 rustango::register_object_permission!("op_shared", "view", only_global);
 
@@ -596,8 +596,8 @@ async fn the_fixed_pool_admin_is_no_tenants() {
     let app = build_app(pool).layer(axum::middleware::from_fn(
         |mut req: Request<Body>, next: axum::middleware::Next| async move {
             req.extensions_mut()
-                .insert(rustango::tenancy::RequestTenant::Tenant(
-                    rustango::tenancy::TenantSlug::new(1, "acme"),
+                .insert(rustango::core::tenant::RequestTenant::Tenant(
+                    rustango::core::tenant::TenantSlug::new(1, "acme"),
                 ));
             next.run(req).await
         },

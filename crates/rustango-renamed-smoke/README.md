@@ -8,7 +8,7 @@ The Cargo.toml renames the rustango dep to `orm`:
 
 ```toml
 [dependencies]
-orm = { package = "rustango", path = "../rustango", version = "0.73.0" }
+orm = { package = "rustango", path = "../rustango", version = "0.80.0" }
 ```
 
 …then uses every macro entry point through the renamed name and confirms the resulting code compiles + runs.
@@ -19,7 +19,7 @@ orm = { package = "rustango", path = "../rustango", version = "0.73.0" }
 | `#[derive(Model)]` (with FK) | `RenamedDemoChild` — `ForeignKey<RenamedDemo>`, `Relation::Fk` registration |
 | `#[derive(Serializer)]` | `RenamedDemoSerializer` — `from_model` + `to_value` round-trip |
 | `#[derive(Form)]` | `RenamedDemoForm` — `parse(&payload)` with `min_length` / `min` validators |
-| `#[derive(ViewSet)]` | `RenamedDemoViewSet` — `router()` method signature compiles, returns `orm::__axum::Router` |
+| `#[derive(ViewSet)]` | `RenamedDemoViewSet` — `router()` method signature compiles, returns `orm::__rt::axum::Router` |
 | `Q!()` proc-macro | `Q!(RenamedDemo.name__icontains = "ada")` → `WhereExpr` |
 | `embed_migrations!()` | reads `./migrations/0001_initial.json` at compile time |
 
@@ -47,7 +47,7 @@ fn rustango_root() -> TokenStream2 {
 
 `proc-macro-crate` reads the consumer's `Cargo.toml` at expansion time and returns the local name. The helper then emits `::orm` (or whatever the consumer chose) at every site.
 
-External-crate paths (`chrono`, `serde`, `tracing`, `uuid`, `axum`, etc.) follow the same pattern: they're re-exported from rustango as `__chrono` / `__serde` / `__tracing` / `__uuid` / `__axum` (doc-hidden), and the macro emits `#root::__chrono::Utc::now()` etc. Downstream consumers don't need direct deps on those crates just to derive Model.
+External-crate paths (`serde`, `serde_json`, `tracing`, `uuid`, `axum`) follow the same pattern: they're re-exported from rustango's doc-hidden `__rt` module, and the macro emits `#root::__rt::serde_json::Value` etc. Downstream consumers don't need direct deps on those crates just to derive Model.
 
 ## Why postgres-gated
 

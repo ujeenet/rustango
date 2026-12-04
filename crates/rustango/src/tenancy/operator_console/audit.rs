@@ -50,7 +50,7 @@ pub(super) async fn audit_list(
     Extension(op): Extension<auth::Operator>,
     Query(q): Query<AuditQuery>,
 ) -> Response<Body> {
-    let filter = crate::audit::AuditFilter {
+    let filter = crate::orm::audit::AuditFilter {
         entity_table: blank_to_none(q.entity_table.as_deref()),
         entity_pk: blank_to_none(q.entity_pk.as_deref()),
         operation: blank_to_none(q.operation.as_deref()),
@@ -59,7 +59,7 @@ pub(super) async fn audit_list(
 
     // Counted through the same filter, or page 2 of a filtered view
     // would be sized by the unfiltered total.
-    let total = match crate::audit::count(&state.registry, &filter).await {
+    let total = match crate::orm::audit::count(&state.registry, &filter).await {
         Ok(n) => n,
         Err(e) => {
             return super::server_error("could not count the audit log", &e);
@@ -68,7 +68,7 @@ pub(super) async fn audit_list(
     let paged = Paged::from_total(total, q.page);
 
     let entries =
-        match crate::audit::list(&state.registry, &filter, paged.limit, paged.offset).await {
+        match crate::orm::audit::list(&state.registry, &filter, paged.limit, paged.offset).await {
             Ok(e) => e,
             Err(e) => {
                 return super::server_error("could not read the audit log", &e);
@@ -118,7 +118,7 @@ fn blank_to_none(v: Option<&str>) -> Option<String> {
 
 /// The filters, re-encoded for the paging links so moving to page 2
 /// does not silently drop what the operator filtered by.
-fn filter_suffix(filter: &crate::audit::AuditFilter) -> String {
+fn filter_suffix(filter: &crate::orm::audit::AuditFilter) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
@@ -136,7 +136,7 @@ fn filter_suffix(filter: &crate::audit::AuditFilter) -> String {
 
 /// The URL-encoded query of the "only this record" link.
 fn record_query(entity_table: &str, entity_pk: &str) -> String {
-    let only = crate::audit::AuditFilter {
+    let only = crate::orm::audit::AuditFilter {
         entity_table: Some(entity_table.to_owned()),
         entity_pk: Some(entity_pk.to_owned()),
         ..Default::default()
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn paging_links_keep_the_filters() {
-        let f = crate::audit::AuditFilter {
+        let f = crate::orm::audit::AuditFilter {
             entity_table: Some("rustango_orgs".into()),
             entity_pk: Some("acme".into()),
             operation: None,

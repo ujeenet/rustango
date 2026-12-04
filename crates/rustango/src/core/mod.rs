@@ -78,3 +78,23 @@ pub(crate) fn is_plain_identifier(name: &str) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
+
+/// Standalone validators — `validate_email`,
+/// `validate_url`, `validate_slug`, `validate_min_length` /
+/// `validate_max_length`, `validate_min_value` / `validate_max_value`.
+/// See [`validators`].
+pub mod validators;
+
+/// Context that follows work off the request thread — see
+/// [`task_context::TaskContext`]. `tokio::spawn` inherits no
+/// `task_local!`, so deferred work starts with none of its caller's
+/// ambient context unless it is carried deliberately.
+pub mod task_context;
+
+/// The wall clock in unix seconds; a broken clock fails expiry checks closed.
+pub mod clock;
+
+/// The tenant a request or query belongs to: [`tenant::Org`],
+/// [`tenant::TenantSlug`], [`tenant::RequestTenant`].
+#[cfg(feature = "tenancy")]
+pub mod tenant;

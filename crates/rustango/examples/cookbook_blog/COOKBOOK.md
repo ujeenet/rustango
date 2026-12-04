@@ -167,7 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **API**: [`migrate::make`](../../src/migrate/make.rs)
 
-**Recipe**: forwarded by `Cli::run()` to `migrate::manage::run`. `cargo run -- makemigrations [<name>]`. `--empty <name>` emits a stub for hand-written `Operation::Data` work (e.g. `RenameTable`).
+**Recipe**: forwarded by `Cli::run()` to `manage::migrate::run`. `cargo run -- makemigrations [<name>]`. `--empty <name>` emits a stub for hand-written `Operation::Data` work (e.g. `RenameTable`).
 
 **Not verified**: the `manage` dispatcher builds the pool *before* it dispatches, so a verb cannot be exercised without a live database — and `cargo run` with no args serves until killed. There is no in-process harness for either, so this recipe has no backing test. `cli_help_works_without_database_url` covers only that the verb is listed in `--help`.
 
@@ -179,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **When**: CI gate before running tests.
 
-**API**: [`migrate::manage::run`](../../src/migrate/manage/mod.rs) `check` arm.
+**API**: [`manage::migrate::run`](../../src/manage/migrate/mod.rs) `check` arm.
 
 **Recipe**: `cargo run -- check` — runs the bundled checks (system warnings, unapplied migrations).
 
@@ -266,9 +266,9 @@ either idempotent or refuses on conflict.
 | `seed-permissions [--slug <s>]` | Re-run `auto_create_permissions` against one (`--slug`) or every active tenant. Idempotent — `UNIQUE (content_type_id, codename)` makes re-running on a populated catalog a no-op. Useful after adding `#[rustango(permissions)]` to a model without a fresh migrate cycle. |
 
 **API**:
-[`migrate::manage::make_api_routes_cmd`](../../src/migrate/manage/generate.rs),
-[`migrate::manage::forget_pending_cmd`](../../src/migrate/manage/showmigrations.rs),
-[`migrate::manage::migrate_squash`](../../src/migrate/manage/migrate.rs),
+[`manage::migrate::make_api_routes_cmd`](../../src/manage/migrate/generate.rs),
+[`manage::migrate::forget_pending_cmd`](../../src/manage/migrate/showmigrations.rs),
+[`manage::migrate::migrate_squash`](../../src/manage/migrate/migrate.rs),
 [`tenancy::manage::roles::seed_permissions_cmd`](../../src/tenancy/manage/roles.rs).
 
 **Recipe**:
@@ -412,24 +412,24 @@ let auth = rustango::tenancy::auth_routes::Config::default()
 api.merge(rustango::tenancy::auth_routes::JwtAuth::new(auth).router());
 
 // security_headers — preset + csp + hsts override
-use rustango::security_headers::SecurityHeadersRouterExt as _;
-let sec = rustango::security_headers::SecurityHeadersLayer::from_settings(&cfg.security);
+use rustango::middleware::security_headers::SecurityHeadersRouterExt as _;
+let sec = rustango::middleware::security_headers::SecurityHeadersLayer::from_settings(&cfg.security);
 let app = app.security_headers(sec);
 
 // CORS — empty list = skip, "*" = permissive, otherwise allowlist
-use rustango::cors::CorsRouterExt as _;
-let app = match rustango::cors::CorsLayer::from_settings(&cfg.security) {
+use rustango::middleware::cors::CorsRouterExt as _;
+let app = match rustango::middleware::cors::CorsLayer::from_settings(&cfg.security) {
     Some(cors) => app.cors(cors),
     None => app,
 };
 
 // access_log — extends the redact list with project additions
-let log = rustango::access_log::AccessLogLayer::default()
+let log = rustango::middleware::access_log::AccessLogLayer::default()
     .with_audit_settings(&cfg.audit);   // redact_query_params extras
 let app = app.access_log(log);
 
 // body_limit — opt-in (returns None when max_body_bytes is unset)
-let app = match rustango::body_limit::BodyLimitLayer::from_settings(&cfg.server) {
+let app = match rustango::middleware::body_limit::BodyLimitLayer::from_settings(&cfg.server) {
     Some(layer) => app.body_limit(layer),
     None => app,
 };
@@ -517,7 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> { ... }
 
 **When**: First boot of a brand-new project — confirms the server is alive.
 
-**API**: [`welcome`](../../src/welcome.rs)
+**API**: [`welcome`](../../src/server/welcome.rs)
 
 **Recipe**: handled by `Builder::serve` automatically when no `/` route is mounted; replaced by the first user-defined `Router::route("/", ...)`.
 
@@ -1729,12 +1729,12 @@ RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS=900   # 15 min
 
 **When**: Operators want to inspect or edit role memberships, role-level codename grants, and per-user overrides without reaching for SQL or the `assign_role` / `grant_role_perm` / `set_user_perm` Rust APIs.
 
-**API**: [`tenancy::permissions`](../../src/tenancy/permissions.rs) — Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`tenancy::auth`](../../src/tenancy/auth.rs).
+**API**: [`auth::permissions`](../../src/auth/permissions.rs) — Models `Role`, `RolePermission`, `UserRole`, `UserPermission` plus the `User` model from [`auth::user`](../../src/auth/user.rs).
 
 Plus a **Roles & permissions panel** rendered on the user detail page (`/{admin_url}/rustango_users/{id}`):
 
 - Lists each assigned role with a link to its detail page.
-- Lists the user's effective codenames — union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/tenancy/permissions.rs) check uses, so what you see is what `has_perm` enforces.
+- Lists the user's effective codenames — union of role grants + direct grants minus explicit denials. Computed by the same SQL the runtime [`has_perm`](../../src/auth/permissions.rs) check uses, so what you see is what `has_perm` enforces.
 - Quick links to the four manage-able junction tables for inline editing of memberships, role-level grants, and per-user overrides.
 - Hides itself silently when the permission tables haven't been seeded — same posture as the audit-trail panel.
 
@@ -1747,7 +1747,7 @@ cargo run -- create-user acme alice --password Hunter2-alice-pw
 # Edit role-level grants at /admin/rustango_role_permissions
 ```
 
-**Verified by**: `tests/admin_user_roles_panel_live.rs::user_detail_page_renders_roles_and_effective_perms` (provisions a user with one role granting two codenames, one direct grant, one explicit denial; asserts the panel renders the role + effective grants and that the denial suppresses the role-granted codename); plus `tenancy::permissions::admin_config_tests` (asserts every junction model carries `admin(...)` and stays in `ModelScope::Tenant`).
+**Verified by**: `tests/admin_user_roles_panel_live.rs::user_detail_page_renders_roles_and_effective_perms` (provisions a user with one role granting two codenames, one direct grant, one explicit denial; asserts the panel renders the role + effective grants and that the denial suppresses the role-granted codename); plus `auth::permissions::admin_config_tests` (asserts every junction model carries `admin(...)` and stays in `ModelScope::Tenant`).
 
 **Out of scope**: inline assign/revoke buttons on the user detail panel (currently read-only — manage via junction tables); `rustango_permissions` catalog as an admin page (it has no Rust `Model` today; adding one would diff against existing tenants' bootstrap snapshots — needs a schema-aware migration).
 
@@ -2184,11 +2184,11 @@ One sqlite file, no tenancy, ~150 LOC across `main.rs` + `models.rs` + `seed.rs`
 file is numbered **09c**, not 09b; `cookbook_chapter09b_viewset_serializer.rs` is a
 different subject (Chapter 9's serializer marriage).
 
-**API**: [`template_views::ListView`](../../src/template_views.rs),
-[`template_views::DetailView`](../../src/template_views.rs),
-[`template_views::CreateView`](../../src/template_views.rs),
-[`template_views::UpdateView`](../../src/template_views.rs),
-[`template_views::DeleteView`](../../src/template_views.rs).
+**API**: [`templates::views::ListView`](../../src/templates/views.rs),
+[`templates::views::DetailView`](../../src/templates/views.rs),
+[`templates::views::CreateView`](../../src/templates/views.rs),
+[`templates::views::UpdateView`](../../src/templates/views.rs),
+[`templates::views::DeleteView`](../../src/templates/views.rs).
 
 The `template_views` module is the HTML-side sibling of `viewset` —
 generic class-based views that build a Tera-rendered `axum::Router`
@@ -2196,10 +2196,10 @@ over any `#[derive(Model)]` schema. The full CRUD surface ships:
 `ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView`.
 
 ```rust
-use rustango::template_views::{ListView, DetailView};
+use rustango::templates::views::{ListView, DetailView};
 use std::sync::Arc;
 
-let mut tera = rustango::template_extensions::html_tera();
+let mut tera = rustango::templates::extensions::html_tera();
 tera.add_raw_template("posts_list.html", r#"
     {% for post in object_list %}<h2>{{ post.title }}</h2>{% endfor %}
     {% if has_prev %}<a href="?page={{ page - 1 }}">prev</a>{% endif %}
@@ -2210,7 +2210,7 @@ tera.add_raw_template("posts_detail.html", r#"
 "#).unwrap();
 let tera = Arc::new(tera);
 
-use rustango::template_views::{CreateView, UpdateView, DeleteView};
+use rustango::templates::views::{CreateView, UpdateView, DeleteView};
 
 let app = axum::Router::new()
     .merge(ListView::for_model(Post::SCHEMA).allow_anonymous()
@@ -2294,7 +2294,7 @@ operation to every selected row. Opt in with
 `.bulk_actions(true)`:
 
 ```rust,ignore
-use rustango::template_views::{BulkActionFn, ListView};
+use rustango::templates::views::{BulkActionFn, ListView};
 use std::sync::Arc;
 
 let publish: BulkActionFn = Arc::new(|pool, pks| {
@@ -2433,7 +2433,7 @@ the [`crate::extractors::Tenant`] extractor instead of capturing a
 single pool at mount time. Mirrors `viewset::ViewSet::tenant_router`.
 
 ```rust
-use rustango::template_views::{ListView, DetailView, CreateView, UpdateView, DeleteView};
+use rustango::templates::views::{ListView, DetailView, CreateView, UpdateView, DeleteView};
 
 let app = axum::Router::new()
     .merge(ListView::for_model(Post::SCHEMA).allow_anonymous()
@@ -2551,8 +2551,8 @@ the `Params<T>` extractor reads `T` from the querystring on `GET` and
 from the body on `QUERY`.
 
 ```rust,ignore
-use rustango::params::Params;
-use rustango::http_query::QueryRouterExt;
+use rustango::http::params::Params;
+use rustango::http::query_string::QueryRouterExt;
 use axum::routing::get;
 
 async fn search(Params(q): Params<ProductQuery>) -> Json<Value> { /* filter */ }
@@ -2949,9 +2949,9 @@ combine with the existing dialect features:
 
 ```toml
 [dependencies]
-rustango = { version = "0.73", features = ["sqlite"] }
+rustango = { version = "0.80", features = ["sqlite"] }
 # or both at once:
-rustango = { version = "0.73", features = ["postgres", "sqlite"] }
+rustango = { version = "0.80", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
@@ -3047,7 +3047,7 @@ dispatcher wiring.
 `template_views::ListView` has three admin-grade flags. They stack:
 
 ```rust,ignore
-use rustango::template_views::{DeleteView, ListView};
+use rustango::templates::views::{DeleteView, ListView};
 
 ListView::for_model(Item::SCHEMA).allow_anonymous()
     .bulk_actions(true)                    // built-in delete_selected
@@ -3182,7 +3182,7 @@ client can forge them.
 
 **API**: [`config::LoggingSettings`](../../src/config/sections.rs),
 [`logging::Setup::from_settings`](../../src/logging.rs),
-[`access_log::AccessLogLayer::use_real_ip`](../../src/access_log.rs).
+[`access_log::AccessLogLayer::use_real_ip`](../../src/middleware/access_log.rs).
 
 ---
 
@@ -3253,7 +3253,7 @@ tenant subdomain as the admin. The companion `rustango-cms`
 crate ships a working setup:
 
 ```rust
-let mut tera = rustango::template_extensions::html_tera_from_glob(&templates_glob)?;
+let mut tera = rustango::templates::extensions::html_tera_from_glob(&templates_glob)?;
 rustango_cms::admin::register_templates(&mut tera)?;
 let tera = std::sync::Arc::new(tera);
 
@@ -3418,7 +3418,7 @@ UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
 
 ```toml
 # Tri-dialect media
-rustango = { version = "0.73", default-features = false, features = ["sqlite", "media", "storage"] }
+rustango = { version = "0.80", default-features = false, features = ["sqlite", "media", "storage"] }
 ```
 
 ```rust,ignore
@@ -3431,7 +3431,7 @@ let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 
 ### 16.225 — Permissions facade, fixtures, auth
 
-The top-level `rustango::permissions::*_for_model_pool<T>` typed
+The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
 helpers, `tenancy::auth::authenticate_user_pool`, and `fixtures::
 load_all_pool` / `Fixture::load_into_pool` all run on any backend.
 
@@ -3480,7 +3480,7 @@ your framework-exposed **tools** over JSON-RPC 2.0 / Streamable HTTP.
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.73", features = ["mcp"] }
+rustango = { version = "0.80", features = ["mcp"] }
 # mcp pulls tenancy + sse + serializer + openapi automatically.
 ```
 
@@ -3492,7 +3492,7 @@ used to validate arguments before the handler runs.
 
 ```rust
 use rustango::mcp::{McpContext, McpError};
-use rustango::openapi::{OpenApiSchema, Schema};
+use rustango::api::openapi::{OpenApiSchema, Schema};
 
 #[derive(serde::Deserialize)]
 struct AddInput { a: i64, b: i64 }
@@ -3634,7 +3634,7 @@ in-process `Translator` core.
 
 ## Chapter 19 — Rate limiting
 
-2 tests, **no DB** — `rustango::rate_limit::RateLimitLayer`, a token-bucket
+2 tests, **no DB** — `rustango::middleware::rate_limit::RateLimitLayer`, a token-bucket
 middleware. Run with `cargo test --test cookbook_chapter19_rate_limit`.
 
 Three keying strategies: `per_ip` (needs `ConnectInfo` — mount with
@@ -3646,7 +3646,7 @@ with `Retry-After` and a JSON body — the handler never runs.
 
 ```rust,ignore
 use std::time::Duration;
-use rustango::rate_limit::{RateLimitLayer, RateLimitRouterExt};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 
 let app = Router::new()
     .route("/api", get(handler))
@@ -3661,7 +3661,7 @@ let app = Router::new()
   → `per_header_buckets_are_independent`
 ## Chapter 20 — Health checks
 
-3 tests, **no DB** — `rustango::health::HealthRouter`. Run with
+3 tests, **no DB** — `rustango::http::health::HealthRouter`. Run with
 `cargo test --test cookbook_chapter20_health`.
 
 `/health` is liveness (always `200 {"status":"ok"}`, probes nothing —
@@ -3671,7 +3671,7 @@ pass and `503` (with the failing check named) when any fails — the shape
 a rollout / deploy gate wants.
 
 ```rust,ignore
-use rustango::health::HealthRouter;
+use rustango::http::health::HealthRouter;
 
 let health = HealthRouter::new(pool)
     .tcp_probe("redis", "127.0.0.1:6379")
@@ -3690,7 +3690,7 @@ app.merge(health);
 downstreams; `.skip_db_probe()` drops the built-in `SELECT 1`.)
 ## Chapter 21 — Secrets manager
 
-2 tests, **no DB** — `rustango::secrets::Secrets`, a pluggable secrets
+2 tests, **no DB** — `rustango::crypto::secrets::Secrets`, a pluggable secrets
 backend. Run with `cargo test --test cookbook_chapter21_secrets`.
 
 Pull secrets out of code and config: `EnvSecrets` (env vars, optional
@@ -3701,7 +3701,7 @@ first use. Store it as `BoxedSecrets` (`Arc<dyn Secrets>`) and the rest of
 the app is backend-agnostic.
 
 ```rust,ignore
-use rustango::secrets::{BoxedSecrets, EnvSecrets, Secrets};
+use rustango::crypto::secrets::{BoxedSecrets, EnvSecrets, Secrets};
 use std::sync::Arc;
 
 let secrets: BoxedSecrets = Arc::new(EnvSecrets::with_prefix("MYAPP_"));

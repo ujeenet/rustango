@@ -10,9 +10,9 @@
 
 use std::time::Duration;
 
-use rustango::auth_flows::{confirm_password_reset_pool, AuthFlowError, LinkScope, PasswordReset};
-use rustango::extractors::Tenant;
+use rustango::auth::flows::{confirm_password_reset_pool, AuthFlowError, LinkScope, PasswordReset};
 use rustango::sql::{Auto, Pool};
+use rustango::tenancy::extractors::Tenant;
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
 const STRONG: &str = "brand-new-strong-password-7!";
@@ -20,7 +20,7 @@ const STRONG: &str = "brand-new-strong-password-7!";
 /// One tenant database holding user 1.
 async fn tenant_db() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     let sq = match &pool {

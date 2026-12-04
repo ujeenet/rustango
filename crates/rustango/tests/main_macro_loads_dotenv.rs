@@ -6,7 +6,7 @@
 
 #![cfg(feature = "runtime")]
 
-use rustango::__private_runtime::main_default_filter;
+use rustango::__rt::runtime::main_default_filter;
 use rustango::logging::DEFAULT_FILTER;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::Level;

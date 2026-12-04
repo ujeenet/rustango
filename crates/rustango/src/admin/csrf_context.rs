@@ -52,8 +52,8 @@ pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response
     }
     // The page holds the user's rows and token: no shared cache may keep it.
     if !cacheable {
-        crate::vary::mark_private(response.headers_mut());
-        crate::vary::add_vary(response.headers_mut(), "Cookie");
+        crate::http::vary::mark_private(response.headers_mut());
+        crate::http::vary::add_vary(response.headers_mut(), "Cookie");
     }
     response
 }

@@ -196,8 +196,8 @@ where
 
     // Look up the tenant.
     let registry = pools.registry_pool();
-    let orgs: Vec<crate::tenancy::Org> = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::slug.eq(slug.clone()))
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&registry)
         .await?;
     orgs.into_iter().next().ok_or_else(|| {
@@ -219,10 +219,8 @@ where
     let mut auto_promoted = false;
     if !is_superuser {
         // `?`, not a default: a failed read is not "no users" (#1910).
-        let existing: Vec<crate::tenancy::User> = crate::tenancy::User::objects()
-            .limit(1)
-            .fetch(&scoped)
-            .await?;
+        let existing: Vec<crate::auth::User> =
+            crate::auth::User::objects().limit(1).fetch(&scoped).await?;
         if existing.is_empty() {
             is_superuser = true;
             auto_promoted = true;
@@ -254,7 +252,7 @@ where
     let field = crate::tenancy::login_field();
     writeln!(w, "  signs in with: {}", field.label().to_lowercase())?;
     #[cfg(feature = "sso")]
-    if field == crate::login_field::LoginField::Email && email.is_none() {
+    if field == crate::auth::login_field::LoginField::Email && email.is_none() {
         writeln!(
             w,
             "  note: no --email given, so this user cannot sign in while login_field = \"email\""
@@ -323,7 +321,7 @@ where
     // `--on --off` was last-wins; refused now, like every on/off verb.
     let on = parsed.on_off()?.unwrap_or(true);
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::tenancy::User;
+    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -372,7 +370,7 @@ where
     let username = parsed.required(1, USAGE)?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("revoke-passkey: {e}"));
-    use crate::tenancy::User;
+    use crate::auth::User;
     let user = User::objects()
         .where_(User::username.eq(username.clone()))
         .fetch(&pool)
@@ -388,7 +386,7 @@ where
     let uid = user.id.require()?;
     match parsed.value("--credential")? {
         Some(cred) => {
-            if !crate::passkey::revoke::<User>(&pool, uid, cred)
+            if !crate::auth::passkey::revoke::<User>(&pool, uid, cred)
                 .await
                 .map_err(fail)?
             {
@@ -399,7 +397,7 @@ where
             writeln!(w, "revoked passkey `{cred}` of user `{username}` in tenant `{slug}` and ended their sessions")?;
         }
         None => {
-            let n = crate::passkey::revoke_all::<User>(&pool, uid)
+            let n = crate::auth::passkey::revoke_all::<User>(&pool, uid)
                 .await
                 .map_err(fail)?;
             writeln!(w, "revoked {n} passkey(s) of user `{username}` in tenant `{slug}` and ended their sessions")?;
@@ -440,7 +438,7 @@ where
     let (plain, generated) = new_password("reset-password", &parsed, "New password: ")?;
     let hash = crate::tenancy::password::hash_async(&plain).await?;
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    use crate::tenancy::User;
+    use crate::auth::User;
     let affected = User::objects()
         .where_(User::username.eq(username.clone()))
         .update()
@@ -503,7 +501,7 @@ where
             "reset-operator-password: no operator named `{username}`"
         ))
     })?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &registry,
         <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
         &op.id,
@@ -562,8 +560,8 @@ where
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
     // v0.38 — read the existing user row via the tri-dialect ORM.
     use crate::sql::FetcherPool as _;
-    let users: Vec<crate::tenancy::User> = crate::tenancy::User::objects()
-        .where_(crate::tenancy::User::username.eq(username.clone()))
+    let users: Vec<crate::auth::User> = crate::auth::User::objects()
+        .where_(crate::auth::User::username.eq(username.clone()))
         .fetch(&pool)
         .await?;
     let Some(user) = users.into_iter().next() else {
@@ -577,9 +575,9 @@ where
         ));
     }
     let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &pool,
-        <crate::tenancy::User as crate::core::Model>::SCHEMA,
+        <crate::auth::User as crate::core::Model>::SCHEMA,
         &user.id,
         &user.password_hash,
         &hash,
@@ -649,7 +647,7 @@ where
         ));
     }
     let hash = crate::tenancy::password::hash_async(&new_plain).await?;
-    if !crate::passwords::store_password_change(
+    if !crate::auth::passwords::store_password_change(
         &registry,
         <crate::tenancy::Operator as crate::core::Model>::SCHEMA,
         &op.id,
@@ -690,19 +688,19 @@ pub(super) async fn scoped_tenant<DB: Database>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     slug: &str,
-) -> Result<(rustango::sql::Pool, crate::tenancy::Org), TenancyError>
+) -> Result<(rustango::sql::Pool, crate::core::tenant::Org), TenancyError>
 where
     crate::sql::Pool: From<sqlx::Pool<DB>>,
 {
-    let orgs: Vec<crate::tenancy::Org> = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::slug.eq(slug.to_owned()))
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(&pools.registry_pool())
         .await?;
     let org = orgs
         .into_iter()
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
-    use crate::tenancy::org::StorageMode;
+    use crate::core::tenant::StorageMode;
     let mode = org.storage_mode;
     match mode {
         StorageMode::Schema => {

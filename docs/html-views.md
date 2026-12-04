@@ -16,7 +16,7 @@ templates.
 > **New to a term here?** If *model*, *template*, *router* or *server-rendered* are
 > unfamiliar, the [glossary](glossary.md) explains each in plain language.
 
-> **Source:** `rustango::template_views` (`ListView`, `DetailView`, `CreateView`,
+> **Source:** `rustango::templates::views` (`ListView`, `DetailView`, `CreateView`,
 > `UpdateView`, `DeleteView`, `TemplateView`, `RedirectView`) — behind the
 > `template_views` feature (on by default).
 >
@@ -49,7 +49,7 @@ This is the first decision. Both turn a model into endpoints; they differ in
 
 | | **API view** — [ViewSet](viewsets.md) | **HTML view** — this guide |
 |---|---|---|
-| Module | `rustango::viewset` | `rustango::template_views` |
+| Module | `rustango::api::viewset` | `rustango::templates::views` |
 | Sends back | **JSON data** | a **server-rendered HTML page** |
 | Built for | SPAs, mobile apps, other services | browsers, server-rendered sites, admin-style CRUD |
 | A "create" | `POST` JSON → `201` + the new object | `POST` a form → `303` redirect to a success page |
@@ -127,11 +127,11 @@ A paginated list page. You provide a template that loops over `object_list`;
 the view handles paging, ordering, filtering and search from query params.
 
 ```rust
-use rustango::template_views::ListView;
+use rustango::templates::views::ListView;
 use std::sync::Arc;
 
 // Escapes every template, not only `.html` ones.
-let tera = rustango::template_extensions::html_tera_from_glob("templates/**/*")?;
+let tera = rustango::templates::extensions::html_tera_from_glob("templates/**/*")?;
 let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)                       // rows per page (?page=N to navigate)
     .order_by("published_at", true)      // default sort, true = DESC
@@ -195,7 +195,7 @@ One row, looked up from the URL. By default it matches the primary key
 pretty URLs (`/posts/my-first-post`). A missing row is a `404`.
 
 ```rust
-use rustango::template_views::DetailView;
+use rustango::templates::views::DetailView;
 
 let app = DetailView::for_model(Post::SCHEMA)
     .lookup_field("slug")          // GET /posts/{slug} instead of /posts/{id}
@@ -223,7 +223,7 @@ The write side. Each handles a `GET` (render a form / confirm page) and a `POST`
 inserts the row and `303`s to `success_url`:
 
 ```rust
-use rustango::template_views::CreateView;
+use rustango::templates::views::CreateView;
 
 let app = CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])  // the only fields a POST can set
     .success_url("/posts")         // where to send the browser after a save
@@ -298,7 +298,7 @@ You can also reuse a `#[derive(Form)]` struct's validators with `.form::<F>()`
 row (`object` is populated, `is_update` is `true`); `POST` updates and `303`s.
 
 ```rust
-use rustango::template_views::UpdateView;
+use rustango::templates::views::UpdateView;
 
 UpdateView::for_model(Post::SCHEMA, &["title", "body"])
     .success_url("/posts")
@@ -313,7 +313,7 @@ a `bool`: browsers send nothing for an unticked checkbox, so it saves `false`.
 (`posts_confirm_delete.html`, with `object`); `POST` deletes and `303`s.
 
 ```rust
-use rustango::template_views::DeleteView;
+use rustango::templates::views::DeleteView;
 
 DeleteView::for_model(Post::SCHEMA)
     .success_url("/posts")
@@ -372,7 +372,7 @@ Two model-free helpers for the pages every site has:
 page, a landing page). No model, no database:
 
 ```rust
-use rustango::template_views::TemplateView;
+use rustango::templates::views::TemplateView;
 
 let app = TemplateView::new("about.html")
     .context_value("title", "About us")
@@ -382,7 +382,7 @@ let app = TemplateView::new("about.html")
 **RedirectView** — a permanent or temporary redirect at a URL (for moved pages):
 
 ```rust
-use rustango::template_views::RedirectView;
+use rustango::templates::views::RedirectView;
 
 let app = RedirectView::to("/posts").router("/old-posts");
 ```
@@ -421,8 +421,8 @@ same model and pool — a public API for clients, server-rendered pages for
 people:
 
 ```rust
-use rustango::viewset::ViewSet;
-use rustango::template_views::{ListView, DetailView};
+use rustango::api::viewset::ViewSet;
+use rustango::templates::views::{ListView, DetailView};
 
 let app = axum::Router::new()
     // JSON for API clients:
@@ -450,9 +450,9 @@ login, the tenant admin, the operator console and the framework's own layers.
 
 ```rust
 use std::sync::Arc;
-use rustango::errors::ErrorPagesLayer;
+use rustango::http::error_pages::ErrorPagesLayer;
 
-let tera = Arc::new(rustango::template_extensions::html_tera_from_glob("templates/**/*.html")?);
+let tera = Arc::new(rustango::templates::extensions::html_tera_from_glob("templates/**/*.html")?);
 let app = rustango::server::Builder::from_env().await?
     .api(my_app::urls::api())
     .error_pages(ErrorPagesLayer::new().templates(tera));
@@ -462,11 +462,11 @@ let app = rustango::server::Builder::from_env().await?
 your own, mount it with `ErrorPagesRouterExt` and add the 404 fallback:
 
 ```rust
-use rustango::errors::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
 
 let app = Router::new()
     .route("/projects", get(projects))
-    .fallback(rustango::errors::not_found)
+    .fallback(rustango::http::error_pages::not_found)
     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 ```
 
@@ -495,7 +495,7 @@ off until they add the section.
 | Any other client (`fetch`, curl) | The body unchanged; an empty body gets the message as plain text |
 | JSON / problem+json body | Unchanged, unless it carries a `Message` and a browser or htmx asked |
 | `HEAD` | Unchanged |
-| A response marked `rustango::errors::KeepBody` | Unchanged |
+| A response marked `rustango::http::error_pages::KeepBody` | Unchanged |
 
 **A `text/html` error body is replaced too**, unless the response is marked
 `KeepBody`: mark any HTML error page you build yourself.
@@ -575,11 +575,11 @@ the colours (they need the `tenancy` feature, whose brand code it reuses).
 
 ### The message
 
-A handler gives words for the page with `rustango::errors::Message`, a
+A handler gives words for the page with `rustango::http::error_pages::Message`, a
 response extension, or with `PageError`, which carries one:
 
 ```rust
-use rustango::errors::{Message, PageError};
+use rustango::http::error_pages::{Message, PageError};
 
 async fn project(Path(slug): Path<String>) -> Result<Html<String>, PageError> {
     let project = find_project(&slug)
@@ -630,7 +630,7 @@ Mark any response of your own with `KeepBody` to do the same.
 An app that had its own `error_pages` middleware can delete:
 
 - the middleware (`from_fn(error_pages)`) and its `.fallback(not_found)`;
-- its title/message table: `rustango::errors::error_words` is the same table;
+- its title/message table: `rustango::http::error_pages::error_words` is the same table;
 - its private message extension: return `PageError` or `Message`;
 - the header/extension cloning it did to stamp CSRF and find the user.
 

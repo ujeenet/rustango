@@ -448,7 +448,7 @@ async fn editor_get(
         }
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body("translations editor", &e),
+            crate::error::body::server_error_body("translations editor", &e),
         )
             .into_response(),
     }
@@ -485,7 +485,7 @@ async fn editor_post(
     if let Err(e) = apply_form(&pool, &form, &updated_by).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body("save translations", &e),
+            crate::error::body::server_error_body("save translations", &e),
         )
             .into_response();
     }
@@ -511,7 +511,7 @@ async fn export_get(
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::server_error_body("export translations", &e),
+            crate::error::body::server_error_body("export translations", &e),
         )
             .into_response(),
     }

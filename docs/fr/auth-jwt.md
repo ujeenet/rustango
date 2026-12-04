@@ -3,13 +3,13 @@
 Un JSON Web Token est un identifiant **sans état** : une chaîne signée et
 autonome que le client envoie à chaque requête, et que votre serveur vérifie
 avec un secret — sans consultation de base de données ni de cache à chaque
-requête. Le module `rustango::jwt` de **Rustango** est la brique minimale :
+requête. Le module `rustango::auth::jwt` de **Rustango** est la brique minimale :
 `encode` pour signer des claims, `decode` pour les vérifier et les relire,
 HS256 en interne.
 
 [![JWT autonome dans Rustango : les Claims portent des champs sub/exp/personnalisés, encode() signe avec un secret partagé, decode() vérifie la signature + l'expiration](../img/auth-jwt.png)](../img/auth-jwt.png)
 
-> **Source :** `rustango::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
+> **Source :** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
 > `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — derrière la fonctionnalité `jwt` (activée
 > par défaut). Pour une **API** access+refresh clé en main avec révocation, voir
 > [API d'authentification JWT](auth-jwt-api.md).
@@ -37,7 +37,7 @@ HS256 en interne.
 ## Démarrage rapide
 
 ```rust
-use rustango::jwt::{Claims, encode, decode};
+use rustango::auth::jwt::{Claims, encode, decode};
 use std::time::Duration;
 
 // HS256 est symétrique — le même secret signe et vérifie. Doit faire >= 32 octets.
@@ -57,7 +57,7 @@ let roles: Vec<String> = verified.get("roles").unwrap();
 
 ## Quand utiliser un JWT autonome
 
-Optez pour `rustango::jwt` quand vous voulez un simple token signé et que vous
+Optez pour `rustango::auth::jwt` quand vous voulez un simple token signé et que vous
 gérerez le cycle de vie vous-même :
 
 - **Liens magiques / tokens à usage unique** — quelques claims (id utilisateur,
@@ -109,7 +109,7 @@ absent ou du mauvais type).
 ## Vérifier un token
 
 ```rust
-use rustango::jwt::{decode, JwtError};
+use rustango::auth::jwt::{decode, JwtError};
 
 match decode(&token, secret) {
     Ok(claims) => { /* faire confiance à claims.subject() etc. */ }
@@ -182,7 +182,7 @@ l'expiration — utile uniquement pour jeter un œil à un claim (p. ex. un id d
 clé) afin de choisir le bon secret, puis d'appeler `decode` pour de vrai.
 
 ```rust
-let peek = rustango::jwt::decode_unverified(&token)?;   // PAS de confiance
+let peek = rustango::auth::jwt::decode_unverified(&token)?;   // PAS de confiance
 let kid = peek.get::<String>("kid");
 // ... rechercher le secret pour `kid`, puis vérifier correctement :
 let claims = decode(&token, &resolved_secret)?;

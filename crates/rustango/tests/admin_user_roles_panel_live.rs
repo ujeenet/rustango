@@ -10,12 +10,12 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::sqlx;
-use rustango::sql::Pool;
-use rustango::tenancy::permissions::{
+use rustango::auth::permissions::{
     assign_role_pool, get_or_create_role_pool, grant_role_perm_pool, set_user_perm_pool,
 };
-use rustango::tenancy::User;
+use rustango::auth::User;
+use rustango::sql::sqlx;
+use rustango::sql::Pool;
 use tower::ServiceExt;
 
 use tokio::sync::Mutex;
@@ -94,18 +94,32 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     grant_role_perm_pool(role_id, "post.change", &pool.clone().into())
         .await
         .unwrap();
-    assign_role_pool(user_id, role_id, &pool.clone().into())
-        .await
-        .unwrap();
+    assign_role_pool(
+        rustango::auth::permissions::UserId::new(user_id),
+        role_id,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
     // Direct grant + direct denial — the panel should show the grant
     // and *not* the denied codename even though the role would grant it.
-    set_user_perm_pool(user_id, "comment.add", true, &pool.clone().into())
-        .await
-        .unwrap();
-    set_user_perm_pool(user_id, "post.change", false, &pool.clone().into())
-        .await
-        .unwrap();
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(user_id),
+        "comment.add",
+        true,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
+    set_user_perm_pool(
+        rustango::auth::permissions::UserId::new(user_id),
+        "post.change",
+        false,
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
 
     let app = rustango::admin::router(pool.clone());
     let req = Request::builder()

@@ -12,7 +12,7 @@ use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
 
-use rustango::extractors::{SessionUser, Tenant};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 use rustango::forms::{csrf, ModelFormFor};
 use rustango::sql::Auto;
 use std::collections::HashMap;
@@ -278,7 +278,7 @@ fn edit_form(id: i64, a: &Author, error: Option<&str>, csrf_input: &str) -> Html
 ///
 /// Anonymous → 401. Logged-in (via the tenant `/login` cookie flow) →
 /// 200 with `{ "username": ..., "is_superuser": ... }`. The extractor
-/// resolves the request's tenant via [`rustango::extractors::TenantContext`]
+/// resolves the request's tenant via [`rustango::tenancy::extractors::TenantContext`]
 /// and validates the cookie against that tenant's slug — a cookie minted
 /// on `acme` will not authenticate on `globex`.
 async fn whoami(SessionUser(user): SessionUser) -> axum::response::Response {

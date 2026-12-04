@@ -42,10 +42,9 @@ fn migration(name: &str, table: &str, scope: MigrationScope) -> Migration {
 /// and one tenant-scoped migration.
 async fn boot() -> Booted {
     // `create-api-key` loads a key, never makes one.
-    rustango::tenancy::set_api_key_secret(rustango::session::SessionSecret::from_bytes(vec![
-        7;
-        32
-    ]));
+    rustango::tenancy::set_api_key_secret(
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+    );
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let raw = sqlx::SqlitePool::connect(&url).await.expect("connect");
@@ -419,8 +418,8 @@ async fn an_unreachable_tenant_fails_prewarm_and_audit_cleanup() {
     b.run(&["migrate-registry"]).await.expect("registry");
     // The parent dir does not exist, so SQLite cannot open the file.
     let gone = b._tmp.path().join("no-such-dir").join("gone.db");
-    let mut org = rustango::tenancy::Org::new("gone");
-    org.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    let mut org = rustango::core::tenant::Org::new("gone");
+    org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     org.database_url = Some(format!("sqlite://{}?mode=rwc", gone.display()));
     org.insert(&b.pools.registry_pool())
         .await
@@ -519,7 +518,7 @@ async fn user_verbs_take_flags_anywhere() {
 #[cfg(feature = "passkey")]
 #[tokio::test]
 async fn revoke_passkey_removes_the_users_credentials() {
-    use rustango::passkey;
+    use rustango::auth::passkey;
     let b = boot().await;
     b.tenant("acme").await;
     for name in ["bob", "eve"] {
@@ -538,9 +537,9 @@ async fn revoke_passkey_removes_the_users_credentials() {
     let tenant: rustango::sql::Pool = sqlx::SqlitePool::connect(&url).await.unwrap().into();
     passkey::ensure_table(&tenant).await.unwrap();
     let user = |name: &'static str| {
+        use rustango::auth::User;
         use rustango::core::Column as _;
         use rustango::sql::FetcherPool as _;
-        use rustango::tenancy::User;
         let tenant = tenant.clone();
         async move {
             let rows = User::objects()

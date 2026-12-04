@@ -38,7 +38,7 @@ fn only_text_rs_escapes_html() {
 
     let mut copies = Vec::new();
     for f in &files {
-        if f.ends_with("src/text.rs") && f.starts_with(root.join("src")) {
+        if f.ends_with("src/text/mod.rs") && f.starts_with(root.join("src")) {
             continue;
         }
         let text = std::fs::read_to_string(f).unwrap_or_default();

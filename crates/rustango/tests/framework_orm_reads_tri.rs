@@ -11,14 +11,14 @@
 
 use std::sync::Arc;
 
-use rustango::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
+use rustango::auth::permissions::{assign_role_pool, create_role_pool, user_roles_qs_pool};
 use rustango::media::{MediaManager, MediaTag, SaveOpts};
 use rustango::notifications::{
     notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
 };
+use rustango::orm::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::storage::{InMemoryStorage, StorageRegistry};
-use rustango::tenancy::permissions::{assign_role_pool, create_role_pool, user_roles_qs_pool};
 use rustango::{tri_dialect_test, Model};
 
 const T_A: &str = "ormb1_a";
@@ -132,7 +132,7 @@ async fn audit_facets_count_and_order(pool: &Pool) {
 }
 
 async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
-    let mut u = rustango::tenancy::User {
+    let mut u = rustango::auth::User {
         username: unique("ormb1u"),
         ..rustango::testkit::user()
     };
@@ -140,7 +140,9 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
     let uid = *u.id.get().expect("pk");
     for n in names {
         let role = create_role_pool(&unique(n), "", pool).await.expect("role");
-        assign_role_pool(uid, role, pool).await.expect("assign");
+        assign_role_pool(rustango::auth::permissions::UserId::new(uid), role, pool)
+            .await
+            .expect("assign");
     }
     uid
 }
@@ -149,7 +151,9 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
 async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
     let uid = user_with_roles(pool, &["zeta", "alpha", "mid"]).await;
     let other = user_with_roles(pool, &["other"]).await;
-    let roles = user_roles_qs_pool(uid, pool).await.unwrap();
+    let roles = user_roles_qs_pool(rustango::auth::permissions::UserId::new(uid), pool)
+        .await
+        .unwrap();
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names.len(), 3);
     assert!(
@@ -157,8 +161,19 @@ async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
             && names[1].starts_with("mid")
             && names[2].starts_with("zeta")
     );
-    assert_eq!(user_roles_qs_pool(other, pool).await.unwrap().len(), 1);
-    assert!(user_roles_qs_pool(i64::MAX, pool).await.unwrap().is_empty());
+    assert_eq!(
+        user_roles_qs_pool(rustango::auth::permissions::UserId::new(other), pool)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        user_roles_qs_pool(rustango::auth::permissions::UserId::new(i64::MAX), pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn manager(pool: &Pool) -> MediaManager {

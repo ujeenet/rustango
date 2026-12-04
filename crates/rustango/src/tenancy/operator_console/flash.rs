@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Redirect};
 
 use super::ConsoleState;
-use crate::session::SessionSecret;
+use crate::auth::signed_cookie::SessionSecret;
 
 /// Query keys whose value a console page shows as text.
 const KEYS: [&str; 3] = ["error", "notice", "ok"];
@@ -63,7 +63,7 @@ pub(super) fn redirect(location: &str, flash: Flash<'_>) -> Response<Body> {
     let sep = if location.contains('?') { '&' } else { '?' };
     let target = format!(
         "{location}{sep}{key}={}",
-        crate::url_codec::url_encode(&text)
+        crate::http::url_codec::url_encode(&text)
     );
     let mut resp = Redirect::to(&target).into_response();
     resp.extensions_mut().insert(Pending { key, text });
@@ -118,7 +118,7 @@ fn signature(secret: &SessionSecret, path: &str, msgs: &[(&str, &str)], exp: i64
     for (k, v) in msgs {
         msg.extend_from_slice(format!("\0{k}={}:{v}", v.len()).as_bytes());
     }
-    crate::url_codec::urlsafe_base64_encode(&crate::session::sign(secret, &msg))
+    crate::http::url_codec::urlsafe_base64_encode(&crate::auth::signed_cookie::sign(secret, &msg))
 }
 
 /// `location` with the signature for `pending` appended.
@@ -181,7 +181,7 @@ fn signed_messages(
         }
     }
     let expected = signature(secret, path, &msgs, exp);
-    if !crate::crypto::constant_time_compare(given.as_bytes(), expected.as_bytes()) {
+    if !crate::crypto::internal::constant_time_compare(given.as_bytes(), expected.as_bytes()) {
         return None;
     }
     let get = |key: &str| {

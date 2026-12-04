@@ -34,7 +34,7 @@
 //! | [`NullCache`] | `cache` | Does nothing; every read returns `None`. Good for tests. |
 //! | [`InMemoryCache`] | `cache` | Per-process HashMap with TTL. No external deps. |
 //! | [`FileCache`] | `cache` | On disk, one file per key. |
-//! | [`DatabaseCache`](crate::cache::db_backend::DatabaseCache) | `cache` + any DB feature | A DB table. Works on all three dialects. |
+//! | [`DatabaseCache`] | `cache` + any DB feature | A DB table. Works on all three dialects. |
 //! | [`RedisCache`](crate::cache::redis_backend::RedisCache) | `cache-redis` | Redis, via an async connection manager. |
 //!
 //! ## Sharing a cache
@@ -2043,6 +2043,30 @@ mod settings_tests {
         assert_eq!(cache.get("k").await.unwrap().as_deref(), Some("v"));
     }
 }
+
+/// Fragment caching — cache one rendered piece of a page.
+/// [`fragment::cached_render`] checks the cache before it calls your
+/// compute closure. It is a handler-side helper rather than a Tera block
+/// tag, because Tera has no block-tag extension API.
+#[cfg(feature = "cache")]
+pub mod fragment;
+
+/// Per-view caching tower layer + `Cache-Control` / `Vary` header
+/// builders. Caches a whole successful response and serves it again.
+#[cfg(feature = "cache-page")]
+pub mod page;
+
+/// Feature flags / killswitches backed by [`Cache`] —
+/// boolean killswitch + per-user override + stable percentage rollout.
+/// See [`feature_flags::FeatureFlags`].
+#[cfg(feature = "cache")]
+pub mod feature_flags;
+
+/// Distributed locks backed by [`Cache`] — only one worker runs a
+/// task at a time. A TTL recovers the lock after a crash, and release is
+/// token-checked. See [`distributed_lock::DistributedLock`].
+#[cfg(feature = "cache")]
+pub mod distributed_lock;
 
 #[cfg(test)]
 mod file_cache_tests {

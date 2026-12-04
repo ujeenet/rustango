@@ -1,0 +1,21 @@
+impl PostOpenViewSet {
+    /// Build an `axum::Router` with the six standard REST endpoints
+    /// for this ViewSet, mounted at `prefix`.
+    ///
+    /// Accepts any backend's pool — a `sqlx::PgPool`,
+    /// `SqlitePool`, `MySqlPool`, or the [`rustango::sql::Pool`]
+    /// enum — because they all `Into<Pool>` (#1273). This is why
+    /// the derive no longer names `PgPool`, which would not
+    /// exist on a project built without the `postgres` feature.
+    pub fn router(
+        prefix: &str,
+        pool: impl ::core::convert::Into<::rustango::__rt::sql::Pool>,
+    ) -> ::rustango::__rt::axum::Router {
+        ::rustango::__rt::viewset::ViewSet::for_model(
+                <Post as ::rustango::__rt::core::Model>::SCHEMA,
+                &["id", "title"],
+            )
+            .allow_anonymous()
+            .router(prefix, pool.into())
+    }
+}

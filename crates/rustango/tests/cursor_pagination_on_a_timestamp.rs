@@ -24,9 +24,9 @@
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Utc};
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, Pool};
-use rustango::viewset::ViewSet;
 use rustango::Model;
 use tower::ServiceExt;
 

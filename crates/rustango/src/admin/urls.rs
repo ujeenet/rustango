@@ -197,7 +197,7 @@ pub(crate) struct Config {
     pub(crate) tenant: Option<String>,
     /// The tenant, for custom actions; `None` outside a tenant.
     #[cfg(feature = "tenancy")]
-    pub(crate) org: Option<crate::tenancy::Org>,
+    pub(crate) org: Option<crate::core::tenant::Org>,
     /// URL prefix the admin Router is mounted under, passed to every
     /// template as `{{ admin_prefix }}` so links and form actions
     /// resolve. Default `/__admin`; set another with
@@ -238,16 +238,16 @@ pub(crate) struct Config {
     /// `/login` and `/logout` and puts every other admin route
     /// behind a valid signed-cookie session. Set it with
     /// [`Builder::with_session_auth`]. `None` means no session auth.
-    pub(crate) session_secret: Option<crate::session::SessionSecret>,
+    pub(crate) session_secret: Option<crate::auth::signed_cookie::SessionSecret>,
     /// When true the admin session cookie carries `Secure`, so it is
     /// sent over HTTPS only. `Builder::new` follows
-    /// [`crate::session::secure_cookies`]; `Builder::from_settings`
+    /// [`crate::auth::signed_cookie::secure_cookies`]; `Builder::from_settings`
     /// defaults to `true`. Set it with [`Builder::secure_cookies`].
     pub(crate) secure_cookies: bool,
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
     /// `None`: the request's Host. Set it with [`Builder::allowed_hosts`].
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
-    pub(crate) allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
+    pub(crate) allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
 }
 
 impl Builder {
@@ -261,10 +261,10 @@ impl Builder {
         config.audit_url = "/__audit".to_owned();
         config.static_url = "/__static__".to_owned();
         // The process policy: `[security].secure_cookies`, else the prod tier.
-        config.secure_cookies = crate::session::secure_cookies();
+        config.secure_cookies = crate::auth::signed_cookie::secure_cookies();
         let b = Self { pool, config };
         #[cfg(feature = "sso")]
-        let b = crate::sso::policy::admin::register_link_actions(b);
+        let b = crate::auth::sso::policy::admin::register_link_actions(b);
         b
     }
 
@@ -359,7 +359,7 @@ impl Builder {
 
     /// Set whether the admin session cookie carries `Secure`, which
     /// makes it HTTPS-only. `Builder::new` follows
-    /// [`crate::session::secure_cookies`], `from_settings` defaults to
+    /// [`crate::auth::signed_cookie::secure_cookies`], `from_settings` defaults to
     /// `true`. Leave it `false` **only** for
     /// local plain-HTTP work: a browser will not send a `Secure`
     /// cookie over HTTP.
@@ -384,8 +384,8 @@ impl Builder {
             .map(|h| h.as_ref().trim().to_owned())
             .filter(|h| !h.is_empty())
             .collect();
-        self.config.allowed_hosts =
-            (!hosts.is_empty()).then(|| crate::host_validation::AllowedHostsLayer::new(hosts));
+        self.config.allowed_hosts = (!hosts.is_empty())
+            .then(|| crate::middleware::host_validation::AllowedHostsLayer::new(hosts));
         self
     }
 
@@ -415,13 +415,13 @@ impl Builder {
     /// your first operator with
     /// `AdminUser::new_with_password(...).insert(pool)`.
     ///
-    /// The signing key is a [`crate::session::SessionSecret`], the
+    /// The signing key is a [`crate::auth::signed_cookie::SessionSecret`], the
     /// same primitive `tenancy::session` uses, so a host running
     /// both layers can share one key. The cookie names and payloads
     /// differ, so the two layers never decode each other's cookies.
     ///
     /// ```ignore
-    /// use rustango::session::SessionSecret;
+    /// use rustango::auth::signed_cookie::SessionSecret;
     ///
     /// let secret = SessionSecret::from_env_or_random();
     /// let admin = rustango::admin::Builder::new(pool)
@@ -430,7 +430,7 @@ impl Builder {
     ///     .build();
     /// ```
     #[must_use]
-    pub fn with_session_auth(mut self, secret: crate::session::SessionSecret) -> Self {
+    pub fn with_session_auth(mut self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         self.config.session_secret = Some(secret);
         self
     }
@@ -568,7 +568,7 @@ impl Builder {
     /// The tenant this admin serves, named in its signals and handed to actions.
     #[cfg(feature = "tenancy")]
     #[must_use]
-    pub(crate) fn tenant(mut self, org: &crate::tenancy::Org) -> Self {
+    pub(crate) fn tenant(mut self, org: &crate::core::tenant::Org) -> Self {
         self.config.tenant = Some(org.slug.clone());
         self.config.org = Some(org.clone());
         self
@@ -665,7 +665,7 @@ impl Builder {
 
     /// Restrict visible and writable tables to the authenticated user's
     /// effective permission set. Pass the codenames returned by
-    /// `rustango::tenancy::permissions::user_permissions_pool(uid, pool)`.
+    /// `rustango::auth::permissions::user_permissions_pool(uid, pool)`.
     ///
     /// * Tables where the user lacks `{table}.view` are hidden from the
     ///   index and return 404 on direct hits.
@@ -732,7 +732,10 @@ impl Builder {
         let mut assets = Router::new();
         if self.config.static_url.starts_with('/') {
             let icon = format!("{}/icon.png", self.config.static_url);
-            assets = assets.route(&icon, get(|| async { crate::welcome::icon_png_response() }));
+            assets = assets.route(
+                &icon,
+                get(|| async { crate::server::welcome::icon_png_response() }),
+            );
             self.config.static_url =
                 format!("{}{}", self.config.admin_prefix, self.config.static_url);
         }
@@ -808,10 +811,10 @@ impl Builder {
             } else {
                 public
             };
-            return crate::errors::own_pages(assets.merge(public).merge(protected));
+            return crate::http::error_pages::own_pages(assets.merge(public).merge(protected));
         }
 
-        crate::errors::own_pages(assets.merge(protected))
+        crate::http::error_pages::own_pages(assets.merge(protected))
     }
 }
 
@@ -944,7 +947,7 @@ async fn mark_global(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     req.extensions_mut()
-        .insert(crate::tenancy::RequestTenant::Global);
+        .insert(crate::core::tenant::RequestTenant::Global);
     next.run(req).await
 }
 
@@ -974,14 +977,14 @@ impl AppState {
     pub(crate) fn locked_fields(
         &self,
         model: &'static crate::core::ModelSchema,
-        action: super::object_permissions::AdminWrite,
-    ) -> super::object_permissions::LockedFields {
+        action: crate::auth::object_permissions::AdminWrite,
+    ) -> crate::auth::object_permissions::LockedFields {
         let superuser_only = if super::session::acting_superuser(self.config.user_perms.is_some()) {
             Vec::new()
         } else {
-            super::object_permissions::superuser_fields(model.table, action)
+            crate::auth::object_permissions::superuser_fields(model.table, action)
         };
-        super::object_permissions::LockedFields {
+        crate::auth::object_permissions::LockedFields {
             readonly: super::helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
         }
@@ -1191,7 +1194,7 @@ fn mount_custom_views(
             );
         }
         let route = if method.as_str() == "QUERY" {
-            crate::http_query::query(mounted_handler)
+            crate::http::query_string::query(mounted_handler)
         } else {
             let method_filter = match method {
                 Method::POST => MethodFilter::POST,
@@ -1306,7 +1309,9 @@ mod scope_filter_tests {
     #[tokio::test]
     async fn admin_users_visible_when_session_auth_configured() {
         let mut cfg = Config::default();
-        cfg.session_secret = Some(crate::session::SessionSecret::from_bytes(vec![0u8; 32]));
+        cfg.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![0u8; 32],
+        ));
         let state = AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(cfg),
@@ -1434,8 +1439,8 @@ mod scope_filter_tests {
     async fn builder_new_follows_the_secure_cookie_policy() {
         // The override is a `OnceLock` and nextest gives each test its own
         // process; if something set it first, only assert on a secure policy.
-        let ours = crate::session::set_secure_cookies(true);
-        if ours || crate::session::secure_cookies() {
+        let ours = crate::auth::signed_cookie::set_secure_cookies(true);
+        if ours || crate::auth::signed_cookie::secure_cookies() {
             assert!(Builder::new(lazy_pg_pool()).config.secure_cookies);
         }
         // An explicit call still wins.

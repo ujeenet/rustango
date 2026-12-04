@@ -3,13 +3,13 @@
 Ein JSON Web Token ist ein **zustandsloses** Credential: eine signierte,
 in sich geschlossene Zeichenkette, die der Client bei jeder Anfrage sendet und
 die Ihr Server mit einem Secret verifiziert — ohne Datenbank- oder
-Cache-Abfrage pro Anfrage. Das Modul `rustango::jwt` von **Rustango** ist der
+Cache-Abfrage pro Anfrage. Das Modul `rustango::auth::jwt` von **Rustango** ist der
 minimale Baustein: `encode` zum Signieren von Claims, `decode` zum Verifizieren
 und Zurücklesen, HS256 unter der Haube.
 
 [![Eigenständiges JWT in Rustango: Claims tragen sub-/exp-/benutzerdefinierte Felder, encode() signiert mit einem gemeinsamen Secret, decode() verifiziert Signatur + Ablauf](../img/auth-jwt.png)](../img/auth-jwt.png)
 
-> **Quelle:** `rustango::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
+> **Quelle:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
 > `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (standardmäßig
 > aktiviert). Für eine schlüsselfertige Access+Refresh-**API** mit Widerruf siehe
 > [JWT-Auth-API](auth-jwt-api.md).
@@ -37,7 +37,7 @@ und Zurücklesen, HS256 unter der Haube.
 ## Schnellstart
 
 ```rust
-use rustango::jwt::{Claims, encode, decode};
+use rustango::auth::jwt::{Claims, encode, decode};
 use std::time::Duration;
 
 // HS256 ist symmetrisch — dasselbe Secret signiert und verifiziert. Muss >= 32 Bytes sein.
@@ -57,7 +57,7 @@ let roles: Vec<String> = verified.get("roles").unwrap();
 
 ## Wann ein eigenständiges JWT einsetzen
 
-Greifen Sie zu `rustango::jwt`, wenn Sie einen schlichten signierten Token wollen
+Greifen Sie zu `rustango::auth::jwt`, wenn Sie einen schlichten signierten Token wollen
 und den Lebenszyklus selbst verwalten:
 
 - **Magic-Link- / Einmal-Tokens** — wenige Claims (Benutzer-ID, Zweck, kurzes
@@ -109,7 +109,7 @@ einen fehlenden oder falsch typisierten Claim).
 ## Einen Token verifizieren
 
 ```rust
-use rustango::jwt::{decode, JwtError};
+use rustango::auth::jwt::{decode, JwtError};
 
 match decode(&token, secret) {
     Ok(claims) => { /* claims.subject() usw. vertrauen */ }
@@ -181,7 +181,7 @@ nützlich nur, um einen Blick auf einen Claim zu werfen (z. B. eine Schlüssel-I
 damit Sie das richtige Secret wählen können, und rufen Sie dann `decode` echt auf.
 
 ```rust
-let peek = rustango::jwt::decode_unverified(&token)?;   // NICHT vertrauenswürdig
+let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NICHT vertrauenswürdig
 let kid = peek.get::<String>("kid");
 // ... das Secret für `kid` nachschlagen, dann korrekt verifizieren:
 let claims = decode(&token, &resolved_secret)?;

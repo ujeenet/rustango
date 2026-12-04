@@ -59,8 +59,8 @@ async fn add_org(pool: &Pool, slug: &str, host: &str) {
         o.id = rustango::sql::Auto::Unset;
         o.slug = slug.into();
         o.display_name = slug.into();
-        o.storage_mode = rustango::tenancy::StorageMode::Database;
-        o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some("sqlite::memory:".into());
         o.host_pattern = Some(host.into());
     });
@@ -149,7 +149,7 @@ async fn suspending_a_tenant_moves_the_fingerprint() {
     let (pool, _dir) = registry().await;
     add_org(&pool, "acme", "acme.app.test").await;
 
-    let before = rustango::tenancy::org_generation(&pool)
+    let before = rustango::core::tenant::org_generation(&pool)
         .await
         .expect("generation");
 
@@ -161,7 +161,7 @@ async fn suspending_a_tenant_moves_the_fingerprint() {
         .await
         .expect("suspend");
 
-    let after = rustango::tenancy::org_generation(&pool)
+    let after = rustango::core::tenant::org_generation(&pool)
         .await
         .expect("generation");
 
@@ -196,7 +196,7 @@ async fn compensating_suspends_still_move_the_fingerprint() {
         .await
         .expect("suspend bbb");
 
-    let before = rustango::tenancy::org_generation(&pool)
+    let before = rustango::core::tenant::org_generation(&pool)
         .await
         .expect("generation");
 
@@ -210,7 +210,7 @@ async fn compensating_suspends_still_move_the_fingerprint() {
         .await
         .expect("reactivate bbb");
 
-    let after = rustango::tenancy::org_generation(&pool)
+    let after = rustango::core::tenant::org_generation(&pool)
         .await
         .expect("generation");
 

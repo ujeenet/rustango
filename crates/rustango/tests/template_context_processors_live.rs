@@ -45,7 +45,7 @@ fn parts(path: &str) -> axum::http::request::Parts {
 #[test]
 fn registered_processors_inject_their_keys() {
     let parts = parts("/some/path");
-    let ctx = rustango::template_context_processors::context_from_processors(&parts);
+    let ctx = rustango::templates::context_processors::context_from_processors(&parts);
     let json = ctx.into_json();
     let obj = json.as_object().unwrap();
     assert_eq!(obj.get("build_version").unwrap(), &json!("test-build"));
@@ -58,7 +58,7 @@ fn handler_supplied_keys_win_over_processor_keys() {
     let parts = parts("/handler-wins-path");
     let mut ctx = Context::new();
     ctx.insert("winner", &"caller");
-    rustango::template_context_processors::apply_to_context(&mut ctx, &parts);
+    rustango::templates::context_processors::apply_to_context(&mut ctx, &parts);
     let json = ctx.into_json();
     let obj = json.as_object().unwrap();
     // Handler's `winner` survives; processor's was skipped.
@@ -74,7 +74,7 @@ fn handler_supplied_keys_win_over_processor_keys() {
 #[test]
 fn processors_render_through_an_actual_tera_template() {
     let parts = parts("/render-test");
-    let ctx = rustango::template_context_processors::context_from_processors(&parts);
+    let ctx = rustango::templates::context_processors::context_from_processors(&parts);
 
     let mut tera = Tera::default();
     // Tera's default HTML auto-escape policy fires on `.html`
@@ -94,8 +94,8 @@ fn parts_value_threads_through_to_the_processor() {
     // Different paths produce different `request_path` injections.
     let p1 = parts("/a");
     let p2 = parts("/b");
-    let c1 = rustango::template_context_processors::context_from_processors(&p1);
-    let c2 = rustango::template_context_processors::context_from_processors(&p2);
+    let c1 = rustango::templates::context_processors::context_from_processors(&p1);
+    let c2 = rustango::templates::context_processors::context_from_processors(&p2);
     assert_eq!(c1.into_json().get("request_path").unwrap(), &json!("/a"));
     assert_eq!(c2.into_json().get("request_path").unwrap(), &json!("/b"));
 }
@@ -111,7 +111,7 @@ mod class_based_views {
     use http_body_util::BodyExt;
     use rustango::core::Model as _;
     use rustango::sql::{Auto, Pool};
-    use rustango::template_views::{
+    use rustango::templates::views::{
         CreateView, DeleteView, DetailView, ExtraContext, FormView, ListView, TemplateView,
         UpdateView,
     };

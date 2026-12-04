@@ -93,15 +93,17 @@ refresh tokens — the two are wire-identical apart from `typ`, so a refresh
 token presented as a bearer would otherwise be an access credential with days
 of life instead of minutes.
 
-**Revocation is opt-in and off by default.** A bare `JwtBackend` never consults
-a blacklist, so a token revoked by `/api/auth/logout` keeps authenticating
-through this backend until it expires on its own. Share one store between the
-lifecycle and the backend to make logout take effect:
+**Revocation is on by default.** Like a default `JwtLifecycle`, `JwtBackend` checks
+the registry of the request's tenant context (one indexed `EXISTS` per token with a
+`jti`), so a token revoked by `/api/auth/logout` is refused at once. Outside a tenant
+request, every token with a `jti` is refused until you pass a store, and it must be
+the one the lifecycle holds:
 
 ```rust
-use rustango::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis in prod
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let backend = JwtBackend::new(secret).with_jti_store(Arc::clone(&shared));
 ```
@@ -185,7 +187,7 @@ Handlers read the authenticated user with the `CurrentUser` extractor. It's
 infallible — `Some(user)` when a backend resolved one, `None` otherwise:
 
 ```rust
-use rustango::tenancy::CurrentUser;
+use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {

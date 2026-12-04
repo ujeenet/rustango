@@ -18,13 +18,6 @@ impl From<ArgError> for crate::migrate::MigrateError {
     }
 }
 
-#[cfg(feature = "tenancy")]
-impl From<ArgError> for crate::tenancy::TenancyError {
-    fn from(e: ArgError) -> Self {
-        Self::Validation(e.0)
-    }
-}
-
 /// What a verb accepts. Declared once so every verb refuses the same way:
 /// an ignored flag runs the bare verb and exits 0 (#1909, #1910).
 pub(crate) struct Spec<'a> {

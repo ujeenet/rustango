@@ -86,6 +86,7 @@ async fn has_column(pool: &Pool, table: &str, column: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n == 1
 }
@@ -117,6 +118,7 @@ async fn has_index(pool: &Pool, name: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n == 1
 }
@@ -134,7 +136,7 @@ async fn has_table(pool: &Pool, table: &str) -> bool {
 async fn manage_migrate(pool: &Pool, dir: &Path) -> Result<(), rustango::migrate::MigrateError> {
     std::fs::create_dir_all(dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, dir, ["migrate".to_owned()], &mut out).await
+    rustango::manage::migrate::run_with_writer(pool, dir, ["migrate".to_owned()], &mut out).await
 }
 
 /// The tenant-scope system file in `sys` (the one with no `scope` key).
@@ -249,7 +251,7 @@ async fn pending_project_add_column(backend: Backend) {
 async fn dry_run(pool: &Pool, dir: &Path) -> String {
     let mut out = Vec::new();
     let args = ["migrate".to_owned(), "--dry-run".to_owned()];
-    rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
         .await
         .expect("dry run");
     String::from_utf8(out).unwrap()
@@ -904,7 +906,7 @@ async fn migrate_target_runs_the_system_chain(backend: Backend) {
         vec![json!({ "CreateTable": "syschain_note" })],
     );
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(
+    rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
         ["migrate".to_owned(), "0001_initial".to_owned()],
@@ -929,7 +931,7 @@ async fn migrate_unknown_target_changes_nothing(backend: Backend) {
     system_chain(&root);
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
-    let err = rustango::migrate::manage::run_with_writer(
+    let err = rustango::manage::migrate::run_with_writer(
         &pool,
         &dir,
         ["migrate".to_owned(), "0001_typo".to_owned()],
@@ -1156,6 +1158,7 @@ async fn has_fk(pool: &Pool, table: &str, to: &str) -> bool {
         .fetch_one(sq)
         .await
         .unwrap(),
+        _ => unreachable!("unhandled variant"),
     };
     n > 0
 }
@@ -1515,11 +1518,11 @@ async fn tenant_project_table_converges(backend: Backend) {
         o.display_name = "t1".into();
         o.backend_kind = match backend {
             #[cfg(feature = "postgres")]
-            Backend::Postgres => rustango::tenancy::BackendKind::Postgres,
+            Backend::Postgres => rustango::core::tenant::BackendKind::Postgres,
             #[cfg(feature = "mysql")]
-            Backend::Mysql => rustango::tenancy::BackendKind::MySql,
+            Backend::Mysql => rustango::core::tenant::BackendKind::MySql,
             #[cfg(feature = "sqlite")]
-            Backend::Sqlite => rustango::tenancy::BackendKind::Sqlite,
+            Backend::Sqlite => rustango::core::tenant::BackendKind::Sqlite,
         };
         o.database_url = Some(tenant_url.clone());
     });
@@ -1547,6 +1550,7 @@ async fn tenant_project_table_converges(backend: Backend) {
             let pools = rustango::tenancy::TenantPools::new(sq.clone());
             rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await
         }
+        _ => unreachable!("unhandled variant"),
     }
     .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
@@ -1577,8 +1581,8 @@ async fn schema_mode_tenant_converges() {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
@@ -1629,8 +1633,8 @@ async fn schema_mode_fk_stays_in_the_tenant_schema() {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
@@ -1722,8 +1726,8 @@ async fn post_migrate_receiver_can_migrate() {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "t1".into();
         o.display_name = "t1".into();
-        o.storage_mode = rustango::tenancy::StorageMode::Schema;
-        o.backend_kind = rustango::tenancy::BackendKind::Postgres;
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.backend_kind = rustango::core::tenant::BackendKind::Postgres;
         o.schema_name = Some("t1".into());
         o.database_url = None;
     });
@@ -1732,7 +1736,7 @@ async fn post_migrate_receiver_can_migrate() {
     std::fs::create_dir_all(&dir).unwrap();
     let seen: Arc<Mutex<Option<Result<(), String>>>> = Arc::default();
     let (pool, boot, out) = (registry.clone(), boot.clone(), seen.clone());
-    let id = rustango::signals::migrate::connect_post_migrate(move |_| {
+    let id = rustango::orm::signals::migrate::connect_post_migrate(move |_| {
         let (pool, boot, out) = (pool.clone(), boot.clone(), out.clone());
         async move {
             let r = rustango::migrate::migrate_pool(&pool, &boot).await;
@@ -1743,7 +1747,7 @@ async fn post_migrate_receiver_can_migrate() {
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
     let run = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url);
     let report = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
-    rustango::signals::migrate::disconnect_post_migrate(id);
+    rustango::orm::signals::migrate::disconnect_post_migrate(id);
     let report = report.expect("no hang").expect("tenants");
     assert!(report.all_ok(), "{report:?}");
     let seen = seen.lock().unwrap().clone();

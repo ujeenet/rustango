@@ -10,8 +10,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::audit::AuditLog;
 use rustango::core::Model as _;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -169,7 +169,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Note>(pool).await;
     fresh_table::<Memo>(pool).await;
     fresh_table::<Card>(pool).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     for t in [
@@ -358,7 +358,7 @@ async fn inline_writes_of_an_unaudited_child_are_logged(pool: &Pool) {
          &aaw_item-0-id={i1}&aaw_item-0-qty=9"
     );
     let (status, body) = post(pool, &format!("/aaw_order/{o}"), &form).await;
-    rustango::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table_pool(pool)
         .await
         .expect("audit table");
     assert!(status.is_redirection(), "{status}: {body}");

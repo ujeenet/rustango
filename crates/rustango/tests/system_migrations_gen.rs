@@ -229,7 +229,7 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
         async move {
             std::fs::create_dir_all(&dir).unwrap();
             let mut out = Vec::new();
-            rustango::migrate::manage::run_with_writer(
+            rustango::manage::migrate::run_with_writer(
                 &pool,
                 &dir,
                 ["migrate".to_owned()],
@@ -294,7 +294,7 @@ async fn manage_migrate(
 ) -> Result<(), rustango::migrate::MigrateError> {
     std::fs::create_dir_all(&dir).unwrap();
     let mut out = Vec::new();
-    rustango::migrate::manage::run_with_writer(pool, &dir, ["migrate".to_owned()], &mut out).await
+    rustango::manage::migrate::run_with_writer(pool, &dir, ["migrate".to_owned()], &mut out).await
 }
 
 async fn exec(pool: &rustango::sql::Pool, sql: &str) {
@@ -304,12 +304,12 @@ async fn exec(pool: &rustango::sql::Pool, sql: &str) {
 }
 
 /// A `database`-mode SQLite tenant whose file is `<dir>/<slug>.db`.
-fn sqlite_org(dir: &std::path::Path, slug: &str) -> rustango::tenancy::Org {
+fn sqlite_org(dir: &std::path::Path, slug: &str) -> rustango::core::tenant::Org {
     let mut o = rustango::testkit::org();
     o.slug = slug.to_owned();
     o.display_name = slug.to_owned();
-    o.storage_mode = rustango::tenancy::StorageMode::Database;
-    o.backend_kind = rustango::tenancy::BackendKind::Sqlite;
+    o.storage_mode = rustango::core::tenant::StorageMode::Database;
+    o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
     o.database_url = Some(format!(
         "sqlite:{}?mode=rwc",
         dir.join(format!("{slug}.db")).display()

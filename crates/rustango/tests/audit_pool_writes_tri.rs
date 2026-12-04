@@ -4,8 +4,8 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
-use rustango::audit::{self, AuditEntry, AuditLog};
 use rustango::core::{Column as _, Model as _};
+use rustango::orm::audit::{self, AuditEntry, AuditLog};
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -100,7 +100,7 @@ pub struct Acct {
 pub struct Sealed {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub ssn: rustango::casts::Cast<rustango::casts::EncryptedString>,
+    pub ssn: rustango::orm::casts::Cast<rustango::orm::casts::EncryptedString>,
 }
 
 const TABLE: &str = "audit1675_note";
@@ -726,8 +726,8 @@ async fn job_audits_as_its_enqueuer(pool: &Pool) {
     #[cfg(feature = "jobs")]
     {
         use ctx_jobs::{pools, WriteNote};
-        use rustango::audit::{with_source, AuditSource};
         use rustango::jobs::{InMemoryJobQueue, JobQueue as _};
+        use rustango::orm::audit::{with_source, AuditSource};
 
         let key = format!("{:p}", pool);
         pools().lock().unwrap().insert(key.clone(), pool.clone());
@@ -813,7 +813,7 @@ async fn scheduled_task_audits_as_its_registration(pool: &Pool) {
     let _ = pool;
     #[cfg(feature = "scheduler")]
     {
-        use rustango::audit::{with_source, AuditSource};
+        use rustango::orm::audit::{with_source, AuditSource};
         use rustango::scheduler::Scheduler;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
@@ -1023,7 +1023,7 @@ async fn secret_fields_are_masked_in_the_log(pool: &Pool) {
     {
         let mut sealed = Sealed {
             id: Auto::default(),
-            ssn: rustango::casts::Cast::new("ssn-plain".to_owned()),
+            ssn: rustango::orm::casts::Cast::new("ssn-plain".to_owned()),
         };
         sealed.insert(pool).await.expect("insert sealed");
         let rows: Vec<AuditLog> = AuditLog::objects()

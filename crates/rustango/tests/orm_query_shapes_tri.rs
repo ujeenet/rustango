@@ -229,6 +229,7 @@ async fn like_against_a_column(pool: &Pool) {
         rustango::sql::DialectKind::Postgres | rustango::sql::DialectKind::Mysql => {
             assert_eq!(ids(&got.expect("like")), [2, 3])
         }
+        _ => unreachable!("unhandled variant"),
     }
 }
 

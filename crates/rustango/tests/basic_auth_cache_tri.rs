@@ -88,7 +88,7 @@ async fn a_hit_skips_argon2_until_the_password_changes(pool: &Pool) {
     seed(pool, &name).await;
     assert!(ok(pool, &name, PASS).await);
 
-    let held = rustango::passwords::hold_all_hash_slots().await;
+    let held = rustango::auth::passwords::hold_all_hash_slots().await;
     let hit = ok(pool, &name, PASS).await;
     drop(held);
     assert!(hit, "a verified credential ran argon2 again");
@@ -142,13 +142,43 @@ async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
     let name = unique(pool, "locked");
     seed(pool, &name).await;
     assert!(ok(pool, &name, PASS).await);
-    for _ in 0..rustango::account_lockout::DEFAULT_MAX_ATTEMPTS {
+    for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
         assert!(!ok(pool, &name, "wrong-pass").await);
     }
     assert!(
         !ok(pool, &name, PASS).await,
         "a cached credential skipped the lock"
     );
+}
+
+/// A cached credential stops working once password login is switched off.
+async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
+    #[cfg(feature = "sso")]
+    {
+        use rustango::auth::sso::policy::SsoTenantPolicy;
+        let _g = SUITE.lock().await;
+        let name = unique(pool, "sso-off");
+        seed(pool, &name).await;
+        assert!(ok(pool, &name, PASS).await);
+        rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
+        SsoTenantPolicy {
+            id: rustango::sql::Auto::default(),
+            name: "default".into(),
+            access_denied_message: None,
+            password_login: "off".into(),
+            sso_only: true,
+            default_provider: None,
+            signups_per_hour: None,
+        }
+        .insert(pool)
+        .await
+        .unwrap();
+        let masked = ok(pool, &name, PASS).await;
+        rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
+        assert!(!masked, "the cache masked a password-login switch-off");
+    }
+    #[cfg(not(feature = "sso"))]
+    let _ = pool;
 }
 
 tri_dialect_test! {
@@ -158,5 +188,6 @@ tri_dialect_test! {
         a_deactivation_is_not_masked,
         parallel_cold_logins_all_pass,
         a_locked_account_is_refused_on_a_cache_hit,
+        a_password_login_switch_off_is_not_masked,
     ],
 }

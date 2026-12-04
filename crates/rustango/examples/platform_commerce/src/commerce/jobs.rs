@@ -43,7 +43,7 @@ pub const SINGLE: &str = "__single__";
 
 /// Run a job body with its tenant published to the logging layer.
 ///
-/// `rustango::tenant_log` gives a request an ambient tenant: the
+/// `rustango::middleware::tenant_log` gives a request an ambient tenant: the
 /// resolver calls `record`, and everything logged under that request —
 /// the access log, the ORM, anything — carries `tenant=`. Its scope is
 /// per-task and `tokio::spawn` does not inherit it, which is exactly
@@ -61,9 +61,9 @@ where
     F: Future<Output = T>,
 {
     let span = tracing::info_span!("job", job, tenant = tracing::field::Empty);
-    rustango::tenant_log::scope(
+    rustango::middleware::tenant_log::scope(
         async {
-            rustango::tenant_log::record(slug, None);
+            rustango::middleware::tenant_log::record(slug, None);
             fut.await
         }
         .instrument(span),

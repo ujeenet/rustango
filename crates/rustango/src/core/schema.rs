@@ -152,7 +152,7 @@ pub struct FieldSchema {
     /// them with `#[rustango(validators = "email,url")]`.
     ///
     /// Each name maps to a function in the `validators` module, such
-    /// as [`crate::validators::validate_email`], `validate_url`,
+    /// as [`crate::core::validators::validate_email`], `validate_url`,
     /// `validate_slug`, `validate_uuid`, `validate_ipv4` or
     /// `validate_filepath`. The derive refuses an unknown name, and
     /// `validators` on a non-`String` field, at compile time; a
@@ -319,7 +319,7 @@ impl DecimalSpec {
 /// `Cast<C>` or `Option<Cast<C>>`: an alias would hide the cast, and is refused.
 ///
 /// ```compile_fail
-/// use rustango::casts::{Cast, EncryptedString};
+/// use rustango::orm::casts::{Cast, EncryptedString};
 /// type Secret = Cast<EncryptedString>;
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "doc_secret")]
@@ -643,7 +643,7 @@ impl OnDeleteAction {
 ///
 /// Use it for audit-log targets, comments on anything,
 /// activity-stream entries and generic tags. See
-/// [`crate::contenttypes::GenericForeignKey`] for the runtime value
+/// [`crate::orm::contenttypes::GenericForeignKey`] for the runtime value
 /// type and `prefetch_generic` for batched loading.
 ///
 /// Declare it with
@@ -898,7 +898,7 @@ pub struct ModelSchema {
     /// this column to now, instead of a hard delete.
     pub soft_delete_column: Option<&'static str>,
     /// `true` when the model has `#[rustango(permissions)]`, so
-    /// [`rustango::tenancy::permissions::auto_create_permissions_pool`]
+    /// [`rustango::auth::permissions::auto_create_permissions_pool`]
     /// seeds the four CRUD codenames (`table.add`, `table.change`,
     /// `table.delete`, `table.view`).
     pub permissions: bool,
@@ -1065,7 +1065,7 @@ pub struct ModelSchema {
     /// because the other struct owns the table.
     ///
     /// The admin still treats every model as table-owning. For the
-    /// same shape, use the [`crate::inheritance`] extension-trait pattern.
+    /// same shape, use the [`crate::orm::inheritance`] extension-trait pattern.
     pub proxy: bool,
     /// `get_latest_by`: the field
     /// `QuerySet::latest_default()` and `earliest_default()` sort on
@@ -1837,6 +1837,103 @@ impl ModelSchema {
 ///
 /// Carries the static `SCHEMA` so the registry and the query layer can
 /// reach the model's metadata without an instance.
+///
+/// # Derive examples
+///
+/// A `reverse_has` / `generic_has` `self_pk_column` names a column of the model:
+///
+/// ```
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
+///     child_fk_column = "post_slug", self_pk_column = "slug"))]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50, unique)]
+///     pub slug: String,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post_note")]
+/// pub struct PostNote {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50)]
+///     pub post_slug: String,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post", reverse_has(name = "notes", child = "PostNote",
+///     child_fk_column = "post_slug", self_pk_column = "slgu"))]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50, unique)]
+///     pub slug: String,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_post_note")]
+/// pub struct PostNote {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     #[rustango(max_length = 50)]
+///     pub post_slug: String,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// `save_if` takes one of the model's own typed columns and a value of its type:
+///
+/// ```no_run
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_tag")]
+/// pub struct Tag {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_sif_post")]
+/// pub struct Post {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+///     pub version: i64,
+/// }
+/// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
+///     let _ = p.save_if(pool, Post::version, "3").await;
+/// }
+/// # fn main() {}
+/// ```
 pub trait Model: Sized + Send + Sync + 'static {
     const SCHEMA: &'static ModelSchema;
 
@@ -1869,32 +1966,32 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// Audited runner for `QuerySet::update().execute_pool`; the macro
     /// sets it on audited models (#1747).
     #[doc(hidden)]
-    fn __rustango_audited_update() -> Option<crate::audit::AuditedUpdate> {
+    fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {
         None
     }
 
     /// Audited runner for a `DeleteQuery` built from a queryset, such as
     /// `Prunable` (#1782).
     #[doc(hidden)]
-    fn __rustango_audited_delete() -> Option<crate::audit::AuditedDelete> {
+    fn __rustango_audited_delete() -> Option<crate::orm::audit::AuditedDelete> {
         None
     }
 
     /// Audited `create` recorder for a schema-driven insert (#1816).
     #[doc(hidden)]
-    fn __rustango_audited_create() -> Option<crate::audit::AuditedCreate> {
+    fn __rustango_audited_create() -> Option<crate::orm::audit::AuditedCreate> {
         None
     }
 
     /// Audited `update` recorder for a one-row update in a transaction (#2010).
     #[doc(hidden)]
-    fn __rustango_audited_update_record() -> Option<crate::audit::AuditedUpdateRecord> {
+    fn __rustango_audited_update_record() -> Option<crate::orm::audit::AuditedUpdateRecord> {
         None
     }
 
     /// Audited reader for rows an FK cascade is about to delete.
     #[doc(hidden)]
-    fn __rustango_audited_cascade() -> Option<crate::audit::AuditedCascade> {
+    fn __rustango_audited_cascade() -> Option<crate::orm::audit::AuditedCascade> {
         None
     }
 }
@@ -1910,11 +2007,11 @@ pub struct ModelEntry {
     /// `"my_app::blog::models"`. [`Self::resolved_app_label`] infers
     /// the app label from it when none is set.
     pub module_path: &'static str,
-    audited_update: fn() -> Option<crate::audit::AuditedUpdate>,
-    audited_delete: fn() -> Option<crate::audit::AuditedDelete>,
-    audited_create: fn() -> Option<crate::audit::AuditedCreate>,
-    audited_update_record: fn() -> Option<crate::audit::AuditedUpdateRecord>,
-    audited_cascade: fn() -> Option<crate::audit::AuditedCascade>,
+    audited_update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
+    audited_delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
+    audited_create: fn() -> Option<crate::orm::audit::AuditedCreate>,
+    audited_update_record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
+    audited_cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
 }
 
 impl ModelEntry {
@@ -1936,8 +2033,8 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited(
         mut self,
-        update: fn() -> Option<crate::audit::AuditedUpdate>,
-        delete: fn() -> Option<crate::audit::AuditedDelete>,
+        update: fn() -> Option<crate::orm::audit::AuditedUpdate>,
+        delete: fn() -> Option<crate::orm::audit::AuditedDelete>,
     ) -> Self {
         self.audited_update = update;
         self.audited_delete = delete;
@@ -1948,7 +2045,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_create(
         mut self,
-        create: fn() -> Option<crate::audit::AuditedCreate>,
+        create: fn() -> Option<crate::orm::audit::AuditedCreate>,
     ) -> Self {
         self.audited_create = create;
         self
@@ -1958,7 +2055,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_update_record(
         mut self,
-        record: fn() -> Option<crate::audit::AuditedUpdateRecord>,
+        record: fn() -> Option<crate::orm::audit::AuditedUpdateRecord>,
     ) -> Self {
         self.audited_update_record = record;
         self
@@ -1968,7 +2065,7 @@ impl ModelEntry {
     #[must_use]
     pub const fn with_audited_cascade(
         mut self,
-        cascade: fn() -> Option<crate::audit::AuditedCascade>,
+        cascade: fn() -> Option<crate::orm::audit::AuditedCascade>,
     ) -> Self {
         self.audited_cascade = cascade;
         self
@@ -2013,31 +2110,31 @@ impl ModelEntry {
 
     /// Audited `UPDATE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update(&self) -> Option<crate::audit::AuditedUpdate> {
+    pub fn audited_update(&self) -> Option<crate::orm::audit::AuditedUpdate> {
         (self.audited_update)()
     }
 
     /// Audited `DELETE` runner, `None` for a model without audit.
     #[must_use]
-    pub fn audited_delete(&self) -> Option<crate::audit::AuditedDelete> {
+    pub fn audited_delete(&self) -> Option<crate::orm::audit::AuditedDelete> {
         (self.audited_delete)()
     }
 
     /// Audited one-row `update` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_update_record(&self) -> Option<crate::audit::AuditedUpdateRecord> {
+    pub fn audited_update_record(&self) -> Option<crate::orm::audit::AuditedUpdateRecord> {
         (self.audited_update_record)()
     }
 
     /// Audited cascade reader, `None` for a model without audit.
     #[must_use]
-    pub fn audited_cascade(&self) -> Option<crate::audit::AuditedCascade> {
+    pub fn audited_cascade(&self) -> Option<crate::orm::audit::AuditedCascade> {
         (self.audited_cascade)()
     }
 
     /// Audited `create` recorder, `None` for a model without audit.
     #[must_use]
-    pub fn audited_create(&self) -> Option<crate::audit::AuditedCreate> {
+    pub fn audited_create(&self) -> Option<crate::orm::audit::AuditedCreate> {
         (self.audited_create)()
     }
 
@@ -2460,6 +2557,21 @@ mod tests {
         assert_eq!(infer("my_app"), None);
         assert_eq!(infer("my_app::models"), None);
         assert_eq!(infer("my_app::views"), None);
+    }
+
+    /// A framework model's label must not follow its module path, or a
+    /// module move renames its content type, fixtures and admin group.
+    /// Test-only models (in `tests` modules) are out of scope.
+    #[test]
+    fn every_framework_model_names_its_app() {
+        let test_only = |p: &str| p.split("::").any(|s| s == "tests" || s.ends_with("_tests"));
+        let missing: Vec<String> = inventory::iter::<super::ModelEntry>
+            .into_iter()
+            .filter(|e| e.is_framework() && !test_only(e.module_path))
+            .filter(|e| e.schema.app_label.is_none())
+            .map(|e| format!("{} ({})", e.schema.table, e.module_path))
+            .collect();
+        assert!(missing.is_empty(), "add `app = \"..\"` to: {missing:#?}");
     }
 
     #[test]

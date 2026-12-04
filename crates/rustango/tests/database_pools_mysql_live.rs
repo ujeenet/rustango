@@ -25,7 +25,7 @@ fn fake_mysql_org(slug: &str, url: &str) -> Org {
     rustango::testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
-        o.backend_kind = rustango::tenancy::BackendKind::MySql;
+        o.backend_kind = rustango::core::tenant::BackendKind::MySql;
         o.database_url = Some(url.to_owned());
     })
 }
@@ -75,8 +75,8 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use rustango::extractors::{DatabaseTenantContext, Tenant};
     use rustango::sql::Pool;
+    use rustango::tenancy::extractors::{DatabaseTenantContext, Tenant};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError};
     use tower::ServiceExt as _;
@@ -148,7 +148,7 @@ async fn rejects_postgres_org() {
     // without MYSQL_TEST_URL.
     let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
     let mut org = fake_mysql_org("acme", "mysql://nobody:nothing@127.0.0.1:0/none");
-    org.backend_kind = rustango::tenancy::BackendKind::Postgres;
+    org.backend_kind = rustango::core::tenant::BackendKind::Postgres;
 
     let err = pools.pool_for_org(&org).await.expect_err("should reject");
     assert!(
@@ -162,7 +162,7 @@ async fn rejects_schema_mode() {
     // Same — no DB needed.
     let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
     let mut org = fake_mysql_org("acme", "mysql://nobody:nothing@127.0.0.1:0/none");
-    org.storage_mode = rustango::tenancy::StorageMode::Schema;
+    org.storage_mode = rustango::core::tenant::StorageMode::Schema;
 
     let err = pools.pool_for_org(&org).await.expect_err("should reject");
     let msg = err.to_string();

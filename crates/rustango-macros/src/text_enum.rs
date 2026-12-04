@@ -178,10 +178,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let names = std::iter::once(&v.value).chain(&v.aliases);
         quote!(#(#names)|* => ::core::result::Result::Ok(Self::#ident))
     });
-    let serde = quote!(#root::__serde);
+    let serde = quote!(#root::__rt::serde);
 
     Ok(quote! {
-        impl #root::core::TextEnum for #name {
+        impl #root::__rt::core::TextEnum for #name {
             const NAME: &'static str = #name_lit;
             const VARIANTS: &'static [(Self, &'static str, &'static str)] = &[#(#entries),*];
             const ALIASES: &'static [(Self, &'static str)] = &[#(#alias_entries),*];
@@ -190,40 +190,40 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 match self { #(#as_str_arms,)* }
             }
 
-            fn from_db(stored: &str) -> ::core::result::Result<Self, #root::core::UnknownVariant> {
+            fn from_db(stored: &str) -> ::core::result::Result<Self, #root::__rt::core::UnknownVariant> {
                 match stored {
                     #(#from_db_arms,)*
-                    _ => ::core::result::Result::Err(#root::core::UnknownVariant::new::<Self>(stored)),
+                    _ => ::core::result::Result::Err(#root::__rt::core::UnknownVariant::new::<Self>(stored)),
                 }
             }
         }
 
         impl ::core::fmt::Display for #name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                f.pad(<Self as #root::core::TextEnum>::as_str(self))
+                f.pad(<Self as #root::__rt::core::TextEnum>::as_str(self))
             }
         }
 
         impl ::core::str::FromStr for #name {
-            type Err = #root::core::UnknownVariant;
+            type Err = #root::__rt::core::UnknownVariant;
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                <Self as #root::core::TextEnum>::from_db(s)
+                <Self as #root::__rt::core::TextEnum>::from_db(s)
             }
         }
 
         impl #serde::Serialize for #name {
             fn serialize<S: #serde::Serializer>(&self, s: S) -> ::core::result::Result<S::Ok, S::Error> {
-                s.serialize_str(<Self as #root::core::TextEnum>::as_str(self))
+                s.serialize_str(<Self as #root::__rt::core::TextEnum>::as_str(self))
             }
         }
 
         impl<'de> #serde::Deserialize<'de> for #name {
             fn deserialize<D: #serde::Deserializer<'de>>(d: D) -> ::core::result::Result<Self, D::Error> {
                 let s = <::std::string::String as #serde::Deserialize>::deserialize(d)?;
-                <Self as #root::core::TextEnum>::from_db(&s).map_err(<D::Error as #serde::de::Error>::custom)
+                <Self as #root::__rt::core::TextEnum>::from_db(&s).map_err(<D::Error as #serde::de::Error>::custom)
             }
         }
 
-        #root::__text_column_impls!([] #name, |stored| <#name as #root::core::TextEnum>::from_db(stored));
+        #root::__rt::__text_column_impls!([] #name, |stored| <#name as #root::__rt::core::TextEnum>::from_db(stored));
     })
 }

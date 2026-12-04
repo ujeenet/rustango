@@ -34,10 +34,10 @@ where
             ))
         }
     };
-    if crate::aead::key_status() == crate::aead::KeyStatus::Missing {
+    if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
         return Err(TenancyError::Validation(format!(
             "{} is not set or blank, so nothing can be sealed",
-            crate::aead::KEY_VAR
+            crate::crypto::aead::KEY_VAR
         )));
     }
     // Never write a value back unsealed: that would downgrade an `enc:` row.
@@ -203,7 +203,7 @@ where
         let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
         orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
         for org in orgs {
-            use crate::sso::SsoProvider as P;
+            use crate::auth::sso::SsoProvider as P;
             let Ok((pool, own)) = pools.operator_pool_dyn(&org).await else {
                 tally.failed += 1;
                 writeln!(w, "  sso {}: cannot reach the tenant", org.slug)?;
@@ -319,7 +319,7 @@ fn sealed_cast_columns(scope: crate::core::ModelScope) -> (Vec<SealedColumn>, Ve
     use crate::core::{FieldCast, ModelEntry};
     let own_pass: &[&str] = &[
         #[cfg(feature = "sso")]
-        <crate::sso::SsoProvider as crate::core::Model>::SCHEMA.table,
+        <crate::auth::sso::SsoProvider as crate::core::Model>::SCHEMA.table,
         #[cfg(feature = "admin-sso")]
         <crate::tenancy::sso::SharedSsoProvider as crate::core::Model>::SCHEMA.table,
     ];
@@ -630,20 +630,25 @@ impl SealedCell {
 
     /// Either key opens it.
     fn opens(&self) -> bool {
-        crate::aead::decrypt(&self.stored, b"").is_ok()
+        crate::crypto::aead::decrypt(&self.stored, b"").is_ok()
     }
 
     fn opens_under_current_key(&self) -> bool {
-        crate::aead::decrypt_with(crate::aead::env_key().as_deref(), &self.stored, b"").is_ok()
+        crate::crypto::aead::decrypt_with(
+            crate::crypto::aead::env_key().as_deref(),
+            &self.stored,
+            b"",
+        )
+        .is_ok()
     }
 
     /// Open with either key, seal under the current one, and write it only
     /// while the stored value is the one read. `Ok(false)`: it changed meanwhile.
     async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
-        let plain =
-            crate::aead::decrypt(&self.stored, b"").map_err(|e| format!("cannot open: {e:?}"))?;
+        let plain = crate::crypto::aead::decrypt(&self.stored, b"")
+            .map_err(|e| format!("cannot open: {e:?}"))?;
         let sealed =
-            crate::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
+            crate::crypto::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
         self.write(pool, sealed).await
     }
 }
@@ -719,10 +724,10 @@ impl SsoSecret {
     /// Write it sealed under the current key, only while the stored value
     /// is the one read. `Ok(false)`: it changed meanwhile.
     async fn reseal(&self, pool: &crate::sql::Pool) -> Result<bool, String> {
-        let plain =
-            crate::aead::decrypt(&self.stored, b"").map_err(|e| format!("cannot open: {e:?}"))?;
+        let plain = crate::crypto::aead::decrypt(&self.stored, b"")
+            .map_err(|e| format!("cannot open: {e:?}"))?;
         let sealed =
-            crate::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
+            crate::crypto::aead::encrypt(&plain, b"").map_err(|e| format!("cannot seal: {e:?}"))?;
         let cell = SealedCell {
             model: self.model,
             pk: ("id", SqlValue::I64(self.id)),

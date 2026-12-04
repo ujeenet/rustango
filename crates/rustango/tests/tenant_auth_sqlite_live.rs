@@ -21,7 +21,7 @@ async fn sqlite_pool() -> Pool {
     // Bootstrap rustango_users from `User::SCHEMA` via the same DDL
     // emitter the migration runner uses — no hand-written CREATE TABLE
     // to drift when the model gains a column.
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(&pool)
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create users table");
     pool
@@ -32,7 +32,7 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
     // Insert through the model (sets created_at etc. from the struct)
     // rather than a raw INSERT that leaned on hand-written column
     // defaults.
-    let mut u = rustango::tenancy::User {
+    let mut u = rustango::auth::User {
         username: username.into(),
         password_hash: hash,
         active,

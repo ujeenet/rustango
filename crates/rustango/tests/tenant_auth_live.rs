@@ -88,9 +88,9 @@ async fn reset_users_table(pool: &sqlx::PgPool) {
         .unwrap();
     // Recreate from `User::SCHEMA` via the shared DDL emitter — no
     // hand-written CREATE TABLE to drift when the model gains a column.
-    rustango::testkit::create_tables_for::<rustango::tenancy::User>(
-        &rustango::sql::Pool::Postgres(pool.clone()),
-    )
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&rustango::sql::Pool::Postgres(
+        pool.clone(),
+    ))
     .await
     .unwrap();
 }
@@ -492,9 +492,9 @@ async fn non_superuser_session_forces_read_only_admin() {
     reset_users_table(&pool).await;
     insert_user(&pool, "bob", "hunter2", false).await;
     let bob = {
+        use rustango::auth::User;
         use rustango::core::Column as _;
         use rustango::sql::FetcherPool as _;
-        use rustango::tenancy::User;
         User::objects()
             .where_(User::username.eq("bob".to_owned()))
             .fetch(&rustango::sql::Pool::Postgres(pool.clone()))
@@ -503,7 +503,7 @@ async fn non_superuser_session_forces_read_only_admin() {
             .remove(0)
     };
     {
-        use rustango::tenancy::permissions::{
+        use rustango::auth::permissions::{
             assign_role_pool, get_or_create_role_pool, grant_role_perm_pool,
         };
         let role = get_or_create_role_pool("viewer", "", &pool.clone().into())
@@ -512,7 +512,7 @@ async fn non_superuser_session_forces_read_only_admin() {
         grant_role_perm_pool(role, "tenauth_widget.view", &pool.clone().into())
             .await
             .unwrap();
-        assign_role_pool(*bob.id.get().unwrap(), role, &pool.clone().into())
+        assign_role_pool(bob.user_id().unwrap(), role, &pool.clone().into())
             .await
             .unwrap();
     }
@@ -648,7 +648,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let url = std::env::var("DATABASE_URL").unwrap();
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
-    rustango::audit::ensure_table_pool(&pool.clone().into())
+    rustango::orm::audit::ensure_table_pool(&pool.clone().into())
         .await
         .unwrap();
 
@@ -749,7 +749,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 
     // Audit entry must be attributed to alice.
-    let entries = rustango::audit::fetch_for_entity_pool(
+    let entries = rustango::orm::audit::fetch_for_entity_pool(
         &pool.clone().into(),
         "tenauth_widget",
         &widget_pk.to_string(),

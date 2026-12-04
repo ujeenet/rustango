@@ -1059,7 +1059,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         let total = <crate::query::QuerySet<T> as ::core::clone::Clone>::clone(&self)
             .count(pool)
             .await?;
-        let offset = crate::list_params::page_offset(page, per_page);
+        let offset = crate::query::list_params::page_offset(page, per_page);
         let rows = self
             .ordered_or_by_pk()
             .limit(per_page)

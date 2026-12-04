@@ -8,14 +8,14 @@ use axum::{Extension, Router};
 use sqlx::Database;
 use tower::ServiceExt as _;
 
-use crate::extractors::TenantContext;
+use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, DefaultTenantDb, HeaderResolver,
     ListenerPort, TenantPools,
 };
 
 /// Stateless API router that the user supplies. The Builder injects
-/// `Extension<Arc<TenantContext>>` at serve time so [`crate::extractors::Tenant`]
+/// `Extension<Arc<TenantContext>>` at serve time so [`crate::tenancy::extractors::Tenant`]
 /// works inside every handler.
 pub type ApiRouter = Router<()>;
 
@@ -71,7 +71,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
     /// admin's catch-all.
-    static_dirs: Vec<(String, crate::static_files::StaticFiles)>,
+    static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
     /// Whether to mount request observability at all, set by
     /// [`Builder::observability`].
     ///
@@ -89,7 +89,7 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     observability: bool,
     /// The access-log layer, when request logging is on. `None` with
     /// `observability == true` means "span and request id, no log line".
-    access_log: Option<crate::access_log::AccessLogLayer>,
+    access_log: Option<crate::middleware::access_log::AccessLogLayer>,
     /// Query params the span redacts, when the caller has named them.
     ///
     /// `None` means **derive from `access_log`**, which is what the
@@ -102,23 +102,23 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     /// Applied to the outermost router, so the tenant login, tenant
     /// admin and operator console carry them too (#1699).
     #[cfg(feature = "admin")]
-    security_headers: Option<crate::security_headers::SecurityHeadersLayer>,
+    security_headers: Option<crate::middleware::security_headers::SecurityHeadersLayer>,
     /// Same reason: the Host allowlist and HTTPS redirect must see the
     /// tenant and console routes too (#1700).
     #[cfg(feature = "admin")]
-    allowed_hosts: Option<crate::host_validation::AllowedHostsLayer>,
+    allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
     #[cfg(feature = "admin")]
-    ssl_redirect: Option<crate::ssl_redirect::SslRedirectLayer>,
+    ssl_redirect: Option<crate::middleware::ssl_redirect::SslRedirectLayer>,
     /// The api router's own cap, also put on the tenant admin and the
     /// operator console, which it never covered.
     #[cfg(feature = "_http_layers")]
-    body_limit: Option<crate::body_limit::BodyLimitLayer>,
+    body_limit: Option<crate::middleware::body_limit::BodyLimitLayer>,
     #[cfg(feature = "_http_layers")]
-    pub(crate) request_timeout: Option<crate::request_timeout::RequestTimeoutLayer>,
+    pub(crate) request_timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
     /// Outermost, so the access log and every throttle see its
     /// `TrustedRealIp` (#1745).
     #[cfg(feature = "_http_layers")]
-    real_ip: Option<crate::real_ip::RealIpLayer>,
+    real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
     /// Opt-in `X-Org`-style fallback after the host resolvers (#1856).
     header_resolver: Option<HeaderResolver>,
     /// Serves requests that resolve no tenant; `None` routes them as before.
@@ -127,9 +127,9 @@ pub struct Builder<DB: Database = DefaultTenantDb> {
     brand_storage: Option<crate::storage::BoxedStorage>,
     /// Wraps both Host branches, inside the security headers.
     #[cfg(feature = "template_views")]
-    error_pages: Option<crate::errors::ErrorPagesLayer>,
+    error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
     /// Wraps the app's own routes in one transaction per write request.
-    atomic_requests: Option<crate::atomic_request::AtomicRequests>,
+    atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
     /// Framework auth routes merged with `api`, outside `atomic_requests`.
     auth_routes: Option<ApiRouter>,
     _phantom: PhantomData<DB>,
@@ -197,7 +197,7 @@ impl<DB: Database> Builder<DB> {
             provisioning_dir: None,
             #[cfg(feature = "email")]
             first_admin_mail: None,
-            drain_timeout: crate::shutdown::DEFAULT_DRAIN_TIMEOUT,
+            drain_timeout: crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             fleet: crate::tenancy::migrate_v2::FleetOptions::default(),
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             static_dirs: Vec::new(),
@@ -231,7 +231,7 @@ impl<DB: Database> Builder<DB> {
     /// block on its tenant's pool: a response that is not 2xx/3xx, or a
     /// panic, rolls back every write it made there. The tenant admin, login,
     /// SSO, operator console and [`Self::auth_routes`] are not wrapped. See
-    /// [`crate::atomic_request`].
+    /// [`crate::middleware::atomic_request`].
     ///
     /// Each write request holds one tenant pool connection until it ends;
     /// on Postgres boot warns when `scoped_pool_max_connections` is below 8.
@@ -239,7 +239,10 @@ impl<DB: Database> Builder<DB> {
     /// # Errors (at [`Self::into_router`])
     /// A tenant pool cache cap of 0, which would rebuild a pool per lookup.
     #[must_use]
-    pub fn atomic_requests(mut self, requests: crate::atomic_request::AtomicRequests) -> Self {
+    pub fn atomic_requests(
+        mut self,
+        requests: crate::middleware::atomic_request::AtomicRequests,
+    ) -> Self {
         self.atomic_requests = Some(requests);
         self
     }
@@ -249,7 +252,7 @@ impl<DB: Database> Builder<DB> {
     /// framework layers (panics, body limit, CSRF, timeouts). Off by default.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::errors::ErrorPagesLayer) -> Self {
+    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
         self
     }
@@ -261,7 +264,7 @@ impl<DB: Database> Builder<DB> {
     #[must_use]
     pub fn security_headers(
         mut self,
-        layer: crate::security_headers::SecurityHeadersLayer,
+        layer: crate::middleware::security_headers::SecurityHeadersLayer,
     ) -> Self {
         self.security_headers = Some(layer);
         self
@@ -271,7 +274,10 @@ impl<DB: Database> Builder<DB> {
     /// (#1700). `Cli` calls this from `[security] allowed_hosts`.
     #[cfg(feature = "admin")]
     #[must_use]
-    pub fn allowed_hosts(mut self, layer: crate::host_validation::AllowedHostsLayer) -> Self {
+    pub fn allowed_hosts(
+        mut self,
+        layer: crate::middleware::host_validation::AllowedHostsLayer,
+    ) -> Self {
         self.allowed_hosts = Some(layer);
         self
     }
@@ -280,7 +286,10 @@ impl<DB: Database> Builder<DB> {
     /// calls this from `[security] secure_ssl_redirect`.
     #[cfg(feature = "admin")]
     #[must_use]
-    pub fn ssl_redirect(mut self, layer: crate::ssl_redirect::SslRedirectLayer) -> Self {
+    pub fn ssl_redirect(
+        mut self,
+        layer: crate::middleware::ssl_redirect::SslRedirectLayer,
+    ) -> Self {
         self.ssl_redirect = Some(layer);
         self
     }
@@ -290,7 +299,7 @@ impl<DB: Database> Builder<DB> {
     /// this from `[server] max_body_bytes`.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn body_limit(mut self, layer: crate::body_limit::BodyLimitLayer) -> Self {
+    pub fn body_limit(mut self, layer: crate::middleware::body_limit::BodyLimitLayer) -> Self {
         self.body_limit = Some(layer);
         self
     }
@@ -299,7 +308,10 @@ impl<DB: Database> Builder<DB> {
     /// router keeps its own layer. `Cli` calls this from `[server] request_timeout_secs`.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn request_timeout(mut self, layer: crate::request_timeout::RequestTimeoutLayer) -> Self {
+    pub fn request_timeout(
+        mut self,
+        layer: crate::middleware::request_timeout::RequestTimeoutLayer,
+    ) -> Self {
         self.request_timeout = Some(layer);
         self
     }
@@ -308,7 +320,7 @@ impl<DB: Database> Builder<DB> {
     /// `RealIpLayer` on the api router runs after the access log reads it.
     #[cfg(feature = "_http_layers")]
     #[must_use]
-    pub fn real_ip(mut self, layer: crate::real_ip::RealIpLayer) -> Self {
+    pub fn real_ip(mut self, layer: crate::middleware::real_ip::RealIpLayer) -> Self {
         self.real_ip = Some(layer);
         self
     }
@@ -379,7 +391,10 @@ impl<DB: Database> Builder<DB> {
     /// `Cli` calls this for you from `[logging]`. A hand-built server also
     /// needs `security_headers`, `allowed_hosts` and `ssl_redirect`.
     #[must_use]
-    pub fn observability(mut self, access_log: Option<crate::access_log::AccessLogLayer>) -> Self {
+    pub fn observability(
+        mut self,
+        access_log: Option<crate::middleware::access_log::AccessLogLayer>,
+    ) -> Self {
         self.observability = true;
         self.access_log = access_log;
         self
@@ -448,7 +463,7 @@ impl<DB: Database> Builder<DB> {
         self
     }
 
-    /// Auto-mount a [`crate::static_files::static_router`] at `prefix`
+    /// Auto-mount a [`crate::http::static_files::static_router`] at `prefix`
     /// serving files under `root_dir` on the tenant subdomain. Repeat
     /// to mount more than one directory. Wired by
     /// [`crate::manage::Cli::with_static`] when tenancy mode is on.
@@ -459,30 +474,30 @@ impl<DB: Database> Builder<DB> {
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
         let prefix = prefix.into();
-        crate::static_files::warn_if_uploads_prefix(&prefix);
-        let files = crate::static_files::StaticFiles::new(root_dir);
+        crate::http::static_files::warn_if_uploads_prefix(&prefix);
+        let files = crate::http::static_files::StaticFiles::new(root_dir);
         self.with_static_files(prefix, files)
     }
 
     /// [`Self::with_static`] for files users uploaded: HTML, SVG and XML
     /// download instead of running on the tenant host
-    /// ([`crate::static_files::StaticFiles::user_content`]).
+    /// ([`crate::http::static_files::StaticFiles::user_content`]).
     #[must_use]
     pub fn with_uploads(
         self,
         prefix: impl Into<String>,
         root_dir: impl Into<std::path::PathBuf>,
     ) -> Self {
-        let files = crate::static_files::StaticFiles::new(root_dir).user_content();
+        let files = crate::http::static_files::StaticFiles::new(root_dir).user_content();
         self.with_static_files(prefix, files)
     }
 
-    /// Mount a configured [`crate::static_files::StaticFiles`] at `prefix`.
+    /// Mount a configured [`crate::http::static_files::StaticFiles`] at `prefix`.
     #[must_use]
     pub fn with_static_files(
         mut self,
         prefix: impl Into<String>,
-        files: crate::static_files::StaticFiles,
+        files: crate::http::static_files::StaticFiles,
     ) -> Self {
         self.static_dirs.push((prefix.into(), files));
         self
@@ -511,7 +526,7 @@ impl<DB: Database> Builder<DB> {
 
     /// What tenant users sign in with. Process-wide; beats `[auth] login_field`.
     #[must_use]
-    pub fn login_field(self, field: crate::login_field::LoginField) -> Self {
+    pub fn login_field(self, field: crate::auth::login_field::LoginField) -> Self {
         if !crate::tenancy::configure_login_field(field) {
             tracing::warn!(
                 target: "rustango::tenancy::login",
@@ -645,7 +660,7 @@ impl<DB: Database> Builder<DB> {
 
     /// Mount user-supplied API routes on the tenant subdomain. The
     /// router must be stateless ([`Router<()>`]); the
-    /// [`crate::extractors::Tenant`] extractor reads from extensions,
+    /// [`crate::tenancy::extractors::Tenant`] extractor reads from extensions,
     /// not state. Users with their own state can call
     /// `.with_state(...)` on their router before passing it here.
     #[must_use]
@@ -905,7 +920,7 @@ impl<DB: Database> Builder<DB> {
         self.routes = self.routes.with_env_overrides()?;
         // A sealed field's first write would panic instead.
         #[cfg(feature = "casts")]
-        if let Some(problem) = crate::casts::sealed_key_problem() {
+        if let Some(problem) = crate::orm::casts::sealed_key_problem() {
             return Err(problem.into());
         }
         #[cfg(feature = "postgres")]
@@ -1011,11 +1026,14 @@ impl<DB: Database> Builder<DB> {
         // Both Host branches serve it: the apex goes to the console.
         let health = self
             .health_endpoints
-            .then(|| crate::health::health_router(self.registry.clone()));
+            .then(|| crate::http::health::health_router(self.registry.clone()));
         let api = if had_api || health.is_some() || !self.static_dirs.is_empty() {
             let mut r = self.api.unwrap_or_default();
             for (prefix, files) in &self.static_dirs {
-                r = r.nest(prefix, crate::static_files::static_router(files.clone()));
+                r = r.nest(
+                    prefix,
+                    crate::http::static_files::static_router(files.clone()),
+                );
             }
             if let Some(health) = &health {
                 r = r.merge(health.clone());
@@ -1050,9 +1068,9 @@ impl<DB: Database> Builder<DB> {
         );
         // Inside the context, so the layer finds the tenant's pool.
         let api = match (api, &self.atomic_requests) {
-            (Some(router), Some(requests)) => Some(
-                router.layer(crate::atomic_request::AtomicRequestLayer::tenant().with(requests)),
-            ),
+            (Some(router), Some(requests)) => Some(router.layer(
+                crate::middleware::atomic_request::AtomicRequestLayer::tenant().with(requests),
+            )),
             (api, _) => api,
         };
         let api = match (api, self.auth_routes) {
@@ -1184,7 +1202,7 @@ impl<DB: Database> Builder<DB> {
         let operator_admin = if self.access_log.is_some() {
             operator_admin
         } else {
-            use crate::access_log::AccessLogRouterExt as _;
+            use crate::middleware::access_log::AccessLogRouterExt as _;
             operator_admin.access_log(operator_console::access_log_layer())
         };
         // The console's routes win on the apex: only a path it does not serve
@@ -1270,7 +1288,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "template_views")]
         let app = match self.error_pages {
             Some(mut layer) => {
-                use crate::errors::ErrorPagesRouterExt as _;
+                use crate::http::error_pages::ErrorPagesRouterExt as _;
                 layer.user_context.insert(ctx.clone());
                 app.error_pages(layer)
             }
@@ -1279,8 +1297,8 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.security_headers {
             Some(layer) => {
-                use crate::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
-                use crate::security_headers::SecurityHeadersRouterExt as _;
+                use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+                use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
                 // Outside the headers, so it fills their nonce placeholder;
                 // the bundled pages nonce their inline tags (#1703).
                 app.security_headers(layer)
@@ -1294,7 +1312,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.ssl_redirect {
             Some(layer) => {
-                use crate::ssl_redirect::SslRedirectRouterExt as _;
+                use crate::middleware::ssl_redirect::SslRedirectRouterExt as _;
                 let layer = if self.health_endpoints {
                     layer.exempt_probes()
                 } else {
@@ -1307,7 +1325,7 @@ impl<DB: Database> Builder<DB> {
         #[cfg(feature = "admin")]
         let app = match self.allowed_hosts {
             Some(layer) => {
-                use crate::host_validation::AllowedHostsRouterExt as _;
+                use crate::middleware::host_validation::AllowedHostsRouterExt as _;
                 let layer = if self.health_endpoints {
                     layer.exempt_probes()
                 } else {
@@ -1338,14 +1356,14 @@ impl<DB: Database> Builder<DB> {
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.
-            crate::access_log::mount_observability(app, access_log, redact)
+            crate::middleware::access_log::mount_observability(app, access_log, redact)
         } else {
             app
         };
         #[cfg(feature = "_http_layers")]
         let app = match self.real_ip {
             Some(layer) => {
-                use crate::real_ip::RealIpRouterExt as _;
+                use crate::middleware::real_ip::RealIpRouterExt as _;
                 app.real_ip(layer)
             }
             None => app,
@@ -1365,7 +1383,7 @@ impl<DB: Database> Builder<DB> {
     }
 
     /// How long [`Self::serve`] lets open connections finish after the
-    /// stop signal. Default [`crate::shutdown::DEFAULT_DRAIN_TIMEOUT`].
+    /// stop signal. Default [`crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT`].
     #[must_use]
     pub fn drain_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.drain_timeout = timeout;
@@ -1411,14 +1429,14 @@ impl<DB: Database> Builder<DB> {
     {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
-        let listener = crate::shutdown::bind_announced(addr, Some(&self.apex)).await?;
+        let listener = crate::server::shutdown::bind_announced(addr, Some(&self.apex)).await?;
         let port = listener.local_addr()?.port();
-        let serving = tokio::spawn(crate::shutdown::serve_until_drained(
+        let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
             gate.router(),
             drain,
         ));
-        let on_signal = crate::shutdown::StopOnSignal::listen();
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
         self.fleet.stop = Some(on_signal.flag());
         let booted = async {
             let b = self.migrate(dir).await?;
@@ -1448,7 +1466,7 @@ impl<DB: Database> Builder<DB> {
         crate::sql::Pool: From<sqlx::Pool<DB>>,
     {
         #[cfg(feature = "sso")]
-        if crate::tenancy::login_field() == crate::login_field::LoginField::Email {
+        if crate::tenancy::login_field() == crate::auth::login_field::LoginField::Email {
             // Off the boot path: one slow tenant must not delay the bind.
             let pools = self.pools.clone();
             tokio::spawn(async move { crate::tenancy::login::warn_email_gaps(&pools).await });
@@ -1467,9 +1485,9 @@ impl<DB: Database> Builder<DB> {
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let app = self.into_router().await?;
-        let listener = crate::shutdown::bind_announced(addr, Some(&apex)).await?;
+        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex)).await?;
         let app = tag_listener_port(app, &listener)?;
-        crate::shutdown::serve_until_drained(listener, app, drain).await?;
+        crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())
     }
 }
@@ -1616,20 +1634,16 @@ pub(crate) async fn resolve(
         }
     };
     // Layers further in read this answer instead of resolving again.
-    crate::tenancy::request_tenant::store_dispatched(
-        &mut parts.extensions,
-        found,
-        prefix.as_deref(),
-    );
+    crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
 }
 
-/// `req` with its [`crate::tenancy::TenantPathPrefix`] cut from the path:
+/// `req` with its [`crate::core::tenant::TenantPathPrefix`] cut from the path:
 /// `/acme/about?x` → `/about?x`, `/acme` → `/`.
 fn strip_tenant_prefix(
     mut req: axum::http::Request<axum::body::Body>,
 ) -> axum::http::Request<axum::body::Body> {
-    let Some(prefix) = crate::tenancy::TenantPathPrefix::get(req.extensions()) else {
+    let Some(prefix) = crate::core::tenant::TenantPathPrefix::get(req.extensions()) else {
         return req;
     };
     let uri = req.uri();
@@ -1652,8 +1666,8 @@ fn strip_tenant_prefix(
 async fn warn_if_prefix_tenants_share_the_console(registry: &crate::sql::Pool) {
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
-    let prefixed = crate::tenancy::Org::objects()
-        .where_(crate::tenancy::Org::path_prefix.is_not_null())
+    let prefixed = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::path_prefix.is_not_null())
         .exists(registry)
         .await;
     if prefixed.unwrap_or(false) {
@@ -1669,7 +1683,7 @@ async fn warn_if_prefix_tenants_share_the_console(registry: &crate::sql::Pool) {
 /// Mark a request the console or the unresolved router serves: no tenant.
 fn global(mut req: axum::http::Request<axum::body::Body>) -> axum::http::Request<axum::body::Body> {
     req.extensions_mut()
-        .insert(crate::tenancy::RequestTenant::Global);
+        .insert(crate::core::tenant::RequestTenant::Global);
     req
 }
 
@@ -1677,11 +1691,11 @@ fn global(mut req: axum::http::Request<axum::body::Body>) -> axum::http::Request
 #[cfg(feature = "_http_layers")]
 fn limits(
     r: Router,
-    body: Option<crate::body_limit::BodyLimitLayer>,
-    timeout: Option<crate::request_timeout::RequestTimeoutLayer>,
+    body: Option<crate::middleware::body_limit::BodyLimitLayer>,
+    timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
 ) -> Router {
-    use crate::body_limit::BodyLimitRouterExt as _;
-    use crate::request_timeout::RequestTimeoutRouterExt as _;
+    use crate::middleware::body_limit::BodyLimitRouterExt as _;
+    use crate::middleware::request_timeout::RequestTimeoutRouterExt as _;
     let r = match timeout {
         Some(t) => r.request_timeout(t),
         None => r,
@@ -1736,7 +1750,10 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
                     ext.insert(*ci);
                 }
                 #[cfg(feature = "_http_layers")]
-                if let Some(ip) = parts.extensions.get::<crate::real_ip::TrustedRealIp>() {
+                if let Some(ip) = parts
+                    .extensions
+                    .get::<crate::middleware::real_ip::TrustedRealIp>()
+                {
                     ext.insert(*ip);
                 }
                 svc.oneshot(fresh)
@@ -1821,11 +1838,11 @@ fn root_has_json_files(root: &std::path::Path) -> bool {
 /// setter ran last.
 fn resolve_span_redact(
     explicit: Option<Vec<String>>,
-    access_log: Option<&crate::access_log::AccessLogLayer>,
+    access_log: Option<&crate::middleware::access_log::AccessLogLayer>,
 ) -> Vec<String> {
     explicit
         .or_else(|| access_log.map(|l| l.redact_query_params.clone()))
-        .unwrap_or_else(crate::access_log::default_redact_params)
+        .unwrap_or_else(crate::middleware::access_log::default_redact_params)
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -1845,7 +1862,7 @@ pub(crate) mod resolver_tests {
         let mut org = crate::testkit::org_with(|o| {
             o.slug = "acme".into();
             o.display_name = "acme".into();
-            o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         });
         org.insert(&pool).await.expect("insert org");
         (tmp, sq, url)
@@ -1886,7 +1903,7 @@ pub(crate) mod resolver_tests {
             .expect("orgs");
         if with_org {
             let mut org = crate::testkit::org_with(|o| {
-                o.backend_kind = crate::tenancy::BackendKind::Sqlite;
+                o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
                 o.host_pattern = Some("acme.localhost".into());
             });
             org.insert(&pool).await.expect("insert org");
@@ -2042,10 +2059,10 @@ pub(crate) mod resolver_tests {
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
             .with_health()
-            .allowed_hosts(crate::host_validation::AllowedHostsLayer::new([
-                ".localhost",
-            ]))
-            .ssl_redirect(crate::ssl_redirect::SslRedirectLayer::new())
+            .allowed_hosts(crate::middleware::host_validation::AllowedHostsLayer::new(
+                [".localhost"],
+            ))
+            .ssl_redirect(crate::middleware::ssl_redirect::SslRedirectLayer::new())
             .into_router()
             .await
             .unwrap();
@@ -2183,7 +2200,7 @@ pub(crate) mod resolver_tests {
         );
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
-            .error_pages(crate::errors::ErrorPagesLayer::new())
+            .error_pages(crate::http::error_pages::ErrorPagesLayer::new())
             .into_router()
             .await
             .unwrap();
@@ -2294,21 +2311,19 @@ mod secrets_tests {
     /// with, and a bad value stops it instead of running on the default.
     #[tokio::test]
     async fn impersonation_ttl_env_is_read_and_checked() {
-        // Every test that sets this var holds the lock.
-        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         const VAR: &str = crate::tenancy::routes::IMPERSONATION_TTL_ENV;
-        let _g = LOCK.lock().await;
+        let mut g = crate::error::test_env::lock();
         for bad in ["abc", "0", "-5"] {
-            std::env::set_var(VAR, bad);
+            g.set(VAR, bad);
             let err = builder().into_router().await.err().map(|e| e.to_string());
             assert!(
                 err.as_deref().is_some_and(|e| e.contains(VAR)),
                 "{bad}: {err:?}"
             );
         }
-        std::env::set_var(VAR, "900");
+        g.set(VAR, "900");
         let routes = crate::tenancy::RouteConfig::default().with_env_overrides();
-        std::env::remove_var(VAR);
+        g.remove(VAR);
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 900);
         let routes = crate::tenancy::RouteConfig::default().with_env_overrides();
         assert_eq!(routes.unwrap().impersonation_ttl.as_secs(), 60 * 60);
@@ -2332,7 +2347,7 @@ mod strip_prefix_tests {
     fn stripped(uri: &str, prefix: Option<&str>) -> String {
         let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let org = crate::testkit::org_with(|o| o.slug = "acme".into());
-        crate::tenancy::request_tenant::store_dispatched::<()>(
+        crate::core::tenant::store_dispatched::<()>(
             req.extensions_mut(),
             Ok(Some(std::sync::Arc::new(org))),
             prefix,
@@ -2352,7 +2367,7 @@ mod strip_prefix_tests {
 #[cfg(test)]
 mod span_redact_tests {
     use super::resolve_span_redact;
-    use crate::access_log::{default_redact_params, AccessLogLayer};
+    use crate::middleware::access_log::{default_redact_params, AccessLogLayer};
 
     fn layer_with(name: &str) -> AccessLogLayer {
         let mut l = AccessLogLayer::default();
@@ -2406,14 +2421,11 @@ mod from_env_tests {
     /// A bad database env is the error, not a connect to a built-in URL.
     #[tokio::test]
     async fn a_bad_database_env_is_the_error() {
-        let saved = std::env::var("DATABASE_URL").ok();
-        std::env::remove_var("DATABASE_URL");
-        std::env::set_var("DB_DRIVER", "oracle");
+        let mut g = crate::error::test_env::lock();
+        g.remove("DATABASE_URL");
+        g.set("DB_DRIVER", "oracle");
         let got = Builder::<sqlx::Postgres>::from_env().await;
-        std::env::remove_var("DB_DRIVER");
-        if let Some(url) = saved {
-            std::env::set_var("DATABASE_URL", url);
-        }
+        drop(g);
         let Err(e) = got else {
             panic!("connected despite DB_DRIVER=oracle");
         };
@@ -2450,9 +2462,9 @@ mod prefix_tests {
         .await
         .expect("migrate-registry");
         let tenant_url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
-        let mut org = crate::tenancy::Org::new("pfx-acme");
+        let mut org = crate::core::tenant::Org::new("pfx-acme");
         org.display_name = "Acme".into();
-        org.backend_kind = crate::tenancy::BackendKind::Sqlite;
+        org.backend_kind = crate::core::tenant::BackendKind::Sqlite;
         org.database_url = Some(tenant_url);
         org.path_prefix = Some("/acme".into());
         org.logo_path = logo_path;
@@ -2531,17 +2543,9 @@ mod prefix_tests {
     /// The logo the prefix tenant's sign-in page links loads on the apex.
     #[tokio::test]
     async fn a_path_prefix_tenants_logo_loads_on_the_apex() {
-        /// Unsets the root even if the test panics.
-        struct UnsetRoot;
-        impl Drop for UnsetRoot {
-            fn drop(&mut self) {
-                std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
-            }
-        }
-        let _env = branding::env_guard();
+        let mut env = crate::error::test_env::lock();
         let brand = tempfile::tempdir().unwrap();
-        std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, brand.path());
-        let unset = UnsetRoot;
+        env.set(branding::BRAND_STORAGE_ROOT_ENV, brand.path());
         let logo = branding::save_brand_asset(
             "pfx-acme",
             branding::BrandAssetKind::Logo,
@@ -2552,7 +2556,7 @@ mod prefix_tests {
         .await
         .expect("save logo");
         let (app, _registry, _tmp) = prefix_app(Some(logo)).await;
-        drop(unset);
+        drop(env);
 
         let resp = get(&app, "/acme/login").await;
         let html = axum::body::to_bytes(resp.into_body(), 1 << 20)

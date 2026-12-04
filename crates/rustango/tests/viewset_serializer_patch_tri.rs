@@ -9,10 +9,10 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::api::viewset::{OwnedBy, ViewSet};
+use rustango::auth::Principal;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::tenancy::Principal;
-use rustango::viewset::{OwnedBy, ViewSet};
 use rustango::{tri_dialect_test, Model, Serializer};
 use serde_json::Value;
 use tower::ServiceExt as _;

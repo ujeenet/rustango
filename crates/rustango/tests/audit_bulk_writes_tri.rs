@@ -4,8 +4,8 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::audit::{self, AuditLog};
 use rustango::core::{BulkInsertQuery, SqlValue};
+use rustango::orm::audit::{self, AuditLog};
 use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::{tri_dialect_test, Model};
 
@@ -54,7 +54,7 @@ pub struct Sku {
     pub qty: i64,
 }
 
-impl rustango::prunable::Prunable for Item {
+impl rustango::orm::prunable::Prunable for Item {
     fn prune_queryset() -> rustango::query::QuerySet<Self> {
         Item::objects().filter("name", "b")
     }
@@ -170,11 +170,13 @@ async fn delete_where_audits_each_deleted_row(pool: &Pool) {
 
 async fn prune_audits_each_deleted_row(pool: &Pool) {
     let pks = seed(pool).await;
-    let opts = rustango::prunable::PruneOptions {
+    let opts = rustango::orm::prunable::PruneOptions {
         only: vec![ITEM.to_owned()],
         ..Default::default()
     };
-    let report = rustango::prunable::prune_all(pool, &opts).await.unwrap();
+    let report = rustango::orm::prunable::prune_all(pool, &opts)
+        .await
+        .unwrap();
     assert_eq!(report[0].rows, 2);
     assert_eq!(ops(pool, ITEM, "delete").await, 2);
     assert_eq!(
