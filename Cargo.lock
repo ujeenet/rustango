@@ -2179,14 +2179,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustango-orm-macros"
-version = "0.80.0"
-dependencies = [
- "rustango",
- "rustango-macros",
-]
-
-[[package]]
 name = "rustango-renamed-smoke"
 version = "0.0.0"
 dependencies = [

@@ -120,16 +120,12 @@ reintroduce it on develop rather than a silent deletion.
 ```bash
 cargo publish -p rustango-macros
 cargo publish -p rustango
-cargo publish -p rustango-orm-macros   # deprecated: last release is 0.90; skip from 1.0.0
 cargo publish -p cargo-rustango
 ```
 
-The order is not the one the manifests suggest at a glance:
+The order:
 
 - `rustango` normal-depends on `rustango-macros`.
-- `rustango-orm-macros` normal-depends on `rustango-macros` **and
-  dev-depends on `rustango`** — which is why it publishes *after*
-  `rustango`, not before.
 - `cargo-rustango` is an independent leaf. It does not depend on
   `rustango` at all, so it can go anywhere; last is as good a place as
   any.

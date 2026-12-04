@@ -45,11 +45,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Removed
 
 - `Cli::api` no longer injects the deprecated `Extension<sqlx::PgPool>`; handlers take `Extension<rustango::sql::Pool>`.
+- The `rustango-orm-macros` crate; all its versions are yanked. Use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`.
 
 ### Deprecated
 
 - `oauth2::ClientConfig`: use `rustango::http::reqwest::ClientConfig`.
-- `rustango-orm-macros`: use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`. 0.90 is its last release.
 
 ## [0.80.0] — 2026-12-04
 
