@@ -1483,6 +1483,18 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
 }
 
 /// The FK definitions PG holds on `table`, by name.
+/// `server_version_num`, e.g. 160004.
+async fn pg_version(pool: &Pool) -> i32 {
+    let v: Vec<(i32,)> = rustango::sql::raw_query_pool(
+        "SELECT current_setting('server_version_num')::int",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("server version");
+    v[0].0
+}
+
 async fn pg_fk_defs(pool: &Pool, table: &str) -> Vec<(String, String)> {
     rustango::sql::raw_query_pool(
         &format!(
@@ -1685,12 +1697,18 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
     } else {
         ""
     };
+    // PG 15+ nulls only the listed columns; the replay must keep the list.
+    let set_null = if composite && pg && pg_version(pool).await >= 150_000 {
+        "SET NULL (pk)"
+    } else {
+        "SET NULL"
+    };
     exec(
         pool,
         &format!(
             "CREATE TABLE {raw} (id BIGINT PRIMARY KEY, pk VARCHAR(20) NULL{b}, \
              CONSTRAINT {raw}_fk FOREIGN KEY ({cols}) REFERENCES {p} ({on}) \
-             ON DELETE SET NULL ON UPDATE CASCADE{deferred})"
+             ON DELETE {set_null} ON UPDATE CASCADE{deferred})"
         ),
     )
     .await
@@ -2009,8 +2027,8 @@ async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
 /// A composite FK the rename of its FK column moves off, dropped later in
 /// the same migration, stays dropped and the drop is no error.
 async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
-    let (p, c) = ("mr_rc_org", "mr_rc_member");
-    let ledger = "mr_rc_ledger";
+    let (p, c) = ("mr_fd_org", "mr_fd_member");
+    let ledger = "mr_fd_ledger";
     let dir = fresh(pool, &[c, p], ledger).await;
     let with = |org: &str, composite: bool| {
         let f = |name: &str| {
@@ -2026,7 +2044,7 @@ async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
         }
         let mut s = json!({"tables": [table(p, vec![f("id"), f("b")]), child]});
         s["indexes"] =
-            json!([{"name": "mr_rc_key", "table": p, "columns": ["id", "b"], "unique": true}]);
+            json!([{"name": "mr_fd_key", "table": p, "columns": ["id", "b"], "unique": true}]);
         serde_json::from_value::<rustango::migrate::SchemaSnapshot>(s).expect("snapshot")
     };
     let initial = make_migrations_from(dir.path(), &with("org", true), None)

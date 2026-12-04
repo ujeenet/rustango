@@ -418,7 +418,7 @@ pub(crate) struct RefreshSession {
     /// Session start: the login's `iat`, for the absolute cap.
     sat: i64,
     /// Family id, revoked when a rotated token is replayed.
-    fam: String,
+    pub(crate) fam: String,
 }
 
 /// What a bearer path checks a login session against (#2247).
@@ -1144,14 +1144,24 @@ async fn session_user_in(
     let claims = auth
         .0
         .jwt
-        .verify_access(token)
-        .await
+        .decode_access(token)
         .ok_or(SessionLookup::Refused)?;
     let user_id = claims
         .user_id_in(UserTokenScope::Tenant(tenant))
         .map_err(|_| SessionLookup::Refused)?;
+    let session = RefreshSession::read(&claims.custom);
+    // The token and its family in one registry lookup.
+    if crate::tenancy::jwt_lifecycle::revoked_in(
+        auth.0.jwt.jti_store(),
+        Some(&claims.jti),
+        session.as_ref().map(|s| s.fam.as_str()),
+    )
+    .await
+    {
+        return Err(SessionLookup::Refused);
+    }
     // Tokens the login route did not mint carry no session: fail closed.
-    let Some(session) = RefreshSession::read(&claims.custom) else {
+    let Some(session) = session else {
         return Ok(None);
     };
     let users: Vec<crate::auth::User> = crate::auth::User::objects()
@@ -1162,10 +1172,11 @@ async fn session_user_in(
     let Some(user) = users.into_iter().next() else {
         return Ok(None);
     };
-    Ok(session
-        .admits(&auth.session_check(), &user)
-        .await
-        .then_some(user))
+    let check = SessionCheck {
+        families: None,
+        ..auth.session_check()
+    };
+    Ok(session.admits(&check, &user).await.then_some(user))
 }
 
 /// The resolved tenant tokens bind to; a 500 for an org with no id.

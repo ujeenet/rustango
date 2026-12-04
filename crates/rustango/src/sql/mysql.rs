@@ -807,7 +807,7 @@ impl Dialect for MySql {
             "SELECT CAST(NULL AS CHAR), CAST(k.TABLE_NAME AS CHAR), CAST(k.CONSTRAINT_NAME AS CHAR), \
              CAST(k.COLUMN_NAME AS CHAR), CAST(NULL AS CHAR), CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
              CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
-             CAST(r.UPDATE_RULE AS CHAR), '', '' \
+             CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
              FROM information_schema.KEY_COLUMN_USAGE k \
              JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \

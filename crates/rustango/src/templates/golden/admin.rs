@@ -125,13 +125,108 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "error": "Bad code", "success": "Enabled",
             })),
         ),
+        // The other arms of the templates with large conditionals.
+        (
+            "login.html#totp",
+            with(json!({
+                "title": "Sign in", "action": "/admin/login", "next": "",
+                "totp_enabled": true, "totp_step": true, "sso_enabled": true,
+                "sso_providers": [{"login_url": "/sso/x", "label": "Corp SSO"}],
+                "brand_favicon_url": "/f.ico",
+            })),
+        ),
+        (
+            "list.html#read_only",
+            with(json!({
+                "model": model(), "count_skipped": true, "total": 0, "plural": "s",
+                "read_only": true, "can_add": true, "trashed": true,
+                "has_searchable": false, "q": "", "active_filters": [],
+                "actions": [{"name": "delete_selected", "label": "Delete selected"}],
+                "actions_on_top": true, "actions_on_bottom": true,
+                "columns": [{"label": "Title"}],
+                "rows": [{"pk": "1", "pk_path": "1", "cells": ["First"]}, {"pk": "", "pk_path": "", "cells": ["Gone"]}],
+                "page": 1, "last_page": 1, "has_next": false, "pager_suffix": "",
+                "facets": [{"field": "author", "is_fk": true, "values": [{"toggle_url": "?author=1", "active": false, "display": "alice", "count": 3}],
+                            "more_count": 4, "show_all_url": "?author__all=1", "clear_url": "?"},
+                           {"field": "status", "is_fk": false, "values": [{"toggle_url": "?status=live", "active": false, "display": "live", "count": 1}],
+                            "more_count": 2, "clear_url": "?"}],
+                "trash_toggle_url": "?trash=0",
+            })),
+        ),
+        (
+            "list.html#empty",
+            with(json!({
+                "model": model(), "count_skipped": true, "total": 0, "plural": "s",
+                "read_only": false, "can_add": false, "trashed": false,
+                "has_searchable": false, "q": "", "active_filters": [], "actions": [],
+                "columns": [{"label": "Title"}], "rows": [],
+                "page": 2, "last_page": 1, "has_next": true, "pager_suffix": "",
+            })),
+        ),
+        (
+            "detail.html#read_only",
+            with(json!({
+                "model": model(), "pk": "1", "pk_path": "1", "read_only": true,
+                "can_view_audit": false,
+                "cells": [{"label": "Title", "value": "First"}],
+                "inline_panels": [],
+                "user_roles_panel": {"roles": [], "permissions": []},
+                "audit_entries": [{"action_name": "publish", "operation": "action", "source": "bob", "occurred_at": "2026-01-03", "changes": ""}],
+            })),
+        ),
+        (
+            "form.html#inline",
+            with(json!({
+                "model": model(), "title": "Edit post", "action": "/admin/post/1/edit",
+                "fieldsets": [{"title": "", "rows": [{"name": "title", "label": "Title", "extra": "", "input": "<input name=\"title\">", "help_text": ""}]}],
+                "inline_form_panels": [
+                    {"kind": "tabular", "child_table": "comment", "label": "Comments", "prefix": "comment",
+                     "total_forms": 3, "initial_forms": 2, "max_num": 10, "more_rows_filter": "post=1",
+                     "field_labels": ["Body"],
+                     "rows": [
+                        {"pk": "7", "cells": [{"label": "Body", "input_html": "<input name=\"comment-0-body\">"}],
+                         "delete_input_html": "<input type=\"checkbox\" name=\"comment-0-DELETE\">", "hidden_pk": "<input type=\"hidden\" name=\"comment-0-id\" value=\"7\">"},
+                        {"pk": "8", "error": "This row was deleted meanwhile"},
+                        {"pk": "", "cells": [{"label": "Body", "input_html": "<input name=\"comment-2-body\">"}]}]},
+                    {"kind": "stacked", "child_table": "tag", "label": "Tags", "prefix": "tag",
+                     "total_forms": 2, "initial_forms": 1, "max_num": null,
+                     "field_labels": ["Name"],
+                     "rows": [
+                        {"pk": "3", "cells": [{"label": "Name", "input_html": "<input name=\"tag-0-name\">"}],
+                         "delete_input_html": "<input type=\"checkbox\" name=\"tag-0-DELETE\">", "hidden_pk": "<input type=\"hidden\" name=\"tag-0-id\" value=\"3\">"},
+                        {"pk": "4", "error": "Gone"},
+                        {"pk": "", "cells": [{"label": "Name", "input_html": "<input name=\"tag-1-name\">"}]}]}],
+                "prepopulated_active": false,
+            })),
+        ),
+        (
+            "totp_enroll.html#enabled",
+            with(
+                json!({"title": "Two-factor", "action": "/admin/__totp", "already_enabled": true}),
+            ),
+        ),
+        (
+            "totp_enroll.html#confirm",
+            with(
+                json!({"title": "Two-factor", "action": "/admin/__totp", "already_enabled": false}),
+            ),
+        ),
     ]
+}
+
+/// The golden file every case renders to.
+#[cfg(all(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(super) fn golden_names() -> Vec<String> {
+    cases()
+        .into_iter()
+        .map(|(case, _)| super::golden_name("admin", case))
+        .collect()
 }
 
 #[test]
 fn admin_templates_match_golden_files() {
     let tera = crate::admin::templates::templates();
-    for (name, ctx) in cases() {
-        super::check_render("admin", tera, name, ctx);
+    for (case, ctx) in cases() {
+        super::check_render("admin", tera, case, ctx);
     }
 }

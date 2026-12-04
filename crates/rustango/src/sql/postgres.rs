@@ -373,6 +373,8 @@ impl Dialect for Postgres {
     }
 
     /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
+    /// `confdelsetcols` (15+) and `conenforced` (18+) are read through
+    /// `to_jsonb(c)`, so an older server without them answers NULL.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT NULLIF(n.nspname::text, COALESCE($3, current_schema()::text)), r.relname::text, \
@@ -386,7 +388,12 @@ impl Dialect for Postgres {
              CASE WHEN c.confmatchtype = 'f' THEN ' MATCH FULL' ELSE '' END, \
              concat(CASE WHEN c.condeferred THEN ' DEFERRABLE INITIALLY DEFERRED' \
              WHEN c.condeferrable THEN ' DEFERRABLE' END, \
-             CASE WHEN NOT c.convalidated THEN ' NOT VALID' END) \
+             CASE WHEN to_jsonb(c)->>'conenforced' = 'false' THEN ' NOT ENFORCED' \
+             WHEN NOT c.convalidated THEN ' NOT VALID' END), \
+             (SELECT to_json(array_agg(sa.attname::text ORDER BY s.ord))::text \
+             FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(to_jsonb(c)->'confdelsetcols') = 'array' \
+             THEN to_jsonb(c)->'confdelsetcols' ELSE '[]'::jsonb END) WITH ORDINALITY AS s(attnum, ord) \
+             JOIN pg_attribute sa ON sa.attrelid = c.conrelid AND sa.attnum = s.attnum::int2) \
              FROM pg_constraint c \
              CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(attnum, fattnum, ord) \
              JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace \

@@ -4161,6 +4161,12 @@ impl MoveFks {
                 ),
             };
             let (table, columns, gone) = local(&fk.schema, &fk.table, &fk.columns);
+            let set_columns = match &fk.schema {
+                Some(_) => fk.delete_set_columns.clone(),
+                None => {
+                    super::rebuild::columns_at_end(&fk.table, &fk.delete_set_columns, &self.later)
+                }
+            };
             let (to, to_columns, to_gone) = local(&fk.to_schema, &fk.to, &fk.to_columns);
             // The snapshot's re-add stands in for one live FK per column.
             let end = (
@@ -4184,15 +4190,23 @@ impl MoveFks {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let on_delete = rule(&fk.on_delete);
+            let set_columns = match on_delete {
+                "SET NULL" | "SET DEFAULT" if !set_columns.is_empty() => {
+                    format!(" ({})", cols(&set_columns))
+                }
+                _ => String::new(),
+            };
             readds.push(format!(
-                "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}){} ON DELETE {} ON UPDATE {}{}",
+                "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}){} ON DELETE {}{} ON UPDATE {}{}",
                 at(&fk.schema, &table),
                 dialect.quote_ident(&fk.name),
                 cols(&columns),
                 at(&fk.to_schema, &to),
                 cols(&to_columns),
                 fk.matching,
-                rule(&fk.on_delete),
+                on_delete,
+                set_columns,
                 rule(&fk.on_update),
                 fk.options,
             ));
@@ -4221,7 +4235,10 @@ fn clauses(options: &str) -> String {
     } else {
         ""
     };
-    let valid = if options.contains(" NOT VALID") {
+    // A NOT ENFORCED FK is never validated, so it takes no NOT VALID.
+    let valid = if options.contains(" NOT ENFORCED") {
+        " NOT ENFORCED"
+    } else if options.contains(" NOT VALID") {
         " NOT VALID"
     } else {
         ""
@@ -4242,6 +4259,7 @@ type LiveFkRow = (
     String,
     String,
     String,
+    Option<String>,
 );
 
 /// One live FK, as the catalog describes it.
@@ -4258,8 +4276,10 @@ struct LiveFk {
     on_update: String,
     /// The `MATCH` clause, before the actions.
     matching: &'static str,
-    /// What follows the actions: `DEFERRABLE`, `NOT VALID`.
+    /// What follows the actions: `DEFERRABLE`, `NOT VALID`, `NOT ENFORCED`.
     options: String,
+    /// The columns of `ON DELETE SET NULL (..)` / `SET DEFAULT (..)` (PG 15+).
+    delete_set_columns: Vec<String>,
 }
 
 #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
@@ -4267,8 +4287,20 @@ impl LiveFk {
     /// Group the catalog's rows, one per column in key order, by constraint.
     fn from_rows(rows: Vec<LiveFkRow>) -> Vec<Self> {
         let mut out: Vec<Self> = Vec::new();
-        for (schema, table, name, column, to_schema, to, to_column, del, upd, matching, options) in
-            rows
+        for (
+            schema,
+            table,
+            name,
+            column,
+            to_schema,
+            to,
+            to_column,
+            del,
+            upd,
+            matching,
+            options,
+            set_columns,
+        ) in rows
         {
             match out.last_mut() {
                 Some(fk) if fk.schema == schema && fk.table == table && fk.name == name => {
@@ -4291,6 +4323,9 @@ impl LiveFk {
                         ""
                     },
                     options: clauses(&options),
+                    delete_set_columns: set_columns
+                        .and_then(|j| serde_json::from_str(&j).ok())
+                        .unwrap_or_default(),
                 }),
             }
         }
@@ -6838,6 +6873,7 @@ mod tests {
                 upd,
                 s(""),
                 s(""),
+                None,
             )
         };
         let mv = MoveFks {
@@ -6894,6 +6930,62 @@ mod tests {
               ON DELETE SET NULL ON UPDATE CASCADE"
             ]
         );
+    }
+
+    /// A moved PG FK comes back with its `SET NULL (cols)` list, under the
+    /// columns' end names, and as NOT ENFORCED (never NOT VALID).
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn moved_fks_keep_set_null_columns_and_not_enforced() {
+        use super::{MoveFks, Operation, Singles};
+        use crate::migrate::SchemaChange as SC;
+        let s = |v: &str| v.to_owned();
+        let row = |column: &str, to_column: &str| {
+            (
+                None,
+                s("raw"),
+                s("raw_fk"),
+                s(column),
+                None,
+                s("p"),
+                s(to_column),
+                s("SET NULL"),
+                s("NO ACTION"),
+                s(""),
+                s(" NOT ENFORCED"),
+                Some(s(r#"["a"]"#)),
+            )
+        };
+        let mv = MoveFks {
+            table: "p".into(),
+            column: "k".into(),
+            singles: Singles::Own,
+            later: vec![Operation::Schema(SC::RenameColumn {
+                table: "raw".into(),
+                old_column: "a".into(),
+                new_column: "a2".into(),
+            })],
+            dropped_fks: Vec::new(),
+            back: Vec::new(),
+        };
+        let (_, readds) = mv.plan(
+            vec![row("a", "k"), row("b", "b")],
+            &crate::sql::Postgres,
+            None,
+        );
+        assert_eq!(
+            readds,
+            [
+                "ALTER TABLE \"raw\" ADD CONSTRAINT \"raw_fk\" FOREIGN KEY (\"a2\", \"b\") \
+                 REFERENCES \"p\" (\"k\", \"b\") ON DELETE SET NULL (\"a2\") ON UPDATE NO ACTION \
+                 NOT ENFORCED"
+            ]
+        );
+        assert_eq!(
+            super::clauses(" DEFERRABLE NOT VALID"),
+            " DEFERRABLE NOT VALID"
+        );
+        assert_eq!(super::clauses(" NOT ENFORCED"), " NOT ENFORCED");
     }
 
     /// One AlterField restates a MySQL column once, carrying every changed

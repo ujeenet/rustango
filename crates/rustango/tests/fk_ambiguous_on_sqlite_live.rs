@@ -1,5 +1,5 @@
-//! FKs to one model naming different `on` columns make `get_pool`
-//! an error instead of a silent PK lookup.
+//! FKs to one model naming different `on` columns: the key's type picks
+//! the column, and a key that fits more than one is refused.
 
 #![cfg(feature = "sqlite")]
 
@@ -36,6 +36,56 @@ pub struct BySlug {
     pub id: Auto<i64>,
     #[rustango(max_length = 20, on = "slug")]
     pub target: ForeignKey<Target, String>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "amb_currency")]
+#[allow(dead_code)]
+pub struct Currency {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 3)]
+    pub code: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "amb_order")]
+#[allow(dead_code)]
+pub struct Order {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub currency: ForeignKey<Currency>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "amb_price")]
+#[allow(dead_code)]
+pub struct Price {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 3, on = "code")]
+    pub currency: ForeignKey<Currency, String>,
+}
+
+/// A pk-keyed FK keeps working when another FK to the same model uses `on`.
+#[tokio::test]
+async fn a_pk_fk_and_an_on_fk_to_one_model_both_load() {
+    let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
+    rustango::testkit::create_tables_for::<Currency>(&pool)
+        .await
+        .unwrap();
+    // Each code is also another row's id spelled as text, so a wrong column misses.
+    for (id, code) in [(1, "2"), (2, "USD")] {
+        let mut c = Currency {
+            id: Auto::Set(id),
+            code: code.into(),
+        };
+        c.insert(&pool).await.unwrap();
+    }
+    let mut by_pk: ForeignKey<Currency> = ForeignKey::unloaded(2);
+    assert_eq!(by_pk.get_pool(&pool).await.unwrap().code, "USD");
+    let mut by_code: ForeignKey<Currency, String> = ForeignKey::unloaded("2".into());
+    assert_eq!(*by_code.get_pool(&pool).await.unwrap().id.get().unwrap(), 1);
 }
 
 #[tokio::test]

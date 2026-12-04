@@ -380,18 +380,28 @@ impl<DB: Database> TenantPool<DB> {
             false
         }
     }
+
+    /// The dedicated pool of a database-mode tenant; `None` in schema
+    /// mode, whose rows are reached through [`TenantPools::acquire`].
+    #[must_use]
+    pub fn database(&self) -> Option<&sqlx::Pool<DB>> {
+        match self {
+            Self::Database { pool } => Some(pool),
+            #[cfg(feature = "postgres")]
+            Self::Schema { .. } => None,
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
 impl TenantPool<sqlx::Postgres> {
-    /// PG-typed pool accessor — schema-mode returns the shared
-    /// registry pool, database-mode returns the dedicated tenant
-    /// pool. Callers running through the pool **without first issuing
-    /// `SET search_path`** will hit the wrong schema in schema-mode;
-    /// prefer [`TenantPools::acquire`].
-    ///
-    /// PG-only — use the per-variant accessors below for non-PG
-    /// `TenantPool<DB>` instances (database-mode only).
+    /// Schema mode returns the shared registry pool, whose connections
+    /// carry no tenant `search_path` or role: queries there reach the
+    /// registry, not the tenant. Database mode returns the tenant pool.
+    #[deprecated(
+        since = "0.80.0",
+        note = "schema mode returns the registry pool; use `TenantPools::acquire`, or `database()` for a database-mode tenant"
+    )]
     #[must_use]
     pub fn pool(&self) -> &PgPool {
         match self {

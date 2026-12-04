@@ -779,7 +779,9 @@ impl JwtBackend {
             pwf_secret: crate::auth::signed_cookie::SessionSecret::from_bytes(secret.clone()),
             secret,
             ttl_secs: 3600,
-            revocations: super::jwt_lifecycle::Revocations::registry(),
+            revocations: super::jwt_lifecycle::Revocations::registry(
+                super::jwt_lifecycle::Holder::Backend,
+            ),
             warned_legacy: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -797,7 +799,8 @@ impl JwtBackend {
         mut self,
         store: std::sync::Arc<dyn crate::auth::jti_store::JtiStore>,
     ) -> Self {
-        self.revocations = super::jwt_lifecycle::Revocations::Given(store);
+        self.revocations =
+            super::jwt_lifecycle::Revocations::given(store, super::jwt_lifecycle::Holder::Backend);
         self
     }
 
@@ -996,15 +999,19 @@ impl AuthBackend for JwtBackend {
         };
 
         // Revocation (#1402): the default store binds to this request's registry.
-        // Cost: one indexed EXISTS on the registry per token with a `jti`.
+        // Cost: one indexed EXISTS on the registry for the `jti` and session family.
         if let Some(mounted) = super::extractors::MountedTenantContext::of(&parts.extensions) {
             self.revocations
                 .bind_registry(&mounted.session_keys().registry);
         }
-        if let Some(jti) = jti.as_deref() {
-            if self.revocations.store().is_used(jti).await {
-                return Err(AuthError::InvalidToken);
-            }
+        if super::jwt_lifecycle::revoked_in(
+            self.revocations.store(),
+            jti.as_deref(),
+            session.as_ref().map(|s| s.fam.as_str()),
+        )
+        .await
+        {
+            return Err(AuthError::InvalidToken);
         }
 
         let users = super::auth::User::objects()
@@ -1026,7 +1033,8 @@ impl AuthBackend for JwtBackend {
             (Some(session), _) => {
                 let check = super::auth_routes::SessionCheck {
                     pwf_secret: &self.pwf_secret,
-                    families: Some(self.revocations.store()),
+                    // Checked with the `jti` above.
+                    families: None,
                     cap_secs: None,
                 };
                 session.admits(&check, &user).await
@@ -1533,6 +1541,68 @@ mod tests {
         JwtBackend::new(vec![7u8; 32]).with_jti_store(std::sync::Arc::new(
             crate::auth::jti_store::InMemoryJtiStore::new(),
         ))
+    }
+
+    /// Counts lookups, so a test can see how many round trips a request costs.
+    #[derive(Default)]
+    struct CountingStore {
+        inner: crate::auth::jti_store::InMemoryJtiStore,
+        is_used: std::sync::atomic::AtomicUsize,
+        any_used: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::auth::jti_store::JtiStore for CountingStore {
+        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.is_used
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.is_used(jti)
+        }
+        fn mark_used<'a>(
+            &'a self,
+            jti: &'a str,
+            exp: i64,
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.inner.mark_used(jti, exp)
+        }
+        fn any_used<'a>(
+            &'a self,
+            jtis: &'a [&'a str],
+        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+            self.any_used
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.any_used(jtis)
+        }
+    }
+
+    /// A session token's `jti` and family cost one store lookup, and a
+    /// revoked family still refuses it.
+    #[tokio::test]
+    async fn a_session_token_costs_one_revocation_lookup() {
+        use std::sync::atomic::Ordering;
+        let (pool, user) = jwt_user("jwt_one_revocation_lookup").await;
+        let store = std::sync::Arc::new(CountingStore::default());
+        let backend = JwtBackend::new(vec![7u8; 32]).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32])
+            .with_jti_store(store.clone());
+        let session =
+            super::super::auth_routes::RefreshSession::for_user(&backend.pwf_secret, &user);
+        let mut claims = serde_json::Map::new();
+        session.write(&mut claims);
+        let access = lifecycle
+            .issue_access_with(*user.id.get().unwrap(), claims)
+            .unwrap();
+        assert!(bearer(&backend, &access, None, &pool)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(store.is_used.load(Ordering::Relaxed), 0);
+        assert_eq!(store.any_used.load(Ordering::Relaxed), 1);
+        lifecycle
+            .revoke_family(&session.fam, chrono::Utc::now().timestamp() + 60)
+            .await
+            .unwrap();
+        let r = bearer(&backend, &access, None, &pool).await;
+        assert!(matches!(r, Err(AuthError::InvalidToken)), "{r:?}");
     }
 
     /// The tenant `bearer` binds a slug to: org 1.

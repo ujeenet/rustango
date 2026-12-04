@@ -1092,7 +1092,16 @@ async fn run_for_one_tenant(
         StorageMode::Database => {
             let tenant_pool = pools.pool_for_org(org).await?;
             // System-app migrations before user migrations (issue #1171).
-            let dbpool: crate::sql::Pool = tenant_pool.pool().clone().into();
+            let dbpool: crate::sql::Pool = tenant_pool
+                .database()
+                .ok_or_else(|| {
+                    TenancyError::Validation(format!(
+                        "org `{}` is database-mode but resolved to a schema pool",
+                        org.slug
+                    ))
+                })?
+                .clone()
+                .into();
             let applied = migrate_with_system(
                 &dbpool,
                 chain,

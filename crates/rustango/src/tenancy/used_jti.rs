@@ -107,6 +107,23 @@ impl JtiStore for DbJtiStore {
         })
     }
 
+    // One EXISTS … IN for a token id and its family, not one per key.
+    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
+        Box::pin(async move {
+            if jtis.is_empty() {
+                return false;
+            }
+            UsedJti::objects()
+                .where_(UsedJti::jti.is_in(jtis.iter().map(|j| (*j).to_owned())))
+                .exists(&self.pool)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
+                    true
+                })
+        })
+    }
+
     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
         Box::pin(async move {
             if jti.len() > MAX_JTI_LEN {

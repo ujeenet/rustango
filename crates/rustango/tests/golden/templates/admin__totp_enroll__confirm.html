@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Two-factor · Admin</title>
+  <style nonce="NONCE">
+    .totp-wrap { max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
+    .totp-secret { font-family: monospace; font-size: 1.1rem; letter-spacing: .1em;
+      background: #f3f4f6; padding: .5rem .75rem; border-radius: .375rem; word-break: break-all; }
+    .totp-uri { font-family: monospace; font-size: .8rem; color: #555; word-break: break-all; }
+    .totp-msg.error { color: #b91c1c; }
+    .totp-msg.ok { color: #15803d; }
+    .hint { color: #6b7280; font-weight: normal; }
+  </style>
+</head>
+<body>
+  <div class="totp-wrap">
+    <h1>Two-factor authentication</h1>
+
+    
+    
+
+    
+      
+      <p>Enter the 6-digit code from the new setup in your authenticator app.</p>
+      
+
+      <form method="post" action="/admin/__totp">
+        <input type="hidden" name="csrf_token" value="TOKEN">
+        <label>
+          Verification code
+          <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+                 pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
+        </label>
+        <button type="submit">Enable two-factor</button>
+      </form>
+    
+
+    <p><a href="/">← Back to admin</a></p>
+  </div>
+</body>
+</html>
