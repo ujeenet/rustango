@@ -554,7 +554,7 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Pool::Postgres(p) => {
                 let o = p.connect_options();
-                pg_dial_host(&o).hash(&mut h);
+                hash_pg_dial_host(&o, &mut h);
                 o.get_port().hash(&mut h);
                 o.get_database().hash(&mut h);
                 o.get_options().hash(&mut h);
@@ -1478,6 +1478,45 @@ pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
     scopes.push((std::sync::Arc::downgrade(&opts), schema.to_owned()));
 }
 
+/// Each live PG options' dial host, by address: reading `hostaddr` builds a
+/// URL (~0.7 µs, 8 allocations), too dear for every [`Pool::scope_key`]. The
+/// `Weak` keeps the address from reuse while its entry stands.
+#[cfg(feature = "postgres")]
+type DialHosts =
+    std::collections::HashMap<usize, (std::sync::Weak<sqlx::postgres::PgConnectOptions>, String)>;
+
+#[cfg(feature = "postgres")]
+fn dial_hosts() -> &'static std::sync::RwLock<DialHosts> {
+    static HOSTS: std::sync::OnceLock<std::sync::RwLock<DialHosts>> = std::sync::OnceLock::new();
+    HOSTS.get_or_init(Default::default)
+}
+
+/// Hash `opts`' [`pg_dial_host`], read once per options.
+#[cfg(feature = "postgres")]
+fn hash_pg_dial_host(
+    opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>,
+    h: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash as _;
+    let key = std::sync::Arc::as_ptr(opts).addr();
+    {
+        let hosts = dial_hosts()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, host)) = hosts.get(&key) {
+            host.hash(h);
+            return;
+        }
+    }
+    let host = pg_dial_host(opts).into_owned();
+    host.hash(h);
+    let mut hosts = dial_hosts()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    hosts.retain(|_, (w, _)| w.strong_count() > 0);
+    hosts.insert(key, (std::sync::Arc::downgrade(opts), host));
+}
+
 /// The host a PG pool dials: `hostaddr` when set, else `host`, as sqlx 0.8
 /// read them. sqlx 0.9.1 keeps `hostaddr` apart and has no getter for it.
 /// A socket path wins over both, as when sqlx connects.
@@ -1553,6 +1592,30 @@ mod tests {
             key("postgres://u@db/t?hostaddr=10.0.0.5"),
             key("postgres://u@db/t?hostaddr=10.0.0.5")
         );
+    }
+
+    /// The dial-host memo answers per live options: a pool built where a
+    /// dropped one lived still gets its own host.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn the_dial_host_memo_follows_the_options() {
+        const A: &str = "postgres://u@db/t?hostaddr=10.0.0.5";
+        const B: &str = "postgres://u@db/t?hostaddr=10.0.0.6";
+        let fresh = |url: &str| {
+            let o: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+            pg_dial_host(&o).into_owned()
+        };
+        assert_eq!((fresh(A), fresh(B)), ("10.0.0.5".into(), "10.0.0.6".into()));
+        let (a, b) = (
+            Pool::connect_lazy(A).unwrap().scope_key(),
+            Pool::connect_lazy(B).unwrap().scope_key(),
+        );
+        for i in 0..200 {
+            let (url, want) = if i % 2 == 0 { (A, a) } else { (B, b) };
+            let p = Pool::connect_lazy(url).unwrap();
+            assert_eq!(p.scope_key(), want, "round {i}");
+            assert_eq!(p.scope_key(), want, "round {i}, memoised");
+        }
     }
 
     /// MySQL pools ask for 0.8's connection collation unless the URL names one.

@@ -345,13 +345,25 @@ impl DbServer {
         self.admin_password.is_some()
     }
 
-    /// Set for a server row saved without a TLS mode.
+    /// Set for a server row saved without a TLS mode, or a MySQL one with TLS off.
     #[must_use]
     pub fn tls_warning(&self) -> Option<&'static str> {
-        (self.backend != BackendKind::Sqlite && self.tls_mode.is_none()).then_some(
-            "no TLS mode is saved, so the driver default applies and the password may travel \
-             in clear; set one (require is the default for new servers)",
-        )
+        if self.backend == BackendKind::Sqlite {
+            return None;
+        }
+        match self.tls_mode.as_deref() {
+            None => Some(
+                "no TLS mode is saved, so the driver default applies and the password may \
+                 travel in clear; set one (require is the default for new servers)",
+            ),
+            // The driver has no RSA, so a caching_sha2 login the server has not
+            // cached cannot be sent without TLS.
+            Some("disable") if self.backend == BackendKind::MySql => Some(
+                "TLS is off: MySQL 8 caching_sha2_password logins, such as each new tenant \
+                 login, fail without TLS; set prefer or require (MariaDB is not affected)",
+            ),
+            Some(_) => None,
+        }
     }
 
     /// The row as a spec, for an edit that changes some fields.
@@ -1389,6 +1401,17 @@ mod tests {
         assert!(s.tls_warning().is_none());
         s.tls_mode = None;
         assert!(s.tls_warning().is_some());
+    }
+
+    #[test]
+    fn a_mysql_row_with_tls_off_warns() {
+        let mut s = pg("db");
+        s.tls_mode = Some("disable".into());
+        assert!(s.tls_warning().is_none(), "Postgres with TLS off");
+        s.backend = BackendKind::MySql;
+        assert!(s.tls_warning().is_some_and(|w| w.contains("MySQL 8")));
+        s.tls_mode = Some("prefer".into());
+        assert!(s.tls_warning().is_none());
     }
 
     #[test]

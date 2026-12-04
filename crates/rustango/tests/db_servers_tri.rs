@@ -598,6 +598,47 @@ async fn new_servers_require_tls(pool: &Pool) {
     assert!(row.tls_warning().is_some(), "an old row with no mode warns");
 }
 
+/// `add-db-server` warns when a MySQL server is saved with TLS off.
+async fn a_mysql_server_without_tls_is_warned(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    if env.backend() == BackendKind::Sqlite {
+        return;
+    }
+    let s = env.server();
+    let port = s.port.to_string();
+    let add = |name: &'static str, tls: &'static str| {
+        let args = [
+            "add-db-server",
+            name,
+            "--host",
+            &s.host,
+            "--port",
+            &port,
+            "--user",
+            &s.user,
+            "--tls",
+            tls,
+            "--no-password",
+        ];
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let env = &env;
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            env.run(&args).await.expect("add")
+        }
+    };
+    let off = add("off", "disable").await;
+    assert_eq!(
+        off.contains("MySQL 8"),
+        env.backend() == BackendKind::MySql,
+        "{off}"
+    );
+    let on = add("on", "prefer").await;
+    assert!(!on.contains("warning"), "{on}");
+}
+
 /// The backend column keeps its plain text and reads back as the typed kind.
 async fn the_backend_column_stays_plain_text(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -1203,6 +1244,7 @@ tri_dialect_test! {
         an_unknown_tenant_url_blocks_removal,
         a_stale_edit_is_refused,
         new_servers_require_tls,
+        a_mysql_server_without_tls_is_warned,
         the_backend_column_stays_plain_text,
         reseal_covers_server_passwords,
         reseal_covers_operator_totp,

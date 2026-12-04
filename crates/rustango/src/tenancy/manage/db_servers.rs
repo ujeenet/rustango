@@ -187,6 +187,9 @@ where
     };
     let row = db_server::add(&registry, &spec, password.as_ref()).await?;
     writeln!(w, "saved database server `{}`", row.name)?;
+    if let Some(warning) = row.tls_warning() {
+        writeln!(w, "  warning: {warning}")?;
+    }
     writeln!(w, "  check it with: test-db-server {}", row.name)?;
     Ok(())
 }
