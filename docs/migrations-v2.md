@@ -71,6 +71,18 @@ holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when 
 a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
 removed when the run ends); the waiter reads that one.
 
+### Rolling deploys
+
+During a rolling deploy an older pod can meet ledger rows that a newer rustango release wrote.
+
+- A row whose plan a newer release wrote: boot, `status` and a plain `down` keep working. Resuming that row, or
+  finishing its rollback, is refused.
+- A row in a state a newer release added: boot leaves the row alone with a warning, but refuses (and runs nothing)
+  when this release's own files would run past it. `status` marks it `[?]`. `down` over it, `squash --prune` over it
+  and `check --drift` are refused.
+
+Each refusal names the row and the release that wrote it, and says to upgrade rustango.
+
 ## Targets
 
 A file's `target` picks where it runs. `tenant` runs on the single database or on every tenant; `registry` runs once

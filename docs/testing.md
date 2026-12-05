@@ -203,6 +203,7 @@ Run such tests one at a time behind a shared `tokio::sync::Mutex`.
 | `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: a fixture built once per process |
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` returns `settings` inside the future |
 | `testkit::filter` | `tags!("slow")` at the top of a test; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` pick what runs |
+| `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: raw sqlx on SQL text built at run time, which sqlx 0.9 refuses without `AssertSqlSafe`. Tests only; keep values in binds |
 
 ---
 

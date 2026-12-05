@@ -11,9 +11,9 @@ and OpenAPI.
 
 > **Source:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) and
 > `rustango::http::params` (`Params`) — behind the `admin` feature. Related surface:
-> `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
-> `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `testkit::client` / `http_client`.
+> `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
+> `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
+> `testkit::client` / `http::http_client`.
 
 ## When to reach for it
 
@@ -123,7 +123,7 @@ declared with method `QUERY` route correctly too.
   `GET`/`HEAD`/`OPTIONS`/`TRACE`. Browsers can't form-submit `QUERY`, and a
   cross-origin `fetch` with method `QUERY` is never a CORS-safelisted "simple
   request" — it always triggers a preflight — so there's no ambient-credential
-  CSRF vector. Set `CsrfConfig::require_csrf_on_query = true` for pure
+  CSRF vector. Use `CsrfConfig::default().with_require_csrf_on_query(true)` for pure
   defense-in-depth. Keep `QUERY` handlers side-effect-free, and never add
   `QUERY` to the [method-override](middleware.md) allow-list.
 - **CORS.** `QUERY` is in the `permissive()` and settings-derived method lists.
