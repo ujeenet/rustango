@@ -18,8 +18,8 @@ moteur sans collisions.
 > [guide manage](manage.md#migrations). Cette page est le modèle
 > conceptuel qui les sous-tend.
 
-> **Source :** `rustango::migrate` (`runner`, `make`, `file`, `manage`)
-> et `rustango::tenancy::migrate` — la réconciliation du runner vit dans
+> **Source :** `rustango::migrate` (`runner`, `make`, `file`), la CLI dans
+> `rustango::manage::migrate` et `rustango::tenancy::migrate` — la réconciliation du runner vit dans
 > `migrate::runner::reconcile`.
 
 ---

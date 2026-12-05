@@ -55,11 +55,11 @@ async fn a_failure_after_committed_ddl_names_the_recovery_path() {
     let pool = rustango::sql::Pool::Mysql(my.clone());
 
     let table = unique("pa_tbl");
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
+    rustango::testkit::sql::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
         .execute(&my)
         .await
         .unwrap();
@@ -209,11 +209,11 @@ async fn data_committed_before_a_failing_ddl_is_reported() {
     let pool = rustango::sql::Pool::Mysql(my.clone());
 
     let table = unique("pa_data");
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
+    rustango::testkit::sql::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
         .execute(&my)
         .await
         .unwrap();
@@ -265,14 +265,14 @@ async fn data_committed_before_a_failing_ddl_is_reported() {
         "the error must say what was applied: {msg}"
     );
 
-    let rows: i64 = sqlx::query(&format!("SELECT COUNT(*) AS c FROM `{table}`"))
+    let rows: i64 = rustango::testkit::sql::query(&format!("SELECT COUNT(*) AS c FROM `{table}`"))
         .fetch_one(&my)
         .await
         .unwrap()
         .get::<i64, _>("c");
     assert_eq!(rows, 1, "the insert really committed");
 
-    let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -304,11 +304,11 @@ fn migration(
 }
 
 async fn fresh_table(my: &sqlx::MySqlPool, table: &str) {
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(my)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
+    rustango::testkit::sql::query(&format!("CREATE TABLE `{table}` (id BIGINT PRIMARY KEY)"))
         .execute(my)
         .await
         .unwrap();
@@ -329,7 +329,7 @@ async fn a_failed_begin_after_the_commit_is_reported() {
     // Once the inserted row is committed, the pool hands out no connection,
     // so the `begin` after the explicit commit fails.
     async fn committed(conn: &mut sqlx::MySqlConnection, t: &str) -> bool {
-        sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM `{t}`"))
+        rustango::testkit::sql::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM `{t}`"))
             .fetch_one(conn)
             .await
             .map_or(false, |n| n > 0)
@@ -379,7 +379,7 @@ async fn a_failed_begin_after_the_commit_is_reported() {
         "the insert committed before `begin` failed: {err:?}"
     );
 
-    let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&admin)
         .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -437,7 +437,7 @@ async fn unapply_reports_data_committed_before_a_failing_ddl() {
         ),
         "the insert committed, so this is not a clean rollback: {err:?}"
     );
-    let rows: i64 = sqlx::query(&format!("SELECT COUNT(*) AS c FROM `{table}`"))
+    let rows: i64 = rustango::testkit::sql::query(&format!("SELECT COUNT(*) AS c FROM `{table}`"))
         .fetch_one(&my)
         .await
         .unwrap()
@@ -448,7 +448,7 @@ async fn unapply_reports_data_committed_before_a_failing_ddl() {
         .bind(&name)
         .execute(&my)
         .await;
-    let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await;
     let _ = std::fs::remove_dir_all(&dir);

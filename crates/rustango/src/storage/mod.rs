@@ -143,10 +143,9 @@ fn check_declared_len(key: &str, len: u64, put: &PutConditions) -> Result<(), St
 /// An object's bytes as a stream of chunks, for [`Storage::save_stream`]
 /// and [`Storage::load_stream`].
 ///
-/// Build one from an `axum::body::Body`, a `reqwest::Response`, `Bytes`
-/// or a `Vec<u8>` with `ByteStream::from`, or from any stream with
-/// [`ByteStream::new`]. It is a `Stream`, so `axum::body::Body::from_stream`
-/// takes it as a response body.
+/// Build one from an `axum::body::Body`, `Bytes` or a `Vec<u8>` with
+/// `ByteStream::from`, or from any stream with [`ByteStream::new`]. It is
+/// a `Stream`, so `axum::body::Body::from_stream` takes it as a response body.
 pub struct ByteStream(Pin<Box<dyn Stream<Item = Result<Bytes, StorageError>> + Send>>);
 
 impl ByteStream {
@@ -218,14 +217,10 @@ impl From<axum::body::Body> for ByteStream {
     }
 }
 
-/// The response body. Check the status first: this streams any body.
-#[cfg(any(
-    feature = "storage-s3",
-    feature = "storage-azure",
-    feature = "http-client"
-))]
-impl From<reqwest::Response> for ByteStream {
-    fn from(resp: reqwest::Response) -> Self {
+#[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
+impl ByteStream {
+    /// The response body. Check the status first: this streams any body.
+    pub(crate) fn from_response(resp: reqwest::Response) -> Self {
         Self::new(futures_util::stream::try_unfold(resp, |mut r| async move {
             match r.chunk().await {
                 Ok(Some(b)) => Ok(Some((b, r))),
@@ -286,6 +281,8 @@ impl Stream for Exact {
 /// A `key` is a path inside the storage root, such as
 /// `"avatars/alice.png"`. Every backend must reject a key with `..`,
 /// a leading `/`, or a null byte. [`validate_key`] does that.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: shared as [`BoxedStorage`] (`Arc<dyn Storage>`).
 #[async_trait]
 pub trait Storage: Send + Sync + 'static {
     /// Write `data` to `key`, replacing any file already there.

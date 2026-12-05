@@ -173,18 +173,14 @@ impl Env {
     /// registry does not have.
     async fn tenant(&mut self, slug: &str, mode: StorageMode) -> Org {
         let opts = match mode {
-            StorageMode::Schema => CreateTenantOpts {
-                mode,
-                schema_name: Some(slug.replace('-', "_")),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
-            _ => CreateTenantOpts {
-                mode,
-                database_url: Some(self.tenant_db_url(slug).await),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
+            StorageMode::Schema => CreateTenantOpts::default()
+                .with_mode(mode)
+                .with_schema_name(Some(slug.replace('-', "_")))
+                .with_no_migrate(true),
+            _ => CreateTenantOpts::default()
+                .with_mode(mode)
+                .with_database_url(Some(self.tenant_db_url(slug).await))
+                .with_no_migrate(true),
         };
         let dir = self.dir();
         let org = typed!(self.registry, p => create_tenant(&p, &self.url, &dir, slug, rustango::testkit::routed_opts(slug, opts)).await)
@@ -521,7 +517,7 @@ async fn clearsessions_finds_the_cache_table_through_the_search_path(pool: &Pool
         cache_verb(pool, "createcachetable", &table).await;
         seed_expired(pool, &table).await;
         // Not a tenant schema: a plain session path, to test the cache-table lookup.
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        rustango::testkit::sql::query(&format!("CREATE SCHEMA {schema}"))
             .execute(pg)
             .await
             .unwrap();
@@ -541,7 +537,10 @@ async fn clearsessions_finds_the_cache_table_through_the_search_path(pool: &Pool
             format!("DROP SCHEMA {schema}"),
             format!("DROP TABLE {table}"),
         ] {
-            sqlx::query(&sql).execute(pg).await.unwrap();
+            rustango::testkit::sql::query(&sql)
+                .execute(pg)
+                .await
+                .unwrap();
         }
     }
 }

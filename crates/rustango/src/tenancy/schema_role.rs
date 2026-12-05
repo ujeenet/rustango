@@ -282,7 +282,10 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
     let l = q(login);
     if owns == Some(true) {
         let sql = format!("REASSIGN OWNED BY {l} TO CURRENT_USER");
-        if let Err(e) = sqlx::query(&sql).execute(&mut *conn).await {
+        if let Err(e) = crate::sql::audited::query(sql.clone())
+            .execute(&mut *conn)
+            .await
+        {
             return Err(TenancyError::Validation(format!(
                 "tenant login `{login}` owns objects in its database, which the migrator must \
                  own before it runs anything there: grant it the login's rights (`GRANT {l} TO \
@@ -321,7 +324,9 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
         ]);
     }
     for sql in &stmts {
-        sqlx::query(sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(sql.to_owned())
+            .execute(&mut *conn)
+            .await?;
     }
     lock_ledgers(&mut conn, None, login).await?;
     refuse_writable(&mut conn, login, "then migrate again").await
@@ -343,11 +348,11 @@ pub(crate) async fn revoke_public_writes(
     .await?;
     if temp {
         let sql = format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", q(&database));
-        sqlx::query(&sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(sql).execute(&mut *conn).await?;
     }
     for schema in creatable_schemas(&mut *conn, "public").await? {
         let sql = format!("REVOKE CREATE ON SCHEMA {} FROM PUBLIC", q(&schema));
-        sqlx::query(&sql).execute(&mut *conn).await?;
+        crate::sql::audited::query(sql).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -428,7 +433,10 @@ async fn run(
     sql: &str,
     schema: &str,
 ) -> Result<(), TenancyError> {
-    match sqlx::query(sql).execute(&mut **tx).await {
+    match crate::sql::audited::query(sql.to_owned())
+        .execute(&mut **tx)
+        .await
+    {
         Ok(_) => Ok(()),
         Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("42501") => {
             Err(TenancyError::Validation(format!(
@@ -474,10 +482,10 @@ pub(crate) async fn drop_role(registry: &PgPool, name: &str) -> Result<(), Tenan
             format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} REVOKE ALL ON TYPES FROM {r}"),
             format!("REVOKE ALL ON SCHEMA {s} FROM {r}"),
         ] {
-            sqlx::query(&sql).execute(registry).await?;
+            crate::sql::audited::query(sql).execute(registry).await?;
         }
     }
-    sqlx::query(&format!("DROP ROLE IF EXISTS {}", q(name)))
+    crate::sql::audited::query(format!("DROP ROLE IF EXISTS {}", q(name)))
         .execute(registry)
         .await?;
     Ok(())

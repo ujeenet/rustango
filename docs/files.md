@@ -16,7 +16,7 @@ once against the trait; switch from local disk to S3 with a one-line change.
 > `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`), and `rustango::media`
 > (`Media`, `MediaManager`) — behind the `storage` / `uploads` / `storage-s3` /
-> `storage-azure` / `media` features (all on by default).
+> `storage-azure` / `media` features (all in `batteries`, not in the default set).
 >
 > **Runnable version:** the Storage + upload-guard snippets are copied from
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)
@@ -140,7 +140,7 @@ extensions are refused.
 Defaults: `max_bytes` 10 MiB, `max_files` 20, `randomize_filename` on (a UUID
 prefix on the key). With no `allowed_extensions`, any extension is accepted
 except the ones a browser runs as script (`html`, `svg`, `xml`, `js`, … —
-`uploads::ACTIVE_EXTENSIONS`). The first error stops the loop and deletes the
+`storage::uploads::ACTIVE_EXTENSIONS`). The first error stops the loop and deletes the
 files already saved, so a refused request leaves nothing behind. Each
 `SavedUpload` carries `key`, `original_filename`, `content_type` (as the client
 claimed it — do not trust it) and `size_bytes`. A body over axum's request
@@ -472,8 +472,8 @@ Differences from S3 a direct upload has to respect:
 `save` and `load` take and return whole buffers. For a large object, or to keep
 the bucket private and pass uploads through your server, use `save_stream` and
 `load_stream`: chunks go through as they arrive, so memory stays flat. A
-`ByteStream` comes from an axum `Body`, a `reqwest::Response`, `Bytes` or a
-`Vec<u8>`.
+`ByteStream` comes from an axum `Body`, `Bytes` or a `Vec<u8>` (`ByteStream::from`),
+or from any stream of `Result<Bytes, StorageError>` (`ByteStream::new`).
 
 ```rust
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}};
@@ -731,7 +731,7 @@ tables, whenever you run `migrate` / provision a tenant. There is no lazy
 ## Static assets: hashed names, SRI and one-file images
 
 Your own CSS, JS and WASM are not uploads; serve them with
-`static_files::StaticFiles`. Apps without `admin` turn on just the
+`http::static_files::StaticFiles`. Apps without `admin` turn on just the
 `static-files` feature (and `security-headers`, `test-client` as needed).
 
 `AssetManifest` gives each file a content-hashed name and a Subresource
@@ -744,7 +744,10 @@ use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
     .nest("/static", static_router(StaticFiles::new("static").manifest(manifest.clone())));
-manifest.register_tera(&mut tera); // asset_url(name=...) and asset_integrity(name=...)
+// asset_url(name=...) and asset_integrity(name=...); register before templates load.
+let mut tera = rustango::templates::extensions::html_tera();
+manifest.register_tera(&mut tera);
+rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")?;
 ```
 
 ```html

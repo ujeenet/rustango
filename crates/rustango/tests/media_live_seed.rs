@@ -65,16 +65,13 @@ async fn seed_media_rows_for_inspection() {
         ),
     ] {
         let m = manager
-            .save_bytes(SaveOpts {
-                disk: "avatars".into(),
-                key_prefix: "media-seed/users".into(),
-                bytes: body.to_vec(),
-                mime: mime.into(),
-                original_filename: name.into(),
-                uploaded_by_id: Some(if name == "alice.png" { 1 } else { 2 }),
-                collection_id: None,
-                metadata: serde_json::json!({"alt": format!("avatar for {name}")}),
-            })
+            .save_bytes(
+                SaveOpts::new("avatars", body.to_vec(), mime, name)
+                    .with_key_prefix("media-seed/users".into())
+                    .with_uploaded_by_id(Some(if name == "alice.png" { 1 } else { 2 }))
+                    .with_collection_id(None)
+                    .with_metadata(serde_json::json!({"alt": format!("avatar for {name}")})),
+            )
             .await
             .expect("save");
         let id = match m.id {
@@ -93,22 +90,17 @@ async fn seed_media_rows_for_inspection() {
 
     // One direct-browser-upload demo (begin -> presigned URL ->
     // browser PUT -> finalize).
-    let intent = UploadIntent {
-        disk: "avatars".into(),
-        key_prefix: "media-seed/direct".into(),
-        mime: "text/plain".into(),
-        original_filename: "manifesto.txt".into(),
-        size_bytes: 30,
-        uploaded_by_id: Some(3),
-        collection_id: None,
-        ttl: Duration::from_secs(60),
-    };
+    let intent = UploadIntent::new("avatars", "text/plain", "manifesto.txt", 30)
+        .with_key_prefix("media-seed/direct".into())
+        .with_uploaded_by_id(Some(3))
+        .with_collection_id(None)
+        .with_ttl(Duration::from_secs(60));
     let ticket = manager.begin_upload(intent).await.expect("begin");
     println!(
         "\n  begin_upload -> media #{} pending @ {}",
         ticket.media_id, ticket.upload_url
     );
-    let resp = reqwest::Client::new()
+    let resp = rustango::http::reqwest::client()
         .put(&ticket.upload_url)
         .header("Content-Type", "text/plain")
         .header("If-None-Match", "*")

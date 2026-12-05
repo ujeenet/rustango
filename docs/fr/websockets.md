@@ -17,8 +17,8 @@ que « envoyer ceci à chaque client connecté » est un seul appel quel que soi
 
 > **Source :** `rustango::http::sse` (`EventBus`) — derrière la fonctionnalité **`sse`** ; et
 > `rustango::http::ws` (`WsHub`, `WsConfig`, `ws_handler`) — derrière la
-> fonctionnalité **`websocket`** (implique `admin` + `sse` + `axum/ws`). Les deux sont dans
-> l'ensemble de fonctionnalités par défaut. Le canal serveur→client du serveur MCP
+> fonctionnalité **`websocket`** (implique `sse` + `axum/ws`). Les deux sont dans `batteries`,
+> pas dans l'ensemble de fonctionnalités par défaut. Le canal serveur→client du serveur MCP
 > (`rustango::mcp::transport`) est un consommateur de production du côté SSE.
 >
 > **Référence exécutable :** les snippets faisant autorité et à jour sont les
@@ -183,7 +183,8 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 **Les consommateurs lents** ne sont pas abandonnés en silence : un client à la traîne se voit dire
 qu'il a manqué `n` messages afin qu'il puisse se resynchroniser ou continuer : il
 reçoit la trame texte `{"_lagged": n}`. Les trames binaires du client sont
-ignorées. Pour passer une `WsConfig` complète, utilisez
+ignorées. Pour passer une `WsConfig` complète, construisez-la avec `WsConfig::default().with_keepalive(..)` (aussi
+`with_on_message`, `with_max_message_bytes`) et utilisez
 `WsHub::with_config(bus, config)` ; `hub.receiver_count()` compte les sockets ouverts.
 
 Les deux prennent [`Shutdown`] comme extracteur. À l'arrêt du serveur, un flux SSE enveloppé dans `shutdown.cut(..)` se termine et un socket reçoit Close 1001 (going away) : un déploiement n'attend pas la fin du délai de drain.
@@ -298,13 +299,13 @@ signal `Lagged` plutôt qu'une croissance mémoire illimitée.
 ## Drapeaux de fonctionnalités
 
 ```toml
-# Cargo.toml — both are in Rustango's default set; list them if you slim features.
-rustango = { version = "0.80", features = ["sse", "websocket"] }
+# Cargo.toml — both are in `batteries`, not in the default set.
+rustango = { version = "0.90", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — le bus de diffusion `EventBus` (aucune dépendance en plus). Suffisant
   pour SSE, puisque le format de fil SSE provient du `response::sse` propre à axum.
   À ne pas confondre avec `rustango::events::EventBus`, un bus typé d'événements
   métier toujours présent, avec des handlers async.
-- **`websocket`** — l'échafaudage `WsHub` / `ws_handler` ; implique `admin` (axum)
-  + `sse` + `axum/ws`.
+- **`websocket`** — l'échafaudage `WsHub` / `ws_handler` ; implique `sse` + `axum/ws`
+  (et axum, pas `admin`).

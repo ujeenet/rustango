@@ -39,16 +39,18 @@ async fn save_get_delete_purge_roundtrip_on_sqlite() {
 
     // save_bytes → INSERT … RETURNING (or LAST_INSERT_ID() on MySQL).
     let media = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "users/".into(),
-            bytes: b"hello world".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "hello.txt".into(),
-            uploaded_by_id: Some(42),
-            collection_id: None,
-            metadata: serde_json::json!({"source": "test"}),
-        })
+        .save_bytes(
+            SaveOpts::new(
+                "default",
+                b"hello world".to_vec(),
+                "text/plain",
+                "hello.txt",
+            )
+            .with_key_prefix("users/".into())
+            .with_uploaded_by_id(Some(42))
+            .with_collection_id(None)
+            .with_metadata(serde_json::json!({"source": "test"})),
+        )
         .await
         .expect("save_bytes");
     let id = match media.id {
@@ -145,16 +147,13 @@ async fn collection_crud_and_list_in_collection_on_sqlite() {
 
     // Add a Media into the sub-collection.
     let _ = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: String::new(),
-            bytes: b"data".to_vec(),
-            mime: "image/png".into(),
-            original_filename: "hero.png".into(),
-            uploaded_by_id: None,
-            collection_id: Some(folder_id),
-            metadata: serde_json::Value::Object(Default::default()),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"data".to_vec(), "image/png", "hero.png")
+                .with_key_prefix(String::new())
+                .with_uploaded_by_id(None)
+                .with_collection_id(Some(folder_id))
+                .with_metadata(serde_json::Value::Object(Default::default())),
+        )
         .await
         .expect("save_bytes in collection");
 
@@ -185,16 +184,18 @@ async fn collection_crud_and_list_in_collection_on_sqlite() {
 async fn tag_lifecycle_on_sqlite() {
     let mgr = manager().await;
     let media = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: String::new(),
-            bytes: vec![1, 2, 3],
-            mime: "application/octet-stream".into(),
-            original_filename: "blob.bin".into(),
-            uploaded_by_id: None,
-            collection_id: None,
-            metadata: serde_json::Value::Object(Default::default()),
-        })
+        .save_bytes(
+            SaveOpts::new(
+                "default",
+                vec![1, 2, 3],
+                "application/octet-stream",
+                "blob.bin",
+            )
+            .with_key_prefix(String::new())
+            .with_uploaded_by_id(None)
+            .with_collection_id(None)
+            .with_metadata(serde_json::Value::Object(Default::default())),
+        )
         .await
         .expect("save_bytes");
     let media_id = match media.id {
@@ -319,16 +320,18 @@ async fn save_bytes_hands_a_safe_mime_to_storage() {
     ];
     for mime in mimes {
         let media = mgr
-            .save_bytes(SaveOpts {
-                disk: "default".into(),
-                key_prefix: "u/".into(),
-                bytes: b"<script>alert(1)</script>".to_vec(),
-                mime: mime.into(),
-                original_filename: "f.bin".into(),
-                uploaded_by_id: None,
-                collection_id: None,
-                metadata: serde_json::json!({}),
-            })
+            .save_bytes(
+                SaveOpts::new(
+                    "default",
+                    b"<script>alert(1)</script>".to_vec(),
+                    mime,
+                    "f.bin",
+                )
+                .with_key_prefix("u/".into())
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+            )
             .await
             .expect("save_bytes");
         assert_eq!(media.mime, mime, "the row keeps the declared type");
@@ -508,16 +511,11 @@ async fn save_bytes_removes_the_object_when_the_row_insert_fails() {
         .execute(&sq)
         .await
         .expect("drop");
-    let opts = SaveOpts {
-        disk: "default".into(),
-        key_prefix: "u/".into(),
-        bytes: b"data".to_vec(),
-        mime: "image/png".into(),
-        original_filename: "a.png".into(),
-        uploaded_by_id: None,
-        collection_id: None,
-        metadata: serde_json::json!({}),
-    };
+    let opts = SaveOpts::new("default", b"data".to_vec(), "image/png", "a.png")
+        .with_key_prefix("u/".into())
+        .with_uploaded_by_id(None)
+        .with_collection_id(None)
+        .with_metadata(serde_json::json!({}));
     assert!(mgr.save_bytes(opts).await.is_err());
     assert!(disk.files.lock().unwrap().is_empty(), "object left behind");
 }

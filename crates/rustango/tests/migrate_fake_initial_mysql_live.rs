@@ -74,11 +74,11 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     let name = format!("9{n:03}_create_{table}");
 
     // Clean slate.
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await
         .unwrap();
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
@@ -97,13 +97,13 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     let dir = write_dir(&m);
 
     // Simulate the old ensure_table era: table already present, with data.
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE `{table}` (id BIGINT PRIMARY KEY, note VARCHAR(64))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "INSERT INTO `{table}` (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(&my)
@@ -117,7 +117,7 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     assert_eq!(applied.len(), 1);
 
     // Recorded in the ledger.
-    let recorded: i64 = sqlx::query(&format!(
+    let recorded: i64 = rustango::testkit::sql::query(&format!(
         "SELECT COUNT(*) AS c FROM {LEDGER} WHERE name = ?"
     ))
     .bind(&name)
@@ -129,19 +129,20 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     assert_eq!(recorded, 1, "faked migration must be in the ledger");
 
     // Data intact — the CREATE never ran.
-    let note: String = sqlx::query(&format!("SELECT note FROM `{table}` WHERE id = 1"))
-        .fetch_one(&my)
-        .await
-        .unwrap()
-        .try_get("note")
-        .unwrap();
+    let note: String =
+        rustango::testkit::sql::query(&format!("SELECT note FROM `{table}` WHERE id = 1"))
+            .fetch_one(&my)
+            .await
+            .unwrap()
+            .try_get("note")
+            .unwrap();
     assert_eq!(note, "pre-existing");
 
     // Cleanup.
-    let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+    let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(&my)
         .await;
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
@@ -169,24 +170,24 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
     let name = format!("8{n:03}_partial_{pid}");
 
     for t in [&t_have, &t_missing] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await
             .unwrap();
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;
 
     // Only one of the two tables pre-exists, holding data.
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE `{t_have}` (id BIGINT PRIMARY KEY, note VARCHAR(32))"
     ))
     .execute(&my)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "INSERT INTO `{t_have}` (id, note) VALUES (1, 'kept')"
     ))
     .execute(&my)
@@ -218,25 +219,26 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
     assert_eq!(applied.len(), 1);
 
     // The missing table really got created.
-    sqlx::query(&format!("INSERT INTO `{t_missing}` (id) VALUES (1)"))
+    rustango::testkit::sql::query(&format!("INSERT INTO `{t_missing}` (id) VALUES (1)"))
         .execute(&my)
         .await
         .expect("missing table should have been created");
     // The pre-existing one kept its data.
-    let note: String = sqlx::query(&format!("SELECT note FROM `{t_have}` WHERE id = 1"))
-        .fetch_one(&my)
-        .await
-        .unwrap()
-        .try_get("note")
-        .unwrap();
+    let note: String =
+        rustango::testkit::sql::query(&format!("SELECT note FROM `{t_have}` WHERE id = 1"))
+            .fetch_one(&my)
+            .await
+            .unwrap()
+            .try_get("note")
+            .unwrap();
     assert_eq!(note, "kept");
 
     for t in [&t_have, &t_missing] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&name)
         .execute(&my)
         .await;

@@ -17,7 +17,7 @@ cola de tareas, íntegramente en Rust.
 > `JobError`, `JobDeadLetter`) y `rustango::jobs::DatabaseJobQueue` (la cola
 > respaldada por tabla, alias de `pg::PgJobQueue`) — tras la feature `jobs`;
 > `DatabaseJobQueue` y `make:worker` necesitan además `jobs-postgres` (ambas
-> activas por defecto).
+> en `batteries`, no en el conjunto por defecto).
 >
 > **Versión ejecutable:** los fragmentos in-memory, de reintento y de
 > dead-letter están copiados de
@@ -66,7 +66,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -227,7 +226,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -486,7 +484,6 @@ Un trabajo que retorna `Retryable` se reencola con **backoff exponencial** (1s,
 deadlock:
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -537,7 +534,6 @@ distinga las tablas, como el slug del tenant:
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 
@@ -684,7 +680,8 @@ Construye las colas en el arranque, una por tenant activo:
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, JobQueue};
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::core::tenant::Org;
+use rustango::tenancy::TenantPools;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -755,8 +752,8 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 El mismo problema de «un worker no es un request» golpea al trabajo *basado en
 el tiempo*, y los propios helpers de barrido del framework son donde muerde:
-`MediaManager::purge_orphans`, `audit::cleanup_older_than_pool` y
-`prunable::prune_all` toman **un solo pool**, y cada tabla que tocan es por
+`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` y
+`orm::prunable::prune_all` toman **un solo pool**, y cada tabla que tocan es por
 tenant. Un pool significa un tenant — y un pool del registry en modo esquema
 significa solo `public`, mientras las filas de cada tenant se acumulan y el
 barrido igual informa éxito.

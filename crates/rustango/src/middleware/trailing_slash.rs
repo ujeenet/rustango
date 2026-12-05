@@ -47,6 +47,7 @@ pub enum SlashStyle {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TrailingSlashLayer {
     pub style: SlashStyle,
     /// 301 by default: caches well and is good for SEO. Use 308 to keep
@@ -56,6 +57,12 @@ pub struct TrailingSlashLayer {
     /// Methods that get redirected. Default: `[GET, HEAD]`.
     pub methods: Vec<Method>,
 }
+
+with_setters!(TrailingSlashLayer {
+    with_style => style: SlashStyle,
+    with_status => status: StatusCode,
+    with_methods => methods: Vec<Method>,
+});
 
 impl TrailingSlashLayer {
     #[must_use]

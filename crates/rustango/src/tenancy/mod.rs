@@ -176,6 +176,8 @@ pub mod server_admin;
 /// A tenant whose database rustango made on a saved server: rotating its
 /// login's password.
 pub mod server_tenant;
+#[cfg(test)]
+mod table_policy_tests;
 pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;
@@ -252,11 +254,9 @@ pub(crate) use pools::boot_checks;
 pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use pools::scoped_pool_options;
-#[cfg(any(feature = "postgres", feature = "manage"))]
-pub(crate) use pools::RegistryConnect;
 pub use pools::{
-    DefaultTenantDb, PrewarmReport, TenantConn, TenantPool, TenantPoolInvalidator, TenantPools,
-    TenantPoolsConfig,
+    DefaultTenantDb, NoSchemaPool, PrewarmReport, TenantConn, TenantDb, TenantPool,
+    TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;

@@ -4,11 +4,32 @@
 //! hand-built stack resolves it on first use through the mounted tenant
 //! context, and the answer is stored for the layers further in.
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{Extensions, Request};
+use futures_util::future::BoxFuture;
 
-use super::TenantSlug;
+use super::{Org, TenantSlug};
+
+/// A mounted context's org lookup; the error is rendered.
+pub(crate) type Resolving<'a> = BoxFuture<'a, Result<Option<Arc<Org>>, String>>;
+
+/// The request's org from the tenant context mounted on it, as `tenancy`
+/// (which owns the contexts) registers it. One per build.
+pub(crate) struct MountedResolver {
+    /// `None` when no tenant context is mounted.
+    pub(crate) resolve: for<'a> fn(&'a Parts) -> Option<Resolving<'a>>,
+    /// Whether a tenant context is mounted on these extensions.
+    pub(crate) mounted: fn(&Extensions) -> bool,
+}
+
+inventory::collect!(MountedResolver);
+
+fn mounted_resolver() -> Option<&'static MountedResolver> {
+    inventory::iter::<MountedResolver>.into_iter().next()
+}
 
 /// Who a request's cache keys, limits and permission checks belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,11 +65,11 @@ impl RequestTenant {
         if let Some(t) = parts.extensions.get::<TenantSlug>() {
             return Self::Tenant(t.clone());
         }
-        let Some(found) = crate::tenancy::middleware::request_org(parts, &parts.extensions).await
-        else {
+        let Some(pending) = mounted_resolver().and_then(|r| (r.resolve)(&*parts)) else {
             // Not stored: a context mounted further in must still resolve.
             return Self::Global;
         };
+        let found = pending.await;
         if let Err(e) = &found {
             tracing::warn!(target: "rustango::tenancy", error = %e, "tenant resolution failed");
         }
@@ -80,7 +101,7 @@ impl RequestTenant {
     pub(crate) fn unmounted(extensions: &Extensions) -> bool {
         Self::get(extensions).is_none()
             && extensions.get::<TenantSlug>().is_none()
-            && crate::tenancy::extractors::MountedTenantContext::of(extensions).is_none()
+            && !mounted_resolver().is_some_and(|r| (r.mounted)(extensions))
     }
 
     /// The tenant, when there is one.
@@ -191,6 +212,13 @@ mod tests {
 
     fn parts() -> Parts {
         Request::builder().body(()).unwrap().into_parts().0
+    }
+
+    /// `tenancy` registers the one resolver; without it a mounted context
+    /// would read as `Global` and share state across tenants.
+    #[test]
+    fn tenancy_registers_one_mounted_resolver() {
+        assert_eq!(inventory::iter::<MountedResolver>.into_iter().count(), 1);
     }
 
     #[tokio::test]

@@ -3,26 +3,22 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::core::ModelScope;
 use crate::orm::prunable::PruneOptions;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
 const USAGE: &str =
     "prune [--tenant <slug> | --registry] [--model <name>] [--except <name>] [--pretend]";
 
-pub(super) async fn prune_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let (mut slug, mut registry_only, mut rest) = (None, false, Vec::new());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {

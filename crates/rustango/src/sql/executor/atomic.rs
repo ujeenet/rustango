@@ -551,11 +551,18 @@ struct OpenSavepoint {
 }
 
 fn mark_cancelled(slot: &Slot, depth: usize) {
-    let _ = slot
-        .cancelled
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-            Some(if c == 0 { depth } else { c.min(depth) })
-        });
+    // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+    let mut c = slot.cancelled.load(Ordering::SeqCst);
+    loop {
+        let next = if c == 0 { depth } else { c.min(depth) };
+        match slot
+            .cancelled
+            .compare_exchange_weak(c, next, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => break,
+            Err(now) => c = now,
+        }
+    }
 }
 
 impl Drop for OpenSavepoint {
@@ -1117,12 +1124,28 @@ pub enum Isolation {
 }
 
 impl Isolation {
-    #[cfg(any(feature = "postgres", feature = "mysql"))]
-    fn sql(self) -> &'static str {
+    /// The statement a PG transaction at this level begins with.
+    #[cfg(feature = "postgres")]
+    fn pg_begin(self) -> &'static str {
         match self {
-            Self::ReadCommitted => "READ COMMITTED",
-            Self::RepeatableRead => "REPEATABLE READ",
-            Self::Serializable => "SERIALIZABLE",
+            Self::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            Self::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+
+    /// The same for MySQL: one statement, so a cancel cannot leave the level
+    /// for the next borrower.
+    #[cfg(feature = "mysql")]
+    fn mysql_begin(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => {
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION"
+            }
+            Self::RepeatableRead => {
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION"
+            }
+            Self::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; START TRANSACTION",
         }
     }
 }
@@ -1251,22 +1274,12 @@ async fn begin_block(
     let mut tx = match (pool, opts.isolation) {
         #[cfg(feature = "postgres")]
         (Pool::Postgres(pg), Some(level)) => PoolTx::new(
-            super::TxConn::Postgres(
-                pg.begin_with(format!("BEGIN ISOLATION LEVEL {}", level.sql()))
-                    .await?,
-            ),
+            super::TxConn::Postgres(pg.begin_with(level.pg_begin()).await?),
             PoolId::of(pool),
         ),
-        // One statement, so a cancel cannot leave the level for the next borrower.
         #[cfg(feature = "mysql")]
         (Pool::Mysql(my), Some(level)) => PoolTx::new(
-            super::TxConn::Mysql(
-                my.begin_with(format!(
-                    "SET TRANSACTION ISOLATION LEVEL {}; START TRANSACTION",
-                    level.sql()
-                ))
-                .await?,
-            ),
+            super::TxConn::Mysql(my.begin_with(level.mysql_begin()).await?),
             PoolId::of(pool),
         ),
         // SQLite is always serializable.

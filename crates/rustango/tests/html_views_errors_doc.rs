@@ -120,10 +120,7 @@ async fn the_page_examples_render_as_documented() {
 
     let (status, body) = browse("/nowhere").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(
-        body.contains("Nothing at <code>&#x2F;nowhere</code>"),
-        "{body}"
-    );
+    assert!(body.contains("Nothing at <code>/nowhere</code>"), "{body}");
 
     let (status, body) = browse("/p/down").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

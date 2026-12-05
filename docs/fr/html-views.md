@@ -33,7 +33,7 @@ Chaque type de vue (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Les cinq vues de modèle](#les-cinq-vues-de-modèle)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
-- [Le contexte Tera](#le-contexte-tera)
+- [Le contexte Tera](#le-contexte-tera) · [Filtres et vérifications de templates](#filtres-et-vérifications-de-templates)
 - [TemplateView et RedirectView](#templateview-et-redirectview)
 - [Mono-locataire vs multi-locataire](#mono-locataire-vs-multi-locataire)
 - [Servir un modèle des deux façons](#servir-un-modèle-des-deux-façons)
@@ -107,7 +107,7 @@ Les trois dernières demandent la feature `tenancy` et vont sur
 votre propre couche d'auth mono-base ; l'utilisateur d'un tenant reçoit `403`. Avec
 `permissions_for_model()`, un `ListView` avec `.bulk_actions(true)` demande
 `view`, `change` et `delete` pour son POST. Pour envoyer les visiteurs anonymes
-vers une page de connexion plutôt qu'un `401`, entourez le routeur de `auth_decorators::login_required("/login")`.
+vers une page de connexion plutôt qu'un `401`, entourez le routeur de `auth::decorators::login_required("/login")`.
 
 Les vues appliquent les mêmes règles de ligne qu'un ViewSet : les scopes
 `register_queryset_scope!` restreignent chaque lecture et écriture, et le hook
@@ -350,7 +350,7 @@ l'autre :
 | `DeleteView` | `object` (la ligne à confirmer) |
 
 Les lignes sont exposées sous forme de simples maps indexées par nom de colonne (`{{ post.title }}`),
-avec le `NULL` SQL rendu en `null`. Utilisez `.context_object_name("posts" / "post")` pour
+avec le `NULL` SQL en `null`, qui se rend comme du texte vide. Utilisez `.context_object_name("posts" / "post")` pour
 ajouter un alias plus convivial à côté de `object_list` / `object`.
 
 Chaque entrée de `form.fields` porte `name`, `column`, `ty`, `required`, `max_length` et
@@ -364,6 +364,43 @@ Une case à cocher et une chaîne `blank` ne sont jamais `required`, ni un champ
 `CreateView` n'estampille aucun `object`, donc `{{ object.title }}` dans un formulaire de
 création est indéfini plutôt que vide — utilisez `{{ field.value }}` depuis `form.fields`, qui
 est renseigné dans les deux cas.
+
+### Filtres et vérifications de templates
+
+Les templates sont rendus avec Tera 2 (`rustango::templates::tera` le réexporte).
+`html_tera()` échappe chaque template et contient déjà les filtres et fonctions de
+rustango (`url`, `querystring`, `localtime`, `json_encode`, `filesizeformat`,
+`striptags`, `pluralize`, …) ainsi que tout filtre que vous enregistrez avec
+`register_template_filter!`. `html_tera_from_glob(glob)` est identique, plus vos fichiers.
+
+Tera vérifie chaque nom de filtre, de fonction et de test au chargement d'un template,
+donc un filtre doit exister avant les templates. Enregistrez les filtres de toute
+l'application avec la macro :
+
+```rust
+use std::collections::HashMap;
+use serde_json::Value;
+
+fn shout(value: &Value, _args: &HashMap<String, Value>) -> rustango::templates::extensions::Result<Value> {
+    Ok(Value::String(value.as_str().unwrap_or("").to_uppercase()))
+}
+rustango::register_template_filter!("shout", shout);
+```
+
+Un filtre qui a besoin d'un état d'exécution (le traducteur, un manifeste d'assets)
+se met d'abord sur la valeur `html_tera()` ; appelez ensuite
+`rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
+
+Tera 2 a retiré certains filtres intégrés de Tera 1 (`date`, `slice`, `urlencode`,
+`slugify`, `json_encode`, …), en a renommé d'autres (`linebreaksbr` devient
+`newlines_to_br`) et prend des arguments nommés (`default(value="")`, `truncate(length=20)`).
+[UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) liste chaque changement. Le `json_encode`
+de rustango échappe `<`, `>` et `&`, donc `{{ data | json_encode | safe }}` dans un
+`<script>` ne peut pas le fermer.
+
+`cargo run -- check --templates` charge vos templates sans base de données et
+affiche chaque erreur de syntaxe et chaque nom inconnu avec son fichier et sa ligne
+([manage check](manage.md#check---deploy)).
 
 ---
 

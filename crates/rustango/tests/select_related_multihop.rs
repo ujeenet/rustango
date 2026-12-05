@@ -383,7 +383,10 @@ mod pg_live {
         };
         let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
         for s in DDL.iter().chain(SEED.iter()) {
-            sqlx::query(s).execute(&pg).await.expect("setup");
+            rustango::testkit::sql::query(s)
+                .execute(&pg)
+                .await
+                .expect("setup");
         }
         let pool = Pool::Postgres(pg);
         let posts: Vec<Post> = Post::objects()

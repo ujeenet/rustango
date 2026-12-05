@@ -78,6 +78,9 @@ Sur une base jetable, supprimer la base et lancer `apply` est plus rapide.
 - **Des étapes sans retour.** Une opération `raw_sql` sans `down` pour un backend où elle a tourné, une opération de données dont le `down` est
   `{"irreversible": ...}`, une étape de données que le build n'enregistre pas, un `create_extension`.
 - **Le plancher.** Un checkpoint d'adopt, ou un checkpoint de squash dont les fichiers remplacés ont été supprimés par prune.
+- **La ligne d'une version plus récente.** Une ligne du ledger dans un état qu'une version plus récente de rustango
+  a ajouté, ou une ligne à moitié faite dont le plan a été écrit par une version plus récente. Mettez d'abord rustango
+  à jour ; voir [déploiements progressifs](migrations-v2.md#déploiements-progressifs).
 
 Annuler un `adopt_table`, un `adopt_column`, un `state_only` ou un `extern_table` n'exécute aucun SQL. Voir
 [adopter une table à la main](migrations-v2-adopt.md).

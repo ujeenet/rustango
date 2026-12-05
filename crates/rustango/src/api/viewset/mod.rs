@@ -153,6 +153,7 @@ const OPEN_WRITES_FIX: &str =
 /// Permission codenames required for each `ViewSet` action. The user
 /// needs every codename in the list; an empty vec skips the check.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct ViewSetPerms {
     /// Codenames required to call `GET /` (list).
     pub list: Vec<String>,
@@ -165,6 +166,14 @@ pub struct ViewSetPerms {
     /// Codenames required to call `DELETE /{pk}` (destroy).
     pub destroy: Vec<String>,
 }
+
+with_setters!(ViewSetPerms {
+    with_list => list: Vec<String>,
+    with_retrieve => retrieve: Vec<String>,
+    with_create => create: Vec<String>,
+    with_update => update: Vec<String>,
+    with_destroy => destroy: Vec<String>,
+});
 
 /// A fixed-window throttle: at most `max` requests per `window_secs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +199,7 @@ impl ThrottleRule {
 /// N replicas the real limit is N×. For a shared limit, put a gateway
 /// throttle in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ViewSetThrottle {
     /// Throttle for `GET /` and `QUERY /` (list), one shared budget.
     pub list: Option<ThrottleRule>,
@@ -202,6 +212,14 @@ pub struct ViewSetThrottle {
     /// Throttle for `DELETE /{pk}` (destroy).
     pub destroy: Option<ThrottleRule>,
 }
+
+with_setters!(ViewSetThrottle {
+    with_list => list: Option<ThrottleRule>,
+    with_retrieve => retrieve: Option<ThrottleRule>,
+    with_create => create: Option<ThrottleRule>,
+    with_update => update: Option<ThrottleRule>,
+    with_destroy => destroy: Option<ThrottleRule>,
+});
 
 impl ViewSetThrottle {
     /// Apply the same rule to every action.

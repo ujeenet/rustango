@@ -39,7 +39,7 @@ Namen haben höchstens 63 Bytes. Das `{"scope": ...}` einer Tabelle muss dem `ta
 
 Eine Spalte ist ein Objekt mit `column`, `ty` und `nullable` und optional den Schlüsseln aus der folgenden Tabelle. Die Typ-
 Tokens sind `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `date`, `time`, `uuid`, `json`,
-`decimal` und `binary`, dazu die nur für PostgreSQL.
+`decimal` (oder `decimal(P,S)`, aus `max_digits` / `decimal_places`) und `binary`, dazu die nur für PostgreSQL.
 
 | Spaltenschlüssel | Bedeutung |
 |---|---|

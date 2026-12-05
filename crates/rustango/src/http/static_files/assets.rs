@@ -163,20 +163,27 @@ impl AssetManifest {
     pub fn register_tera(&self, tera: &mut tera::Tera) {
         let urls = std::sync::Arc::new(self.clone());
         let sri = std::sync::Arc::clone(&urls);
-        tera.register_function("asset_url", move |args: &HashMap<String, tera::Value>| {
-            let name = asset_arg(args)?;
-            urls.url(name)
-                .map(tera::Value::String)
-                .ok_or_else(|| unknown_asset(name))
-        });
+        tera.register_function(
+            "asset_url",
+            crate::templates::extensions::adapt_function(
+                move |args: &HashMap<String, serde_json::Value>| {
+                    let name = asset_arg(args)?;
+                    urls.url(name)
+                        .map(serde_json::Value::String)
+                        .ok_or_else(|| unknown_asset(name))
+                },
+            ),
+        );
         tera.register_function(
             "asset_integrity",
-            move |args: &HashMap<String, tera::Value>| {
-                let name = asset_arg(args)?;
-                sri.integrity(name)
-                    .map(|s| tera::Value::String(s.to_owned()))
-                    .ok_or_else(|| unknown_asset(name))
-            },
+            crate::templates::extensions::adapt_function(
+                move |args: &HashMap<String, serde_json::Value>| {
+                    let name = asset_arg(args)?;
+                    sri.integrity(name)
+                        .map(|s| serde_json::Value::String(s.to_owned()))
+                        .ok_or_else(|| unknown_asset(name))
+                },
+            ),
         );
     }
 }
@@ -235,13 +242,19 @@ fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> std::io::
 }
 
 #[cfg(feature = "_tera")]
-fn asset_arg(args: &HashMap<String, tera::Value>) -> tera::Result<&str> {
+fn asset_arg(
+    args: &HashMap<String, serde_json::Value>,
+) -> crate::templates::extensions::Result<&str> {
     args.get("name")
-        .and_then(tera::Value::as_str)
-        .ok_or_else(|| tera::Error::msg("asset_url/asset_integrity need `name=\"…\"`"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            crate::templates::extensions::Error::msg("asset_url/asset_integrity need `name=\"…\"`")
+        })
 }
 
 #[cfg(feature = "_tera")]
-fn unknown_asset(name: &str) -> tera::Error {
-    tera::Error::msg(format!("no static asset named `{name}` in the manifest"))
+fn unknown_asset(name: &str) -> crate::templates::extensions::Error {
+    crate::templates::extensions::Error::msg(format!(
+        "no static asset named `{name}` in the manifest"
+    ))
 }

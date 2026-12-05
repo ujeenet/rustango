@@ -9,7 +9,7 @@ them back, HS256 under the hood.
 [![Standalone JWT in Rustango: Claims carry sub/exp/custom fields, encode() signs with a shared secret, decode() verifies signature + expiry](img/auth-jwt.png)](img/auth-jwt.png)
 
 > **Source:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (on by default).
+> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (in `batteries`, not in the default set).
 > For a batteries-included access+refresh **API** with revocation, see
 > [JWT auth API](auth-jwt-api.md).
 >

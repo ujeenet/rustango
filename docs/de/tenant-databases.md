@@ -351,6 +351,13 @@ neuen Host.
   den das Netzwerk des Servers zulässt. Begrenze ihn über das Netzwerk oder
   die `bind-address` des Servers; Logins pro Host werden noch nicht angeboten.
 - Tenant-Datenbanken sind `utf8mb4` mit der Collation der Registry-Datenbank.
+  Tenant-Pools setzen die Verbindungs-Collation auf `utf8mb4_unicode_ci`; ein
+  `collation=` in der URL gewinnt.
+- **TLS ist bei MySQL 8 Pflicht.** Jeder neue Tenant-Login nutzt
+  `caching_sha2_password`, das rustango nur über TLS senden kann. Speichern Sie den
+  Server mit `--tls prefer` oder `require`. Bei `--tls disable` warnen
+  `add-db-server`, `test-db-server` und die Konsole, und das Anlegen eines Tenants
+  scheitert, sobald sich der neue Login anmeldet. MariaDB ist nicht betroffen.
 - Doppelte Passwörter brauchen MySQL 8.0.14+; MariaDB rotiert ohne sie.
 
 ## Lokale Entwicklung mit Docker

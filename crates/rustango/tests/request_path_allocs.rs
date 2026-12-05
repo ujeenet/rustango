@@ -56,8 +56,6 @@ fn translate_allocates_only_its_result() {
 #[test]
 fn dictsort_copies_only_the_list() {
     let _serial = serial();
-    let mut tera = tera::Tera::default();
-    rustango::templates::default_filters::register_filters(&mut tera);
     let list = serde_json::Value::Array(
         (0..200)
             .map(|i| serde_json::json!({ "name": format!("n{:03}", (i * 7919) % 200) }))
@@ -66,8 +64,11 @@ fn dictsort_copies_only_the_list() {
     let args = HashMap::from([("key".to_owned(), serde_json::json!("name"))]);
     let (copy, _) = allocs(|| list.clone());
     for name in ["dictsort", "dictsortreversed"] {
-        let filter = tera.get_filter(name).unwrap();
-        let (n, _) = allocs(|| filter.filter(&list, &args).unwrap());
+        let filter = rustango::templates::default_filters::FILTERS
+            .iter()
+            .find_map(|&(n, f)| (n == name).then_some(f))
+            .unwrap();
+        let (n, _) = allocs(|| filter(&list, &args).unwrap());
         // One more for the sort's merge buffer.
         assert!(
             n <= copy + 1,

@@ -24,26 +24,74 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
-use tera::{to_value, Tera, Value};
+use serde_json::{to_value, Value};
+use tera::Tera;
 
-/// Add every humanize filter to `tera`. Call it at app setup, right
-/// after you build the `Tera` instance.
+/// Add every humanize filter to `tera`. Call it before templates load:
+/// Tera checks filter names then ([`html_tera`] already has them).
+///
+/// [`html_tera`]: crate::templates::extensions::html_tera
 pub fn register_filters(tera: &mut Tera) {
-    tera.register_filter("intcomma", intcomma_filter);
-    tera.register_filter("intword", intword_filter);
-    tera.register_filter("naturalsize", naturalsize_filter);
-    tera.register_filter("naturalsize_si", naturalsize_si_filter);
-    tera.register_filter("ordinal", ordinal_filter);
-    tera.register_filter("apnumber", apnumber_filter);
-    tera.register_filter("naturaltime", naturaltime_filter);
-    tera.register_filter("naturaltime_short", naturaltime_short_filter);
-    tera.register_filter("naturalday", naturalday_filter);
-    tera.register_filter("timesince", timesince);
-    tera.register_filter("timeuntil", timeuntil);
-    tera.register_filter("format_number", format_number_filter);
-    tera.register_filter("format_currency", format_currency_filter);
-    tera.register_filter("format_duration_long", format_duration_long_filter);
-    tera.register_filter("format_duration_short", format_duration_short_filter);
+    tera.register_filter(
+        "intcomma",
+        crate::templates::extensions::adapt_filter(intcomma_filter),
+    );
+    tera.register_filter(
+        "intword",
+        crate::templates::extensions::adapt_filter(intword_filter),
+    );
+    tera.register_filter(
+        "naturalsize",
+        crate::templates::extensions::adapt_filter(naturalsize_filter),
+    );
+    tera.register_filter(
+        "naturalsize_si",
+        crate::templates::extensions::adapt_filter(naturalsize_si_filter),
+    );
+    tera.register_filter(
+        "ordinal",
+        crate::templates::extensions::adapt_filter(ordinal_filter),
+    );
+    tera.register_filter(
+        "apnumber",
+        crate::templates::extensions::adapt_filter(apnumber_filter),
+    );
+    tera.register_filter(
+        "naturaltime",
+        crate::templates::extensions::adapt_filter(naturaltime_filter),
+    );
+    tera.register_filter(
+        "naturaltime_short",
+        crate::templates::extensions::adapt_filter(naturaltime_short_filter),
+    );
+    tera.register_filter(
+        "naturalday",
+        crate::templates::extensions::adapt_filter(naturalday_filter),
+    );
+    tera.register_filter(
+        "timesince",
+        crate::templates::extensions::adapt_filter(timesince),
+    );
+    tera.register_filter(
+        "timeuntil",
+        crate::templates::extensions::adapt_filter(timeuntil),
+    );
+    tera.register_filter(
+        "format_number",
+        crate::templates::extensions::adapt_filter(format_number_filter),
+    );
+    tera.register_filter(
+        "format_currency",
+        crate::templates::extensions::adapt_filter(format_currency_filter),
+    );
+    tera.register_filter(
+        "format_duration_long",
+        crate::templates::extensions::adapt_filter(format_duration_long_filter),
+    );
+    tera.register_filter(
+        "format_duration_short",
+        crate::templates::extensions::adapt_filter(format_duration_short_filter),
+    );
 }
 
 // ------------------------------------------------------------------ intcomma
@@ -89,7 +137,10 @@ pub fn intcomma_f64(f: f64) -> String {
     format!("{sign}{formatted}")
 }
 
-fn intcomma_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn intcomma_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     if let Some(n) = value.as_i64() {
         return Ok(to_value(intcomma(n))?);
     }
@@ -176,7 +227,7 @@ fn apply_number_fmt(integer_part: &str, frac_part: &str, fmt: NumberFmt) -> Stri
     let bytes = integer_part.as_bytes();
     let mut out = String::with_capacity(bytes.len() + bytes.len() / 3 + frac_part.len() + 1);
     for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(fmt.group);
         }
         out.push(*b as char);
@@ -240,7 +291,10 @@ pub fn format_number(value: f64, locale: &str, decimals: Option<usize>) -> Strin
     }
 }
 
-fn format_number_filter(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value> {
+fn format_number_filter(
+    value: &Value,
+    args: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let locale = args.get("locale").and_then(Value::as_str).unwrap_or("en");
     let decimals = args
         .get("decimals")
@@ -434,7 +488,10 @@ pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
     }
 }
 
-fn format_currency_filter(value: &Value, args: &HashMap<String, Value>) -> tera::Result<Value> {
+fn format_currency_filter(
+    value: &Value,
+    args: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let currency = args
         .get("currency")
         .and_then(Value::as_str)
@@ -502,7 +559,10 @@ fn scale_down(mut scaled: f64, base: f64, max_step: usize) -> (f64, usize) {
     (scaled, step)
 }
 
-fn intword_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn intword_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v as f64,
         None => match value.as_f64() {
@@ -574,7 +634,10 @@ pub fn naturalsize_si(n: f64) -> String {
     format!("{:.1} {}", scaled, units[step + 1])
 }
 
-fn naturalsize_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn naturalsize_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let n = match value.as_u64() {
         Some(v) => v as f64,
         None => match value.as_i64() {
@@ -588,7 +651,10 @@ fn naturalsize_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result
     Ok(to_value(naturalsize(n))?)
 }
 
-fn naturalsize_si_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn naturalsize_si_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let n = match value.as_u64() {
         Some(v) => v as f64,
         None => match value.as_i64() {
@@ -622,7 +688,10 @@ pub fn ordinal(n: i64) -> String {
     format!("{n}{}", ordinal_suffix(n.unsigned_abs()))
 }
 
-fn ordinal_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn ordinal_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v,
         None => return Ok(value.clone()),
@@ -673,7 +742,10 @@ pub fn apnumber(n: i64) -> String {
     }
 }
 
-fn apnumber_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn apnumber_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let n = match value.as_i64() {
         Some(v) => v,
         None => return Ok(value.clone()),
@@ -689,7 +761,10 @@ fn apnumber_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Va
 ///
 /// Under 30 seconds reads "now". Then the unit grows: seconds,
 /// minutes, hours, days, months, years.
-fn naturaltime_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn naturaltime_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -698,7 +773,10 @@ fn naturaltime_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result
     Ok(to_value(natural_time_string(now, dt))?)
 }
 
-fn naturaltime_short_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn naturaltime_short_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -876,7 +954,10 @@ fn format_unit(n: i64, unit: &str, suffix: &str) -> String {
 /// Tera filter for `format_duration_long`. Takes a number of
 /// seconds, or a string holding seconds or an ISO-8601 duration
 /// like `"PT1H2M5S"`. Anything else passes through unchanged.
-fn format_duration_long_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn format_duration_long_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let Some(d) = duration_from_value(value) else {
         return Ok(value.clone());
     };
@@ -885,7 +966,10 @@ fn format_duration_long_filter(value: &Value, _: &HashMap<String, Value>) -> ter
 
 /// Tera filter for `format_duration_short`. Same input acceptance
 /// as the long form.
-fn format_duration_short_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn format_duration_short_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let Some(d) = duration_from_value(value) else {
         return Ok(value.clone());
     };
@@ -998,7 +1082,10 @@ pub fn format_duration_short(d: chrono::Duration) -> String {
 
 // ------------------------------------------------------------------ naturalday
 
-fn naturalday_filter(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn naturalday_filter(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let other = match parse_datetime(value) {
         Some(d) => local_date(d),
         // A date column serializes as a bare `YYYY-MM-DD`.
@@ -1066,7 +1153,10 @@ fn format_magnitude(n: i64, unit: &str) -> String {
 /// time reads `"0 minutes"`; use [`timeuntil`] for those.
 ///
 /// It reports one unit, on the same cut-offs as [`naturaltime`].
-fn timesince(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn timesince(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -1078,7 +1168,10 @@ fn timesince(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
 
 /// `timeuntil` — how long until `value`, as `"N units"`. The mirror
 /// of [`timesince`]. A past time reads `"0 minutes"`.
-fn timeuntil(value: &Value, _: &HashMap<String, Value>) -> tera::Result<Value> {
+fn timeuntil(
+    value: &Value,
+    _: &HashMap<String, Value>,
+) -> crate::templates::extensions::Result<Value> {
     let dt = match parse_datetime(value) {
         Some(d) => d,
         None => return Ok(value.clone()),
@@ -1432,8 +1525,8 @@ mod tests {
 
     fn render_filter(template: &str, ctx: tera::Context) -> String {
         let mut tera = Tera::default();
-        tera.add_raw_template("t", template).unwrap();
         register_filters(&mut tera);
+        tera.add_raw_template("t", template).unwrap();
         tera.render("t", &ctx).unwrap()
     }
 
@@ -2029,14 +2122,14 @@ mod tests {
 
     #[test]
     fn format_duration_filters_pass_out_of_range_seconds_through() {
-        let mut tera = setup();
+        let tera = setup();
         let mut ctx = tera::Context::new();
         for v in [i64::MAX, i64::MIN + 1] {
             for f in ["format_duration_long", "format_duration_short"] {
                 ctx.insert("n", &v);
                 ctx.insert("s", &v.to_string());
                 let out = tera
-                    .render_str(&format!("{{{{ n | {f} }}}} {{{{ s | {f} }}}}"), &ctx)
+                    .render_str(&format!("{{{{ n | {f} }}}} {{{{ s | {f} }}}}"), &ctx, false)
                     .unwrap();
                 assert_eq!(out, format!("{v} {v}"), "{f}");
             }

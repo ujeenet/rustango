@@ -55,10 +55,9 @@ fn next_ip() -> String {
 }
 
 fn limits() {
-    let _ = configure_shared(LoginThrottle::new(LoginLimits {
-        ip_limit: IP_LIMIT,
-        ..LoginLimits::default()
-    }));
+    let _ = configure_shared(LoginThrottle::new(
+        LoginLimits::default().with_ip_limit(IP_LIMIT),
+    ));
     let _ = rustango::auth::passwords::configure_hash_wait(Duration::from_millis(50));
 }
 
@@ -195,29 +194,26 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
         session_secret: secret.clone(),
         operator_secret: secret.clone(),
     });
-    let mut cfg = rustango::tenancy::auth_routes::Config {
-        session_secret: Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()),
-        ..rustango::tenancy::auth_routes::Config::default()
-    };
+    let mut cfg = rustango::tenancy::auth_routes::Config::default()
+        .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()));
     jwt_cfg(&mut cfg);
     let jwt = rustango::tenancy::auth_routes::JwtAuth::new(cfg);
     let replica_ctx = ctx.clone();
-    let replica =
-        rustango::tenancy::auth_routes::JwtAuth::new(rustango::tenancy::auth_routes::Config {
-            prefix: "/r/api/auth".to_owned(),
-            session_secret: Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()),
-            ..rustango::tenancy::auth_routes::Config::default()
-        })
-        .router_for::<sqlx::Sqlite>()
-        .layer(axum::middleware::from_fn(
-            move |mut req: Request<Body>, next: axum::middleware::Next| {
-                let ctx = replica_ctx.clone();
-                async move {
-                    req.extensions_mut().insert(ctx);
-                    next.run(req).await
-                }
-            },
-        ));
+    let replica = rustango::tenancy::auth_routes::JwtAuth::new(
+        rustango::tenancy::auth_routes::Config::default()
+            .with_prefix("/r/api/auth".to_owned())
+            .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec())),
+    )
+    .router_for::<sqlx::Sqlite>()
+    .layer(axum::middleware::from_fn(
+        move |mut req: Request<Body>, next: axum::middleware::Next| {
+            let ctx = replica_ctx.clone();
+            async move {
+                req.extensions_mut().insert(ctx);
+                next.run(req).await
+            }
+        },
+    ));
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
     let api = Router::new()
         .route("/whoami", get(whoami))
@@ -868,11 +864,10 @@ async fn a_token_without_a_session_is_refused() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     let id = env.user(&unique("ns")).await;
-    let jwt =
-        rustango::tenancy::auth_routes::JwtAuth::new(rustango::tenancy::auth_routes::Config {
-            session_secret: Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()),
-            ..rustango::tenancy::auth_routes::Config::default()
-        });
+    let jwt = rustango::tenancy::auth_routes::JwtAuth::new(
+        rustango::tenancy::auth_routes::Config::default()
+            .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec())),
+    );
     let mut custom = serde_json::Map::new();
     custom.insert("tenant".into(), env.slug.clone().into());
     custom.insert("org_id".into(), env.org_id.into());

@@ -31,12 +31,12 @@ is doing real work, the [glossary](glossary.md) defines it in plain language.
 
 | Tool | Why | Install |
 |---|---|---|
-| Rust 1.88+ | Compiler | <https://rustup.rs> |
+| Rust 1.94+ | Compiler | <https://rustup.rs> |
 | A database | This guide uses Postgres | see [Choosing a database](#choosing-a-database) below |
 | `psql` (optional) | Inspect DB | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 On an older toolchain a fresh `Cargo.lock` can pick a dependency release
@@ -174,7 +174,7 @@ This adds the `cargo rustango ...` subcommand globally. Confirm it's there:
 cargo rustango --help
 ```
 
-The scaffolder's own version is the one your project pins, so installing the newest gives you the newest rustango. To generate a project on an older release, install that generator instead (`cargo install cargo-rustango --version 0.80.0`) — see [Scaffolding](scaffolding.md#the-generators-own-version-is-the-one-your-project-gets).
+The scaffolder's own version is the one your project pins, so installing the newest gives you the newest rustango. To generate a project on an older release, install that generator instead (`cargo install cargo-rustango --version 0.90.0`) — see [Scaffolding](scaffolding.md#the-generators-own-version-is-the-one-your-project-gets).
 
 ---
 
@@ -287,14 +287,14 @@ A value that is not 32 bytes of base64 cannot be used. Off the prod tier the ser
 The project ships with a `docker-compose.yml` that runs Postgres in a container, so you don't install a database by hand. We'll run the app itself with `cargo` on the host, so start just the `postgres` service in the background (the compose file also defines an optional `rust` dev-container that would otherwise bind port 8080):
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Confirm it's running:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -590,7 +590,7 @@ Run it:
 cargo run
 ```
 
-Open <http://localhost:8080/admin> (no trailing slash) and log in as `alice`. You'll see the admin home with a `posts` link. Click it to see your draft post in the list, click the post to open its edit form, and save. The audit-trail tab records every write.
+Open <http://localhost:8080/admin> (no trailing slash) and log in as `alice`. You'll see the admin home with a `Post` link. Click it to see your draft post in the list, click the post to open its edit form, and save. The audit-trail tab records every write.
 
 ---
 
@@ -737,7 +737,7 @@ A few words first:
 - The client sends the token back on every request in the `Authorization: Bearer <token>` header.
 - **Middleware** is code that runs before your handler. Here it checks the token.
 
-`rustango::auth::passwords` hashes passwords (argon2id). `rustango::auth::jwt` signs and checks tokens (HS256). Both are on by default. The finished code is in the example project [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), and its `tests/auth_flow.rs` runs every case below.
+`rustango::auth::passwords` hashes passwords (argon2id). `rustango::auth::jwt` signs and checks tokens (HS256). `passwords` is on by default; `jwt` comes with `batteries` (or add the `jwt` feature). The finished code is in the example project [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), and its `tests/auth_flow.rs` runs every case below.
 
 ### 14a. A user model
 
@@ -806,7 +806,7 @@ use rustango::auth::jwt::{self, Claims};
 use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
 use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
-use rustango::sql::{sqlx, ExecError, Pool};
+use rustango::sql::Pool;
 use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -914,7 +914,7 @@ pub async fn register(
     match user.save(&pool).await {
         Ok(_) => {}
         // The unique index on `username` decides, so two parallel sign-ups cannot both win.
-        Err(ExecError::Driver(sqlx::Error::Database(db))) if db.is_unique_violation() => {
+        Err(e) if e.is_unique_violation() => {
             return Err(ApiError::conflict("username already taken").with_field("username"));
         }
         Err(e) => return Err(server_error(e)),

@@ -296,7 +296,7 @@ assert_eq!(sent[0].subject, "Welcome");
 ## Templates
 
 For anything beyond a line of text, render the body from a [Tera](html-views.md)
-template instead of inlining HTML. `email_templates::EmailRenderer` (features
+template instead of inlining HTML. `email::templates::EmailRenderer` (features
 `email` + `admin`, both in the default set)
 follows a `name.subject.txt` / `name.txt` / `name.html` convention â€” one template
 set produces the subject, the plain-text part, and the HTML part together, so the
@@ -314,7 +314,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 The subject and the `.txt` file are required; the `.html` file is optional. Then
 load the folder once and render by name. The values come from a Tera `Context`,
-so add `tera = "1"` to `[dependencies]` in your `Cargo.toml`:
+so add `tera = "2.4"` to `[dependencies]` in your `Cargo.toml`:
 
 ```rust
 use rustango::email::templates::EmailRenderer;
@@ -330,6 +330,10 @@ let email = renderer.render("welcome", &ctx)?.to("ada@example.com");
 email.send(&*mailer).await?;
 ```
 
+A filter of your own must be registered before the templates load: build
+`html_tera()`, register it, `load_glob(&mut tera, "email_templates/**/*")`, then
+`EmailRenderer::from_tera(tera)`.
+
 `render` sets only the subject and the bodies. Add `.to(...)`, and `.from(...)`
 unless `from_address` is set.
 
@@ -342,7 +346,7 @@ response to its availability. Send it from a [background job](jobs.md) instead â
 the handler returns immediately and a worker delivers it (with retries if SMTP is
 down).
 
-`email_jobs` (features `email` + `jobs`, both in the default set) does this for
+`email::jobs` (features `email` + `jobs`; `jobs` is in `batteries`, not in the default set) does this for
 you. `register_email_job` gives a job queue a handler that holds your mailer.
 `dispatch_email` puts an `Email` on the queue. It validates the email first, and
 only a `Transport` failure retries. Attachment bytes are queued as base64.

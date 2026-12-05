@@ -91,7 +91,7 @@ test('saves a database server and never shows its password', async ({ page }) =>
     await page.getByLabel(/^port$/i).fill(cfg.server.port);
     await page.getByLabel(/^admin user$/i).fill(cfg.server.user);
     await page.getByLabel(/^admin password$/i).fill(cfg.server.password);
-    await page.getByLabel(/^tls mode$/i).selectOption('disable');
+    await page.getByLabel(/^tls mode$/i).selectOption('prefer'); // MySQL 8 tenant logins need TLS
   }
   await page.getByRole('button', { name: /^save server$/i }).click();
   await expect(page.getByText(`saved \`${j.server}\``)).toBeVisible();

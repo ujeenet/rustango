@@ -140,16 +140,16 @@ impl<'a> PoolTx<'a> {
     /// Commit this transaction. Consumes the wrapper.
     ///
     /// # Errors
-    /// `sqlx::Error` from the underlying `COMMIT`.
-    pub async fn commit(self) -> Result<(), sqlx::Error> {
-        match self.conn {
+    /// The driver error from the underlying `COMMIT`.
+    pub async fn commit(self) -> Result<(), ExecError> {
+        Ok(match self.conn {
             #[cfg(feature = "postgres")]
             TxConn::Postgres(tx) => tx.commit().await,
             #[cfg(feature = "mysql")]
             TxConn::Mysql(tx) => tx.commit().await,
             #[cfg(feature = "sqlite")]
             TxConn::Sqlite(tx) => tx.commit().await,
-        }
+        }?)
     }
 
     /// Roll back this transaction. Consumes the wrapper. Best-effort —
@@ -157,16 +157,16 @@ impl<'a> PoolTx<'a> {
     /// invoke this explicitly.
     ///
     /// # Errors
-    /// `sqlx::Error` from the underlying `ROLLBACK`.
-    pub async fn rollback(self) -> Result<(), sqlx::Error> {
-        match self.conn {
+    /// The driver error from the underlying `ROLLBACK`.
+    pub async fn rollback(self) -> Result<(), ExecError> {
+        Ok(match self.conn {
             #[cfg(feature = "postgres")]
             TxConn::Postgres(tx) => tx.rollback().await,
             #[cfg(feature = "mysql")]
             TxConn::Mysql(tx) => tx.rollback().await,
             #[cfg(feature = "sqlite")]
             TxConn::Sqlite(tx) => tx.rollback().await,
-        }
+        }?)
     }
 
     /// Run a bind-free statement unprepared. MySQL refuses `SAVEPOINT`
@@ -175,11 +175,20 @@ impl<'a> PoolTx<'a> {
         use sqlx::Executor as _;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            TxConn::Postgres(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Postgres(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
             #[cfg(feature = "mysql")]
-            TxConn::Mysql(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Mysql(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
             #[cfg(feature = "sqlite")]
-            TxConn::Sqlite(tx) => (&mut **tx).execute(sqlx::raw_sql(sql)).await.map(drop),
+            TxConn::Sqlite(tx) => (&mut **tx)
+                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
+                .await
+                .map(drop),
         }
     }
 

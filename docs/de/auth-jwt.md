@@ -10,8 +10,8 @@ und Zurücklesen, HS256 unter der Haube.
 [![Eigenständiges JWT in Rustango: Claims tragen sub-/exp-/benutzerdefinierte Felder, encode() signiert mit einem gemeinsamen Secret, decode() verifiziert Signatur + Ablauf](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Quelle:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (standardmäßig
-> aktiviert). Für eine schlüsselfertige Access+Refresh-**API** mit Widerruf siehe
+> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (in `batteries`,
+> nicht im Standardsatz). Für eine schlüsselfertige Access+Refresh-**API** mit Widerruf siehe
 > [JWT-Auth-API](auth-jwt-api.md).
 >
 > **Lauffähige Version:** Die Snippets sind aus dem getesteten

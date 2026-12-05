@@ -170,10 +170,7 @@ async fn delete_where_audits_each_deleted_row(pool: &Pool) {
 
 async fn prune_audits_each_deleted_row(pool: &Pool) {
     let pks = seed(pool).await;
-    let opts = rustango::orm::prunable::PruneOptions {
-        only: vec![ITEM.to_owned()],
-        ..Default::default()
-    };
+    let opts = rustango::orm::prunable::PruneOptions::default().with_only(vec![ITEM.to_owned()]);
     let report = rustango::orm::prunable::prune_all(pool, &opts)
         .await
         .unwrap();

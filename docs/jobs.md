@@ -15,7 +15,7 @@ failures.
 > **Source:** `rustango::jobs` (`Job`, `JobQueue`, `InMemoryJobQueue`,
 > `JobError`, `JobDeadLetter`) and `rustango::jobs::DatabaseJobQueue` (the
 > table-backed queue, alias of `pg::PgJobQueue`) — behind the `jobs` feature;
-> `DatabaseJobQueue` and `make:worker` also need `jobs-postgres` (both on by default).
+> `DatabaseJobQueue` and `make:worker` also need `jobs-postgres` (both in `batteries`, not in the default set).
 >
 > **Runnable version:** the in-memory, retry, and dead-letter snippets are
 > copied from [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs)
@@ -63,7 +63,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -216,7 +215,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -471,7 +469,6 @@ A job that returns `Retryable` is re-queued with **exponential backoff** (1s, 2s
 for transient failures — a timeout, a rate-limited API, a deadlock:
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -519,7 +516,6 @@ slug:
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 
@@ -660,7 +656,8 @@ Build the queues at boot, one per active tenant:
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, JobQueue};
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::core::tenant::Org;
+use rustango::tenancy::TenantPools;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -731,7 +728,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 The same "a worker is not a request" problem hits *time-based* work, and the
 framework's own sweep helpers are where it bites: `MediaManager::purge_orphans`,
-`audit::cleanup_older_than_pool` and `prunable::prune_all` each take **one
+`orm::audit::cleanup_older_than_pool` and `orm::prunable::prune_all` each take **one
 pool**, and every table they touch is per-tenant. One pool means one tenant —
 and a registry pool in schema mode means only `public`, while every tenant's
 rows accumulate and the sweep still reports success.

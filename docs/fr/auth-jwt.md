@@ -10,8 +10,8 @@ HS256 en interne.
 [![JWT autonome dans Rustango : les Claims portent des champs sub/exp/personnalisés, encode() signe avec un secret partagé, decode() vérifie la signature + l'expiration](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Source :** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — derrière la fonctionnalité `jwt` (activée
-> par défaut). Pour une **API** access+refresh clé en main avec révocation, voir
+> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — derrière la fonctionnalité `jwt` (dans `batteries`,
+> pas dans l'ensemble par défaut). Pour une **API** access+refresh clé en main avec révocation, voir
 > [API d'authentification JWT](auth-jwt-api.md).
 >
 > **Version exécutable :** les extraits sont copiés depuis le test

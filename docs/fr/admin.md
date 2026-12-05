@@ -172,9 +172,8 @@ un lien « +N de plus » (`?facet_show_all=<field>`), qui en liste au plus 200.
 
 [![La liste des posts filtrée par status=published : une puce de filtre actif, la facette correspondante mise en évidence, la boîte de recherche et le sélecteur d'actions groupées](../img/admin-list-filtered.png)](../img/admin-list-filtered.png)
 
-**Tri.** Cliquez sur l'en-tête d'une colonne pour trier ; cliquez à nouveau
-pour inverser le sens (`?sort=col&order=asc|desc`). La valeur par défaut vient
-de `ordering`.
+**Tri.** L'ordre de la liste vient de l'option `ordering` de l'admin. Les en-têtes
+de colonne ne trient pas et `?sort=` est ignoré.
 
 **Pagination.** `list_per_page` fixe la taille de page ; naviguez avec
 `?page=N` ; une page au-delà de la ligne 100 000 (liste et journal d'audit)
@@ -204,6 +203,10 @@ SQLite `strftime`).
 sections titrées ; sans lui, tous les champs modifiables apparaissent en un
 seul bloc.
 
+Un formulaire de création qui omet une colonne obligatoire (not null, sans valeur par
+défaut) ne peut pas enregistrer, sauf si un hook fixe la valeur. L'admin journalise au
+démarrage un avertissement qui nomme ces colonnes ; il ne refuse pas de démarrer.
+
 [![Le formulaire de modification de Post regroupé en fieldsets Content et Publishing, chaque champ avec le widget de saisie adapté à son type](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
 Soumettre un formulaire valide la saisie, écrit la ligne, enregistre une
@@ -218,7 +221,8 @@ de suppression.
 Chaque champ affiche une saisie correspondant à son type par défaut —
 `<input type="number">` pour les entiers, `type="date"`/`datetime-local` pour
 les dates, `type="checkbox"` pour les booléens, un `<textarea>` pour les
-chaînes longues, un `<select>` pour les colonnes FK, et ainsi de suite.
+chaînes longues, et ainsi de suite.
+Une colonne FK est une saisie simple (voir plus bas).
 Un champ `choices` ou `text_enum` est un `<select>` de ses valeurs ; toute autre
 valeur envoyée est refusée avec une erreur de formulaire.
 Remplacez-le par champ avec `formfield_overrides = "field:widget"` :
@@ -239,12 +243,11 @@ Remplacez-le par champ avec `formfield_overrides = "field:widget"` :
 
 Les colonnes FK ont trois modes d'édition :
 
-- **Par défaut** — un `<select>` peuplé à partir de la table cible, affichant
-  la valeur `display` de chaque ligne.
+- **Par défaut** — une simple saisie de l'id cible.
 - **`raw_id_fields`** — une simple saisie d'id plus un lien de recherche ;
-  préférable quand la table cible est trop grande pour être énumérée dans une
-  liste déroulante.
-- **`autocomplete_fields`** — un typeahead Ajax qui interroge les
+  préférable quand la table cible est trop grande pour être recherchée à la
+  main.
+- **`autocomplete_fields`** — une saisie avec `<datalist>` qui récupère des suggestions en interrogeant les
   `search_fields` du modèle cible via
   `GET /<prefix>/<target>/__autocomplete?q=…`.
 

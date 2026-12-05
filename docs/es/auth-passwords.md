@@ -12,7 +12,7 @@ plano.
 > **Fuente:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, sus
 > formas `_async`, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — detrás de la característica `passwords`
-> (activada por defecto). Para las utilidades de contraseña de usuario integradas
+> (activada por defecto: la característica por defecto `admin` la arrastra; también en `batteries`). Para las utilidades de contraseña de usuario integradas
 > con la multitenencia, consulta `rustango::tenancy::password`.
 >
 > **Versión ejecutable:** cada fragmento a continuación está copiado del ejemplo

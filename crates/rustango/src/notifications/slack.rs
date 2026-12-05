@@ -123,7 +123,7 @@ mod tests {
     async fn send_error_omits_the_webhook_url() {
         let cb = webhook_callback_with_client(
             "http://127.0.0.1:1/services/T0/B0/SECRETTOKEN",
-            reqwest::Client::new(),
+            crate::http::reqwest::client(),
         );
         let err = cb(json!("hi")).await.unwrap_err();
         assert!(err.starts_with("slack POST failed"), "{err}");

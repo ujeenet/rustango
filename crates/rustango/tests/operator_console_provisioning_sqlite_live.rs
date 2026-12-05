@@ -1127,7 +1127,7 @@ mod through_the_builder {
 /// Drop a registry table under the console, so its queries fail in the driver.
 async fn drop_registry_table(b: &Booted, table: &str) {
     let raw = sqlx::SqlitePool::connect(&b.registry_url).await.unwrap();
-    sqlx::query(&format!("DROP TABLE {table}"))
+    rustango::testkit::sql::query(&format!("DROP TABLE {table}"))
         .execute(&raw)
         .await
         .unwrap();

@@ -27,7 +27,7 @@
 
 #[cfg(feature = "runserver")]
 mod app;
-// `server::Builder` is generic over `DB: sqlx::Database` — the
+// `server::Builder` is generic over `DB: TenantDb` — the
 // PG-specific bits (`from_env`, `PgPool::connect`) live behind their
 // own `#[cfg(feature = "postgres")]` inside `mod builder`. The rest
 // of the assembly (`from_pool`, `migrate`, `serve`) speaks the

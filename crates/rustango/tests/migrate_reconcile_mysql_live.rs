@@ -81,13 +81,13 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     let sq = format!("3{n:03}_squashed_{pid}");
 
     for t in [&t_a, &t_b] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await
             .unwrap();
     }
     for name in [&m1, &m2, &sq] {
-        let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+        let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
             .bind(name)
             .execute(&my)
             .await;
@@ -99,7 +99,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     let dir = write_dir(&[&a, &b]);
     let first = migrate::migrate_pool(&pool, &dir).await.unwrap();
     assert_eq!(first.len(), 2);
-    sqlx::query(&format!("INSERT INTO `{t_a}` (id) VALUES (5)"))
+    rustango::testkit::sql::query(&format!("INSERT INTO `{t_a}` (id) VALUES (5)"))
         .execute(&my)
         .await
         .unwrap();
@@ -113,7 +113,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     assert_eq!(applied.len(), 1);
 
     // Squash recorded, predecessors tombstoned.
-    let rows: Vec<String> = sqlx::query(&format!(
+    let rows: Vec<String> = rustango::testkit::sql::query(&format!(
         "SELECT name FROM {LEDGER} WHERE name IN (?, ?, ?) ORDER BY name"
     ))
     .bind(&m1)
@@ -128,7 +128,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     assert_eq!(rows, vec![sq.clone()], "only the squash should remain");
 
     // Data intact — no DDL ran.
-    let v: i64 = sqlx::query(&format!("SELECT id FROM `{t_a}`"))
+    let v: i64 = rustango::testkit::sql::query(&format!("SELECT id FROM `{t_a}`"))
         .fetch_one(&my)
         .await
         .unwrap()
@@ -141,11 +141,11 @@ async fn squash_reconciles_on_mysql_without_colliding() {
 
     // Cleanup.
     for t in [&t_a, &t_b] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&sq)
         .execute(&my)
         .await;
@@ -183,7 +183,7 @@ async fn migrate_to_reconciles_a_squash_on_mysql() {
         .await
         .expect("migrate_to must reconcile the squash, not hit 1050");
     assert_eq!(touched.len(), 1);
-    let left: i64 = sqlx::query_scalar(&format!(
+    let left: i64 = rustango::testkit::sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM {LEDGER} WHERE name IN (?, ?, ?)"
     ))
     .bind(&m1)
@@ -195,11 +195,11 @@ async fn migrate_to_reconciles_a_squash_on_mysql() {
     assert_eq!(left, 1, "only the squash should remain");
 
     for t in [&t_a, &t_b] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{t}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{t}`"))
             .execute(&my)
             .await;
     }
-    let _ = sqlx::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
+    let _ = rustango::testkit::sql::query(&format!("DELETE FROM {LEDGER} WHERE name = ?"))
         .bind(&sq)
         .execute(&my)
         .await;

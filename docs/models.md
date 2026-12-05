@@ -275,6 +275,8 @@ A foreign key column is named after its field, with no suffix added. A plain
 `author: ForeignKey<Author>` gives the column `author`:
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
@@ -483,6 +485,8 @@ above; this is the complete list, including advanced/PostgreSQL-specific ones.
 | `audit(track = "…")` | field list | per-row change history |
 | `scope` | `"tenant"` / `"registry"` | multi-tenancy scope |
 | `proxy` | flag | proxy model (shares another's table) |
+| `temporary` | flag | a temporary table on one connection; its `table` must start with `tmp_` (see [temporary tables](orm.md#temporary-tables)) |
+| `access` | `"open"` / `"admin_only"` / `"never"` | which generic surfaces may serve the table: any (admin, ViewSet, template view), the admin only, or none |
 | `global_scope(name, apply = fn)` | name + fn | filter auto-applied to querysets and shortcuts, not to PK-keyed instance methods or `truncate` |
 | `through(...)` | relation spec | custom through-relation accessor |
 | `reverse_has(...)` / `generic_has(...)` | relation spec | reverse has-many / reverse generic-FK accessor |

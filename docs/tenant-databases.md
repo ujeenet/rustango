@@ -328,6 +328,13 @@ point the saved server at the new host with `edit-db-server`.
   server's network allows. Limit it with the network or the server's
   `bind-address`; per-host logins are not offered yet.
 - Tenant databases are `utf8mb4` with the registry database's collation.
+  Tenant pools set the connection collation to `utf8mb4_unicode_ci`; a
+  `collation=` in the URL wins.
+- **TLS is required on MySQL 8.** Each new tenant login uses
+  `caching_sha2_password`, which rustango can only send over TLS. Save the
+  server with `--tls prefer` or `require`. With `--tls disable`,
+  `add-db-server`, `test-db-server` and the console warn, and creating a
+  tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
 
 ## Local development with Docker

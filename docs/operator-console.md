@@ -263,7 +263,9 @@ cannot provision tenants it says why (a missing right, or PostgreSQL before
 15) and shows the `GRANT` / `ALTER ROLE` statements that fix it. Rights from
 active MySQL roles count.
 
-TLS defaults to `require` for a new server. An edit made from a page that
+TLS defaults to `require` for a new server. A MySQL server saved with TLS
+`disable` shows a warning: MySQL 8 tenant logins need TLS, so creating a
+tenant there fails (see [MySQL notes](tenant-databases.md#mysql-notes)). An edit made from a page that
 someone else changed in the meantime is refused; reload and edit again.
 
 In the scaffolded `docker compose` dev stack, Postgres has no TLS, so save it

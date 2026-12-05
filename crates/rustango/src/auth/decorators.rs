@@ -74,12 +74,18 @@ use axum::response::Response;
 /// Configuration for [`login_required`]. Defaults:
 /// `login_url = "/login"`, `redirect_field = "next"`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LoginRequiredConfig {
     /// Where to send anonymous users. Default `"/login"`.
     pub login_url: String,
     /// Query-param name carrying the original URL. Default `"next"`.
     pub redirect_field: String,
 }
+
+with_setters!(LoginRequiredConfig {
+    with_login_url => login_url: String,
+    with_redirect_field => redirect_field: String,
+});
 
 impl Default for LoginRequiredConfig {
     fn default() -> Self {

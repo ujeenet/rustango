@@ -53,16 +53,13 @@ async fn manager_with_pool() -> (MediaManager, Pool) {
 }
 
 async fn seed(mgr: &MediaManager, collection_id: Option<i64>) -> rustango::media::Media {
-    mgr.save_bytes(SaveOpts {
-        disk: "default".into(),
-        key_prefix: "t/".into(),
-        bytes: b"x".to_vec(),
-        mime: "text/plain".into(),
-        original_filename: "x.txt".into(),
-        uploaded_by_id: Some(1),
-        collection_id,
-        metadata: serde_json::json!({}),
-    })
+    mgr.save_bytes(
+        SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+            .with_key_prefix("t/".into())
+            .with_uploaded_by_id(Some(1))
+            .with_collection_id(collection_id)
+            .with_metadata(serde_json::json!({})),
+    )
     .await
     .expect("seed")
 }
@@ -439,16 +436,13 @@ async fn flaky_manager() -> MediaManager {
 }
 
 async fn seed_under(mgr: &MediaManager, prefix: &str) -> rustango::media::Media {
-    mgr.save_bytes(SaveOpts {
-        disk: "default".into(),
-        key_prefix: prefix.into(),
-        bytes: b"x".to_vec(),
-        mime: "text/plain".into(),
-        original_filename: "x.txt".into(),
-        uploaded_by_id: Some(1),
-        collection_id: None,
-        metadata: serde_json::json!({}),
-    })
+    mgr.save_bytes(
+        SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+            .with_key_prefix(prefix.into())
+            .with_uploaded_by_id(Some(1))
+            .with_collection_id(None)
+            .with_metadata(serde_json::json!({})),
+    )
     .await
     .expect("seed")
 }

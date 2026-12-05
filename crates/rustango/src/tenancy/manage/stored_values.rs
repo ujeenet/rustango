@@ -7,12 +7,11 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::{Column as _, SqlValue, TextEnum};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::{parse, Spec};
 
@@ -26,13 +25,10 @@ const REPAIR: Spec<'static> = Spec {
 };
 
 /// `check-tenants`: list unreadable cells (an error) and alias cells (a hint).
-pub(super) async fn check_tenants<W: Write + Send, DB: Database>(
+pub(super) async fn check_tenants<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let check = Org::check_stored_values(&pools.registry_pool()).await?;
     for row in &check.aliases {
         writeln!(
@@ -56,14 +52,11 @@ where
 }
 
 /// `repair-tenant <slug>`: rewrite unreadable or alias cells as stored names.
-pub(super) async fn repair_tenant<W: Write + Send, DB: Database>(
+pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use crate::sql::UpdaterPool as _;
     let p = parse(args, &REPAIR)?;
     let slug = p.required(0, REPAIR.usage)?;

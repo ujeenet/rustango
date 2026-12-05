@@ -182,8 +182,9 @@ pub(crate) enum BootstrapHolder {
     Tenant,
 }
 
-pub(crate) type EnsureFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a>>;
+pub(crate) type EnsureFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
+>;
 
 /// A `managed = false` framework table `migrate` creates with idempotent DDL.
 /// Each registers with `inventory::submit!` next to its model.
@@ -736,7 +737,7 @@ pub(crate) async fn run_statements(pool: &Pool, stmts: &[String]) -> Result<(), 
 ///
 /// # Errors
 /// Driver or SQL failures from the DDL.
-pub(crate) async fn ensure_bootstrap_tables(pool: &Pool) -> Result<(), crate::sql::sqlx::Error> {
+pub(crate) async fn ensure_bootstrap_tables(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     for b in bootstrap_tables(BootstrapHolder::Shared) {
         (b.ensure)(pool).await?;
     }
@@ -750,7 +751,7 @@ pub(crate) async fn ensure_bootstrap_tables(pool: &Pool) -> Result<(), crate::sq
 /// Driver or SQL failures from the DDL.
 pub(crate) async fn ensure_tenant_bootstrap_tables(
     pool: &Pool,
-) -> Result<(), crate::sql::sqlx::Error> {
+) -> Result<(), crate::sql::ExecError> {
     for b in bootstrap_tables(BootstrapHolder::Tenant) {
         (b.ensure)(pool).await?;
     }

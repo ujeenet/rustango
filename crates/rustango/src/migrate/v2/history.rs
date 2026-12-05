@@ -262,13 +262,14 @@ mod tests {
             id: id.into(),
             checksum: String::new(),
             applied_body: body.to_string(),
-            state: super::super::ledger::RowState::Applied,
-            unit_plan: Vec::new(),
+            state: super::super::ledger::ReadState::Known(super::super::ledger::RowState::Applied),
+            unit_plan: super::super::ledger::Stored::plan(&[]),
             pos: 0,
             started_unit: None,
             run_id: String::new(),
             error_class: None,
             session: None,
+            engine_version: String::new(),
         }
     }
 

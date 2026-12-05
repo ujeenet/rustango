@@ -66,7 +66,10 @@ pub use smtp::{SmtpMailer, SmtpMailerBuilder, TlsMode};
 // ------------------------------------------------------------------ Email
 
 /// One outbound email. Use the builder methods to assemble.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+#[serde(default)]
 pub struct Email {
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -80,14 +83,28 @@ pub struct Email {
     /// Attachments — file blobs attached to the
     /// outgoing message. Populated via [`Email::attach`] /
     /// [`Email::attach_text`].
-    #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
+
+with_setters!(Email {
+    with_to => to: Vec<String>,
+    with_cc => cc: Vec<String>,
+    with_bcc => bcc: Vec<String>,
+    with_from => from: Option<String>,
+    with_reply_to => reply_to: Option<String>,
+    with_subject => subject: String,
+    with_body => body: String,
+    with_html_body => html_body: Option<String>,
+    with_headers => headers: Vec<(String, String)>,
+    with_attachments => attachments: Vec<Attachment>,
+});
 
 /// One attached blob. `mimetype` is the MIME type lettre stamps on
 /// the SinglePart; when `None` we default to `application/octet-stream`
 /// (RFC-9110 recommendation for opaque blobs).
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Attachment {
     /// File name as it will appear in the `Content-Disposition` header
     /// (`attachment; filename="<this>"`).
@@ -101,6 +118,24 @@ pub struct Attachment {
     /// MIME type. `None` = `application/octet-stream`. Common values:
     /// `text/plain`, `text/csv`, `application/pdf`, `image/png`.
     pub mimetype: Option<String>,
+}
+
+with_setters!(Attachment {
+    with_filename => filename: String,
+    with_content => content: Vec<u8>,
+    with_mimetype => mimetype: Option<String>,
+});
+
+impl Attachment {
+    /// A file with no declared MIME type.
+    #[must_use]
+    pub fn new(filename: impl Into<String>, content: Vec<u8>) -> Self {
+        Self {
+            filename: filename.into(),
+            content,
+            mimetype: None,
+        }
+    }
 }
 
 /// Writes [`Attachment::content`] as base64 text and reads that or an
@@ -343,80 +378,8 @@ pub fn formataddr(name: Option<&str>, address: &str) -> String {
     }
 }
 
-/// The inverse of [`formataddr`]. Splits a `"Display Name
-/// <user@example.com>"` style header value into `(name, address)`.
-///
-/// Returns `(name, address)` as owned `String`s. When the input
-/// has no angle-bracketed address, the whole string is returned
-/// as the address with an empty name (Python shape — `parseaddr`
-/// always returns a pair, never raises).
-///
-/// Backslash escapes inside a double-quoted display name are
-/// un-escaped (`\"` → `"`, `\\` → `\`). Other escape sequences
-/// pass through literally — matching Python's email.utils
-/// behavior, which doesn't expand `\n` / `\t` inside quoted-string
-/// productions.
-///
-/// ```ignore
-/// use rustango::email::parseaddr;
-/// // Display name + address.
-/// assert_eq!(
-///     parseaddr("Alice <alice@example.com>"),
-///     ("Alice".to_owned(), "alice@example.com".to_owned())
-/// );
-/// // Quoted display name with escaped backslash + dquote.
-/// assert_eq!(
-///     parseaddr(r#""Smith, John" <john@example.com>"#),
-///     ("Smith, John".to_owned(), "john@example.com".to_owned())
-/// );
-/// // No angle brackets → entire string is the address, name is empty.
-/// assert_eq!(
-///     parseaddr("bare@example.com"),
-///     (String::new(), "bare@example.com".to_owned())
-/// );
-/// ```
-#[must_use]
-pub fn parseaddr(address: &str) -> (String, String) {
-    let trimmed = address.trim();
-    // Find the LAST `<` paired with the LAST `>` (Python takes the
-    // outermost angle-bracketed group).
-    let lt = trimmed.rfind('<');
-    let gt = trimmed.rfind('>');
-    match (lt, gt) {
-        (Some(l), Some(g)) if g > l => {
-            let name_raw = trimmed[..l].trim();
-            let addr = trimmed[l + 1..g].trim().to_owned();
-            let name = unquote_display_name(name_raw);
-            (name, addr)
-        }
-        _ => (String::new(), trimmed.to_owned()),
-    }
-}
-
-/// Strip surrounding `"..."` and un-escape backslash sequences.
-/// Internal helper for [`parseaddr`].
-fn unquote_display_name(raw: &str) -> String {
-    let raw = raw.trim();
-    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        let inner = &raw[1..raw.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(&next) = chars.peek() {
-                    if next == '\\' || next == '"' {
-                        out.push(next);
-                        chars.next();
-                        continue;
-                    }
-                }
-            }
-            out.push(c);
-        }
-        return out;
-    }
-    raw.to_owned()
-}
+// Lives in `core` so `core::validators` can split addresses without this module.
+pub use crate::core::email_address::parseaddr;
 
 // ------------------------------------------------------------------ MailError
 
@@ -499,6 +462,8 @@ fn check_mailbox(addr: &str) -> Result<(), MailError> {
 // ------------------------------------------------------------------ Mailer trait
 
 /// Pluggable async email backend.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: `Email::send` takes `&dyn Mailer` and apps hold `Arc<dyn Mailer>`.
 #[async_trait]
 pub trait Mailer: Send + Sync + 'static {
     /// Send `email`. Implementations should validate before transmitting

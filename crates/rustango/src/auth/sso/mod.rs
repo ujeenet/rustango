@@ -37,8 +37,9 @@ pub mod provider;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 
-use crate::auth::oauth2::{providers, ClientConfig, OAuth2Provider, OAuthError};
+use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
+use crate::http::reqwest::{ClientConfig, WithClientConfig};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -279,7 +280,7 @@ static CLIENT_CONFIG: RwLock<Option<ClientConfigHook>> = RwLock::new(None);
 /// Set the process-wide HTTP client hook for providers built from rows,
 /// e.g. a private root CA per issuer. `None` from it keeps the default
 /// client. Runs for discovery and every later call, as
-/// [`OAuth2Provider::with_client_config`].
+/// [`WithClientConfig::with_client_config`].
 pub fn set_client_config(
     hook: impl Fn(&ProviderTarget<'_>) -> Option<ClientConfig> + Send + Sync + 'static,
 ) {

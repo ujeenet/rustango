@@ -116,6 +116,8 @@ pub(crate) fn check_text(value: &str) -> Result<(), CacheError> {
 ///
 /// The trait is object-safe, so you can store a backend as
 /// `Arc<dyn Cache>` and pass it through axum state or `Extension`.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: shared as [`BoxedCache`] (`Arc<dyn Cache>`).
 #[async_trait]
 pub trait Cache: Send + Sync + 'static {
     /// Retrieve the value for `key`, or `None` if absent or expired.

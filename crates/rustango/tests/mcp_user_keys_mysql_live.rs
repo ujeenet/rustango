@@ -46,7 +46,7 @@ async fn pool() -> Option<Pool> {
         "rustango_agent_skills",
         "rustango_agents",
     ] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
             .execute(my)
             .await;
     }

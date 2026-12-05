@@ -231,6 +231,8 @@ impl std::fmt::Debug for S3Credentials {
 
 /// Where [`S3Storage`] gets its keys, asked once per request.
 /// Implement it to refresh temporary credentials from an IAM role.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: `S3Storage` holds `Arc<dyn S3CredentialProvider>`.
 #[async_trait]
 pub trait S3CredentialProvider: Send + Sync + 'static {
     async fn credentials(&self) -> Result<S3Credentials, StorageError>;
@@ -270,6 +272,16 @@ fn strip_scheme(endpoint: &str) -> &str {
         .strip_prefix("https://")
         .or_else(|| endpoint.strip_prefix("http://"))
         .unwrap_or(endpoint)
+}
+
+/// The default client gives up after 10 s to connect, and on GET, HEAD and
+/// DELETE after 60 s without a response or a body chunk. An upload gets
+/// 60 s + size / 256 KiB/s in total. Your client's own timeouts replace these.
+impl crate::http::reqwest::WithHttp for S3Storage {
+    fn with_http(mut self, http: reqwest::Client) -> Self {
+        self.http = Http::Custom(http);
+        self
+    }
 }
 
 impl S3Storage {
@@ -322,19 +334,6 @@ impl S3Storage {
             key: key.clone(),
         });
         key
-    }
-
-    /// Use your own reqwest client, for custom timeouts, proxies or
-    /// TLS roots. Turn its redirects off, as the default client does.
-    ///
-    /// The default gives up after 10 s to connect, and on GET, HEAD and
-    /// DELETE after 60 s without a response or a body chunk. An upload
-    /// gets 60 s + size / 256 KiB/s in total. Your client's own timeouts
-    /// replace all of these.
-    #[must_use]
-    pub fn with_http(mut self, http: reqwest::Client) -> Self {
-        self.http = Http::Custom(http);
-        self
     }
 
     /// Just `host[:port]`, never a path.
@@ -1003,7 +1002,7 @@ impl Storage for S3Storage {
     }
 
     async fn load_stream(&self, key: &str) -> Result<ByteStream, StorageError> {
-        Ok(ByteStream::from(self.get(key).await?))
+        Ok(ByteStream::from_response(self.get(key).await?))
     }
 
     async fn delete(&self, key: &str) -> Result<(), StorageError> {

@@ -100,7 +100,7 @@ fn check(root: &Path, extra: &[&str]) -> (bool, usize, String) {
         // per feature set rather than once per test.
         .env("CARGO_TARGET_DIR", scaffold_target())
         .env("CARGO_INCREMENTAL", "0")
-        // Pick deps the running toolchain supports; the repo pins 1.88 (#2310).
+        // Pick deps the running toolchain supports; the repo pins 1.94 (#2310).
         .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
         .output()
         .expect("run cargo check");

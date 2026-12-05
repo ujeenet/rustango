@@ -386,7 +386,7 @@ pub struct UserPermission {
 
 // ------------------------------------------------------------------ ensure_tables_pool (DDL)
 
-pub async fn ensure_tables_pool(pool: &crate::sql::Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_tables_pool(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
     // Drift-free (v0.47): emit the permission tables straight from their
     // `Model::SCHEMA` via the migration engine's render path — tables +
     // FK constraints + the composite-unique indexes — instead of the old
@@ -848,19 +848,17 @@ pub async fn clear_user_perm_pool(
 pub async fn user_roles_qs_pool(
     user_id: UserId,
     pool: &crate::sql::Pool,
-) -> Result<Vec<Role>, sqlx::Error> {
+) -> Result<Vec<Role>, crate::sql::ExecError> {
     use crate::sql::FetcherPool as _;
     let role_ids = UserRole::objects()
         .filter("user_id", user_id.get())
         .values_list_flat("role_id")
-        .compile()
-        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        .compile()?;
     Role::objects()
         .where_in_subquery("id", role_ids)
         .order_by(&[("name", false)])
         .fetch(pool)
         .await
-        .map_err(exec_to_sqlx)
 }
 
 /// Per-backend decoder for `has_perm_pool`'s 3-column SELECT.

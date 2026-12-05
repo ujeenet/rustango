@@ -12,7 +12,7 @@ pub(crate) trait Bind<'q, DB: sqlx::Database>: Sized {
 }
 
 impl<'q, DB: sqlx::Database> Bind<'q, DB>
-    for sqlx::query::Query<'q, DB, <DB as sqlx::Database>::Arguments<'q>>
+    for sqlx::query::Query<'q, DB, <DB as sqlx::Database>::Arguments>
 {
     fn push<T: 'q + sqlx::Encode<'q, DB> + sqlx::Type<DB>>(self, value: T) -> Self {
         self.bind(value)
@@ -20,7 +20,7 @@ impl<'q, DB: sqlx::Database> Bind<'q, DB>
 }
 
 impl<'q, DB: sqlx::Database, O> Bind<'q, DB>
-    for sqlx::query::QueryAs<'q, DB, O, <DB as sqlx::Database>::Arguments<'q>>
+    for sqlx::query::QueryAs<'q, DB, O, <DB as sqlx::Database>::Arguments>
 {
     fn push<T: 'q + sqlx::Encode<'q, DB> + sqlx::Type<DB>>(self, value: T) -> Self {
         self.bind(value)
@@ -256,7 +256,7 @@ mod tests {
     fn sqlite_binder_refuses_a_value_checked_for_postgres() {
         let array = SqlValue::Array(vec![SqlValue::I64(1)]);
         let p = BindParams::check(&crate::sql::Postgres, vec![SqlValue::I64(1), array]);
-        let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
+        let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> =
             sqlx::query("SELECT ?, ?");
         match bind_sqlite(q, p.unwrap(), &crate::sql::temp::NO_TEMPS) {
             Err(ExecError::Sql(SqlError::ValueNotSupportedInDialect { value, dialect })) => {

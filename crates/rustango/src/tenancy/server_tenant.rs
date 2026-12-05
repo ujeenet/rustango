@@ -14,8 +14,6 @@
 
 use std::time::Duration;
 
-use sqlx::Database;
-
 use super::db_server::{self, DbServer, DbServerError, TenantDatabase};
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
@@ -25,6 +23,7 @@ use super::server_admin::ServerAdmin;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::{DatabaseName, Login, LoginName, LoginPassword, UpdaterPool as _};
+use crate::tenancy::TenantDb;
 
 /// How long a saved server's admin login gets to connect.
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -108,14 +107,11 @@ pub(crate) fn admin_option_refusal(login: &LoginName, server: &str) -> TenancyEr
 /// # Errors
 /// A refusal (no record, a URL that no longer matches, an external secret
 /// reference, missing rights) before anything changes, or a failed step.
-pub async fn rotate_tenant_password<DB: Database>(
+pub async fn rotate_tenant_password<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     observer: Option<&dyn OperationObserver>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let org = tenant(pools, slug).await?;
     let rep = OpReporter::new(observer);
     rotate_reported(pools, &org, &rep).await
@@ -126,15 +122,12 @@ where
 ///
 /// # Errors
 /// As [`rotate_tenant_password`]; the run is closed either way.
-pub async fn rotate_password_recorded<DB: Database>(
+pub async fn rotate_password_recorded<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     observer: Option<&dyn OperationObserver>,
     requested_by: Option<&str>,
-) -> Result<store::ProvisioningRun, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<store::ProvisioningRun, TenancyError> {
     let registry = pools.registry_pool();
     let org = tenant(pools, slug).await?;
     let run =
@@ -149,15 +142,12 @@ where
 ///
 /// # Errors
 /// As [`rotate_tenant_password`]; the run is closed either way.
-pub async fn rotate_password_in_run<DB: Database>(
+pub async fn rotate_password_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     observer: Option<&dyn OperationObserver>,
     run_id: i64,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let registry = pools.registry_pool();
     let org = match tenant(pools, slug).await {
         Ok(o) => o,
@@ -171,15 +161,12 @@ where
     rotate_in(pools, &org, observer, run_id).await
 }
 
-async fn rotate_in<DB: Database>(
+async fn rotate_in<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     observer: Option<&dyn OperationObserver>,
     run_id: i64,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let registry = pools.registry_pool();
     let rep = OpReporter::new(observer).persisting(&registry, run_id, &org.slug);
     let result = rotate_reported(pools, org, &rep).await;
@@ -187,10 +174,7 @@ where
     result
 }
 
-async fn tenant<DB: Database>(pools: &TenantPools<DB>, slug: &str) -> Result<Org, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+async fn tenant<DB: TenantDb>(pools: &TenantPools<DB>, slug: &str) -> Result<Org, TenancyError> {
     Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .first(&pools.registry_pool())
@@ -211,13 +195,10 @@ struct Rotation {
     retain: bool,
 }
 
-async fn check_rotation<DB: Database>(
+async fn check_rotation<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
-) -> Result<Rotation, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Rotation, TenancyError> {
     let slug = &org.slug;
     if org.storage_mode != StorageMode::Database {
         return Err(TenancyError::Validation(format!(
@@ -285,14 +266,11 @@ where
     }
 }
 
-async fn rotate_reported<DB: Database>(
+async fn rotate_reported<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     rep: &OpReporter<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     rep.started(Step::Check).await;
     let r = match check_rotation(pools, org).await {
         Ok(r) => r,
@@ -304,15 +282,12 @@ where
     result
 }
 
-async fn rotate_checked<DB: Database>(
+async fn rotate_checked<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     r: &Rotation,
     rep: &OpReporter<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let named = |what| RunText::about_database(what, &r.tenant.database, Some(r.login.name()));
     let new = LoginPassword::generate();
     let new_url = match with_password(&r.url, &new) {
@@ -369,15 +344,12 @@ where
 }
 
 /// Write `new` over `Org.database_url` only while it still holds `expected`.
-async fn store_url<DB: Database>(
+async fn store_url<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     expected: &str,
     new_url: &str,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let stored = super::secrets::stored_form(new_url, new_url, pools.secrets())
         .await
         .map_err(TenancyError::Validation)?;

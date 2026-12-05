@@ -28,6 +28,7 @@
 pub(crate) const SQLITE_SCHEMA_RELOAD: &str = "SELECT COUNT(*) FROM sqlite_master";
 
 mod array;
+pub(crate) mod audited;
 mod auto;
 // `pub(crate)` so the hidden `__rt` module can name the derive-only traits.
 pub(crate) mod backend;
@@ -35,6 +36,8 @@ mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
+#[cfg(feature = "tenancy")]
+pub(crate) mod database_conn;
 mod dialect;
 mod error;
 pub(crate) mod executor;
@@ -53,6 +56,10 @@ pub mod model_shortcuts;
 // `postgres` was always ungated; these two now match it.
 pub(crate) mod mysql;
 mod pool;
+#[cfg(all(feature = "mysql", feature = "tenancy"))]
+pub(crate) use pool::mysql_connect_options;
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+pub(crate) use pool::pg_dial_host;
 mod postgres;
 /// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
@@ -92,6 +99,7 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
+pub(crate) use error::{driver_message, from_driver};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};

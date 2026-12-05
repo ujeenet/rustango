@@ -9,8 +9,8 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 [![JWT independiente en Rustango: los Claims llevan campos sub/exp/personalizados, encode() firma con un secreto compartido, decode() verifica la firma + la expiración](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Fuente:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (activada por
-> defecto). Para una **API** access+refresh lista para usar con revocación, consulta
+> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
+> no en el conjunto por defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
 >
 > **Versión ejecutable:** los fragmentos están copiados del test

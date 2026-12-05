@@ -88,7 +88,9 @@ impl From<SessionError> for HandoffError {
 ///
 /// The field names are short so the token fits comfortably in a
 /// `Location` header: about 150 bytes encoded.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HandoffPayload {
     /// Operator id from `rustango_operators`. Ends up in the
     /// impersonation cookie's `imp` field.
@@ -112,6 +114,16 @@ pub struct HandoffPayload {
     #[serde(default)]
     pub iat: i64,
 }
+
+with_setters!(HandoffPayload {
+    with_op => op: i64,
+    with_slug => slug: String,
+    with_org => org: i64,
+    with_exp => exp: i64,
+    with_jti => jti: String,
+    with_pwf => pwf: PasswordFingerprint,
+    with_iat => iat: i64,
+});
 
 impl HandoffPayload {
     /// Build a fresh payload with a random `jti` and `exp = now + ttl`.

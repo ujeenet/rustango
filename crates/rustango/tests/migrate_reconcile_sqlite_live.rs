@@ -89,7 +89,7 @@ fn write(dir: &Path, m: &Migration) {
 
 async fn ledger_names(pool: &Pool) -> Vec<String> {
     let sq = pool.as_sqlite().expect("sqlite pool");
-    sqlx::query(&format!("SELECT name FROM {LEDGER} ORDER BY name"))
+    rustango::testkit::sql::query(&format!("SELECT name FROM {LEDGER} ORDER BY name"))
         .fetch_all(sq)
         .await
         .unwrap()
@@ -190,7 +190,7 @@ async fn squash_fakes_when_tables_exist_but_ledger_is_empty() {
     // Tables exist with data, but nothing is recorded in the ledger.
     let sq = pool.as_sqlite().expect("sqlite pool");
     for t in ["sq3_a", "sq3_b"] {
-        sqlx::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
+        rustango::testkit::sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
             .execute(sq)
             .await
             .unwrap();

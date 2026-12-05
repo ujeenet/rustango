@@ -96,6 +96,10 @@ pub mod webhook;
 #[cfg(feature = "http-client")]
 pub mod http_client;
 
+/// The reqwest hooks, exempt from semver. See [`reqwest::client_builder`].
+#[cfg(feature = "_reqwest")]
+pub mod reqwest;
+
 /// Outbound HTTP that refuses private, loopback and cloud-metadata targets.
 /// See [`outbound::Egress`] and [`outbound::resolve_public`].
 #[cfg(any(

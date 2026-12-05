@@ -12,7 +12,7 @@ dieselben Typen jede beliebige Spec von Hand bauen.
 
 > **Quelle:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) und
-> `ViewSet::openapi_paths` — hinter dem `openapi`-Feature (standardmäßig aktiv;
+> `ViewSet::openapi_paths` — hinter dem `openapi`-Feature (in `batteries`, nicht im Standardsatz;
 > der Viewer-Router benötigt zusätzlich `admin`).
 >
 > **Lauffähige Version:** jedes Snippet unten ist aus dem getesteten

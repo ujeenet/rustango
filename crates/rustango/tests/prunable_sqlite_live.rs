@@ -179,10 +179,7 @@ async fn prune_only_restricts_to_listed_models() {
     let pool = make_pool().await;
     seed(&pool).await;
 
-    let opts = PruneOptions {
-        only: vec!["prl_audit".into()],
-        ..PruneOptions::default()
-    };
+    let opts = PruneOptions::default().with_only(vec!["prl_audit".into()]);
     let reports = prune_all(&pool, &opts).await.unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].table, "prl_audit");
@@ -200,10 +197,7 @@ async fn prune_except_skips_listed_models() {
     let pool = make_pool().await;
     seed(&pool).await;
 
-    let opts = PruneOptions {
-        except: vec!["prl_audit".into()],
-        ..PruneOptions::default()
-    };
+    let opts = PruneOptions::default().with_except(vec!["prl_audit".into()]);
     let reports = prune_all(&pool, &opts).await.unwrap();
     let names: Vec<&str> = reports.iter().map(|r| r.table.as_str()).collect();
     assert!(!names.contains(&"prl_audit"));

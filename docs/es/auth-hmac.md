@@ -15,7 +15,7 @@ como una única capa tower.
 > *comparación en tiempo constante* — consulta el [glosario](glossary.md).
 
 > **Fuente:** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
-> `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — detrás de la feature `hmac-auth` (activa por defecto; la
+> `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — detrás de la feature `hmac-auth` (en `batteries`, no en el conjunto por defecto; la
 > protección contra replay además necesita `cache`, y `bind_tenants` /
 > `KeyTenantResolver` necesitan `tenancy`).
 >

@@ -52,7 +52,7 @@ impl AuditReader<'_> {
         filter: &crate::orm::audit::AuditFilter,
         page_size: i64,
         offset: i64,
-    ) -> Result<Vec<crate::orm::audit::AuditEntry>, sqlx::Error> {
+    ) -> Result<Vec<crate::orm::audit::AuditEntry>, crate::sql::ExecError> {
         crate::orm::audit::list_in(self.pool, filter, self.tables.as_deref(), page_size, offset)
             .await
     }
@@ -60,7 +60,7 @@ impl AuditReader<'_> {
     pub(crate) async fn count(
         &self,
         filter: &crate::orm::audit::AuditFilter,
-    ) -> Result<i64, sqlx::Error> {
+    ) -> Result<i64, crate::sql::ExecError> {
         crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref()).await
     }
 
@@ -71,7 +71,7 @@ impl AuditReader<'_> {
         table: &str,
         pk: &str,
         limit: i64,
-    ) -> Result<Vec<crate::orm::audit::AuditEntry>, sqlx::Error> {
+    ) -> Result<Vec<crate::orm::audit::AuditEntry>, crate::sql::ExecError> {
         let filter = crate::orm::audit::AuditFilter {
             entity_table: Some(table.to_owned()),
             entity_pk: Some(pk.to_owned()),

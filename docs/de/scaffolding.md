@@ -166,7 +166,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.80", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.90", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

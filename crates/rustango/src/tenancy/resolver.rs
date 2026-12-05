@@ -50,6 +50,8 @@ use std::sync::{Arc, PoisonError};
 /// `Ok(None)` means "no tenant matched"; the caller decides whether
 /// that's a 404 or a fallthrough (e.g. the apex hits the operator
 /// UI without ever calling the resolver).
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: `ChainResolver` and the tenant admin hold `dyn OrgResolver`.
 #[async_trait]
 pub trait OrgResolver: Send + Sync + 'static {
     /// Resolve `parts` against `registry` to find the matching tenant.

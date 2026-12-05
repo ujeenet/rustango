@@ -78,8 +78,9 @@ the pattern doesn't have, is an error (not a silent mismatch) — see
 
 ## Reverse in templates
 
-Templates get a `url(...)` Tera function. Register it once on your
-`Tera` instance at setup (it's behind the `template_views` feature):
+Templates get a `url(...)` Tera function (behind the `template_views`
+feature). `html_tera()` and `html_tera_from_glob()` already have it; on a
+`Tera` you build yourself, register it before templates load:
 
 ```rust
 rustango::http::urls::register_url_tag(&mut tera);
@@ -207,7 +208,7 @@ assert!(dups.is_empty(), "duplicate URL names: {dups:?}");
 | `MalformedPattern { name, detail }` | The registered pattern is malformed (e.g. an unclosed `{`). |
 
 In templates these surface as Tera render errors (a 500 via
-`shortcuts::render` / `template_views`), so a bad `{{ url(...) }}` fails visibly
+`http::shortcuts::render` / `template_views`), so a bad `{{ url(...) }}` fails visibly
 rather than rendering a broken link.
 
 ---

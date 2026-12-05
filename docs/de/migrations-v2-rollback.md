@@ -78,6 +78,9 @@ Auf einer Wegwerf-Datenbank ist es schneller, die Datenbank zu droppen und `appl
 - **Schritte ohne Rückweg.** Eine `raw_sql`-Operation ohne `down` für ein Backend, auf dem sie lief, eine Datenoperation, deren `down`
   `{"irreversible": ...}` ist, ein Datenschritt, den der Build nicht registriert, ein `create_extension`.
 - **Der Boden.** Ein Adopt-Checkpoint oder ein Squash-Checkpoint, dessen ersetzte Dateien per `prune` gelöscht wurden.
+- **Die Zeile eines neueren Releases.** Eine Ledger-Zeile in einem Zustand, den ein neueres rustango-Release
+  hinzugefügt hat, oder eine halb fertige Zeile, deren Plan ein neueres Release geschrieben hat. Aktualisieren Sie zuerst
+  rustango; siehe [Rolling Deploys](migrations-v2.md#rolling-deploys).
 
 Das Zurückrollen einer `adopt_table`, einer `adopt_column`, eines `state_only` oder einer `extern_table` führt kein SQL aus. Siehe
 [eine Tabelle von Hand übernehmen](migrations-v2-adopt.md).

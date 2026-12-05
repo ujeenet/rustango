@@ -11,12 +11,11 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::operators::{self as ops, Outcome};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 fn explain(e: ops::OperatorError) -> TenancyError {
     match e {
@@ -25,14 +24,11 @@ fn explain(e: ops::OperatorError) -> TenancyError {
     }
 }
 
-pub(super) async fn list_operators<W: Write + Send, DB: Database>(
+pub(super) async fn list_operators<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     super::args::no_args(args, "list-operators")?;
     let rows = ops::list(&pools.registry_pool()).await.map_err(explain)?;
     if rows.is_empty() {
@@ -55,14 +51,11 @@ where
     Ok(())
 }
 
-pub(super) async fn set_operator_active<W: Write + Send, DB: Database>(
+pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // A second positional was once ignored (#1952).
     let parsed = super::args::parse(
         args,
@@ -118,14 +111,11 @@ where
 /// `reset-operator-totp <username>`: drop the operator's authenticator, for
 /// a lost device. Audited on the registry with `source = cli`.
 #[cfg(feature = "totp")]
-pub(super) async fn reset_operator_totp<W: Write + Send, DB: Database>(
+pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     use crate::tenancy::operator_totp;
     const USAGE: &str = "reset-operator-totp <username>";

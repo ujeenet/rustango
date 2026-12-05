@@ -22,11 +22,9 @@
 use rustango::tenancy::{TenantPools, TenantPoolsConfig};
 
 fn non_default() -> TenantPoolsConfig {
-    TenantPoolsConfig {
-        database_pool_max_connections: 3,
-        max_cached_database_pools: 512,
-        ..Default::default()
-    }
+    TenantPoolsConfig::default()
+        .with_database_pool_max_connections(3)
+        .with_max_cached_database_pools(512)
 }
 
 /// Baseline: the defaults really are what the bug pinned everyone to.

@@ -86,12 +86,18 @@ fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn drop_table_in_public(pool: &sqlx::PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS public."{table}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn delete_ledger_entry_in_public(pool: &sqlx::PgPool, name: &str) {
@@ -119,7 +125,7 @@ async fn table_exists_in_schema(pool: &sqlx::PgPool, schema: &str, table: &str) 
 
 async fn ledger_entry_count_in_schema(pool: &sqlx::PgPool, schema: &str, name: &str) -> i64 {
     let sql = format!(r#"SELECT COUNT(*) FROM "{schema}".__rustango_migrations__ WHERE name = $1"#);
-    let row: (i64,) = sqlx::query_as(&sql)
+    let row: (i64,) = rustango::testkit::sql::query_as(&sql)
         .bind(name)
         .fetch_one(pool)
         .await
@@ -145,7 +151,7 @@ async fn registry_migrate_applies_only_registry_scoped() {
     // absent + ledger absent is the one consistent starting state.
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             r#"DROP TABLE IF EXISTS public."{ledger}" CASCADE"#
         ))
         .execute(&pool)
@@ -361,7 +367,10 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     let sql = format!(
         r#"SELECT COUNT(*) FROM "{acme_schema}".rustango_permissions WHERE codename = 'auth.access_admin'"#
     );
-    let (seeded,): (i64,) = sqlx::query_as(&sql).fetch_one(&pool).await.unwrap();
+    let (seeded,): (i64,) = rustango::testkit::sql::query_as(&sql)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(seeded, 1, "schema-mode tenant lacks auth.access_admin");
 
     // `items` table exists in both tenant schemas, NOT in public.
@@ -537,7 +546,7 @@ async fn schema_mode_tenants_share_citext() {
     };
     let url = std::env::var("DATABASE_URL").unwrap();
     let db = unique("rustango_tm_citext");
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    rustango::testkit::sql::query(&format!("CREATE DATABASE {db}"))
         .execute(&admin)
         .await
         .unwrap();
@@ -595,13 +604,13 @@ async fn schema_mode_tenants_share_citext() {
     assert!(report.all_ok(), "both tenants migrate: {report:?}");
     drop_schema(&pool, &schemas[0]).await;
     let b = &schemas[1];
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "{b}".ci_users (id, email) VALUES (1, 'A@x.com')"#
     ))
     .execute(&pool)
     .await
     .unwrap();
-    let dup = sqlx::query(&format!(
+    let dup = rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "{b}".ci_users (id, email) VALUES (2, 'a@X.COM')"#
     ))
     .execute(&pool)
@@ -610,7 +619,7 @@ async fn schema_mode_tenants_share_citext() {
 
     pool.close().await;
     drop(pools);
-    let _ = sqlx::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
+    let _ = rustango::testkit::sql::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
         .execute(&admin)
         .await;
     let _ = std::fs::remove_dir_all(&dir);

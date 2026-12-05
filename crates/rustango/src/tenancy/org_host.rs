@@ -860,6 +860,13 @@ impl From<crate::sql::UnsavedRow> for HostError {
 mod tests {
     use super::*;
 
+    /// Admin writes drop the routing caches through the signals hook.
+    #[test]
+    fn admin_writes_reach_routing_written() {
+        let hooks = inventory::iter::<crate::orm::signals::admin::AdminWriteHook>;
+        assert_eq!(hooks.into_iter().count(), 1);
+    }
+
     #[test]
     fn accepts_a_bare_hostname_and_lowercases_it() {
         assert_eq!(normalize_hostname("Example.COM").unwrap(), "example.com");
@@ -931,6 +938,8 @@ pub(crate) fn routing_written(table: &str) {
         super::invalidate_host_cache();
     }
 }
+
+inventory::submit! { crate::orm::signals::admin::AdminWriteHook(routing_written) }
 
 /// What the generic admin's write of a `rustango_orgs` or
 /// `rustango_org_hosts` row claims, so it cannot take another tenant's

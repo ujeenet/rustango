@@ -15,7 +15,6 @@ use rustango::core::Model as _;
 use rustango::sql::{Auto, CounterPool as _, Pool};
 use rustango::templates::views::{CreateView, DeleteView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
-use tera::Tera;
 use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
@@ -59,7 +58,7 @@ async fn setup(pool: &Pool) {
 
 fn app(pool: &Pool) -> axum::Router {
     use rustango::api::viewset::ViewSet;
-    let mut t = Tera::default();
+    let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),
         ("list.html", "rows={{ object_list | length }}"),

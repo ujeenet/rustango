@@ -13,12 +13,11 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{self, HostError};
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::{parse, Parsed, Spec};
 
@@ -108,14 +107,11 @@ fn slug_and_host(parsed: &Parsed, verb: &str) -> Result<(String, String), Tenanc
     Ok((slug, host))
 }
 
-pub(super) async fn list_hosts<W: Write + Send, DB: Database>(
+pub(super) async fn list_hosts<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let parsed = parse(
         args,
         &Spec {
@@ -156,14 +152,11 @@ where
     Ok(())
 }
 
-pub(super) async fn add_host<W: Write + Send, DB: Database>(
+pub(super) async fn add_host<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let parsed = parse(args, &slug_host_spec("add-host"))?;
     let (slug, host) = slug_and_host(&parsed, "add-host")?;
     let apex = crate::tenancy::server::apex_domain();
@@ -178,14 +171,11 @@ where
     Ok(())
 }
 
-pub(super) async fn remove_host<W: Write + Send, DB: Database>(
+pub(super) async fn remove_host<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let parsed = parse(args, &slug_host_spec("remove-host"))?;
     let (slug, host) = slug_and_host(&parsed, "remove-host")?;
     org_host::remove_host(&pools.registry_pool(), &slug, &host)
@@ -203,14 +193,11 @@ const SET_HOST_ENABLED: Spec<'static> = Spec {
     max_positionals: 2,
 };
 
-pub(super) async fn set_host_enabled<W: Write + Send, DB: Database>(
+pub(super) async fn set_host_enabled<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let parsed = parse(args, &SET_HOST_ENABLED)?;
     let (slug, host) = slug_and_host(&parsed, "set-host-enabled")?;
 

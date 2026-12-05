@@ -62,7 +62,10 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
 
 async fn drop_table(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn delete_ledger_entry(pool: &PgPool, name: &str) {

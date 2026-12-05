@@ -11,7 +11,7 @@ Eintrag, und jede Replik sieht das Abmelden bei der nächsten Anfrage.
 
 > **Quelle:** `rustango::auth::session_store` (`Session`, `SessionStore`) +
 > `rustango::cache` (`BoxedCache`, `InMemoryCache`) — hinter dem Feature
-> `sessions` (standardmäßig aktiviert; zieht `cache` nach). Für einen
+> `sessions` (in `batteries`, nicht im Standardsatz; zieht `cache` nach). Für einen
 > Redis-gestützten Speicher in Produktion fügen Sie das Feature `cache-redis`
 > hinzu (standardmäßig deaktiviert), um `RedisCache` zu erhalten.
 >

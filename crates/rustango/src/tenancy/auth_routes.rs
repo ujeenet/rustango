@@ -46,10 +46,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::core::tenant::TenantSlug;
-use crate::sql::sqlx::Database;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::extractors::{Tenant, TenantScope};
 use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
+use crate::tenancy::TenantDb;
 
 // ---------------------------------------------------------------- Config
 
@@ -57,6 +57,7 @@ use crate::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
 /// when integrating with non-default URL prefixes (#74), shorter
 /// access TTLs, custom signing keys, etc.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// URL prefix every endpoint mounts under. Default `/api/auth`.
     pub prefix: String,
@@ -92,6 +93,18 @@ pub struct Config {
     /// `kind`; `tenant`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
 }
+
+with_setters!(Config {
+    with_prefix => prefix: String,
+    with_access_ttl_secs => access_ttl_secs: i64,
+    with_refresh_ttl_secs => refresh_ttl_secs: i64,
+    with_refresh_absolute_ttl_secs => refresh_absolute_ttl_secs: i64,
+    with_refresh_reuse_grace_secs => refresh_reuse_grace_secs: i64,
+    with_refresh_per_minute => refresh_per_minute: u32,
+    with_session_secret => session_secret: Option<Vec<u8>>,
+    with_jti_store => jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
+    with_extra_claims => extra_claims: Option<ClaimsHook>,
+});
 
 /// Builds the per-login custom claims for [`Config::extra_claims`].
 pub type ClaimsHook =
@@ -247,10 +260,7 @@ impl Config {
 /// use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 ///
 /// # fn my_api() -> Router { Router::new() }
-/// let auth = JwtAuth::new(Config {
-///     session_secret: Some(vec![7; 32]),
-///     ..Config::default()
-/// });
+/// let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![7; 32])));
 /// let api = my_api()
 ///     .layer(middleware::from_fn_with_state(auth.clone(), require_bearer))
 ///     .merge(auth.router());
@@ -326,7 +336,7 @@ impl JwtAuth {
     #[must_use]
     pub fn router_for<DB>(&self) -> Router<()>
     where
-        DB: Database,
+        DB: TenantDb,
         Tenant<DB>: FromRequestParts<JwtAuth> + Send,
     {
         self.routes::<Tenant<DB>>()
@@ -363,7 +373,7 @@ impl JwtAuth {
     /// change ends the token at once (#2118).
     /// Takes what it needs from `tenant` up front, so the future is `Send`
     /// for any `DB`, as in #1778.
-    pub fn verify_for_tenant<DB: Database>(
+    pub fn verify_for_tenant<DB: TenantDb>(
         &self,
         bearer: &str,
         tenant: &Tenant<DB>,
@@ -388,7 +398,7 @@ impl JwtAuth {
 
 /// Compile-time: `verify_for_tenant` is `Send` for a generic `DB` (#1778).
 #[allow(dead_code)]
-fn verify_for_tenant_is_send<DB: Database>(auth: &JwtAuth, t: &Tenant<DB>) {
+fn verify_for_tenant_is_send<DB: TenantDb>(auth: &JwtAuth, t: &Tenant<DB>) {
     fn send<T: Send>(_: T) {}
     send(auth.verify_for_tenant("", t));
 }
@@ -1042,10 +1052,7 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 /// use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 ///
 /// # fn api() -> Router { Router::new() }
-/// let auth = JwtAuth::new(Config {
-///     session_secret: Some(vec![7; 32]),
-///     ..Config::default()
-/// });
+/// let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![7; 32])));
 /// let protected = api().layer(middleware::from_fn_with_state(auth, require_bearer));
 /// ```
 ///
@@ -1067,7 +1074,7 @@ pub fn require_bearer(
 }
 
 /// [`require_bearer`] for a `Tenant<DB>` other than the default (#1778).
-pub fn require_bearer_for<DB: Database>(
+pub fn require_bearer_for<DB: TenantDb>(
     State(auth): State<JwtAuth>,
     t: Tenant<DB>,
     req: axum::extract::Request,

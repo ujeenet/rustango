@@ -13,8 +13,8 @@ weniger Zeilen. Jede ist eine Schicht, die an deinen Router angehängt wird.
 > `axum::middleware::from_fn` auf. Die eingebauten Bausteine verteilen sich über
 > `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > plus `rustango::forms::csrf` (die `csrf`-Feature) und `rustango::i18n`
-> (`middleware::LocaleMiddleware`, `timezone`). Die meisten sind standardmäßig
-> aktiv.
+> (`middleware::LocaleMiddleware`, `timezone`). Die meisten kommen mit
+> `batteries`.
 >
 > **Ausführbare Version:** jeder Codeausschnitt unten ist aus dem getesteten
 > Beispiel unter
@@ -65,13 +65,13 @@ Es gibt zwei Formen, und du wirst beide verwenden:
    | --- | --- | --- |
    | `forms::csrf::CsrfLayer` | Blockiert gefälschte Formular-Posts | [CSRF-Schutz](#csrf-schutz) |
    | `i18n::middleware::LocaleMiddleware` | Wählt die Sprache für jeden Request | [Locale-bewusste Middleware](#locale-bewusste-middleware) |
-   | `hmac_auth::HmacAuthLayer` | Prüft signierte Requests | [HMAC-Request-Signierung](auth-hmac.md) |
-   | `cache_page::CachePageLayer` | Cacht ganze GET-Antworten | [Ganze Seiten cachen](caching.md#ganze-seiten-cachen) |
-   | `tracing_layer::TracingLayer` | Legt jeden Request in einen `tracing`-Span | [Request-Spans](logging.md#request-spans-und-opentelemetry) |
-   | `signals::request::RequestSignalsLayer` | Feuert `request_started` / `request_finished` | [Request-Lebenszyklus](orm.md#request-lebenszyklus) |
-   | `method_override::MethodOverrideLayer` | Lässt ein HTML-Formular PUT / PATCH / DELETE senden | [Der eingebaute Katalog](#der-eingebaute-katalog) |
-   | `api_version::VersionStrategy::as_layer()` | Legt die angefragte API-Version auf den Request | — |
-   | `auth_decorators::login_required(…)` und die anderen Gates | Lässt einen Request nur für den richtigen Benutzer durch | [Zugriffs-Decorators](auth-decorators.md) |
+   | `auth::hmac_auth::HmacAuthLayer` | Prüft signierte Requests | [HMAC-Request-Signierung](auth-hmac.md) |
+   | `cache::page::CachePageLayer` | Cacht ganze GET-Antworten | [Ganze Seiten cachen](caching.md#ganze-seiten-cachen) |
+   | `middleware::tracing_layer::TracingLayer` | Legt jeden Request in einen `tracing`-Span | [Request-Spans](logging.md#request-spans-und-opentelemetry) |
+   | `orm::signals::request::RequestSignalsLayer` | Feuert `request_started` / `request_finished` | [Request-Lebenszyklus](orm.md#request-lebenszyklus) |
+   | `middleware::method_override::MethodOverrideLayer` | Lässt ein HTML-Formular PUT / PATCH / DELETE senden | [Der eingebaute Katalog](#der-eingebaute-katalog) |
+   | `api::api_version::VersionStrategy::as_layer()` | Legt die angefragte API-Version auf den Request | — |
+   | `auth::decorators::login_required(…)` und die anderen Gates | Lässt einen Request nur für den richtigen Benutzer durch | [Zugriffs-Decorators](auth-decorators.md) |
 
    Jedes eingebaute Modul exportiert einen `…RouterExt`-Trait
    (`SecurityHeadersRouterExt`, `RateLimitRouterExt`, …). Bring ihn in den
@@ -451,7 +451,7 @@ Einzeiler. `rustango::middleware::request_id` ist die kleinste vollständige Ref
 Kopieren:
 
 - `RequestIdLayer` — der konfigurierbare Layer (`::default()`,
-  `.always_generate()`),
+  `::always_generate()`, `.with_always_generate(bool)`),
 - `RequestId` — ein `FromRequestParts`-Extractor, damit Handler die ID lesen
   können,
 - `RequestIdRouterExt` — liefert `Router::request_id(layer)`.

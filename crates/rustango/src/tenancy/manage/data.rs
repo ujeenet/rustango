@@ -3,11 +3,10 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::manage::migrate::DataScope;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
@@ -18,15 +17,12 @@ pub(super) enum Verb {
     Load,
 }
 
-pub(super) async fn data_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn data_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     verb: Verb,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut slug: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut iter = args.iter();

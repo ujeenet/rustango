@@ -99,10 +99,8 @@ async fn throttle_buckets_are_per_client() {
 #[tokio::test]
 async fn throttle_is_per_action() {
     // Throttle only `list`; `create` (POST) stays unlimited.
-    let throttle = ViewSetThrottle {
-        list: Some(rustango::api::viewset::ThrottleRule::new(1, 60)),
-        ..ViewSetThrottle::default()
-    };
+    let throttle = ViewSetThrottle::default()
+        .with_list(Some(rustango::api::viewset::ThrottleRule::new(1, 60)));
     let app = router(throttle).await;
 
     // First list OK, second throttled.

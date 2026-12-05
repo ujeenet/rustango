@@ -24,6 +24,7 @@ use super::error::MigrateError;
 
 /// Options for [`startapp`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct StartAppOptions {
     /// App module name, which becomes the `<base>/<app_name>/`
     /// directory. Must be a valid Rust identifier. See
@@ -44,6 +45,13 @@ pub struct StartAppOptions {
     /// When set, only `use` paths change.
     pub crate_root: Option<String>,
 }
+
+with_setters!(StartAppOptions {
+    with_app_name => app_name: String,
+    with_manage_bin => manage_bin: Option<&'static str>,
+    with_base_dir => base_dir: Option<PathBuf>,
+    with_crate_root => crate_root: Option<String>,
+});
 
 /// Outcome of [`startapp`]: which files were written and which were
 /// skipped because they already existed.

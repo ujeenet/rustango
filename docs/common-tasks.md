@@ -23,7 +23,7 @@ closest page and say "(complete example coming)".
 | Send an email | Build an `Email`, pick a mailer, and call `email.send(&mailer)`. | [Sending email](email.md#step-1--build-an-email) |
 | Run a background job | Implement `Job`, register it on a queue, start the queue, and `dispatch` from a handler. | [Background jobs](jobs.md#step-1--define-a-job) |
 | Test a view | Wrap your router in `TestClient` and send requests in process, with no server. | [Testing](testing.md#step-1--drive-your-app-with-testclient) |
-| Deploy | Set `RUSTANGO_ENV=prod`, run `migrate` and `check --deploy`, then build with `cargo build --release`. | [Getting started, Step 18](getting-started.md#step-18-deploy-to-production) · [Auditing before you deploy](security.md#auditing-before-you-deploy) |
+| Deploy | Set `RUSTANGO_ENV=prod`, run `dbmigrate apply` and `check --deploy`, then build with `cargo build --release`. | [Getting started, Step 18](getting-started.md#step-18-deploy-to-production) · [Auditing before you deploy](security.md#auditing-before-you-deploy) |
 
 ## More recipes: the cookbook
 

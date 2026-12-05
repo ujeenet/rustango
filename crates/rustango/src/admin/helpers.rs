@@ -1056,8 +1056,70 @@ impl FormLayout {
     }
 }
 
+/// Required columns (NOT NULL, no default, not auto) the create form leaves
+/// out, so an INSERT fails unless a hook fills them.
+pub(crate) fn omitted_required_columns(model: &'static ModelSchema) -> Vec<&'static str> {
+    let cfg = admin_config_or_default(model);
+    let layout = FormLayout::of(model, &cfg, false);
+    let omitted = layout.unrendered(model);
+    model
+        .scalar_fields()
+        .filter(|f| {
+            omitted.contains(&f.name)
+                && !f.nullable
+                && f.default.is_none()
+                && f.editable
+                && !cfg.readonly_fields.contains(&f.name)
+        })
+        .map(|f| f.name)
+        .collect()
+}
+
+/// Warn once per model whose admin form omits a required column. Never
+/// refuses: a hook may set the value.
+pub(crate) fn warn_omitted_required_columns() {
+    for entry in inventory_entries_dedup_by_table() {
+        let model = entry.schema;
+        let omitted = omitted_required_columns(model);
+        if !omitted.is_empty() {
+            tracing::warn!(
+                target: "rustango::admin",
+                model = %model.name,
+                columns = %omitted.join(", "),
+                "admin create form omits required columns with no default; saving fails unless a hook sets them"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[derive(crate::Model, Debug)]
+    #[rustango(
+        table = "adm_omit_post",
+        admin(fieldsets = "Content: title | Extra: note")
+    )]
+    #[allow(dead_code)]
+    pub struct OmitPost {
+        #[rustango(primary_key)]
+        id: crate::sql::Auto<i64>,
+        #[rustango(max_length = 50)]
+        title: String,
+        #[rustango(max_length = 50)]
+        slug: String,
+        #[rustango(max_length = 50, default = "'x'")]
+        kind: String,
+        #[rustango(max_length = 50)]
+        note: Option<String>,
+    }
+
+    /// A NOT NULL column with no default that the fieldsets leave out is flagged.
+    #[test]
+    fn a_required_column_left_out_of_the_fieldsets_is_flagged() {
+        let m = <OmitPost as crate::core::Model>::SCHEMA;
+        assert_eq!(super::omitted_required_columns(m), vec!["slug"]);
+    }
+
     /// Home is the prefix itself, and `/` for an admin mounted at the root.
     #[test]
     fn admin_home_has_no_trailing_slash() {

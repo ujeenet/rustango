@@ -81,7 +81,7 @@ impl EmailRenderer {
     /// cannot be read.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, EmailRenderError> {
         let glob = format!("{}/**/*", dir.as_ref().display());
-        Ok(Self::from_html_tera(
+        Ok(Self::from_tera(
             crate::templates::extensions::html_tera_from_glob(&glob)?,
         ))
     }
@@ -93,13 +93,20 @@ impl EmailRenderer {
     /// The Tera error when a template does not parse.
     pub fn from_pairs(pairs: Vec<(&str, &str)>) -> Result<Self, EmailRenderError> {
         let mut tera = crate::templates::extensions::html_tera();
-        tera.add_raw_templates(pairs)?;
-        Ok(Self::from_html_tera(tera))
+        tera.add_raw_templates(pairs)
+            .map_err(EmailRenderError::from)?;
+        Ok(Self::from_tera(tera))
     }
 
-    fn from_html_tera(html: Tera) -> Self {
+    /// Build from a Tera you set up, e.g. [`html_tera`] with your own
+    /// filters registered, then templates loaded: Tera checks filter
+    /// names at load, so register before you add templates.
+    ///
+    /// [`html_tera`]: crate::templates::extensions::html_tera
+    #[must_use]
+    pub fn from_tera(html: Tera) -> Self {
         let mut text = html.clone();
-        text.autoescape_on(Vec::new());
+        text.autoescape_on(Vec::<&str>::new());
         Self { html, text }
     }
 
@@ -109,7 +116,8 @@ impl EmailRenderer {
         &self.html
     }
 
-    /// Change both engines, e.g. to register filters at startup.
+    /// Change both engines. A filter a loaded template names must exist
+    /// before it loads; use [`EmailRenderer::from_tera`] for that.
     pub fn configure(&mut self, f: impl Fn(&mut Tera)) {
         f(&mut self.html);
         f(&mut self.text);
@@ -261,16 +269,43 @@ mod tests {
 
     #[test]
     fn configure_registers_filters_on_both_engines() {
-        let mut r = EmailRenderer::from_pairs(vec![
-            ("hi.subject.txt", "{{ 1 | noop }}"),
-            ("hi.txt", "{{ 2 | noop }}"),
-            ("hi.html", "{{ 3 | noop }}"),
-        ])
-        .unwrap();
-        r.configure(|t| t.register_filter("noop", |v: &tera::Value, _: &_| Ok(v.clone())));
+        let mut r = EmailRenderer::from_pairs(vec![]).unwrap();
+        r.configure(|t| {
+            t.register_filter(
+                "noop",
+                |v: &tera::Value, _: tera::Kwargs, _: &tera::State| v.clone(),
+            );
+            t.add_raw_templates([
+                ("hi.subject.txt", "{{ 1 | noop }}"),
+                ("hi.txt", "{{ 2 | noop }}"),
+                ("hi.html", "{{ 3 | noop }}"),
+            ])
+            .unwrap();
+        });
         let e = r.render("hi", &Context::new()).unwrap();
         assert_eq!((e.subject.as_str(), e.body.as_str()), ("1", "2"));
         assert_eq!(e.html_body.as_deref(), Some("3"));
+    }
+
+    /// Filters registered before the load: the way to use your own.
+    #[test]
+    fn from_tera_keeps_filters_registered_before_the_load() {
+        let mut t = crate::templates::extensions::html_tera();
+        t.register_filter("shout", |v: &str, _: tera::Kwargs, _: &tera::State| {
+            v.to_uppercase()
+        });
+        t.add_raw_templates([
+            ("hi.subject.txt", "{{ name | shout }} & co"),
+            ("hi.txt", "{{ name | shout }} & co"),
+            ("hi.html", "{{ name | shout }} & co"),
+        ])
+        .unwrap();
+        let mut c = Context::new();
+        c.insert("name", "<ann>");
+        let e = EmailRenderer::from_tera(t).render("hi", &c).unwrap();
+        assert_eq!(e.subject, "<ANN> & co");
+        assert_eq!(e.body, "<ANN> & co");
+        assert_eq!(e.html_body.as_deref(), Some("&lt;ANN&gt; & co"));
     }
 
     #[test]

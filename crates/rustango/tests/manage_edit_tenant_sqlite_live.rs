@@ -502,13 +502,11 @@ async fn no_path_points_a_tenant_at_the_registry_database() {
         "globex",
         rustango::testkit::routed_opts(
             "globex",
-            CreateTenantOpts {
-                mode: StorageMode::Database,
-                backend: Some(BackendKind::Sqlite),
-                database_url: Some(registry.clone()),
-                no_migrate: true,
-                ..CreateTenantOpts::default()
-            },
+            CreateTenantOpts::default()
+                .with_mode(StorageMode::Database)
+                .with_backend(Some(BackendKind::Sqlite))
+                .with_database_url(Some(registry.clone()))
+                .with_no_migrate(true),
         ),
     )
     .await
@@ -569,12 +567,7 @@ async fn purge_closes_the_tenant_pool() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    #[allow(irrefutable_let_patterns)]
-    let rustango::tenancy::TenantPool::Database { pool } =
-        b.pools.database_pool_for_org(&org).await.expect("pool")
-    else {
-        unreachable!("a database-mode tenant")
-    };
+    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
     let files = || std::fs::read_dir(&dir).unwrap().count();
     assert!(files() > 0, "the tenant has a file");
     b.run(&[
@@ -619,12 +612,7 @@ async fn purge_finishes_while_a_connection_is_held() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    #[allow(irrefutable_let_patterns)]
-    let rustango::tenancy::TenantPool::Database { pool } =
-        b.pools.database_pool_for_org(&org).await.expect("pool")
-    else {
-        unreachable!("a database-mode tenant")
-    };
+    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
     let held = pool.acquire().await.expect("held connection");
     let purge = b.run(&[
         "purge-tenant",

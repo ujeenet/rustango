@@ -192,6 +192,12 @@ sqlite://./dev.db?mode=rwc
 These are passed through to the driver, so anything the driver's URL
 parser accepts works.
 
+**MySQL logins using `caching_sha2_password` (the MySQL 8 default) need
+TLS**: rustango builds the driver without RSA key exchange, so with
+`ssl-mode=DISABLED` a login the server has not cached (after a restart or a
+password change) is refused. Keep the default `PREFERRED`, or `REQUIRED`. MySQL pools set the connection collation to
+`utf8mb4_unicode_ci`; add `collation=…` to the URL for another one.
+
 ## Tenant pools
 
 In a multi-tenant app, each database-mode tenant gets its own pool, and

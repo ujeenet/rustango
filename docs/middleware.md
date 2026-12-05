@@ -13,7 +13,7 @@ router.
 > `axum::middleware::from_fn`. Built-ins live across `rustango::{middleware::access_log,
 > rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`, plus
 > `rustango::forms::csrf` (the `csrf` feature) and `rustango::i18n`
-> (`middleware::LocaleMiddleware`, `timezone`). Most are on by default.
+> (`middleware::LocaleMiddleware`, `timezone`). Most come with `batteries`.
 >
 > **Runnable version:** every snippet below is copied from the tested example
 > at `crates/rustango/examples/getting_started_blog/tests/middleware.rs`
@@ -63,13 +63,13 @@ There are two shapes, and you'll use both:
    | --- | --- | --- |
    | `forms::csrf::CsrfLayer` | Blocks forged form posts | [CSRF protection](#csrf-protection) |
    | `i18n::middleware::LocaleMiddleware` | Picks the language for each request | [Locale-aware middleware](#locale-aware-middleware) |
-   | `hmac_auth::HmacAuthLayer` | Checks signed requests | [HMAC request signing](auth-hmac.md) |
-   | `cache_page::CachePageLayer` | Caches whole GET responses | [Caching whole pages](caching.md#caching-whole-pages) |
-   | `tracing_layer::TracingLayer` | Wraps each request in a `tracing` span | [Request spans](logging.md#request-spans-and-opentelemetry) |
-   | `signals::request::RequestSignalsLayer` | Fires `request_started` / `request_finished` | [Request lifecycle](orm.md#request-lifecycle) |
-   | `method_override::MethodOverrideLayer` | Lets an HTML form send PUT / PATCH / DELETE | [The built-in catalog](#the-built-in-catalog) |
-   | `api_version::VersionStrategy::as_layer()` | Puts the requested API version on the request | — |
-   | `auth_decorators::login_required(…)` and the other gates | Lets a request through only for the right user | [Access decorators](auth-decorators.md) |
+   | `auth::hmac_auth::HmacAuthLayer` | Checks signed requests | [HMAC request signing](auth-hmac.md) |
+   | `cache::page::CachePageLayer` | Caches whole GET responses | [Caching whole pages](caching.md#caching-whole-pages) |
+   | `middleware::tracing_layer::TracingLayer` | Wraps each request in a `tracing` span | [Request spans](logging.md#request-spans-and-opentelemetry) |
+   | `orm::signals::request::RequestSignalsLayer` | Fires `request_started` / `request_finished` | [Request lifecycle](orm.md#request-lifecycle) |
+   | `middleware::method_override::MethodOverrideLayer` | Lets an HTML form send PUT / PATCH / DELETE | [The built-in catalog](#the-built-in-catalog) |
+   | `api::api_version::VersionStrategy::as_layer()` | Puts the requested API version on the request | — |
+   | `auth::decorators::login_required(…)` and the other gates | Lets a request through only for the right user | [Access decorators](auth-decorators.md) |
 
    Each built-in module exports a `…RouterExt` trait (`SecurityHeadersRouterExt`,
    `RateLimitRouterExt`, …). Bring it into scope and you get a `.security_headers()`
@@ -459,7 +459,7 @@ extension trait for the one-liner. `rustango::middleware::request_id` is the sma
 `Layer` + `Service` pair copy `rustango::cache::page` (`CachePageLayer` +
 `CachePageService<S>`) or `rustango::forms::csrf`:
 
-- `RequestIdLayer` — the configuration struct (`::default()`, `.always_generate()`),
+- `RequestIdLayer` — the configuration struct (`::default()`, `::always_generate()`, `.with_always_generate(bool)`),
 - `RequestId` — a `FromRequestParts` extractor so handlers can read the id,
 - `RequestIdRouterExt` — gives `Router::request_id(layer)`.
 

@@ -131,27 +131,23 @@ impl Env {
 
     /// A spec for the live server, or the temp directory on SQLite.
     fn spec(&self, name: &str) -> DbServerSpec {
-        let base = DbServerSpec {
-            name: name.into(),
-            backend: self.backend(),
-            active: true,
-            ..DbServerSpec::default()
-        };
+        let base = DbServerSpec::default()
+            .with_name(name.into())
+            .with_backend(self.backend())
+            .with_active(true);
         if self.backend() == BackendKind::Sqlite {
-            return DbServerSpec {
-                sqlite_dir: Some(self.dir().display().to_string()),
-                ..base
-            };
+            return base.with_sqlite_dir(Some(self.dir().display().to_string()));
         }
         let s = self.server();
-        DbServerSpec {
-            host: Some(s.host),
-            port: Some(s.port),
-            admin_user: Some(s.user),
-            // The CI Postgres has no TLS; new servers default to `require`.
-            tls: Some(TlsMode::Disable),
-            ..base
-        }
+        base.with_host(Some(s.host))
+            .with_port(Some(s.port))
+            .with_admin_user(Some(s.user))
+            // CI Postgres has no TLS; a new MySQL login signs in over TLS only (no RSA).
+            .with_tls(Some(if self.backend() == BackendKind::MySql {
+                TlsMode::Prefer
+            } else {
+                TlsMode::Disable
+            }))
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, TenancyError> {
@@ -179,6 +175,15 @@ async fn scratch(guards: &mut Vec<Box<dyn std::any::Any>>, var: &str) -> String 
     let url = db.url().to_owned();
     guards.push(Box::new(db));
     url
+}
+
+/// The `--tls` a test server takes: MySQL logins need TLS without RSA.
+fn tls_for(backend: BackendKind) -> &'static str {
+    if backend == BackendKind::MySql {
+        "prefer"
+    } else {
+        "disable"
+    }
 }
 
 fn pw(s: &str) -> LoginPassword {
@@ -222,7 +227,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
             "--user",
             &s.user,
             "--tls",
-            "disable",
+            tls_for(env.backend()),
             "--password-env",
             &var,
         ])
@@ -272,10 +277,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
 
     // The driver names the login it refused; the diagnosis must not.
     const USER: &str = "leakuser-q7";
-    let ghost = DbServerSpec {
-        admin_user: Some(USER.into()),
-        ..env.spec("ghost")
-    };
+    let ghost = env.spec("ghost").with_admin_user(Some(USER.into()));
     db_server::add(&env.registry, &ghost, Some(&pw(SECRET)))
         .await
         .unwrap();
@@ -431,10 +433,7 @@ async fn bad_servers_are_refused(pool: &Pool) {
     } else {
         BackendKind::Sqlite
     };
-    let foreign = DbServerSpec {
-        backend: other,
-        ..env.spec("foreign")
-    };
+    let foreign = env.spec("foreign").with_backend(other);
     let err = db_server::add(&env.registry, &foreign, None)
         .await
         .expect_err("other backend");
@@ -483,14 +482,10 @@ async fn a_server_in_use_is_not_removed(pool: &Pool) {
     assert!(db_server::get(&env.registry, "used").await.is_ok());
 
     let elsewhere = match env.backend() {
-        BackendKind::Sqlite => DbServerSpec {
-            sqlite_dir: Some(env.dir().join("other").display().to_string()),
-            ..env.spec("free")
-        },
-        _ => DbServerSpec {
-            host: Some("db.invalid".into()),
-            ..env.spec("free")
-        },
+        BackendKind::Sqlite => env
+            .spec("free")
+            .with_sqlite_dir(Some(env.dir().join("other").display().to_string())),
+        _ => env.spec("free").with_host(Some("db.invalid".into())),
     };
     db_server::add(&env.registry, &elsewhere, None)
         .await
@@ -566,10 +561,7 @@ async fn new_servers_require_tls(pool: &Pool) {
     let _g = env_lock().lock().await;
     with_key();
     let env = Env::new(pool).await;
-    let spec = DbServerSpec {
-        tls: None,
-        ..env.spec("tls")
-    };
+    let spec = env.spec("tls").with_tls(None);
     let row = db_server::add(&env.registry, &spec, None).await.unwrap();
     if env.backend() == BackendKind::Sqlite {
         assert_eq!(row.tls_mode, None);
@@ -583,6 +575,47 @@ async fn new_servers_require_tls(pool: &Pool) {
         .await
         .unwrap();
     assert!(row.tls_warning().is_some(), "an old row with no mode warns");
+}
+
+/// `add-db-server` warns when a MySQL server is saved with TLS off.
+async fn a_mysql_server_without_tls_is_warned(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    with_key();
+    let env = Env::new(pool).await;
+    if env.backend() == BackendKind::Sqlite {
+        return;
+    }
+    let s = env.server();
+    let port = s.port.to_string();
+    let add = |name: &'static str, tls: &'static str| {
+        let args = [
+            "add-db-server",
+            name,
+            "--host",
+            &s.host,
+            "--port",
+            &port,
+            "--user",
+            &s.user,
+            "--tls",
+            tls,
+            "--no-password",
+        ];
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let env = &env;
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            env.run(&args).await.expect("add")
+        }
+    };
+    let off = add("off", "disable").await;
+    assert_eq!(
+        off.contains("MySQL 8"),
+        env.backend() == BackendKind::MySql,
+        "{off}"
+    );
+    let on = add("on", "prefer").await;
+    assert!(!on.contains("warning"), "{on}");
 }
 
 /// The backend column keeps its plain text and reads back as the typed kind.
@@ -978,7 +1011,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
             vec![
                 ("host", s.host),
                 ("admin_user", s.user),
-                ("tls_mode", "disable".into()),
+                ("tls_mode", tls_for(env.backend()).into()),
             ],
         )
     };
@@ -1067,10 +1100,8 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
 
     let entries = rustango::orm::audit::list(
         &env.registry,
-        &rustango::orm::audit::AuditFilter {
-            entity_table: Some("rustango_db_servers".into()),
-            ..Default::default()
-        },
+        &rustango::orm::audit::AuditFilter::default()
+            .with_entity_table(Some("rustango_db_servers".into())),
         50,
         0,
     )
@@ -1190,6 +1221,7 @@ tri_dialect_test! {
         an_unknown_tenant_url_blocks_removal,
         a_stale_edit_is_refused,
         new_servers_require_tls,
+        a_mysql_server_without_tls_is_warned,
         the_backend_column_stays_plain_text,
         reseal_covers_server_passwords,
         reseal_covers_operator_totp,

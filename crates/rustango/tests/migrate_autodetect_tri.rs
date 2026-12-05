@@ -3071,7 +3071,7 @@ async fn fk_index_drop_keeps_a_served_fk(pool: &Pool) {
             ),
             "SET foreign_key_checks = 1".to_owned(),
         ] {
-            rustango::sql::sqlx::query(&sql)
+            rustango::testkit::sql::query(&sql)
                 .execute(&mut *conn)
                 .await
                 .unwrap();
@@ -3991,7 +3991,7 @@ async fn renamed_table_in_a_tenant_schema() {
     let run = |sql: String| {
         let admin = admin.clone();
         async move {
-            rustango::sql::sqlx::query(&sql)
+            rustango::testkit::sql::query(&sql)
                 .execute(&admin)
                 .await
                 .unwrap()
@@ -4061,7 +4061,7 @@ async fn renamed_table_in_a_tenant_schema() {
     let read = |sql: String| {
         let admin = admin.clone();
         async move {
-            rustango::sql::sqlx::query_scalar::<_, String>(&sql)
+            rustango::testkit::sql::query_scalar::<_, String>(&sql)
                 .fetch_all(&admin)
                 .await
                 .unwrap()

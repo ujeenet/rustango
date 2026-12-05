@@ -22,24 +22,20 @@
 
 use std::io::Write;
 
-use sqlx::Database;
-
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 use super::args::next_value;
 
-pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: Database>(
+pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut days: Option<i64> = None;
     let mut keep_last: Option<i64> = None;
     let mut tenant_slug: Option<String> = None;
@@ -78,12 +74,7 @@ where
         }
     }
 
-    let configured = if days.is_none() && keep_last.is_none() {
-        crate::orm::audit::Retention::configured_days().map_err(TenancyError::Validation)?
-    } else {
-        None
-    };
-    let rule = crate::orm::audit::Retention::from_flags(days, keep_last, yes, configured)
+    let rule = crate::manage::migrate::audit_retention(days, keep_last, yes)
         .map_err(TenancyError::Validation)?;
 
     if registry_only && tenant_slug.is_some() {

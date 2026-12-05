@@ -1468,7 +1468,7 @@ fn list_context(
         );
     }
     rows.insert("object_list".to_owned(), Value::Array(object_list));
-    ctx.extend(Context::from_value(Value::Object(rows)).expect("an object"));
+    ctx.extend(Context::from_serialize(&Value::Object(rows)).expect("an object"));
     ctx.insert("page", &page);
     ctx.insert("page_size", &page_size);
     ctx.insert("total", &total);
@@ -1755,7 +1755,7 @@ async fn handle_detail(
     let mut ctx = Context::new();
     ctx.insert("object", &object);
     if !state.vs.context_object_name.is_empty() {
-        ctx.insert(&state.vs.context_object_name, &object);
+        ctx.insert(state.vs.context_object_name.clone(), &object);
     }
 
     render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
@@ -3881,9 +3881,10 @@ async fn coerce_selected_pks(
         .map(|s| {
             crate::forms::parse_pk_string(pk_field, s)
                 .map(|k| (k, s.as_str()))
-                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
+                .map_err(|e| e.to_string())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e).into_response())?;
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
@@ -4611,7 +4612,7 @@ async fn handle_template_view(
 ) -> Response {
     let mut ctx = Context::new();
     for (k, v) in &state.vs.context {
-        ctx.insert(k, v);
+        ctx.insert(k.clone(), v);
     }
     render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
 }
@@ -5137,7 +5138,7 @@ mod tenant {
         let mut ctx = Context::new();
         ctx.insert("object", &object);
         if !state.vs.context_object_name.is_empty() {
-            ctx.insert(&state.vs.context_object_name, &object);
+            ctx.insert(state.vs.context_object_name.clone(), &object);
         }
         super::render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
     }
@@ -7133,8 +7134,8 @@ mod tests {
             .action("publish", "Publish", h);
         let mut ctx = Context::new();
         insert_bulk_actions_context(&mut ctx, &lv);
-        let v = ctx.into_json();
-        let arr = v["bulk_actions"].as_array().unwrap();
+        let v = serde_json::to_value(ctx.get("bulk_actions")).unwrap();
+        let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["name"], serde_json::json!("delete_selected"));
         assert_eq!(arr[0]["label"], serde_json::json!("Delete selected"));
@@ -7309,8 +7310,8 @@ mod tests {
         let lv = ListView::for_model(s).allow_anonymous(); // default off
         let mut ctx = Context::new();
         insert_bulk_actions_context(&mut ctx, &lv);
-        let v = ctx.into_json();
-        let arr = v["bulk_actions"].as_array().unwrap();
+        let v = serde_json::to_value(ctx.get("bulk_actions")).unwrap();
+        let arr = v.as_array().unwrap();
         assert!(arr.is_empty());
     }
 

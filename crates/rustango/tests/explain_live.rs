@@ -110,12 +110,11 @@ async fn explain_with_analyze_reports_actual_timings() {
     let plan = Demo::objects()
         .explain_on(
             &pool,
-            ExplainOptions {
-                analyze: true,
-                buffers: true,
-                verbose: false,
-                format: ExplainFormat::Text,
-            },
+            ExplainOptions::default()
+                .with_analyze(true)
+                .with_buffers(true)
+                .with_verbose(false)
+                .with_format(ExplainFormat::Text),
         )
         .await
         .unwrap();
@@ -148,10 +147,7 @@ async fn explain_with_format_json_returns_parseable_payload() {
     let plan = Demo::objects()
         .explain_on(
             &pool,
-            ExplainOptions {
-                format: ExplainFormat::Json,
-                ..ExplainOptions::default()
-            },
+            ExplainOptions::default().with_format(ExplainFormat::Json),
         )
         .await
         .unwrap();

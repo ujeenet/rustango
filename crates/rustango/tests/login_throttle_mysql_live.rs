@@ -26,7 +26,7 @@ async fn pool() -> Option<Pool> {
         .expect("MYSQL_TEST_URL");
     // Test-only DDL: reset the tables the admin creates on first use.
     for t in ["rustango_admin_users", "rustango_admin_totp"] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {t}"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {t}"))
             .execute(&p)
             .await
             .expect("drop");

@@ -321,7 +321,7 @@ async fn sqlite_actually_cascades_the_delete() {
         .expect("enable fk enforcement");
 
     for stmt in snapshot_ddl(&Sqlite) {
-        sqlx::query(&stmt)
+        rustango::testkit::sql::query(&stmt)
             .execute(&pool)
             .await
             .unwrap_or_else(|e| panic!("apply `{stmt}`: {e}"));

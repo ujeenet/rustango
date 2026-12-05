@@ -156,7 +156,7 @@ async fn for_model_pool_finds_user_too() {
 async fn all_pool_returns_seeded_rows_alphabetically() {
     let pool = sqlite_pool().await;
     contenttypes::ensure_seeded(&pool).await.expect("seed");
-    let rows = ContentType::all(&pool).await.expect("all_pool");
+    let rows = ContentType::all_ordered(&pool).await.expect("all_ordered");
     assert!(
         rows.len() >= 2,
         "should have at least the Post + User rows; got {}",

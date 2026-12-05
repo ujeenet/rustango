@@ -84,7 +84,6 @@ pub use error::MigrateError;
 pub use file::{
     discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
 };
-#[cfg(feature = "postgres")]
 pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 pub use invert::invert;
 pub use make::{

@@ -70,6 +70,18 @@ el latido del titular sea reciente (se renueva cada 30 s) y sale con código dis
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` solo se aplica al motor v1. En SQLite una unidad larga tiene el único bloqueo de escritura, así que el poseedor también
 late en un archivo junto a la base de datos (`<archivo de la base>-rgo-beat`, se borra al acabar la ejecución); quien espera lee ese.
 
+### Despliegues progresivos
+
+Durante un despliegue progresivo, un pod más antiguo puede encontrar filas del ledger que escribió una versión más nueva de rustango.
+
+- Una fila cuyo plan escribió una versión más nueva: el arranque, `status` y un `down` simple siguen funcionando.
+  Reanudar esa fila, o terminar su rollback, se rechaza.
+- Una fila en un estado que añadió una versión más nueva: el arranque deja la fila en paz con un aviso, pero se niega
+  (y no ejecuta nada) cuando los archivos de esta versión pasarían por encima de ella. `status` la marca con `[?]`.
+  `down` sobre ella, `squash --prune` sobre ella y `check --drift` se rechazan.
+
+Cada rechazo nombra la fila y la versión que la escribió, e indica que actualices rustango.
+
 ## Targets
 
 El `target` de un archivo decide dónde se ejecuta. `tenant` se ejecuta en la base de datos única o en cada tenant; `registry` se ejecuta una vez

@@ -83,6 +83,7 @@ use std::path::Path;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 /// `Cli` runs it before any pool exists.
 #[cfg(feature = "manage")]
@@ -107,15 +108,12 @@ pub type InitTenancyFn = fn(&Path) -> Result<super::bootstrap::InitTenancyReport
 /// # Errors
 /// Either a [`TenancyError`] from a tenancy verb, or a wrapped
 /// `crate::migrate::MigrateError` from the delegated call.
-pub async fn run<DB: sqlx::Database>(
+pub async fn run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut stdout = io::stdout();
     run_with_writer(pools, registry_url, dir, args, &mut stdout).await
 }
@@ -126,16 +124,13 @@ where
 ///
 /// # Errors
 /// As [`run`].
-pub async fn run_with_init<DB: sqlx::Database>(
+pub async fn run_with_init<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
     init_fn: InitTenancyFn,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let mut stdout = io::stdout();
     run_with_writer_and_init(pools, registry_url, dir, args, &mut stdout, init_fn).await
 }
@@ -145,16 +140,13 @@ where
 ///
 /// # Errors
 /// As [`run`].
-pub async fn run_with_writer<W: Write + Send, DB: sqlx::Database>(
+pub async fn run_with_writer<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
     writer: &mut W,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     run_with_writer_and_init(
         pools,
         registry_url,
@@ -172,17 +164,14 @@ where
 ///
 /// # Errors
 /// As [`run`].
-pub async fn run_with_writer_and_init<W: Write + Send, DB: sqlx::Database>(
+pub async fn run_with_writer_and_init<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: impl IntoIterator<Item = String>,
     writer: &mut W,
     init_fn: InitTenancyFn,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Boxed: inline, dispatch's state overflows a 2 MiB test thread in debug builds.
     Box::pin(dispatch(
         pools,
@@ -206,7 +195,7 @@ pub(crate) struct CliFacts {
 
 /// [`run_with_writer_and_init`] with the `Cli`'s [`CliFacts`].
 #[cfg(feature = "manage")]
-pub(crate) async fn run_from_cli<W: Write + Send, DB: sqlx::Database>(
+pub(crate) async fn run_from_cli<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -214,10 +203,7 @@ pub(crate) async fn run_from_cli<W: Write + Send, DB: sqlx::Database>(
     writer: &mut W,
     init_fn: InitTenancyFn,
     facts: CliFacts,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     Box::pin(dispatch_with(
         pools,
         registry_url,
@@ -232,17 +218,14 @@ where
 
 /// One verb, dispatched. Split out so `menu` can run a chosen verb through
 /// the same match rather than shelling out or duplicating the table.
-pub(super) async fn dispatch<W: Write + Send, DB: sqlx::Database>(
+pub(super) async fn dispatch<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: Vec<String>,
     writer: &mut W,
     init_fn: InitTenancyFn,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     dispatch_with(
         pools,
         registry_url,
@@ -255,7 +238,7 @@ where
     .await
 }
 
-async fn dispatch_with<W: Write + Send, DB: sqlx::Database>(
+async fn dispatch_with<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -263,10 +246,7 @@ async fn dispatch_with<W: Write + Send, DB: sqlx::Database>(
     writer: &mut W,
     init_fn: InitTenancyFn,
     facts: CliFacts,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let cmd = args.first().map_or("", String::as_str);
     // An offline `dbmigrate` verb (help, make) needs no registry yet.
     #[cfg(feature = "postgres")]
@@ -1254,13 +1234,10 @@ fn write_v2_migration_help<W: Write>(w: &mut W) -> io::Result<()> {
 }
 
 /// `check --deploy` findings only a tenancy deploy has.
-async fn tenancy_deploy_findings<DB: sqlx::Database>(
+async fn tenancy_deploy_findings<DB: TenantDb>(
     pools: &TenantPools<DB>,
     facts: CliFacts,
-) -> rustango::manage::migrate::DeployAuditFindings
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> rustango::manage::migrate::DeployAuditFindings {
     #[cfg(feature = "sso")]
     let mut out = sso_check::findings(pools).await;
     #[cfg(not(feature = "sso"))]

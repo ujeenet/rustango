@@ -16,7 +16,7 @@ backend clé en main qui stocke les clés et authentifie les requêtes
 
 > **Source :** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
 > `split_token`, `ApiKeyError`) — l'utilitaire autonome, derrière la
-> fonctionnalité `api_keys` (activée par défaut). Le backend avec stockage est
+> fonctionnalité `api_keys` (dans `batteries`, pas dans l'ensemble par défaut). Le backend avec stockage est
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
 > `ensure_api_keys_table_pool`, `set_api_key_secret`) — derrière la
 > fonctionnalité `tenancy`.

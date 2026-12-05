@@ -51,6 +51,7 @@ use axum::Router;
 ///
 /// A header the handler already set is kept, not overwritten.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SecurityHeadersLayer {
     pub hsts: Option<String>,
     pub xfo: Option<&'static str>,
@@ -63,6 +64,18 @@ pub struct SecurityHeadersLayer {
     /// Custom additional headers — applied last.
     pub custom: BTreeMap<String, String>,
 }
+
+with_setters!(SecurityHeadersLayer {
+    with_hsts => hsts: Option<String>,
+    with_xfo => xfo: Option<&'static str>,
+    with_nosniff => nosniff: bool,
+    with_referrer_policy => referrer_policy: Option<&'static str>,
+    with_coop => coop: Option<&'static str>,
+    with_permissions_policy => permissions_policy: Option<String>,
+    with_csp => csp: Option<String>,
+    with_csp_report_only => csp_report_only: bool,
+    with_custom => custom: BTreeMap<String, String>,
+});
 
 impl Default for SecurityHeadersLayer {
     fn default() -> Self {

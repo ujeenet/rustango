@@ -298,13 +298,14 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     let app = || {
         let cn = |c: &str| vec![format!("vsf_hooked.{c}")];
         ViewSet::for_model(Hooked::SCHEMA, &["id", "label"])
-            .permissions(ViewSetPerms {
-                list: cn("view"),
-                retrieve: cn("view"),
-                create: cn("add"),
-                update: cn("change"),
-                destroy: cn("delete"),
-            })
+            .permissions(
+                ViewSetPerms::default()
+                    .with_list(cn("view"))
+                    .with_retrieve(cn("view"))
+                    .with_create(cn("add"))
+                    .with_update(cn("change"))
+                    .with_destroy(cn("delete")),
+            )
             .router("/hooked", pool.clone())
             .layer(axum::Extension(AuthenticatedUser {
                 id: uid,

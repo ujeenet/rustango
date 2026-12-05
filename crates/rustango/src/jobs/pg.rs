@@ -488,9 +488,9 @@ impl PgJobQueue {
     /// PG-typed shim around [`Self::ensure_table_pool`].
     ///
     /// # Errors
-    /// Returns the underlying sqlx error if the DDL fails.
+    /// The driver error if the DDL fails.
     #[cfg(feature = "postgres")]
-    pub async fn ensure_table(pool: &PgPool) -> Result<(), sqlx::Error> {
+    pub async fn ensure_table(pool: &PgPool) -> Result<(), crate::sql::ExecError> {
         Self::ensure_table_pool(&Pool::Postgres(pool.clone())).await
     }
 
@@ -499,8 +499,8 @@ impl PgJobQueue {
     /// boot. MySQL gets plain indexes because it has no partial indexes.
     ///
     /// # Errors
-    /// Underlying sqlx DDL error.
-    pub async fn ensure_table_pool(pool: &Pool) -> Result<(), sqlx::Error> {
+    /// The driver's DDL error.
+    pub async fn ensure_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         let ddl = match pool.dialect().kind() {
             DialectKind::Mysql => CREATE_JOBS_TABLE_SQL_MYSQL.to_owned(),
             DialectKind::Sqlite => create_jobs_table_sql_sqlite(pool.dialect()),
@@ -512,7 +512,7 @@ impl PgJobQueue {
         // ADD COLUMN takes ACCESS EXCLUSIVE.
         let cols = crate::migrate::ensure::live_columns(pool, "rustango_jobs")
             .await
-            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            .map_err(|e| crate::sql::ExecError::from(sqlx::Error::Protocol(e.to_string())))?;
         let mysql = pool.dialect().kind() == DialectKind::Mysql;
         let queue_type = if mysql { "VARCHAR(255)" } else { "TEXT" };
         // Binary on MySQL, so keys compare as on the other backends.
@@ -602,7 +602,7 @@ impl PgJobQueue {
     pub async fn reclaim_stuck_jobs(
         pool: &PgPool,
         older_than: Duration,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<u64, crate::sql::ExecError> {
         Self::reclaim_stuck_jobs_pool(&Pool::Postgres(pool.clone()), older_than).await
     }
 
@@ -617,24 +617,18 @@ impl PgJobQueue {
     /// Returns the number of rows reclaimed.
     ///
     /// # Errors
-    /// Underlying sqlx error.
+    /// The driver error.
     pub async fn reclaim_stuck_jobs_pool(
         pool: &Pool,
         older_than: Duration,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<u64, crate::sql::ExecError> {
         use crate::core::SqlValue;
-        let to_sqlx = |e| match e {
-            crate::sql::ExecError::Driver(err) => err,
-            other => sqlx::Error::Protocol(format!("{other}")),
-        };
         let d = pool.dialect();
         // Workers stamp `locked_at` with the database's clock, so the
         // cutoff is taken from it too, then bound: no backend needs its
         // own `NOW() - INTERVAL` SQL.
         let now = format!("SELECT {} AS now", d.utc_now_sql());
-        let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool)
-            .await
-            .map_err(to_sqlx)?;
+        let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool).await?;
         let (now,) = now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
         // Older than any time stored: nothing to reclaim.
         let Some(cutoff) = chrono::Duration::from_std(older_than)
@@ -650,9 +644,7 @@ impl PgJobQueue {
             d.placeholder(1)
         );
         let ids: Vec<(i64,)> =
-            crate::sql::raw_query_pool(&stale, vec![SqlValue::DateTime(cutoff)], pool)
-                .await
-                .map_err(to_sqlx)?;
+            crate::sql::raw_query_pool(&stale, vec![SqlValue::DateTime(cutoff)], pool).await?;
         // One row at a time by key: a range UPDATE locks the `locked_at`
         // index before the row, the heartbeat the row first, and MySQL
         // deadlocks the two (1213). The cutoff is checked again per row.
@@ -665,15 +657,12 @@ impl PgJobQueue {
         let mut reclaimed = 0;
         for (id,) in ids {
             let binds = vec![SqlValue::I64(id), SqlValue::DateTime(cutoff)];
-            reclaimed += crate::sql::raw_execute_pool(pool, &sql, binds)
-                .await
-                .map_err(to_sqlx)?;
+            reclaimed += crate::sql::raw_execute_pool(pool, &sql, binds).await?;
         }
         Ok(reclaimed)
     }
 }
 
-#[async_trait::async_trait]
 impl JobQueue for PgJobQueue {
     async fn register<T: Job>(&self) {
         self.registry.lock().await.register::<T>();
@@ -1009,7 +998,7 @@ async fn pick_one(
                  RETURNING {cols}",
                 q = queue.and("$3"),
             );
-            let mut pick = sqlx::query(&sql).bind(worker_id).bind(now);
+            let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }
@@ -1048,7 +1037,7 @@ async fn pick_one(
                   FOR UPDATE SKIP LOCKED",
                 q = queue.and("?"),
             );
-            let mut pick = sqlx::query_as(&pick).bind(now);
+            let mut pick = crate::sql::audited::query_as(pick).bind(now);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }
@@ -1061,13 +1050,16 @@ async fn pick_one(
                 "UPDATE `rustango_jobs` \
                     SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
             );
-            sqlx::query(&claim)
+            crate::sql::audited::query(claim)
                 .bind(worker_id)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
-            let row = sqlx::query(&sql).bind(id).fetch_one(&mut *tx).await?;
+            let row = crate::sql::audited::query(sql)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
             tx.commit().await?;
             let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
             let context: Option<sqlx::types::Json<Value>> = if with_context {
@@ -1111,7 +1103,9 @@ async fn pick_one(
                   RETURNING {cols}",
                 q = queue.and("?"),
             );
-            let mut pick = sqlx::query(&sql).bind(worker_id).bind(&now_str);
+            let mut pick = crate::sql::audited::query(sql)
+                .bind(worker_id)
+                .bind(&now_str);
             if let Some(name) = queue.name() {
                 pick = pick.bind(name);
             }
@@ -1546,7 +1540,6 @@ mod tests {
         #[derive(Serialize, Deserialize)]
         struct Demo;
 
-        #[async_trait::async_trait]
         impl Job for Demo {
             const NAME: &'static str = "demo:job";
             async fn run(&self) -> Result<(), JobError> {

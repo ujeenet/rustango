@@ -8,7 +8,9 @@ mod request;
 pub use org::generation as org_generation;
 pub(crate) use org::{effective_schema, redacted_url, BadOrgRow};
 pub use org::{BackendKind, Org, OrgGeneration, StorageMode};
-pub(crate) use request::{store_dispatched, store_org, DispatchedOrg, RequestPool};
+pub(crate) use request::{
+    store_dispatched, store_org, DispatchedOrg, MountedResolver, RequestPool, Resolving,
+};
 pub use request::{RequestTenant, TenantPathPrefix};
 
 /// The resolved tenant: its slug and registry id. The id tells a purged

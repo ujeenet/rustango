@@ -11,7 +11,7 @@ use rustango::sql::Pool;
 
 async fn pragma_i64(pool: &Pool, pragma: &str) -> i64 {
     let sqlite = pool.as_sqlite().expect("Pool::Sqlite");
-    let row = rustango::sql::sqlx::query(&format!("PRAGMA {pragma}"))
+    let row = rustango::testkit::sql::query(&format!("PRAGMA {pragma}"))
         .fetch_one(sqlite)
         .await
         .unwrap_or_else(|e| panic!("PRAGMA {pragma} failed: {e}"));
@@ -21,7 +21,7 @@ async fn pragma_i64(pool: &Pool, pragma: &str) -> i64 {
 
 async fn pragma_str(pool: &Pool, pragma: &str) -> String {
     let sqlite = pool.as_sqlite().expect("Pool::Sqlite");
-    let row = rustango::sql::sqlx::query(&format!("PRAGMA {pragma}"))
+    let row = rustango::testkit::sql::query(&format!("PRAGMA {pragma}"))
         .fetch_one(sqlite)
         .await
         .unwrap_or_else(|e| panic!("PRAGMA {pragma} failed: {e}"));

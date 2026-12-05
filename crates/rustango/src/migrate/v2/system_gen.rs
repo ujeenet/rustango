@@ -195,7 +195,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
         .into_iter()
         .map(|(app, (target, mut list, deps))| {
             list = fk_order(list);
-            let mut body = json!({"engine": 2, "format": 1, "id": "0001_initial", "app": app,
+            let mut body = json!({"engine": 2, "format": super::super::format::FORMAT, "id": "0001_initial", "app": app,
                 "target": target.as_str(), "operations": list});
             if !deps.is_empty() {
                 body["depends_on"] = json!(deps);

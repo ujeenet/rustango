@@ -213,10 +213,12 @@ async fn throttled_with_dead_tenant() -> Option<(String, axum::Router)> {
     });
     org.insert(&pool.clone().into()).await.unwrap();
     let mut ctx = Arc::into_inner(tenant_ctx(&pool)).unwrap();
-    ctx.pools = Arc::new(TenantPools::new(pool).config(TenantPoolsConfig {
-        database_pool_acquire_timeout: std::time::Duration::from_secs(1),
-        ..TenantPoolsConfig::default()
-    }));
+    ctx.pools = Arc::new(
+        TenantPools::new(pool).config(
+            TenantPoolsConfig::default()
+                .with_database_pool_acquire_timeout(std::time::Duration::from_secs(1)),
+        ),
+    );
     let app = ViewSet::for_model(Widget::SCHEMA, &["id", "label"])
         .allow_anonymous()
         .throttle_all(1, 60)
@@ -258,7 +260,7 @@ async fn unknown_tenants_are_throttled() {
 #[cfg(feature = "template_views")]
 fn template_views_router() -> axum::Router {
     use rustango::templates::views::{CreateView, DeleteView, DetailView, UpdateView};
-    let mut t = tera::Tera::default();
+    let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_template("page.html", "page").unwrap();
     t.add_raw_template("form.html", "form {{ form.errors | json_encode() | safe }}")
         .unwrap();

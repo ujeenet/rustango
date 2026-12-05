@@ -1474,6 +1474,8 @@ Das Einzelinstanz-`.upsert_on(executor)` kollidiert auf dem ersten `unique_toget
 post.upsert_on(&pool).await?;
 ```
 
+Bei einem Konflikt behält eine `auto_now_add`-Spalte ihren gespeicherten Wert, und `upsert` liest ihn zurück in `self`. Auf MySQL kostet das ein zusätzliches `SELECT` per PK.
+
 Auf MySQL wird `upsert` bei einem Model, dessen Schlüssel Rust füllt (`default_uuid_v7`) und das ein `unique_together` hat, vor dem Schreiben mit `ExecError::UpsertPkUnreadable` abgelehnt: Bei einem Konflikt behält die Zeile ihren gespeicherten Schlüssel, und MySQL kann ihn nicht zurückgeben. Suche die Zeile über ihre eindeutigen Felder und `save()` sie, oder `insert` eine neue.
 
 Um auf einem beliebigen Unique-Schlüssel zu upserten, verwende den Bulk-Helper — er nimmt die Zeilen, die Konfliktziel-Spalten, die bei Konflikt zu aktualisierenden Spalten und den Pool ZULETZT:
@@ -1520,7 +1522,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Verwirf die `tx`, ohne `commit()` aufzurufen (z. B. bei einem frühen `?`-Return), und die Transaktion rollt zurück. Für einen Nach-Commit-Hook ist der Scope `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, der bei `Ok` automatisch committet und bei `Err` zurückrollt — der Hook selbst ist `rustango::sql::on_commit(|| { … })` und wird **innerhalb** dieser Closure aufgerufen. `atomic` leert die Queue, nachdem der Commit durch ist; ein `on_commit` außerhalb eines `atomic`-Scopes paniert, statt den Callback zu verwerfen. In der Closure ist `tx` ein `AtomicTx`: sperre ihn pro Statement, `insert_tx(&mut *tx.lock().await?, &q)`. Ein verschachteltes `atomic(&pool, …)` auf demselben Pool läuft als Savepoint auf derselben Verbindung, und seine Hooks warten auf den äußersten Commit. Verschachtelung gilt pro Pool-Objekt: reiche den Pool des Requests weiter. Zwei verschachtelte Blöcke gleichzeitig (`join!`) oder ein über den Aufruf gehaltener `TxGuard` liefern `ExecError::NestedAtomic`; ein fehlgeschlagener Savepoint rollt alles mit `ExecError::AtomicAborted` zurück. Ein mit `tokio::spawn` gestarteter Task erbt den Block nicht.
+Verwirf die `tx`, ohne `commit()` aufzurufen (z. B. bei einem frühen `?`-Return), und die Transaktion rollt zurück. Innerhalb eines `atomic`-Blocks auf demselben Pool gibt `transaction_pool` `ExecError::InAtomic` zurück: Nutzen Sie ein verschachteltes `atomic`, um dem Block beizutreten, oder `rustango::sql::own_transaction(&pool)` für Arbeit, die für sich committen muss. Für einen Nach-Commit-Hook ist der Scope `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, der bei `Ok` automatisch committet und bei `Err` zurückrollt — der Hook selbst ist `rustango::sql::on_commit(|| { … })` und wird **innerhalb** dieser Closure aufgerufen. `atomic` leert die Queue, nachdem der Commit durch ist; ein `on_commit` außerhalb eines `atomic`-Scopes paniert, statt den Callback zu verwerfen. In der Closure ist `tx` ein `AtomicTx`: sperre ihn pro Statement, `insert_tx(&mut *tx.lock().await?, &q)`. Ein verschachteltes `atomic(&pool, …)` auf demselben Pool läuft als Savepoint auf derselben Verbindung, und seine Hooks warten auf den äußersten Commit. Verschachtelung gilt pro Pool-Objekt: reiche den Pool des Requests weiter. Zwei verschachtelte Blöcke gleichzeitig (`join!`) oder ein über den Aufruf gehaltener `TxGuard` liefern `ExecError::NestedAtomic`; ein fehlgeschlagener Savepoint rollt alles mit `ExecError::AtomicAborted` zurück. Ein mit `tokio::spawn` gestarteter Task erbt den Block nicht.
 
 Der Leitfaden [Transaktionen](transactions.md) behandelt `atomic` vollständig: was einem Block beitritt, Fehler je Backend, Isolationsstufen und Einstellungen (`atomic_with`), Wettläufe bei `get_or_create_tx`, die `_on`-Formen, DDL und Abbruch.
 
@@ -1713,6 +1715,9 @@ let posts: Vec<Post> = sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE comp
 sqlx::query("VACUUM").execute(db).await?;
 ```
 
+sqlx 0.9 nimmt ein String-Literal unverändert. Zur Laufzeit gebauter SQL-Text muss gewickelt werden:
+`sqlx::query(sqlx::AssertSqlSafe(sql))`. Bauen Sie nur Namen in solchen Text ein und halten Sie jeden Wert in einem Bind.
+
 Für programmatisches rohes SQL innerhalb der **Rustango**-Query-Schicht (tri-dialektisch; nimmt das SQL, ein `Vec<SqlValue>` von Binds, dann den Pool ZULETZT, und gibt `Vec<T>` zurück). Sein Schreib-Gegenstück nimmt den Pool **zuerst**: `raw_execute_pool(&pool, sql, binds)` gibt die betroffenen Zeilen zurück.
 
 ```rust
@@ -1820,16 +1825,15 @@ async fn handler(mut t: Tenant) -> Result<...> {
 }
 ```
 
-Schema-Mode-Tenants teilen sich den Registry-Pool, verlassen sich aber auf ein
-`SET search_path` pro Checkout, sodass ein `&PgPool` stillschweigend das falsche
-Schema träfe.
+Schema-Mode-Tenants teilen sich die Registry-Datenbank, sodass die Übergabe des
+`&PgPool` der Registry stillschweigend das falsche Schema träfe.
 
-Im Modus „eine Datenbank pro Mandant“ (SQLite, MySQL oder Postgres, mit einem
-`DatabaseTenantContext`) nimm für das ORM `TenantScope` (oder `Tenant<DB>` auf
-SQLite und MySQL). Sein `t.pool()` ist der eigene Pool des Mandanten, also funktioniert jede
-Pool-Methode, auch Schreibzugriffe, und bis zur ersten Abfrage wird keine
-Verbindung gehalten. `t.conn()` des `DatabaseTenant`-Extraktors nimmt nur die
-`_on`-Lesezugriffe.
+`t.pool()` ist in beiden Modi der eigene Pool des Mandanten: ein auf das Schema des
+Mandanten begrenzter Pool im Schema-Modus, die Datenbank des Mandanten im
+Datenbank-Modus (SQLite, MySQL oder Postgres). Jede Pool-Methode funktioniert darauf,
+auch Schreibzugriffe. Ein Handler, der nur den Pool nutzt, sollte `TenantScope`
+nehmen, das bis zur ersten Abfrage keine Verbindung hält. `t.conn()` des
+`DatabaseTenant`-Extraktors hält eine Verbindung und nimmt jede `_on`-Methode.
 
 Zum Beispiel `post.insert(t.pool())` und `Post::objects().count(t.pool())`;
 das Beispiel `sqlite_tenant_demo` macht genau das.

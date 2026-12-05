@@ -40,7 +40,7 @@ async fn tenant_pools_sqlite_constructs_and_acquires() {
         "sqlite:file:tenant_pools_test_acme?mode=memory&cache=shared",
     );
 
-    // database_pool_for_org should yield a Database variant + the conn
+    // database_acquire yields a database-mode conn that
     // can run a real query.
     let mut conn = pools.database_acquire(&org).await.expect("acquire");
     let row: (i64,) = sqlx::query_as("SELECT 42")
@@ -118,10 +118,7 @@ async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
     let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
-    let cfg = rustango::tenancy::TenantPoolsConfig {
-        max_cached_database_pools: 2,
-        ..Default::default()
-    };
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry).config(cfg);
 
     let org = |n: usize| {

@@ -1877,7 +1877,7 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     assert!(loaded.lifecycle.sso_only);
     assert!(loaded.email_link_off && !loaded.email_link_staff_off);
     assert_eq!(loaded.signup_mode, Some(SignupMode::Closed));
-    assert_eq!(loaded.allowed_roles.names(), [viewer.clone()]);
+    assert_eq!(loaded.allowed_roles.names(), std::slice::from_ref(&viewer));
     let policy = p.effective_policy().shared_override(Ok(Some(loaded)));
     assert_eq!(policy.session_ttl(3600, false), 60);
     assert_eq!(
@@ -2237,7 +2237,7 @@ async fn public_rules_body(pool: Pool) {
     empty_landing_rules(pool.clone()).await;
     landing_rule(&pool, 0, "any", None, "/public-leak").await;
     let schema = format!("landing_{}", tok());
-    rustango::sql::sqlx::query(&format!("CREATE SCHEMA \"{schema}\""))
+    rustango::testkit::sql::query(&format!("CREATE SCHEMA \"{schema}\""))
         .execute(pg)
         .await
         .unwrap();
@@ -2247,7 +2247,7 @@ async fn public_rules_body(pool: Pool) {
         .after_connect(move |conn, _| {
             let path = path.clone();
             Box::pin(async move {
-                rustango::sql::sqlx::query(&path).execute(conn).await?;
+                rustango::testkit::sql::query(&path).execute(conn).await?;
                 Ok(())
             })
         })
@@ -2260,7 +2260,7 @@ async fn public_rules_body(pool: Pool) {
         .unwrap();
     let got = bare_login(&tenant, None).await;
     scoped.close().await;
-    rustango::sql::sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+    rustango::testkit::sql::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
         .execute(pg)
         .await
         .unwrap();

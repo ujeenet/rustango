@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use axum::http::request::Parts;
 use axum::http::Extensions;
-use sqlx::Database;
 
 use crate::sql::{sqlx, Pool};
 use crate::tenancy::middleware::SessionKeys;
+use crate::tenancy::TenantDb;
 use crate::tenancy::{Org, OrgResolver as _, TenancyError, TenantRegistry};
 
 use super::{DatabaseTenantContext, TenantContext};
@@ -110,12 +110,12 @@ impl<'a> MountedTenantContext<'a> {
     }
 
     /// This context, if it is a `TenantContext<DB>`.
-    pub(crate) fn full<DB: Database>(self) -> Option<&'a Arc<TenantContext<DB>>> {
+    pub(crate) fn full<DB: TenantDb>(self) -> Option<&'a Arc<TenantContext<DB>>> {
         self.erased().downcast_ref()
     }
 
     /// This context, if it is a `DatabaseTenantContext<DB>`.
-    pub(crate) fn database<DB: Database>(self) -> Option<&'a Arc<DatabaseTenantContext<DB>>> {
+    pub(crate) fn database<DB: TenantDb>(self) -> Option<&'a Arc<DatabaseTenantContext<DB>>> {
         self.erased().downcast_ref()
     }
 

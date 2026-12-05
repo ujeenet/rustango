@@ -382,7 +382,8 @@ async fn contract_findings(
     Ok(out)
 }
 
-/// The `(app, id)` of every file the connected database has applied.
+/// The `(app, id)` of every file the connected database has applied, counting
+/// a row in a newer release's state (it may be applied; it is not pending here).
 async fn applied_files(
     pool: &Pool,
 ) -> Result<std::collections::HashSet<(String, String)>, LoadError> {
@@ -391,7 +392,10 @@ async fn applied_files(
         .await
         .map_err(|e| LoadError::new(super::Code::Io, "ledger", e.to_string()))?
         .into_iter()
-        .filter(|r| r.state == super::ledger::RowState::Applied)
+        .filter(|r| {
+            r.state == super::ledger::RowState::Applied
+                || matches!(r.state, super::ledger::ReadState::Newer(_))
+        })
         .map(|r| (r.app, r.id))
         .collect())
 }

@@ -756,12 +756,11 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
 /// One round trip through a database-mode tenant's `DatabaseConn`; the
 /// connection `finish` gives back is clean, so the table can be made again.
 #[cfg(feature = "tenancy")]
-async fn database_tenant_round_trip<DB: rustango::sql::sqlx::Database>(
+async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
     pools: rustango::tenancy::DatabasePools<DB>,
     kind: rustango::core::tenant::BackendKind,
     url: &str,
 ) where
-    Pool: From<rustango::sql::sqlx::Pool<DB>>,
     rustango::tenancy::DatabaseConn<DB>: rustango::sql::TempHost,
 {
     let org = rustango::testkit::org_with(|o| {
@@ -846,10 +845,7 @@ async fn pg_schema_tenants_with_and_without_roles() {
     let dir = tempfile::tempdir().unwrap();
     let pools = |roles: bool| {
         TenantPools::new(raw.clone())
-            .config(TenantPoolsConfig {
-                schema_tenant_roles: roles,
-                ..TenantPoolsConfig::default()
-            })
+            .config(TenantPoolsConfig::default().with_schema_tenant_roles(roles))
             .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
                 vec![42; 32],
             ))

@@ -811,19 +811,25 @@ mod tests {
 /// template views turn into a 500.
 #[cfg(feature = "template_views")]
 pub fn register_url_tag(tera: &mut tera::Tera) {
-    tera.register_function("url", url_tag_fn);
+    tera.register_function("url", crate::text::tera_adapter::adapt_function(url_tag_fn));
 }
 
 #[cfg(feature = "template_views")]
-fn url_tag_fn(args: &std::collections::HashMap<String, tera::Value>) -> tera::Result<tera::Value> {
+fn url_tag_fn(
+    args: &std::collections::HashMap<String, serde_json::Value>,
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let name = match args.get("name") {
-        Some(tera::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::String(s)) => s.clone(),
         Some(other) => {
-            return Err(tera::Error::msg(format!(
+            return Err(crate::text::tera_adapter::Error::msg(format!(
                 "url(): `name` must be a string, got: {other:?}"
             )));
         }
-        None => return Err(tera::Error::msg("url(): missing required `name` argument")),
+        None => {
+            return Err(crate::text::tera_adapter::Error::msg(
+                "url(): missing required `name` argument",
+            ))
+        }
     };
     // Every other arg is a path parameter. Scalars are stringified;
     // objects and arrays are rejected.
@@ -833,18 +839,18 @@ fn url_tag_fn(args: &std::collections::HashMap<String, tera::Value>) -> tera::Re
             continue;
         }
         let s = match v {
-            tera::Value::String(s) => s.clone(),
-            tera::Value::Number(n) => n.to_string(),
-            tera::Value::Bool(b) => b.to_string(),
-            tera::Value::Null => {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            serde_json::Value::Null => {
                 // Null nearly always means an undefined template
                 // variable. Emitting `/posts/` would hide the bug.
-                return Err(tera::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` is null — likely an undefined template variable"
                 )));
             }
             other => {
-                return Err(tera::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "url(): argument `{k}` must be a scalar (string / number / bool), got: {other:?}"
                 )));
             }
@@ -852,8 +858,8 @@ fn url_tag_fn(args: &std::collections::HashMap<String, tera::Value>) -> tera::Re
         params.insert(k.clone(), s);
     }
     reverse_owned(&name, &params)
-        .map(tera::Value::String)
-        .map_err(|e| tera::Error::msg(e.to_string()))
+        .map(serde_json::Value::String)
+        .map_err(|e| crate::text::tera_adapter::Error::msg(e.to_string()))
 }
 
 #[cfg(all(test, feature = "template_views"))]
@@ -1020,29 +1026,32 @@ mod tera_tests {
 /// ```
 #[cfg(feature = "template_views")]
 pub fn register_querystring_filter(tera: &mut tera::Tera) {
-    tera.register_filter("querystring", querystring_filter);
+    tera.register_filter(
+        "querystring",
+        crate::text::tera_adapter::adapt_filter(querystring_filter),
+    );
 }
 
 #[cfg(feature = "template_views")]
 fn querystring_filter(
-    value: &tera::Value,
-    args: &HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
+    value: &serde_json::Value,
+    args: &HashMap<String, serde_json::Value>,
+) -> crate::text::tera_adapter::Result<serde_json::Value> {
     let current = value.as_str().unwrap_or("");
     let mut pairs = parse_query_pairs(current);
 
     for (k, v) in args {
-        if matches!(v, tera::Value::Null) {
+        if matches!(v, serde_json::Value::Null) {
             // Null means drop every copy of this key.
             pairs.retain(|(pk, _)| pk != k);
             continue;
         }
         let s = match v {
-            tera::Value::String(s) => s.clone(),
-            tera::Value::Number(n) => n.to_string(),
-            tera::Value::Bool(b) => b.to_string(),
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => b.to_string(),
             other => {
-                return Err(tera::Error::msg(format!(
+                return Err(crate::text::tera_adapter::Error::msg(format!(
                     "querystring(): argument `{k}` must be a scalar (string / number / bool / null), got: {other:?}"
                 )));
             }
@@ -1070,7 +1079,7 @@ fn querystring_filter(
     }
 
     if pairs.is_empty() {
-        return Ok(tera::Value::String(String::new()));
+        return Ok(serde_json::Value::String(String::new()));
     }
     let encoded: Vec<String> = pairs
         .iter()
@@ -1082,7 +1091,7 @@ fn querystring_filter(
             )
         })
         .collect();
-    Ok(tera::Value::String(format!("?{}", encoded.join("&"))))
+    Ok(serde_json::Value::String(format!("?{}", encoded.join("&"))))
 }
 
 /// Parse a query string into `(key, value)` pairs, in order. A

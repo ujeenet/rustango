@@ -31,7 +31,7 @@ The name of a method tells you what it does. Once you learn these suffixes, you 
 
 - **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — the bare name takes a `rustango::sql::Pool` and is the everyday path. It works on Postgres, MySQL and SQLite, picking the dialect internally. This is what nearly all app code wants. The rule covers `Model` and `QuerySet` methods. Free functions in `tenancy`, `auth` and similar modules (`has_perm_pool`, `authenticate_user_pool`) keep their `_pool` suffix until 1.0: it is the supported name, not a deprecated leftover.
 - **`fetch_on(executor)`, `count_on(executor)`** — the `_on` suffix means "run this against the *executor* I'm handing you" — a connection or an open transaction rather than the pool. Reach for it when you need several statements inside one transaction. `fetch_on` / `first_on` / `count_on` / `exists_on` and the `values` / `aggregate` `fetch_on` take any `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) on all three backends; so does the rest of the `_on` family.
-- **Writes follow the same rule.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` and `bulk_insert(rows, &pool)` take a `rustango::sql::Pool` on every backend; their `_on` forms take any `SqlExecutor`. An audited model refuses the `_on` forms, so use the `&pool` ones there. The old `_pool` names of these methods still compile but are deprecated.
+- **Writes follow the same rule.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` and `bulk_insert(rows, &pool)` take a `rustango::sql::Pool` on every backend; their `_on` forms take any `SqlExecutor`. An audited model refuses the `_on` forms, so use the `&pool` ones there. The old `_pool` names of these methods (`save_pool`, `insert_pool`, `delete_pool`) were removed in 0.80.0.
 - **`from_X(value)`** — converts FROM another value (e.g. `from_model(post)`, `from_base32(s)`).
 - **`with_X(value)`** — a builder method that sets one option and returns the object, so you can chain calls (e.g. `with_default_ttl(d)`, `with_access_ttl(secs)`).
 - **`new()`** — the minimal constructor. Any arguments it takes are required dependencies (e.g. `RedisCache::new(url)` — you can't build the cache without a URL).
@@ -60,7 +60,8 @@ How you build an object depends on what it needs. There are a few standard shape
 |---|---|---|
 | `T::new()` | Minimal — no required dependencies | `InMemoryCache::new()`, `Validator::new()` |
 | `T::new(arg)` | One required dependency | `EnvSecrets::with_prefix(s)`, `RedisCache::new(url)` |
-| `T::with_X(arg)` | Builder-style override after `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s).with_access_ttl(60)` |
+| `T::with_X(arg)` | Builder-style override after `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s)
+    .with_access_ttl(60)` |
 | `T::from_X(arg)` | Convert FROM Y | `TotpSecret::from_base32(s)`, `Locale::new(s)` (sometimes `from_str`) |
 | `T::for_Y(arg)` | Build T scoped to a specific Y | `ViewSet::for_model(schema, &fields)` |
 
@@ -180,6 +181,8 @@ You can **mix all three** in a single queryset.
 | Secrets | `secrets::*` | `SecretsError` |
 | API responses | `api_errors::*` | `ApiError` (HTTP-shaped, not internal) |
 
+To branch on a database error, ask the `ExecError` itself: `e.is_not_found()` (no row matched), `e.is_unique_violation()` (a UNIQUE or primary-key clash) and `e.db_code()` (the SQLSTATE, or SQLite's extended code) work on every backend. Don't match the driver's error inside `ExecError::Driver`.
+
 **The one to use in handlers:** there's a top-level `RustangoError` enum (exported from `lib.rs`, along with the alias `RustangoResult<T> = Result<T, RustangoError>`). It wraps every error above with `From` conversions, so the `?` operator promotes any module error into it automatically. It also implements `IntoResponse`, meaning each variant maps to a sensible HTTP status when returned from a handler. The split is simple: use the specific per-module errors deep in your code, and `RustangoError` / `RustangoResult` at the handler boundary. For errors from third-party crates, `RustangoError::other(msg)` / `RustangoError::other_from(e)` wrap any `std::error::Error + Send + Sync + 'static`.
 
 **A handler example:**
@@ -242,12 +245,11 @@ Use when:
 ### Config struct: set fields directly, fall back to `Default`
 
 ```rust
-let e = Email {
-    to: vec!["ada@example.com".into()],
-    subject: "Welcome".into(),
-    body: "Hello".into(),
-    ..Default::default()
-};
+let mut e = Email::default()
+    .with_to(vec!["ada@example.com".into()])
+    .with_subject("Welcome".into())
+    .with_body("Hello".into());
+e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
 Use when:
@@ -261,11 +263,13 @@ Use when:
 
 ## Feature flags
 
-A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off — the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is "you almost certainly want these":
+A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off — the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is the slim one — ORM, admin, config, serializers, dev server, template views and email; `batteries` adds everything else:
 
 ```toml
-default = ["postgres", "batteries"]
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
+           "template_views", "email"]
 
+# every optional battery, without the backend; the old `default`
 batteries = [
     "manage", "admin", "config", "forms", "serializer", "cache", "signals",
     "email", "storage", "scheduler", "secrets", "totp", "webhook",
@@ -281,7 +285,7 @@ The indirection is deliberate: `batteries` is a single name a downstream
 crate can switch off — `default-features = false, features = ["postgres"]` —
 without having to restate the list. It also lets a project keep everything and
 pick another backend: `default-features = false, features = ["batteries", "sqlite"]`. The alternative, spelling all thirty-eight
-into `default`, means anyone opting out has to know all thirty-eight.
+into one list, means anyone opting in has to know all thirty-eight.
 
 **Off by default:** features that pull in heavy dependencies or external services:
 - `tenancy` — adds `argon2`, `hmac`, `sha2`, `cookie`, `tower` (most apps don't need it)
@@ -291,7 +295,7 @@ into `default`, means anyone opting out has to know all thirty-eight.
 To trim a binary that doesn't need everything, opt out of the defaults and list only what you use:
 
 ```toml
-rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.90", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

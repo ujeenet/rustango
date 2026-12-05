@@ -1,0 +1,6 @@
+{
+  "user_id": 5,
+  "username": "alice",
+  "is_superuser": true,
+  "impersonated_by": null
+}

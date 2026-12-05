@@ -14,7 +14,7 @@ tower layer.
 > see the [glossary](glossary.md).
 
 > **Source:** `rustango::auth::hmac_auth` (`HmacAuthLayer`, `KeyResolver`,
-> `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — behind the `hmac-auth` feature (on by default; replay
+> `KeyTenantResolver`, `RequestToSign`, `sign_now`, `sign_request`) — behind the `hmac-auth` feature (in `batteries`, not in the default set; replay
 > protection additionally needs `cache`, and `bind_tenants` / `KeyTenantResolver`
 > need `tenancy`).
 >

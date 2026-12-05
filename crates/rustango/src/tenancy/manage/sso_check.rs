@@ -7,8 +7,9 @@ use futures_util::StreamExt as _;
 use crate::auth::sso::check;
 use crate::core::tenant::Org;
 use crate::manage::migrate::DeployAuditFindings;
-use crate::sql::{FetcherPool as _, Pool};
+use crate::sql::FetcherPool as _;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::TenantDb;
 
 /// Tenants checked at once.
 const CONCURRENCY: usize = 8;
@@ -39,10 +40,7 @@ impl TenantFindings {
 }
 
 /// Providers in each active tenant (own and shared) that refuse every existing user.
-pub(super) async fn findings<DB: sqlx::Database>(pools: &TenantPools<DB>) -> DeployAuditFindings
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+pub(super) async fn findings<DB: TenantDb>(pools: &TenantPools<DB>) -> DeployAuditFindings {
     use crate::core::Column as _;
     let registry = pools.registry_pool();
     let mut out = DeployAuditFindings::default();
@@ -117,14 +115,11 @@ where
 }
 
 /// One tenant's own and shared providers that refuse every existing user.
-async fn one_tenant<DB: sqlx::Database>(
+async fn one_tenant<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     #[cfg_attr(not(feature = "admin-sso"), allow(unused_variables))] shared: &Shared,
-) -> TenantFindings
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+) -> TenantFindings {
     let tenant = match pools.scoped_pool_dyn(org).await {
         Ok(p) => p,
         // A schema check's refusal (a missing schema, say) names no secret.

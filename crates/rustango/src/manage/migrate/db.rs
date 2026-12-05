@@ -605,8 +605,11 @@ mod db_cmd_tests {
         let private = format!("{base}/{db}");
         let admin = sqlx::PgPool::connect(&url).await.expect("connect");
         let drop_db = format!(r#"DROP DATABASE IF EXISTS "{db}" WITH (FORCE)"#);
-        sqlx::query(&drop_db).execute(&admin).await.unwrap();
-        sqlx::query(&format!(r#"CREATE DATABASE "{db}""#))
+        crate::testkit::sql::query(&drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::testkit::sql::query(&format!(r#"CREATE DATABASE "{db}""#))
             .execute(&admin)
             .await
             .unwrap();
@@ -629,7 +632,10 @@ mod db_cmd_tests {
             .fetch_one(&p)
             .await;
         p.close().await;
-        sqlx::query(&drop_db).execute(&admin).await.unwrap();
+        crate::testkit::sql::query(&drop_db)
+            .execute(&admin)
+            .await
+            .unwrap();
         assert_eq!(kept.ok(), Some(1), "the bad dump left the DROP committed");
         assert!(res.unwrap_err().to_string().contains("psql exited"));
     }

@@ -46,7 +46,6 @@ static RAN_INC: AtomicUsize = AtomicUsize::new(0);
 #[derive(Serialize, Deserialize)]
 struct PgInc;
 
-#[async_trait::async_trait]
 impl Job for PgInc {
     const NAME: &'static str = "pg_live:increment";
     async fn run(&self) -> Result<(), JobError> {
@@ -104,7 +103,6 @@ struct PgRetry;
 
 static RETRY_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
-#[async_trait::async_trait]
 impl Job for PgRetry {
     const NAME: &'static str = "pg_live:retry";
     const MAX_ATTEMPTS: u32 = 3;

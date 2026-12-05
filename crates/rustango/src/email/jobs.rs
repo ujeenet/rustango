@@ -55,10 +55,15 @@ fn mailer_registry() -> &'static RwLock<std::collections::HashMap<&'static str, 
 
 /// Config registered together with the job.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailJobConfig {
     /// The mailer the worker sends with.
     pub mailer: BoxedMailer,
 }
+
+with_setters!(EmailJobConfig {
+    with_mailer => mailer: BoxedMailer,
+});
 
 impl EmailJobConfig {
     #[must_use]
@@ -68,12 +73,12 @@ impl EmailJobConfig {
 }
 
 /// The job payload: a copy of the [`Email`].
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailJob {
     pub email: Email,
 }
 
-#[async_trait::async_trait]
 impl Job for EmailJob {
     const NAME: &'static str = "rustango.send_email";
     /// 8 runs, 5s doubling between them: about ten minutes, enough to

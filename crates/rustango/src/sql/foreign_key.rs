@@ -171,18 +171,6 @@ impl<T, K: Default> Default for ForeignKey<T, K> {
     }
 }
 
-/// A foreign key is documented as its key's type (#1454) — an
-/// `integer`, not an object — which is what the endpoint accepts and
-/// returns.
-#[cfg(feature = "openapi")]
-impl<T, K: crate::api::openapi::OpenApiSchema> crate::api::openapi::OpenApiSchema
-    for ForeignKey<T, K>
-{
-    fn openapi_schema() -> crate::api::openapi::Schema {
-        K::openapi_schema()
-    }
-}
-
 impl<T, K> From<K> for ForeignKey<T, K> {
     fn from(pk: K) -> Self {
         Self::Unloaded(pk)

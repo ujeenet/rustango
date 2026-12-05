@@ -33,24 +33,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rustango::sql::sqlx;
-use sqlx::pool::{Pool, PoolConnection};
-use sqlx::Database;
+use sqlx::pool::Pool;
 use tokio::sync::RwLock;
 
 use super::error::TenancyError;
 use super::pools::TenantPoolsConfig;
 use super::secrets::{ChainSecretsResolver, SecretsResolver};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
+use crate::tenancy::TenantDb;
 
 /// One tenant's pool (database-mode only, parameterized by backend
 /// type). Holds an `Arc<Pool<DB>>` so callers can clone cheaply for
 /// `axum::extract::State`-style sharing.
 #[derive(Debug)]
-pub struct DatabasePool<DB: Database> {
+pub struct DatabasePool<DB: TenantDb> {
     pool: Arc<Pool<DB>>,
 }
 
-impl<DB: Database> Clone for DatabasePool<DB> {
+impl<DB: TenantDb> Clone for DatabasePool<DB> {
     fn clone(&self) -> Self {
         Self {
             pool: self.pool.clone(),
@@ -58,7 +58,7 @@ impl<DB: Database> Clone for DatabasePool<DB> {
     }
 }
 
-impl<DB: Database> DatabasePool<DB> {
+impl<DB: TenantDb> DatabasePool<DB> {
     /// The underlying pool. Use `Pool::acquire` for connection
     /// checkout, or hand `&Pool<DB>` to sqlx query macros directly.
     #[must_use]
@@ -74,57 +74,14 @@ impl<DB: Database> DatabasePool<DB> {
     }
 }
 
-/// Owned, tenant-scoped connection. Database-mode only — there is no
-/// schema variant. Deref's to `PoolConnection<DB>` so the inner sqlx
-/// connection is reachable for query macros / ORM helpers.
-pub struct DatabaseConn<DB: Database> {
-    inner: PoolConnection<DB>,
-    /// The tenant's pool, so audit rows in its transactions keep the source.
-    #[cfg_attr(not(any(feature = "mysql", feature = "sqlite")), allow(dead_code))]
-    pool: crate::sql::PoolId,
-}
-
-impl<DB: Database> DatabaseConn<DB> {
-    /// `inner`, checked out of `pool`.
-    pub(crate) fn new(inner: PoolConnection<DB>, pool: &crate::sql::Pool) -> Self {
-        let pool = crate::sql::PoolId::of(pool);
-        Self { inner, pool }
-    }
-
-    #[cfg(any(feature = "mysql", feature = "sqlite"))]
-    pub(crate) fn pool_id(&self) -> &crate::sql::PoolId {
-        &self.pool
-    }
-
-    /// The driver connection and its pool, for a [`crate::sql::TempConn`].
-    pub(crate) fn into_parts(self) -> (PoolConnection<DB>, crate::sql::PoolId) {
-        (self.inner, self.pool)
-    }
-
-    /// [`Self::into_parts`] put back together.
-    pub(crate) fn from_parts(inner: PoolConnection<DB>, pool: crate::sql::PoolId) -> Self {
-        Self { inner, pool }
-    }
-}
-
-impl<DB: Database> std::ops::Deref for DatabaseConn<DB> {
-    type Target = PoolConnection<DB>;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl<DB: Database> std::ops::DerefMut for DatabaseConn<DB> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
+// Lives in `sql` so the executor traits it implements stay sealed there.
+pub use crate::sql::database_conn::DatabaseConn;
 
 /// Lazy database-mode pool registry. Generic over the sqlx backend
 /// (`Postgres` works too but the existing [`super::TenantPools`] is
 /// strictly nicer for Postgres because it supports schema-mode;
 /// keep this type for MySQL / SQLite).
-pub struct DatabasePools<DB: Database> {
+pub struct DatabasePools<DB: TenantDb> {
     config: TenantPoolsConfig,
     secrets: Arc<dyn SecretsResolver>,
     /// LRU stamp source, as in [`super::pools`].
@@ -151,7 +108,7 @@ pub struct DatabasePools<DB: Database> {
     url_template: Option<String>,
 }
 
-impl<DB: Database> DatabasePools<DB> {
+impl<DB: TenantDb> DatabasePools<DB> {
     /// Construct with [`super::ChainSecretsResolver::standard`], like
     /// [`super::TenantPools::new`]. Use [`Self::with_secrets`] for vault
     /// indirection.
@@ -371,15 +328,12 @@ impl<DB: Database> DatabasePools<DB> {
     /// # Errors
     /// As [`Self::pool_for_org`] plus [`TenancyError::Driver`] for
     /// the underlying connection checkout.
-    pub async fn acquire(&self, org: &Org) -> Result<DatabaseConn<DB>, TenancyError>
-    where
-        crate::sql::Pool: From<Pool<DB>>,
-    {
+    pub async fn acquire(&self, org: &Org) -> Result<DatabaseConn<DB>, TenancyError> {
         let pool = self.pool_for_org(org).await?;
         let inner = pool.pool().acquire().await?;
         Ok(DatabaseConn::new(
             inner,
-            &crate::sql::Pool::from(pool.pool().clone()),
+            &DB::into_pool(pool.pool().clone()),
         ))
     }
 

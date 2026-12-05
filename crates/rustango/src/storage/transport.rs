@@ -38,7 +38,7 @@ impl Http {
     pub(super) fn with_read_timeout(read_timeout: std::time::Duration) -> Self {
         // A redirect could take signed requests to a host the config never named (#1780).
         let base = || {
-            reqwest::Client::builder()
+            crate::http::reqwest::client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         };

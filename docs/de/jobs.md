@@ -18,7 +18,7 @@ vollständig in Rust.
 > `JobError`, `JobDeadLetter`) und `rustango::jobs::DatabaseJobQueue` (die
 > tabellengestützte Queue, Alias von `pg::PgJobQueue`) — hinter der
 > `jobs`-Feature; `DatabaseJobQueue` und `make:worker` brauchen zusätzlich
-> `jobs-postgres` (beide standardmäßig aktiv).
+> `jobs-postgres` (beide in `batteries`, nicht im Standardsatz).
 >
 > **Ausführbare Version:** die In-Memory-, Retry- und Dead-Letter-Snippets sind
 > aus [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs) kopiert
@@ -67,7 +67,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -233,7 +232,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -491,7 +489,6 @@ Gesamtversuche aufgebraucht sind. Verwende es für transiente Fehler — einen
 Timeout, eine rate-limitierte API, einen Deadlock:
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -543,7 +540,6 @@ daher einen Scope, der die Tabellen unterscheidet, etwa den Tenant-Slug:
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 
@@ -692,7 +688,8 @@ Baue die Queues beim Boot, eine pro aktivem Tenant:
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, JobQueue};
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::core::tenant::Org;
+use rustango::tenancy::TenantPools;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -765,8 +762,8 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 Dasselbe „ein Worker ist kein Request"-Problem trifft auch *zeitbasierte*
 Arbeit, und die Sweep-Helfer des Frameworks sind die Stelle, an der es beißt:
-`MediaManager::purge_orphans`, `audit::cleanup_older_than_pool` und
-`prunable::prune_all` nehmen jeweils **einen Pool**, und jede Tabelle, die sie
+`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` und
+`orm::prunable::prune_all` nehmen jeweils **einen Pool**, und jede Tabelle, die sie
 anfassen, ist pro Tenant. Ein Pool heißt ein Tenant — und ein Registry-Pool im
 Schema-Modus heißt nur `public`, während die Zeilen jedes Tenants anwachsen und
 der Sweep trotzdem Erfolg meldet.

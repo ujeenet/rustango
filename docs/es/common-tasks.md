@@ -23,7 +23,7 @@ filas enlazan a la página más cercana y dicen «(ejemplo completo en camino)»
 | Enviar un correo | Construye un `Email`, elige un mailer y llama a `email.send(&mailer)`. | [Enviar correo](email.md#paso-1--construye-un-correo) |
 | Ejecutar un trabajo en segundo plano | Implementa `Job`, regístralo en una cola, arranca la cola y llama a `dispatch` desde un handler. | [Trabajos en segundo plano](jobs.md#paso-1--definir-un-trabajo) |
 | Probar una vista | Envuelve tu router en un `TestClient` y envía peticiones en el proceso, sin servidor. | [Pruebas](testing.md#paso-1--controla-tu-aplicación-con-testclient) |
-| Desplegar | Define `RUSTANGO_ENV=prod`, ejecuta `migrate` y `check --deploy`, y compila con `cargo build --release`. | [Primeros pasos, Paso 18](getting-started.md#paso-18-desplegar-a-producción) · [Auditar antes de desplegar](security.md#auditar-antes-de-desplegar) |
+| Desplegar | Define `RUSTANGO_ENV=prod`, ejecuta `dbmigrate apply` y `check --deploy`, y compila con `cargo build --release`. | [Primeros pasos, Paso 18](getting-started.md#paso-18-desplegar-a-producción) · [Auditar antes de desplegar](security.md#auditar-antes-de-desplegar) |
 
 ## Más recetas: el recetario
 

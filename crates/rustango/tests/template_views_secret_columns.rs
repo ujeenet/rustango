@@ -41,7 +41,7 @@ pub struct Account {
 const CSRF: &str = "tvsecret-csrf-token-tvsecret-csrf-token-xxxx";
 
 fn app(pool: &Pool) -> axum::Router {
-    let mut t = Tera::default();
+    let mut t = rustango::templates::extensions::html_tera();
     t.add_raw_templates(vec![
         ("one.html", "{{ object | json_encode() | safe }}"),
         ("list.html", "list"),

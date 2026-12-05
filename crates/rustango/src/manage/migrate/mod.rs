@@ -66,6 +66,7 @@ mod prune;
 mod show;
 mod showmigrations;
 mod startapp;
+mod template_check;
 
 #[cfg(feature = "cache")]
 use cache::*;
@@ -81,10 +82,11 @@ use makemigrations::*;
 pub(crate) use migrate::*;
 use prune::*;
 #[cfg(feature = "tenancy")]
-pub(crate) use prune::{parse_prune_args, run_prune};
+pub(crate) use prune::{audit_retention, parse_prune_args, run_prune};
 use show::*;
 pub(crate) use showmigrations::*;
 use startapp::*;
+use template_check::*;
 
 pub(crate) use crate::migrate::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
 pub(crate) use crate::migrate::fixture_values::*;
@@ -153,6 +155,9 @@ pub fn run_pool_free<W: Write>(
         "showmodels" => showmodels_cmd(&args[1..], writer),
         "check" if args[1..].iter().any(|a| a == "--settings") => {
             check_settings_cmd(&args[1..], writer)
+        }
+        "check" if args[1..].iter().any(|a| a == "--templates") => {
+            check_templates_cmd(&args[1..], writer)
         }
         _ => return None,
     })
@@ -285,7 +290,10 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "  about")?;
     writeln!(w, "      Print framework version, registered models/apps,")?;
     writeln!(w, "      and detected backend configuration.\n")?;
-    writeln!(w, "  check [--deploy | --settings]")?;
+    writeln!(
+        w,
+        "  check [--deploy | --settings | --templates [--dir <path>]...]"
+    )?;
     writeln!(
         w,
         "      Run system audits — pending migrations, missing models, common"
@@ -297,6 +305,10 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(
         w,
         "      With --settings: where each setting comes from, reading config/\n      for the RUSTANGO_ENV tier (no database)."
+    )?;
+    writeln!(
+        w,
+        "      With --templates: load the built-in templates and templates/ (or\n      each --dir); report syntax errors and unknown names (no database)."
     )?;
     writeln!(w, "      Exits non-zero on any error-level finding.\n")?;
     writeln!(w, "  flush [--yes] [--app <label>] [--model <name>]")?;

@@ -11,7 +11,7 @@ first choice. You never store, log, or compare the plaintext.
 > **Source:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, their
 > `_async` forms, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — behind the `passwords` feature (on by
-> default). For the tenancy-integrated user-password helpers see
+> default: the default `admin` feature pulls it in; also in `batteries`). For the tenancy-integrated user-password helpers see
 > `rustango::tenancy::password`.
 >
 > **Runnable version:** every snippet below is copied from the tested

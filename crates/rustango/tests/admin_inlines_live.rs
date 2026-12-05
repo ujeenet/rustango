@@ -76,7 +76,7 @@ async fn fresh(pool: &sqlx::PgPool) {
     // migrate::drop_all + apply_all path is too slow to run in every
     // admin-live test.
     for t in ["il_blog_post", "il_blog"] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
             .execute(pool)
             .await
             .unwrap();
