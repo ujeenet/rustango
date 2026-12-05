@@ -861,6 +861,8 @@ jobs:
       # bin/examples.sh documents: each example's own target/ is ~1.3 GB.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-examples
       CARGO_INCREMENTAL: "0"
+      # The examples are templates users copy: they must build warning-free.
+      RUSTFLAGS: "-D warnings"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1144,10 +1146,46 @@ jobs:
       # that is exactly where a gate mismatch hides — a test module can outlive
       # the gated item it exercises without the library ever noticing.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
-      # Build `tests/**` on the bare backends: no other job compiles a test
-      # without tenancy, so a wrong single-backend `#![cfg]` stayed green (#2328).
-      - if: ${{ !contains(matrix.features, ',') || matrix.features == 'sqlite,_tower' || matrix.features == 'sqlite,csrf' || matrix.features == 'sqlite,template_views' || matrix.features == 'sqlite,admin,tenancy' || startsWith(matrix.features, 'postgres,batteries,tenancy') || endsWith(matrix.features, ',testkit,tenancy,media') }}
-        run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+      # Build `tests/**` on every row: a test gated on a feature the row lacks
+      # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
+      - run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+
+  # Zero warnings for every feature: each feature alone on each backend, then
+  # the all-features and default sets with every target. Rows in
+  # `feature_combos` cover only the combinations someone thought of.
+  no_warnings:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: "-D warnings"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The other two backends are left out: each is already a row of its own.
+          - name: each-feature-sqlite
+            run: cargo hack check -p rustango --each-feature --features sqlite --exclude-features postgres,mysql --lib
+          - name: each-feature-postgres
+            run: cargo hack check -p rustango --each-feature --features postgres --exclude-features sqlite,mysql --lib
+          - name: each-feature-mysql
+            run: cargo hack check -p rustango --each-feature --features mysql --exclude-features sqlite,postgres --lib
+          - name: all-features
+            run: cargo check --workspace --all-features --all-targets
+          - name: default
+            run: cargo check -p rustango --all-targets
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: no-warnings-${{ matrix.name }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        with:
+          tool: cargo-hack
+      - run: ${{ matrix.run }}
 
   # #1285 — the first Windows coverage this repo has had. Every other job
   # is ubuntu, so a Windows-only bug was structurally uncatchable: #1271
@@ -2347,6 +2385,7 @@ jobs:
       - trivy
       - scaffolded_projects
       - feature_combos
+      - no_warnings
       - windows_test
       - sqlite_litmus
       - sqlite_live
