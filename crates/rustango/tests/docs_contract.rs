@@ -499,3 +499,24 @@ fn tenancy_and_auth_docs_match_the_code() {
     assert!(read("crates/rustango/src/tenancy/jwt_lifecycle.rs")
         .contains("pub fn with_jti_store(mut self, store: Arc<dyn JtiStore>) -> Self"));
 }
+
+/// `api-conventions.md` tells readers to branch on database errors through
+/// the `ExecError` helpers; they must exist under those names.
+#[test]
+fn the_exec_error_helpers_the_docs_name_exist() {
+    let root = repo_root();
+    let read =
+        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let error = read("crates/rustango/src/sql/error.rs");
+    let conventions = read("docs/api-conventions.md");
+    for helper in ["is_not_found", "is_unique_violation", "db_code"] {
+        assert!(
+            error.contains(&format!("pub fn {helper}(")),
+            "`ExecError::{helper}` is gone from sql/error.rs"
+        );
+        assert!(
+            conventions.contains(&format!("e.{helper}()")),
+            "api-conventions.md no longer names `e.{helper}()`"
+        );
+    }
+}

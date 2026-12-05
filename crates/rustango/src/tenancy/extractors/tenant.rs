@@ -155,7 +155,7 @@ impl<DB: TenantDb> Tenant<DB> {
     }
 
     /// Borrow the tenant's [`crate::sql::Pool`]. Use it for ORM calls
-    /// such as `fetch` or `save_pool`, which work the same on every
+    /// such as `fetch` or `save`, which work the same on every
     /// backend.
     ///
     /// The pool is tenant-scoped in both storage modes. In schema

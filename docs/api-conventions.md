@@ -31,7 +31,7 @@ The name of a method tells you what it does. Once you learn these suffixes, you 
 
 - **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — the bare name takes a `rustango::sql::Pool` and is the everyday path. It works on Postgres, MySQL and SQLite, picking the dialect internally. This is what nearly all app code wants. The rule covers `Model` and `QuerySet` methods. Free functions in `tenancy`, `auth` and similar modules (`has_perm_pool`, `authenticate_user_pool`) keep their `_pool` suffix until 1.0: it is the supported name, not a deprecated leftover.
 - **`fetch_on(executor)`, `count_on(executor)`** — the `_on` suffix means "run this against the *executor* I'm handing you" — a connection or an open transaction rather than the pool. Reach for it when you need several statements inside one transaction. `fetch_on` / `first_on` / `count_on` / `exists_on` and the `values` / `aggregate` `fetch_on` take any `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) on all three backends; so does the rest of the `_on` family.
-- **Writes follow the same rule.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` and `bulk_insert(rows, &pool)` take a `rustango::sql::Pool` on every backend; their `_on` forms take any `SqlExecutor`. An audited model refuses the `_on` forms, so use the `&pool` ones there. The old `_pool` names of these methods still compile but are deprecated.
+- **Writes follow the same rule.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` and `bulk_insert(rows, &pool)` take a `rustango::sql::Pool` on every backend; their `_on` forms take any `SqlExecutor`. An audited model refuses the `_on` forms, so use the `&pool` ones there. The old `_pool` names of these methods (`save_pool`, `insert_pool`, `delete_pool`) were removed in 0.80.0.
 - **`from_X(value)`** — converts FROM another value (e.g. `from_model(post)`, `from_base32(s)`).
 - **`with_X(value)`** — a builder method that sets one option and returns the object, so you can chain calls (e.g. `with_default_ttl(d)`, `with_access_ttl(secs)`).
 - **`new()`** — the minimal constructor. Any arguments it takes are required dependencies (e.g. `RedisCache::new(url)` — you can't build the cache without a URL).
@@ -180,6 +180,8 @@ You can **mix all three** in a single queryset.
 | Env | `env::*` | `EnvError` |
 | Secrets | `secrets::*` | `SecretsError` |
 | API responses | `api_errors::*` | `ApiError` (HTTP-shaped, not internal) |
+
+To branch on a database error, ask the `ExecError` itself: `e.is_not_found()` (no row matched), `e.is_unique_violation()` (a UNIQUE or primary-key clash) and `e.db_code()` (the SQLSTATE, or SQLite's extended code) work on every backend. Don't match the driver's error inside `ExecError::Driver`.
 
 **The one to use in handlers:** there's a top-level `RustangoError` enum (exported from `lib.rs`, along with the alias `RustangoResult<T> = Result<T, RustangoError>`). It wraps every error above with `From` conversions, so the `?` operator promotes any module error into it automatically. It also implements `IntoResponse`, meaning each variant maps to a sensible HTTP status when returned from a handler. The split is simple: use the specific per-module errors deep in your code, and `RustangoError` / `RustangoResult` at the handler boundary. For errors from third-party crates, `RustangoError::other(msg)` / `RustangoError::other_from(e)` wrap any `std::error::Error + Send + Sync + 'static`.
 

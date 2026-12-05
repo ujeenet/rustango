@@ -141,7 +141,7 @@ atomic(pool, move |_tx| {
             })
         })
         .await;
-        assert!(inner.is_err()); // b@ is rolled back, a@ is kept
+        assert!(inner.is_err_and(|e| e.is_not_found())); // b@ is rolled back, a@ is kept
         Ok(())
     })
 })

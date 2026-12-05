@@ -1477,6 +1477,8 @@ The single-instance `.upsert_on(executor)` conflicts on the model's first `uniqu
 post.upsert_on(&pool).await?;
 ```
 
+On a conflict an `auto_now_add` column keeps its stored value, and `upsert` reads it back into `self`. On MySQL that costs one extra `SELECT` by PK.
+
 On MySQL, `upsert` on a model whose key Rust fills (`default_uuid_v7`) and which has a `unique_together` is refused with `ExecError::UpsertPkUnreadable` before it writes: on a conflict the row keeps its stored key, and MySQL cannot return it. Find the row by its unique fields and `save()` it, or `insert` a new one.
 
 To upsert on an arbitrary unique key, use the bulk helper — it takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
@@ -1523,7 +1525,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&mut *tx.lock().await?, &q)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
+Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&mut *tx.lock().await?, &q)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
 
 The [Transactions](transactions.md) guide covers `atomic` in full: what joins a block, failures per backend, isolation levels and settings (`atomic_with`), `get_or_create_tx` races, the `_on` forms, DDL and cancellation.
 
@@ -1718,6 +1720,9 @@ let posts: Vec<Post> = sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE comp
 sqlx::query("VACUUM").execute(db).await?;
 ```
 
+sqlx 0.9 takes a string literal as is. SQL text built at run time must be wrapped:
+`sqlx::query(sqlx::AssertSqlSafe(sql))`. Build only names into such text, and keep every value in a bind.
+
 For programmatic raw SQL within the **Rustango** query layer (tri-dialect; takes the SQL, a `Vec<SqlValue>` of binds, then the pool LAST, and returns `Vec<T>`). Its write twin takes the pool **first**: `raw_execute_pool(&pool, sql, binds)` returns the rows affected.
 
 ```rust
@@ -1825,14 +1830,15 @@ async fn handler(mut t: Tenant) -> Result<...> {
 }
 ```
 
-Schema-mode tenants share the registry pool but rely on a per-checkout
-`SET search_path`, so passing `&PgPool` would silently hit the wrong schema.
+Schema-mode tenants share the registry database, so passing the registry's
+`&PgPool` would silently hit the wrong schema.
 
-In database-per-tenant mode (SQLite, MySQL or Postgres, with a
-`DatabaseTenantContext`), take `TenantScope` for the ORM (or `Tenant<DB>` on
-SQLite and MySQL). Its `t.pool()` is the tenant's own pool, so every pool method works, writes
-included, and no connection is held until a query runs. The `DatabaseTenant`
-extractor's `t.conn()` takes the `_on` reads only.
+`t.pool()` is the tenant's own pool in both modes: a pool scoped to the
+tenant's schema in schema mode, the tenant's database in database mode
+(SQLite, MySQL or Postgres). Every pool method works on it, writes included.
+A handler that only uses the pool should take `TenantScope`, which holds no
+connection until a query runs. The `DatabaseTenant` extractor's `t.conn()`
+holds one connection and takes any `_on` method.
 
 For example `post.insert(t.pool())` and `Post::objects().count(t.pool())`;
 the `sqlite_tenant_demo` example does exactly this.

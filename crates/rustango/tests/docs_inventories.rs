@@ -380,3 +380,77 @@ fn the_documented_admin_and_brand_keys_are_the_settings_fields() {
         &env,
     );
 }
+
+// =====================================================================
+// `docs/models.md` — the full `#[rustango(...)]` attribute reference
+// =====================================================================
+
+/// Keys of `pub(crate) const <name>: &[&str]` in a derive source file.
+fn derive_keys(root: &Path, file: &str, name: &str) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let open = format!("pub(crate) const {name}: &[&str] = &[");
+    let keys: BTreeSet<String> = text
+        .lines()
+        .skip_while(|l| l.trim() != open)
+        .skip(1)
+        .take_while(|l| l.trim() != "];")
+        .filter_map(|l| l.trim().strip_prefix('"')?.split('"').next())
+        .map(str::to_owned)
+        .collect();
+    assert!(!keys.is_empty(), "parsed no keys out of `{name}` in {file}");
+    keys
+}
+
+/// Every key named in the first cell of the table rows under `heading`:
+/// each code span's leading identifier (`index(...)` is `index`).
+fn first_cell_keys(text: &str, heading: &str) -> BTreeSet<String> {
+    let level = heading.chars().take_while(|c| *c == '#').count();
+    let mut lines = text.lines().skip_while(|l| l.trim_end() != heading);
+    assert!(lines.next().is_some(), "heading `{heading}` not found");
+    lines
+        .take_while(|l| {
+            let hashes = l.chars().take_while(|c| *c == '#').count();
+            !(hashes > 0 && hashes <= level && l[hashes..].starts_with(' '))
+        })
+        .filter_map(|l| l.trim().strip_prefix('|')?.split('|').next())
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2).collect::<Vec<_>>())
+        .map(|span| {
+            span.chars()
+                .take_while(|c| is_ident(*c))
+                .collect::<String>()
+        })
+        .filter(|k| !k.is_empty() && k != "Attribute")
+        .collect()
+}
+
+/// The page calls this "every key the derive accepts": a key it lacks
+/// cannot be found, and one only the page has fails to compile.
+#[test]
+fn the_documented_model_attributes_are_the_ones_the_derive_accepts() {
+    let root = repo_root();
+    let page = std::fs::read_to_string(root.join("docs/models.md")).expect("read models.md");
+
+    let mut container = derive_keys(
+        &root,
+        "crates/rustango-macros/src/model/attrs/container.rs",
+        "CONTAINER_ATTR_KEYS",
+    );
+    // Still parsed, only to refuse it with a pointer to the replacement.
+    container.remove("manager");
+    assert_same(
+        "docs/models.md",
+        "model-level attribute",
+        &container,
+        &first_cell_keys(&page, "### Model-level (on the struct)"),
+    );
+    assert_same(
+        "docs/models.md",
+        "field-level attribute",
+        &derive_keys(
+            &root,
+            "crates/rustango-macros/src/model/attrs/field.rs",
+            "FIELD_ATTR_KEYS",
+        ),
+        &first_cell_keys(&page, "### Field-level (on a field)"),
+    );
+}
