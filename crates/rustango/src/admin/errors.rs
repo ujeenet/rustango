@@ -146,7 +146,7 @@ impl From<sqlx::Error> for AdminError {
         if let Some(table) = undefined_table_error(&e) {
             return Self::TableMissing { table };
         }
-        Self::Internal(e.to_string())
+        Self::Internal(crate::sql::driver_message(&e))
     }
 }
 

@@ -66,7 +66,7 @@ pub struct AuthUser {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
-    #[error(transparent)]
+    #[error("{}", crate::sql::driver_message(.0))]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),

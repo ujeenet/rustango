@@ -99,7 +99,9 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
+pub use error::{
+    driver_message, is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError,
+};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};

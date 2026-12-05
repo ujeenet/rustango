@@ -11,7 +11,7 @@ use crate::sql::sqlx;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum MigrateError {
-    #[error(transparent)]
+    #[error("{}", crate::sql::driver_message(.0))]
     Driver(#[from] sqlx::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),

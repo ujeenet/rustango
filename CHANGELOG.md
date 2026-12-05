@@ -43,6 +43,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Migrations engine v2: a ledger row whose plan a newer release wrote no longer breaks an older pod's boot or status mid-deploy; only resuming or rolling back that row is refused, naming the release to upgrade to.
 - Migrations engine v2: a ledger state a newer release added no longer breaks an older pod's boot; boot leaves that row alone with a warning (refusing if its own files would run past it), status marks it `[?]`, and rollback or prune over it is refused.
 - `rustango::migrate::make_data_migration`, `make_data_migration_in_scope` and `append_data_op` are no longer gated on the `postgres` feature.
+- PostgreSQL errors no longer end in ` at line N` (sqlx 0.9 added the server's source line); driver error text matches 0.8 again.
+- `cookbook_blog` passes its loaded settings to `Cli`, so `create-tenant` uses `[tenancy] apex_domain` from `config/default.toml`.
+- A SQLite or MySQL tenancy `runserver` given a URL for a backend the build lacks names the missing Cargo feature instead of timing out.
+- `dbmigrate --help` lists `apply --resume-forward`.
+- The operator console's new-tenant form capitalises the `Database` and `Skip` labels.
 
 ### Removed
 

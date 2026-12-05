@@ -43,7 +43,7 @@ pub enum TenancyError {
     Exec(#[from] rustango::sql::ExecError),
 
     /// SQL or pool-management failure (raw sqlx error).
-    #[error(transparent)]
+    #[error("{}", crate::sql::driver_message(.0))]
     Driver(#[from] sqlx::Error),
 
     /// I/O failure when writing user-facing output through the
