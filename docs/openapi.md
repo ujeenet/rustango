@@ -11,7 +11,7 @@ control, the same types let you hand-build any spec.
 
 > **Source:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) and
-> `ViewSet::openapi_paths` — behind the `openapi` feature (on by default; the
+> `ViewSet::openapi_paths` — behind the `openapi` feature (in `batteries`, not in the default set; the
 > viewer router also needs `admin`).
 >
 > **Runnable version:** every snippet below is copied from the tested

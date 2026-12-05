@@ -126,12 +126,13 @@ fn register_framework(tera: &mut Tera) {
     }
 }
 
-/// Tera 1's built-in `json_encode`; Tera 2 dropped it.
+/// Tera 1's built-in `json_encode` (Tera 2 dropped it), escaped for HTML and
+/// `<script>` so `| safe` output cannot close the element.
 fn register_json_encode(tera: &mut Tera) {
     tera.register_filter(
         "json_encode",
         |v: &tera::Value, _: tera::Kwargs, _: &tera::State| {
-            serde_json::to_string(v).map_err(tera::Error::message)
+            crate::text::json_for_html(v).map_err(tera::Error::message)
         },
     );
 }
@@ -376,6 +377,21 @@ mod tests {
         assert_eq!(out, "zetaalpha");
     }
 
+    /// `json_encode | safe` in a `<script>` cannot close it.
+    #[test]
+    fn json_encode_cannot_close_a_script_element() {
+        let mut ctx = tera::Context::new();
+        ctx.insert("x", "</script><img src=x onerror=alert(1)>&\u{2028}");
+        let mut tera = html_tera();
+        tera.add_raw_template("j", "<script>{{ x | json_encode | safe }}</script>")
+            .unwrap();
+        let out = tera.render("j", &ctx).unwrap();
+        assert_eq!(
+            out,
+            r#"<script>"\u003C/script\u003E\u003Cimg src=x onerror=alert(1)\u003E\u0026\u2028"</script>"#
+        );
+    }
+
     /// `json_encode` and `help_html` output is escaped unless `| safe`.
     #[test]
     fn native_filters_do_not_mark_output_safe() {
@@ -386,7 +402,7 @@ mod tests {
         tera.add_raw_template("h", "{{ x | help_html }}").unwrap();
         assert_eq!(
             tera.render("j", &ctx).unwrap(),
-            "&quot;&lt;script&gt;`&lt;b&gt;`&quot;"
+            "&quot;\\u003Cscript\\u003E`\\u003Cb\\u003E`&quot;"
         );
         assert_eq!(
             tera.render("h", &ctx).unwrap(),

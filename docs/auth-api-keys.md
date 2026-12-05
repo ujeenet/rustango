@@ -14,7 +14,7 @@ backend that stores keys and authenticates `Authorization: Bearer` requests.
 
 > **Source:** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
 > `split_token`, `ApiKeyError`) — the standalone helper, behind the `api_keys`
-> feature (on by default). The stored backend is
+> feature (in `batteries`, not in the default set). The stored backend is
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
 > `ensure_api_keys_table_pool`, `set_api_key_secret`) — behind the `tenancy`
 > feature.

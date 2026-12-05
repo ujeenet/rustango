@@ -98,6 +98,7 @@ pub fn register_filters(tera: &mut Tera) {
 /// - `{{ 2|pluralize:"es" }}` → `"es"`
 /// - `{{ 1|pluralize:"y,ies" }}` → `"y"`
 /// - `{{ 2|pluralize:"y,ies" }}` → `"ies"`
+/// - Tera's form also works: `{{ n | pluralize(singular="y", plural="ies") }}`
 ///
 /// A value that is neither a number nor a collection returns `""`
 /// rather than erroring, so a typo in a variable name does not break
@@ -107,10 +108,20 @@ fn pluralize(
     args: &HashMap<String, Value>,
 ) -> crate::templates::extensions::Result<Value> {
     let count = count_for_pluralize(value);
-    let suffix_arg = args
-        .get("suffix")
-        .or_else(|| args.values().next())
-        .and_then(Value::as_str)
+    let arg = |k: &str| args.get(k).and_then(Value::as_str);
+    // Tera's own form: `pluralize(singular="y", plural="ies")`.
+    if arg("singular").is_some() || arg("plural").is_some() {
+        let word = if count == 1 {
+            arg("singular").unwrap_or("")
+        } else {
+            arg("plural").unwrap_or("s")
+        };
+        return Ok(to_value(word)?);
+    }
+    // `suffix=`, else a lone argument under any name (positional shapes).
+    let lone = (args.len() == 1).then(|| args.values().next()).flatten();
+    let suffix_arg = arg("suffix")
+        .or_else(|| lone.and_then(Value::as_str))
         .unwrap_or("s");
     Ok(to_value(crate::text::pluralize(count, suffix_arg))?)
 }
@@ -1262,6 +1273,18 @@ mod tests {
         let mut m = HashMap::new();
         m.insert("0".to_owned(), v);
         m
+    }
+
+    /// Tera's `singular=` / `plural=` form keeps working with ours registered.
+    #[test]
+    fn pluralize_takes_teras_singular_and_plural() {
+        let mut m = HashMap::new();
+        m.insert("singular".to_owned(), json!("y"));
+        m.insert("plural".to_owned(), json!("ies"));
+        assert_eq!(pluralize(&json!(1), &m).unwrap(), json!("y"));
+        assert_eq!(pluralize(&json!(2), &m).unwrap(), json!("ies"));
+        m.remove("singular");
+        assert_eq!(pluralize(&json!(1), &m).unwrap(), json!(""));
     }
 
     #[test]

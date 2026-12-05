@@ -330,6 +330,13 @@ pub trait TenantDb: Database + sealed::Sealed {
     fn connect_registry(
         url: &str,
     ) -> impl std::future::Future<Output = Result<sqlx::Pool<Self>, crate::sql::PoolError>> + Send;
+
+    /// Connect options for a tenant database `url`, with the same per-backend
+    /// setup as the registry (the MySQL connection collation).
+    #[doc(hidden)]
+    fn connect_options(
+        url: &str,
+    ) -> Result<<Self::Connection as sqlx::Connection>::Options, sqlx::Error>;
 }
 
 /// [`TenantDb::SchemaPool`] off Postgres: no value exists, so a MySQL or
@@ -368,7 +375,7 @@ fn schema(p: TenantPool<Postgres>) {
 pub enum NoSchemaPool {}
 
 macro_rules! tenant_db {
-    ($feature:literal, $db:ty, $schema:ty, $connect:ident) => {
+    ($feature:literal, $db:ty, $schema:ty, $connect:ident, $options:path) => {
         #[cfg(feature = $feature)]
         impl sealed::Sealed for $db {}
 
@@ -386,12 +393,40 @@ macro_rules! tenant_db {
                    + Send {
                 crate::sql::Pool::$connect(url)
             }
+
+            fn connect_options(
+                url: &str,
+            ) -> Result<<Self::Connection as sqlx::Connection>::Options, sqlx::Error> {
+                $options(url)
+            }
         }
     };
 }
-tenant_db!("postgres", sqlx::Postgres, RegistryPool, connect_postgres);
-tenant_db!("mysql", sqlx::MySql, NoSchemaPool, connect_mysql);
-tenant_db!("sqlite", sqlx::Sqlite, NoSchemaPool, connect_sqlite);
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn parse_options<O: std::str::FromStr<Err = sqlx::Error>>(url: &str) -> Result<O, sqlx::Error> {
+    url.parse()
+}
+tenant_db!(
+    "postgres",
+    sqlx::Postgres,
+    RegistryPool,
+    connect_postgres,
+    parse_options
+);
+tenant_db!(
+    "mysql",
+    sqlx::MySql,
+    NoSchemaPool,
+    connect_mysql,
+    crate::sql::mysql_connect_options
+);
+tenant_db!(
+    "sqlite",
+    sqlx::Sqlite,
+    NoSchemaPool,
+    connect_sqlite,
+    parse_options
+);
 
 /// The registry pool a schema-mode [`TenantPool`] rides on. Opaque: the
 /// framework builds and reads it, app code only sees the schema name.
@@ -459,7 +494,7 @@ impl TenantPool<sqlx::Postgres> {
     /// registry, not the tenant. Database mode returns the tenant pool.
     #[deprecated(
         since = "0.80.0",
-        note = "schema mode returns the registry pool; use `TenantPools::acquire`, or `database()` for a database-mode tenant"
+        note = "schema mode returns the registry pool; use `TenantPools::acquire`, or `database()` for a database-mode tenant; removed in 1.0.0"
     )]
     #[must_use]
     pub fn pool(&self) -> &PgPool {
@@ -2701,14 +2736,14 @@ pub(crate) fn tenant_pool_options<DB: Database>(
 /// keepalive / lifetime settings from `config`. Generic over the
 /// backend — uses sqlx's generic `PoolOptions<DB>` so PG / MySQL /
 /// SQLite all build through the same code path.
-pub(crate) async fn build_database_pool<DB: Database>(
+pub(crate) async fn build_database_pool<DB: TenantDb>(
     url: &str,
     config: &TenantPoolsConfig,
     min: u32,
 ) -> Result<sqlx::Pool<DB>, TenancyError> {
     let opts = tenant_pool_options::<DB>(config, config.database_pool_max_connections, min);
     let url = ensure_sqlite_creates(url);
-    Ok(opts.connect(&url).await?)
+    Ok(opts.connect_with(DB::connect_options(&url)?).await?)
 }
 
 /// `url` with its `mode=` replaced by `rw`: open an existing file, never make one.
@@ -3001,6 +3036,14 @@ fn reset_pg_registry_conn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tenant pools connect with the registry's MySQL options (collation included).
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_tenant_pools_get_the_connection_collation() {
+        let o = <sqlx::MySql as TenantDb>::connect_options("mysql://u@h/d").unwrap();
+        assert_eq!(o.get_collation(), Some("utf8mb4_unicode_ci"));
+    }
 
     /// A SQLite registry opens through the framework: a missing file is
     /// created, the journal is WAL and the pool takes `[database]` tuning.

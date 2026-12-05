@@ -13,7 +13,7 @@ router.
 > `axum::middleware::from_fn`. Built-ins live across `rustango::{middleware::access_log,
 > rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`, plus
 > `rustango::forms::csrf` (the `csrf` feature) and `rustango::i18n`
-> (`middleware::LocaleMiddleware`, `timezone`). Most are on by default.
+> (`middleware::LocaleMiddleware`, `timezone`). Most come with `batteries`.
 >
 > **Runnable version:** every snippet below is copied from the tested example
 > at `crates/rustango/examples/getting_started_blog/tests/middleware.rs`

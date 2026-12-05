@@ -172,7 +172,7 @@ nothing hits the database until you `fetch` it.
 
 **Feature flag** — an on/off switch, set in `Cargo.toml`, that includes or
 excludes a chunk of the framework at build time. It lets you keep your app small
-by compiling only what you use. Most features are on by default.
+by compiling only what you use. The default set is small; `batteries` turns on the rest.
 
 **Reverse (a URL)** — build a URL from its name instead of typing the path, so
 renaming a path does not break links. See [URL names & reverse](urls.md).

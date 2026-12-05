@@ -992,6 +992,10 @@ pub(crate) async fn drift_lines(
     target: Target,
 ) -> Result<Option<Vec<String>>, MigrateError> {
     let rows = super::ledger::Ledger::default_names().rows(pool).await?;
+    // A row a newer release wrote may be applied: without it drift is guesswork.
+    for r in &rows {
+        r.known_state()?;
+    }
     let applied: Vec<&super::ledger::Row> = rows
         .iter()
         .filter(|r| r.state == super::ledger::RowState::Applied)

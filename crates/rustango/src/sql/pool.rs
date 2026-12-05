@@ -1023,7 +1023,7 @@ mod without_database_tests {
 const MYSQL_CONNECTION_COLLATION: &str = "utf8mb4_unicode_ci";
 
 /// MySQL options from `url`, with [`MYSQL_CONNECTION_COLLATION`] unless the
-/// URL names a `collation`. Every MySQL pool the crate builds goes through it.
+/// URL names a `collation` or a charset other than utf8mb4 (that keeps its default). Every MySQL pool the crate builds goes through it.
 ///
 /// # Errors
 /// The driver's parse error.
@@ -1032,9 +1032,10 @@ pub(crate) fn mysql_connect_options(
     url: &str,
 ) -> Result<sqlx::mysql::MySqlConnectOptions, sqlx::Error> {
     let opts: sqlx::mysql::MySqlConnectOptions = url.parse()?;
+    let utf8mb4 = opts.get_charset().eq_ignore_ascii_case("utf8mb4");
     Ok(match opts.get_collation() {
-        Some(_) => opts,
-        None => opts.collation(MYSQL_CONNECTION_COLLATION),
+        None if utf8mb4 => opts.collation(MYSQL_CONNECTION_COLLATION),
+        _ => opts,
     })
 }
 
@@ -1626,6 +1627,9 @@ mod tests {
         assert_eq!(o.get_collation(), Some("utf8mb4_unicode_ci"));
         let o = mysql_connect_options("mysql://u@h/d?collation=utf8mb4_bin").unwrap();
         assert_eq!(o.get_collation(), Some("utf8mb4_bin"));
+        // Another charset keeps its own default collation (utf8mb4_unicode_ci would be refused).
+        let o = mysql_connect_options("mysql://u@h/d?charset=latin1").unwrap();
+        assert_eq!(o.get_collation(), None);
     }
 
     #[tokio::test]

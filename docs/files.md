@@ -16,7 +16,7 @@ once against the trait; switch from local disk to S3 with a one-line change.
 > `s3::S3Storage`, `azure::AzureBlobStorage`, `StorageRegistry`, `BoxedStorage`), `rustango::storage::uploads` (`save_uploads`,
 > `UploadConfig`, `sanitize_filename`), and `rustango::media`
 > (`Media`, `MediaManager`) — behind the `storage` / `uploads` / `storage-s3` /
-> `storage-azure` / `media` features (all on by default).
+> `storage-azure` / `media` features (all in `batteries`, not in the default set).
 >
 > **Runnable version:** the Storage + upload-guard snippets are copied from
 > [`files_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/files_doc.rs)

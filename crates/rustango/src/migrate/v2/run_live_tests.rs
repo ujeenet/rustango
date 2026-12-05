@@ -1953,6 +1953,12 @@ async fn a_newer_state_is_left_alone_and_refused(b: B) {
         "{e}"
     );
     assert!(dir.join("0001_author.json").exists(), "pruned over it");
+    // Drift can't be judged without that row: refused, not reported as drift.
+    let e = super::super::cli::drift_lines(pool, Target::Tenant)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("9.9.0") && e.contains("upgrade"), "{e}");
     // A file of this release still to run: refused, nothing runs.
     let nick = json!([{"op": "add_column", "v": 1, "table": "rv_author",
         "column": {"column": "nick", "ty": "string", "max_length": 20, "nullable": true}}]);
