@@ -262,10 +262,11 @@ pub enum MediaError {
     #[error(transparent)]
     Storage(#[from] StorageError),
     #[error("{}", crate::sql::driver_message(.0))]
-    Db(#[from] sqlx::Error),
+    Db(sqlx::Error),
     #[error("{0}")]
     Other(String),
 }
+crate::sql::from_driver!(MediaError, Db);
 
 impl From<crate::sql::UnsavedRow> for MediaError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

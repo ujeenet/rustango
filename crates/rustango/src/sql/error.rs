@@ -243,14 +243,34 @@ pub enum SqlError {
     SetOpOrderOutsideProjection { column: &'static str },
 }
 
-/// Formats a driver error as sqlx 0.8 did. sqlx-postgres 0.9 appends
-/// ` at line N` (a server source line) to database errors.
+/// Formats a driver error as sqlx 0.8 did: sqlx-postgres 0.9 appends
+/// ` at line N` (a server source line) to database errors; only that suffix goes.
 pub(crate) fn driver_message(e: &sqlx::Error) -> String {
-    match e {
-        sqlx::Error::Database(db) => format!("error returned from database: {}", db.message()),
-        other => other.to_string(),
+    if let sqlx::Error::Database(db) = e {
+        let (full, msg) = (db.to_string(), db.message());
+        let pg_line = full
+            .strip_prefix(msg)
+            .and_then(|r| r.strip_prefix(" at line "))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if pg_line {
+            return format!("error returned from database: {msg}");
+        }
     }
+    e.to_string()
 }
+
+/// `From<sqlx::Error>` for a variant shown with [`driver_message`]. Not `#[from]`:
+/// that would make the sqlx error a `source()` and print its text twice.
+macro_rules! from_driver {
+    ($t:ty, $v:ident) => {
+        impl From<$crate::sql::sqlx::Error> for $t {
+            fn from(e: $crate::sql::sqlx::Error) -> Self {
+                Self::$v(e)
+            }
+        }
+    };
+}
+pub(crate) use from_driver;
 
 /// Raised while compiling, writing, or executing a query end-to-end.
 #[derive(Debug, thiserror::Error)]
@@ -263,7 +283,7 @@ pub enum ExecError {
     Sql(#[from] SqlError),
 
     #[error("{}", driver_message(.0))]
-    Driver(#[from] sqlx::Error),
+    Driver(sqlx::Error),
 
     /// A temporary-table operation refused; see [`super::TempConn`].
     #[error(transparent)]
@@ -441,6 +461,7 @@ pub enum ExecError {
         count: usize,
     },
 }
+from_driver!(ExecError, Driver);
 
 impl From<super::auto::UnsavedRow> for ExecError {
     fn from(e: super::auto::UnsavedRow) -> Self {
@@ -960,6 +981,39 @@ mod driver_message_tests {
         }
     }
 
+    /// MySQL-style text: its code stays, nothing is stripped.
+    #[derive(Debug)]
+    struct FakeMy;
+    impl std::fmt::Display for FakeMy {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("1093 (HY000): can't specify target table")
+        }
+    }
+    impl std::error::Error for FakeMy {}
+    impl sqlx::error::DatabaseError for FakeMy {
+        fn message(&self) -> &str {
+            "can't specify target table"
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn other_database_errors_keep_their_text() {
+        let e = ExecError::from(sqlx::Error::Database(Box::new(FakeMy)));
+        assert!(e.to_string().contains("1093 (HY000)"), "{e}");
+    }
+
     #[test]
     fn database_errors_drop_the_server_source_line() {
         let e = ExecError::from(sqlx::Error::Database(Box::new(Fake)));
@@ -967,7 +1021,10 @@ mod driver_message_tests {
             e.to_string(),
             "error returned from database: violates foreign key constraint \"fk\""
         );
-        assert!(e.source().is_some(), "source() must still reach sqlx");
+        assert!(
+            e.source().is_none(),
+            "the text is shown; a source would print it twice"
+        );
         let m = crate::migrate::MigrateError::from(sqlx::Error::Database(Box::new(Fake)));
         assert!(!m.to_string().contains(" at line "));
     }

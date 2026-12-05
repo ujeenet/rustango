@@ -12,7 +12,7 @@ use crate::sql::sqlx;
 #[non_exhaustive]
 pub enum MigrateError {
     #[error("{}", crate::sql::driver_message(.0))]
-    Driver(#[from] sqlx::Error),
+    Driver(sqlx::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -142,6 +142,7 @@ pub enum MigrateError {
         server: String,
     },
 }
+crate::sql::from_driver!(MigrateError, Driver);
 
 impl From<crate::sql::UnsavedRow> for MigrateError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

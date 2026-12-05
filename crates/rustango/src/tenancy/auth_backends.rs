@@ -67,7 +67,7 @@ pub struct AuthUser {
 #[non_exhaustive]
 pub enum AuthError {
     #[error("{}", crate::sql::driver_message(.0))]
-    Database(#[from] sqlx::Error),
+    Database(sqlx::Error),
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     #[error("token is malformed or expired")]
@@ -78,6 +78,7 @@ pub enum AuthError {
     #[error("login refused: {0:?}")]
     Refused(crate::auth::login_throttle::LoginRefused),
 }
+crate::sql::from_driver!(AuthError, Database);
 
 impl From<crate::sql::UnsavedRow> for AuthError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

@@ -44,7 +44,7 @@ pub enum TenancyError {
 
     /// SQL or pool-management failure (raw sqlx error).
     #[error("{}", crate::sql::driver_message(.0))]
-    Driver(#[from] sqlx::Error),
+    Driver(sqlx::Error),
 
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
@@ -74,6 +74,7 @@ pub enum TenancyError {
     #[error("tenant `{slug}` is in maintenance: its migrations must be run")]
     Maintenance { slug: String },
 }
+crate::sql::from_driver!(TenancyError, Driver);
 
 /// A storage mode or backend name that names no variant.
 impl From<crate::core::UnknownVariant> for TenancyError {

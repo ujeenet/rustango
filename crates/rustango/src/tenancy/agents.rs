@@ -141,10 +141,11 @@ pub enum AgentError {
     #[error(transparent)]
     Db(#[from] ExecError),
     #[error("{}", crate::sql::driver_message(.0))]
-    Driver(#[from] sqlx::Error),
+    Driver(sqlx::Error),
     #[error(transparent)]
     Tenancy(#[from] super::error::TenancyError),
 }
+crate::sql::from_driver!(AgentError, Driver);
 
 /// Generate a fresh `prefix.secret` credential: returns
 /// `(full_token, prefix, secret_hash)`. Mirrors
