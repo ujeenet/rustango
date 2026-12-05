@@ -2118,7 +2118,6 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
 #[cfg(all(feature = "tenancy", not(feature = "postgres")))]
 async fn env_registry(
 ) -> Result<(sqlx::Pool<crate::tenancy::DefaultTenantDb>, String), Box<dyn std::error::Error>> {
-    use crate::tenancy::TenantDb as _;
     let url = crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
         format!(
             "{e} — sqlite/mysql tenancy projects need an explicit registry URL \
@@ -2127,8 +2126,33 @@ async fn env_registry(
         )
         .into()
     })?;
-    let registry = crate::tenancy::DefaultTenantDb::connect_registry(&url).await?;
+    let registry = registry_at(&url).await?;
     Ok((registry, url))
+}
+
+/// The registry pool at `url`. The typed connect skips the scheme dispatch, so a URL
+/// for a backend this build lacks would time out; the dispatcher names the feature.
+#[cfg(all(feature = "tenancy", not(feature = "postgres")))]
+async fn registry_at(
+    url: &str,
+) -> Result<sqlx::Pool<crate::tenancy::DefaultTenantDb>, Box<dyn std::error::Error>> {
+    use crate::tenancy::TenantDb as _;
+    open_registry(url, true).await?;
+    Ok(crate::tenancy::DefaultTenantDb::connect_registry(url).await?)
+}
+
+#[cfg(all(test, feature = "tenancy", not(feature = "postgres")))]
+mod registry_scheme_tests {
+    #[tokio::test]
+    async fn a_url_for_a_backend_this_build_lacks_names_the_feature() {
+        let err = super::registry_at("postgres://u:p@127.0.0.1:1/db")
+            .await
+            .expect_err("no postgres feature");
+        assert!(
+            err.to_string().contains("`postgres` Cargo feature"),
+            "{err}"
+        );
+    }
 }
 
 impl Default for Cli {
