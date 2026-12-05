@@ -245,7 +245,7 @@ pub enum SqlError {
 
 /// Formats a driver error as sqlx 0.8 did. sqlx-postgres 0.9 appends
 /// ` at line N` (a server source line) to database errors.
-pub fn driver_message(e: &sqlx::Error) -> String {
+pub(crate) fn driver_message(e: &sqlx::Error) -> String {
     match e {
         sqlx::Error::Database(db) => format!("error returned from database: {}", db.message()),
         other => other.to_string(),
