@@ -1557,10 +1557,10 @@ jobs:
       # against a real database. `--test-threads=1`: the setup helper
       # truncates the shared media tables, so they must not overlap.
       - run: >-
-          cargo nextest run --profile live -p rustango --features postgres,media,testkit
+          cargo nextest run --profile live -p rustango --features postgres,media,storage-s3,testkit
           --test media_live
       - run: >-
-          cargo nextest run --profile live -p rustango --features postgres,media,testkit
+          cargo nextest run --profile live -p rustango --features postgres,media,storage-s3,testkit
           --test media_collections_tags_live
 
   # v0.41 MySQL parity — the marketing claim is tri-dialect end-to-end
