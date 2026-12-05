@@ -297,7 +297,10 @@ mod sqlite_live {
         let cts = "INSERT INTO rustango_content_types (id, app_label, model_name, \"table\") \
                    VALUES (1, 'rmg', 'article', 'rmg_article'), (99, 'rmg', 'other', 'rmg_other')";
         for stmt in std::iter::once(cts.to_owned()).chain(seed_sql(1, 99)) {
-            sqlx::query(&stmt).execute(&p).await.expect(&stmt);
+            rustango::testkit::sql::query(&stmt)
+                .execute(&p)
+                .await
+                .expect(&stmt);
         }
         p.into()
     }
@@ -340,7 +343,10 @@ mod pg_live {
         let pool: Pool = pg.clone().into();
         let (article, other) = seed_content_types(&pool).await;
         for stmt in seed_sql(article, other) {
-            sqlx::query(&stmt).execute(&pg).await.expect(&stmt);
+            rustango::testkit::sql::query(&stmt)
+                .execute(&pg)
+                .await
+                .expect(&stmt);
         }
         assert_relations(&pool).await;
         content_types_still_take_auto_ids(&pool).await;
@@ -379,7 +385,10 @@ mod my_live {
         let pool: Pool = my.clone().into();
         let (article, other) = seed_content_types(&pool).await;
         for stmt in seed_sql(article, other) {
-            sqlx::query(&stmt).execute(&my).await.expect(&stmt);
+            rustango::testkit::sql::query(&stmt)
+                .execute(&my)
+                .await
+                .expect(&stmt);
         }
         assert_relations(&pool).await;
         content_types_still_take_auto_ids(&pool).await;

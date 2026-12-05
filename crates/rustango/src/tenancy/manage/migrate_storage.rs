@@ -586,7 +586,7 @@ impl MoveCtx<'_> {
                 )));
             };
             let drop = s.drop_sql(crate::tenancy::SchemaDrop::IfExistsCascade);
-            crate::sql::sqlx::query(&drop)
+            crate::sql::audited::query(drop)
                 .execute(self.pools.registry())
                 .await?;
             return Err(TenancyError::Validation(format!(
@@ -849,7 +849,7 @@ async fn fetch_extensions(
     sql: &str,
     bind: &str,
 ) -> Result<Vec<Extension>, TenancyError> {
-    let rows: Vec<(String, String, bool)> = crate::sql::sqlx::query_as(sql)
+    let rows: Vec<(String, String, bool)> = crate::sql::audited::query_as(sql.to_owned())
         .bind(bind)
         .fetch_all(pool)
         .await?;
@@ -1110,7 +1110,7 @@ async fn run_into_schema(
         .map_or(0, |d| d.as_nanos());
     let staging = format!("rustango_stage_{nanos}");
     let quoted = crate::sql::Postgres.quote_ident(&staging);
-    crate::sql::sqlx::query(&format!("CREATE DATABASE {quoted}"))
+    crate::sql::audited::query(format!("CREATE DATABASE {quoted}"))
         .execute(registry)
         .await?;
     let stage = target.database(&staging);
@@ -1124,7 +1124,7 @@ async fn run_into_schema(
             pg_dump_to_psql(&stage, Some(&plan.schema), &[], target, &before, &[]).await
         })
         .await;
-    let dropped = crate::sql::sqlx::query(&format!("DROP DATABASE {quoted} WITH (FORCE)"))
+    let dropped = crate::sql::audited::query(format!("DROP DATABASE {quoted} WITH (FORCE)"))
         .execute(registry)
         .await;
     moved?;
@@ -1312,7 +1312,7 @@ async fn smoke_check(target_url: &str, target_schema: Option<&str>) -> Result<()
         "SELECT 1 FROM {}.rustango_users LIMIT 1",
         crate::sql::Postgres.quote_ident(target_schema.unwrap_or("public"))
     );
-    let res = crate::sql::sqlx::query(&stmt).fetch_optional(&pool).await;
+    let res = crate::sql::audited::query(stmt).fetch_optional(&pool).await;
     pool.close().await;
     res?;
     Ok(())

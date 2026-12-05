@@ -17,6 +17,7 @@ use super::error::TenancyError;
 use super::pools::TenantPools;
 use super::session::SessionSecret;
 use crate::core::tenant::Org;
+use crate::tenancy::TenantDb;
 
 /// `rustango_users.username` is at most this long.
 const USERNAME_MAX: usize = 64;
@@ -373,14 +374,11 @@ pub(crate) fn signed_link(query: &str) -> String {
 ///
 /// A resumed run reuses the superuser an earlier run made for the same
 /// admin; any other existing superuser refuses, so a resume never adds one.
-pub(crate) async fn create<DB: sqlx::Database>(
+pub(crate) async fn create<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     admin: &FirstAdmin,
-) -> Result<CreatedAdmin, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<CreatedAdmin, TenancyError> {
     let pool = pools.operator_pool_dyn(org).await?.0;
     let taken: Vec<User> = User::objects()
         .where_(User::username.eq(admin.username.clone()))
@@ -474,15 +472,12 @@ async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
 ///
 /// # Errors
 /// No such user, or a driver failure.
-pub async fn hand_over_user<DB: sqlx::Database>(
+pub async fn hand_over_user<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     username: &str,
     handover: &FirstAdminHandover,
-) -> Result<Handover, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Handover, TenancyError> {
     let pool = pools.operator_pool_dyn(org).await?.0;
     let user = User::objects()
         .where_(User::username.eq(username.to_owned()))

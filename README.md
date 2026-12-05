@@ -24,16 +24,16 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 ```toml
 [dependencies]
 # Postgres (default)
-rustango = "0.80"
+rustango = "0.90"
 
 # SQLite — file-backed or in-memory
-rustango = { version = "0.80", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
+rustango = { version = "0.90", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
 
 # MySQL 8+
-rustango = { version = "0.80", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
+rustango = { version = "0.90", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
 ```
 
-Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.80" }` needs no extra wiring.
+Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.90" }` needs no extra wiring.
 
 **Moving between versions?** Rustango is `0.x`, so a minor bump is allowed to break things and several have. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) has the per-version notes and a checklist — including the two that bite regardless of version: a session secret that can stop a booting app, and a generated system migration that has to reach production.
 
@@ -306,8 +306,9 @@ A `TestClient` drives the router as a tower service (no socket), a `RequestFacto
 Always on: the ORM, the query builder, the SQL layer and migrations.
 Everything else is a cargo feature.
 
-`default = ["postgres", "batteries"]` turns on most of the list below.
-The ones it does not, opt in by name: `mysql`, `sqlite`, `tenancy`,
+`default` is `postgres` plus the ORM, admin, config, serializers, `manage`,
+`runserver`, template views and email. `features = ["batteries"]` turns on
+the rest of the list below except the ones you opt into by name: `mysql`, `sqlite`, `tenancy`,
 `csrf`, `sso`, `admin-sso`, `passkey`, `cache-redis`, `cache-page`,
 `email-smtp`, `mcp`, `testkit` and `test_utils`.
 

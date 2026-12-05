@@ -233,7 +233,7 @@ fn checkpoint(
     let hash = State::from_doc(doc.clone()).hash(&mut HashMemo::default());
     let legacy = prior.last().map_or("", |m| m.name.as_str());
     Ok(json!({
-        "engine": 2, "format": 1, "kind": "checkpoint", "id": id, "app": app,
+        "engine": 2, "format": super::format::FORMAT, "kind": "checkpoint", "id": id, "app": app,
         "target": target, "parents": [],
         "base": {"legacy": legacy, "state_sha256": hash},
         "state": doc,

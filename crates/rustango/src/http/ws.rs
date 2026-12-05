@@ -76,6 +76,7 @@ pub struct WsHub<T: Clone + Send + 'static> {
 
 /// Per-connection tuning knobs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct WsConfig {
     /// How often to send a `Ping` frame, busy or idle. A peer silent for a
     /// whole interval after a ping is closed. A send may take the larger of
@@ -90,6 +91,12 @@ pub struct WsConfig {
     /// message is buffered; a bare `on_upgrade` checks it afterwards.
     pub max_message_bytes: usize,
 }
+
+with_setters!(WsConfig {
+    with_keepalive => keepalive: Duration,
+    with_on_message => on_message: Option<fn(&str) -> Option<String>>,
+    with_max_message_bytes => max_message_bytes: usize,
+});
 
 impl Default for WsConfig {
     fn default() -> Self {
@@ -540,6 +547,14 @@ mod tests {
 
     /// Serve `hub` at `/ws` on a loopback port.
     async fn serve(hub: WsHub<String>) -> std::net::SocketAddr {
+        serve_on(
+            hub,
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        )
+    }
+
+    /// [`serve`] on `listener`.
+    fn serve_on(hub: WsHub<String>, listener: tokio::net::TcpListener) -> std::net::SocketAddr {
         let app = axum::Router::new().route(
             "/ws",
             axum::routing::get(
@@ -549,7 +564,6 @@ mod tests {
                 },
             ),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
@@ -594,8 +608,15 @@ mod tests {
         addr: std::net::SocketAddr,
         extra: &str,
     ) -> (Vec<u8>, tokio::net::TcpStream) {
+        handshake_on(tokio::net::TcpStream::connect(addr).await.unwrap(), extra).await
+    }
+
+    /// [`handshake_with`] over an already connected `tcp`.
+    async fn handshake_on(
+        mut tcp: tokio::net::TcpStream,
+        extra: &str,
+    ) -> (Vec<u8>, tokio::net::TcpStream) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         let req = format!(
             "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
@@ -797,16 +818,31 @@ mod tests {
         const PING: u8 = 0x9;
         let keepalive = Duration::from_millis(600);
         let hub = WsHub::new(EventBus::<String>::new(64)).keepalive(keepalive);
-        let (mut read, mut write) = open(hub.clone()).await.into_split();
+        // Small fixed buffers on both ends (accepted sockets inherit the listener's):
+        // a short flood blocks the send, and 16 runs stay light enough for a 2-CPU runner.
+        let small = || {
+            let s = tokio::net::TcpSocket::new_v4().unwrap();
+            s.set_send_buffer_size(16 * 1024).unwrap();
+            s.set_recv_buffer_size(16 * 1024).unwrap();
+            s
+        };
+        let listener = small();
+        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = serve_on(hub.clone(), listener.listen(16).unwrap());
+        let (head, tcp) = handshake_on(small().connect(addr).await.unwrap(), "").await;
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        let (mut read, mut write) = tcp.into_split();
         // Wait for the first ping: the server now awaits a reply.
         while read_frame(&mut read).await.expect("the first ping").0 != PING {}
         let pinged = tokio::time::Instant::now();
-        // Block the server in a send and queue the pong behind it.
-        // 15 MiB, past what loopback buffers hold on Linux and macOS; under the bus's 64.
-        let big = "y".repeat(256 * 1024);
+        // Block the server in a send, then queue the pong behind it; sent at once,
+        // the server could read it between its first sends and skip the race.
+        // 1.9 MiB, far past the small buffers; under the bus's 64.
+        let big = "y".repeat(32 * 1024);
         for _ in 0..60 {
             hub.broadcast(big.clone());
         }
+        tokio::time::sleep_until(pinged + keepalive / 2).await;
         write.write_all(&PONG).await.unwrap();
         // The next tick is due one keepalive after the ping; a longer wait only
         // makes it more overdue, so a slow runner cannot undo the setup.

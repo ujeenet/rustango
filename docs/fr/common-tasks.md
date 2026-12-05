@@ -24,7 +24,7 @@ venir) ».
 | Envoyer un e-mail | Construisez un `Email`, choisissez un mailer et appelez `email.send(&mailer)`. | [Envoyer des e-mails](email.md#étape-1--construire-un-e-mail) |
 | Lancer une tâche d'arrière-plan | Implémentez `Job`, enregistrez-la sur une file, démarrez la file et appelez `dispatch` depuis un handler. | [Tâches d'arrière-plan](jobs.md#étape-1--définir-une-tâche) |
 | Tester une vue | Enveloppez votre routeur dans un `TestClient` et envoyez des requêtes dans le processus, sans serveur. | [Tests](testing.md#étape-1--pilotez-votre-application-avec-testclient) |
-| Déployer | Définissez `RUSTANGO_ENV=prod`, lancez `migrate` et `check --deploy`, puis compilez avec `cargo build --release`. | [Bien démarrer, étape 18](getting-started.md#étape-18--déployer-en-production) · [Auditer avant de déployer](security.md#auditer-avant-de-déployer) |
+| Déployer | Définissez `RUSTANGO_ENV=prod`, lancez `dbmigrate apply` et `check --deploy`, puis compilez avec `cargo build --release`. | [Bien démarrer, étape 18](getting-started.md#étape-18--déployer-en-production) · [Auditer avant de déployer](security.md#auditer-avant-de-déployer) |
 
 ## Plus de recettes : le livre de recettes
 

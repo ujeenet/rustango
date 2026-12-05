@@ -7,10 +7,11 @@ use cookbook_blog::{apps, settings};
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
-    let _settings = settings::load()?;
+    let settings = settings::load()?;
 
     rustango::manage::Cli::new()
         .tenancy()
+        .with_settings(&settings)
         .api(apps::api())
         .migrations_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
         .run()

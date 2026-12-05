@@ -95,7 +95,7 @@ fn write_dir(mig: &Migration) -> PathBuf {
 
 async fn ledger_has(pool: &Pool, name: &str) -> bool {
     let sq = pool.as_sqlite().expect("sqlite pool");
-    let count: i64 = sqlx::query(&format!(
+    let count: i64 = rustango::testkit::sql::query(&format!(
         "SELECT COUNT(*) AS c FROM {LEDGER} WHERE name = ?"
     ))
     .bind(name)
@@ -130,13 +130,13 @@ async fn fake_initial_records_without_running_when_table_exists() {
 
     // Simulate the old `ensure_table` era: the table already exists, with data.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE {table} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "INSERT INTO {table} (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(sq)
@@ -153,12 +153,13 @@ async fn fake_initial_records_without_running_when_table_exists() {
     );
 
     // The pre-existing row survived — the CREATE never ran and no data was lost.
-    let note: String = sqlx::query(&format!("SELECT note FROM {table} WHERE id = 1"))
-        .fetch_one(sq)
-        .await
-        .unwrap()
-        .try_get("note")
-        .unwrap();
+    let note: String =
+        rustango::testkit::sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
+            .fetch_one(sq)
+            .await
+            .unwrap()
+            .try_get("note")
+            .unwrap();
     assert_eq!(note, "pre-existing");
 
     // Idempotent: a second run is a no-op (already in ledger).
@@ -192,7 +193,7 @@ async fn fake_initial_creates_normally_when_table_absent() {
 
     // The table was actually created (a real INSERT works).
     let sq = pool.as_sqlite().expect("sqlite pool");
-    sqlx::query(&format!("INSERT INTO {table} (id) VALUES (1)"))
+    rustango::testkit::sql::query(&format!("INSERT INTO {table} (id) VALUES (1)"))
         .execute(sq)
         .await
         .expect("table should have been created by the runner");
@@ -224,13 +225,13 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
 
     // Only t1 pre-exists, and it holds data that must survive.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE {t1} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    sqlx::query(&format!("INSERT INTO {t1} (id, note) VALUES (1, 'kept')"))
+    rustango::testkit::sql::query(&format!("INSERT INTO {t1} (id, note) VALUES (1, 'kept')"))
         .execute(sq)
         .await
         .unwrap();
@@ -242,17 +243,18 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
     assert!(ledger_has(&pool, name).await);
 
     // t2 was actually created...
-    sqlx::query(&format!("INSERT INTO {t2} (id) VALUES (1)"))
+    rustango::testkit::sql::query(&format!("INSERT INTO {t2} (id) VALUES (1)"))
         .execute(sq)
         .await
         .expect("the missing table must have been created");
     // ...and t1's data was left untouched.
-    let note: String = sqlx::query(&format!("SELECT note FROM {t1} WHERE id = 1"))
-        .fetch_one(sq)
-        .await
-        .unwrap()
-        .try_get("note")
-        .unwrap();
+    let note: String =
+        rustango::testkit::sql::query(&format!("SELECT note FROM {t1} WHERE id = 1"))
+            .fetch_one(sq)
+            .await
+            .unwrap()
+            .try_get("note")
+            .unwrap();
     assert_eq!(note, "kept");
 
     cleanup(pool, &path, &dir);
@@ -291,13 +293,13 @@ async fn fake_initial_handles_create_table_plus_indexes() {
 
     // Pre-existing (ensure_table-era) table with data.
     let sq = pool.as_sqlite().expect("sqlite pool");
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "CREATE TABLE {table} (id INTEGER PRIMARY KEY, note TEXT)"
     ))
     .execute(sq)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         "INSERT INTO {table} (id, note) VALUES (1, 'pre-existing')"
     ))
     .execute(sq)
@@ -310,12 +312,13 @@ async fn fake_initial_handles_create_table_plus_indexes() {
     assert_eq!(applied.len(), 1);
     assert!(ledger_has(&pool, name).await);
 
-    let note: String = sqlx::query(&format!("SELECT note FROM {table} WHERE id = 1"))
-        .fetch_one(sq)
-        .await
-        .unwrap()
-        .try_get("note")
-        .unwrap();
+    let note: String =
+        rustango::testkit::sql::query(&format!("SELECT note FROM {table} WHERE id = 1"))
+            .fetch_one(sq)
+            .await
+            .unwrap()
+            .try_get("note")
+            .unwrap();
     assert_eq!(note, "pre-existing");
 
     cleanup(pool, &path, &dir);
@@ -350,7 +353,7 @@ async fn fake_initial_refuses_index_on_foreign_table() {
 
     let sq = pool.as_sqlite().expect("sqlite pool");
     for t in [created, other] {
-        sqlx::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
+        rustango::testkit::sql::query(&format!("CREATE TABLE {t} (id INTEGER PRIMARY KEY)"))
             .execute(sq)
             .await
             .unwrap();

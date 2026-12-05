@@ -3,13 +3,13 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.80.0"
+version = "0.90.0"
 readme = "README.md"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ujeenet/rustango"
-homepage = "https://github.com/ujeenet/rustango"
+homepage = "https://rustango.com"
 documentation = "https://docs.rs/rustango"
 keywords = ["web-framework", "orm", "migrations", "sqlite", "async"]
 categories = ["web-programming::http-server", "database", "asynchronous"]
@@ -18,9 +18,8 @@ categories = ["web-programming::http-server", "database", "asynchronous"]
 # Internal — collapsed shape: one library facade `rustango` (with
 # feature flags for admin / tenancy) plus the proc-macro crate which
 # Rust requires to live separately.
-rustango-macros     = { version = "=0.80.0", path = "crates/rustango-macros" }
-rustango-orm-macros = { version = "=0.80.0", path = "crates/rustango-orm-macros" }
-rustango            = { version = "0.80.0", path = "crates/rustango" }
+rustango-macros     = { version = "=0.90.0", path = "crates/rustango-macros" }
+rustango            = { version = "0.90.0", path = "crates/rustango" }
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
@@ -33,7 +32,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signa
 # `rust_decimal` fans out `rust_decimal::Decimal ↔ NUMERIC/DECIMAL`
 # for every backend so the universal `FieldType::Decimal` round-
 # trips through bind/decode without per-dialect special-cases.
-sqlx = { version = "0.8.4", default-features = false, features = ["runtime-tokio", "chrono", "uuid", "json", "rust_decimal"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "chrono", "uuid", "json", "rust_decimal"] }
 
 # Schema collection + collections
 inventory = "0.3"
@@ -123,13 +122,16 @@ base64 = "0.22"
 # `ciborium` parses CBOR (attestationObject / COSE keys); `ring` verifies
 # ES256 assertion signatures, as it does JWKS tokens.
 ciborium = "0.2"
-tera = { version = "1.20", default-features = false }
+tera = { version = "2.4", default-features = false, features = ["preserve_order", "glob_fs"] }
 
 # Caching
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 
 # OAuth2 / OIDC HTTP client (rustls — no openssl footprint)
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls-no-provider"] }
+# reqwest 0.13 has no ring feature: `rustls-no-provider` plus our own provider and roots.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-root-certs = "1"
 # id_token signatures (RS256 / ES256); already built for rustls.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 

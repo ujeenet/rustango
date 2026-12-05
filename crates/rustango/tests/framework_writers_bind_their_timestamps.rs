@@ -200,7 +200,6 @@ mod jobs {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct Noop;
 
-    #[async_trait::async_trait]
     impl Job for Noop {
         const NAME: &'static str = "guard:noop";
         async fn run(&self) -> Result<(), JobError> {

@@ -447,9 +447,8 @@ impl Cli {
     /// Mount the user's stateless API router. In single-database serving
     /// the pool is injected as `axum::Extension<rustango::sql::Pool>` on
     /// every backend, so handlers can pull it without managing state
-    /// themselves; on Postgres the deprecated `Extension<sqlx::PgPool>` is
-    /// injected too, until 0.90.0. Under `Cli::tenancy` no pool is
-    /// injected: handlers take the tenant's from the `Tenant` extractor.
+    /// themselves. Under `Cli::tenancy` no pool is injected: handlers take
+    /// the tenant's from the `Tenant` extractor.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;
@@ -629,11 +628,9 @@ impl Cli {
     ///
     /// rustango::manage::Cli::new()
     ///     .tenancy()
-    ///     .with_tenant_pools(TenantPoolsConfig {
-    ///         database_pool_max_connections: 4,
-    ///         max_cached_database_pools: 200,
-    ///         ..Default::default()
-    ///     });
+    ///     .with_tenant_pools(TenantPoolsConfig::default()
+    ///         .with_database_pool_max_connections(4)
+    ///         .with_max_cached_database_pools(200));
     /// ```
     ///
     /// Past `max_cached_database_pools` the most idle tenant is
@@ -782,10 +779,7 @@ impl Cli {
     /// ```ignore
     /// rustango::manage::Cli::new()
     ///     .api(urls::api())
-    ///     .with_csrf_config(rustango::forms::csrf::CsrfConfig {
-    ///         secure: true,
-    ///         ..Default::default()
-    ///     })
+    ///     .with_csrf_config(rustango::forms::csrf::CsrfConfig::default().with_secure(true))
     ///     .run().await
     /// ```
     #[cfg(feature = "csrf")]
@@ -1211,16 +1205,13 @@ impl Cli {
     /// the SQLite / MySQL arms each built their own and dropped
     /// `with_tenant_pools` and `user_model` (#1456, #1914).
     #[cfg(feature = "tenancy")]
-    async fn run_tenancy_verb_to<DB: crate::sql::sqlx::Database, W: std::io::Write + Send>(
+    async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
         &self,
         registry: crate::sql::sqlx::Pool<DB>,
         url: &str,
         args: Vec<String>,
         out: &mut W,
-    ) -> Result<(), Box<dyn std::error::Error>>
-    where
-        crate::sql::Pool: From<crate::sql::sqlx::Pool<DB>>,
-    {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut pools = match self.secrets.clone() {
             Some(r) => crate::tenancy::TenantPools::with_secrets(registry, r),
             None => crate::tenancy::TenantPools::new(registry),
@@ -1306,11 +1297,9 @@ impl Cli {
         // (e.g. tunnel-only setups, fresh-clone scenarios).
         if matches!(args.first().map(String::as_str), Some("dbshell")) {
             let url = crate::env::database_url_or_advice()?;
-            // On Unix `dbshell::run` swaps the process and never
-            // returns; on other targets it returns after the client
-            // exits. Either way, propagate the result.
-            let _ = crate::dbshell::run(&url)?;
-            return Ok(());
+            // `dbshell::run` swaps the process or exits with the client's
+            // status; it only comes back with an error.
+            match crate::dbshell::run(&url)? {}
         }
 
         if let Some(res) = self.run_pool_free(&args, &mut std::io::stdout()) {
@@ -1601,13 +1590,6 @@ impl Cli {
             }
             None => api,
         };
-        // Deprecated: the sqlx pool as well, so `Extension<sqlx::PgPool>` handlers keep
-        // working through 0.80.x; removed in 0.90.0.
-        #[cfg(feature = "postgres")]
-        let api = match pool.as_postgres() {
-            Some(pg) => api.layer(axum::Extension(pg.clone())),
-            None => api,
-        };
         Ok(api.layer(axum::Extension(pool)))
     }
 
@@ -1637,7 +1619,7 @@ impl Cli {
     /// the api router never reach (#1480, #1699, #1700). Both tenancy
     /// serving paths go through here.
     #[cfg(feature = "tenancy")]
-    fn tenancy_builder<DB: sqlx::Database>(
+    fn tenancy_builder<DB: crate::tenancy::TenantDb>(
         &self,
         builder: crate::server::Builder<DB>,
         outer: Option<OuterLayers>,
@@ -2102,19 +2084,16 @@ impl Cli {
 /// on the registry before it serves; with a boot fleet, after it migrated
 /// the registry and tenants (8.3), never on the old schema.
 #[cfg(feature = "tenancy")]
-async fn serve_tenancy<DB: sqlx::Database>(
+async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
     bind: &str,
     fleet_boot: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
     (seed, before_serve): (Option<SeedFn>, Option<SeedFn>),
-) -> Result<(), Box<dyn std::error::Error>>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
     let hooks = move |registry: sqlx::Pool<DB>| async move {
-        run_boot_hooks(seed, before_serve, &crate::sql::Pool::from(registry)).await
+        run_boot_hooks(seed, before_serve, &DB::into_pool(registry)).await
     };
     match fleet_boot {
         Some((dir, fleet)) => {
@@ -2137,7 +2116,6 @@ where
 #[cfg(all(feature = "tenancy", not(feature = "postgres")))]
 async fn env_registry(
 ) -> Result<(sqlx::Pool<crate::tenancy::DefaultTenantDb>, String), Box<dyn std::error::Error>> {
-    use crate::tenancy::RegistryConnect as _;
     let url = crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
         format!(
             "{e} — sqlite/mysql tenancy projects need an explicit registry URL \
@@ -2146,8 +2124,33 @@ async fn env_registry(
         )
         .into()
     })?;
-    let registry = crate::tenancy::DefaultTenantDb::connect_registry(&url).await?;
+    let registry = registry_at(&url).await?;
     Ok((registry, url))
+}
+
+/// The registry pool at `url`. The typed connect skips the scheme dispatch, so a URL
+/// for a backend this build lacks would time out; the dispatcher names the feature.
+#[cfg(all(feature = "tenancy", not(feature = "postgres")))]
+async fn registry_at(
+    url: &str,
+) -> Result<sqlx::Pool<crate::tenancy::DefaultTenantDb>, Box<dyn std::error::Error>> {
+    use crate::tenancy::TenantDb as _;
+    open_registry(url, true).await?;
+    Ok(crate::tenancy::DefaultTenantDb::connect_registry(url).await?)
+}
+
+#[cfg(all(test, feature = "tenancy", not(feature = "postgres")))]
+mod registry_scheme_tests {
+    #[tokio::test]
+    async fn a_url_for_a_backend_this_build_lacks_names_the_feature() {
+        let err = super::registry_at("postgres://u:p@127.0.0.1:1/db")
+            .await
+            .expect_err("no postgres feature");
+        assert!(
+            err.to_string().contains("`postgres` Cargo feature"),
+            "{err}"
+        );
+    }
 }
 
 impl Default for Cli {
@@ -2429,7 +2432,7 @@ impl OuterLayers {
     }
 
     #[cfg(feature = "tenancy")]
-    fn apply_to<DB: sqlx::Database>(
+    fn apply_to<DB: crate::tenancy::TenantDb>(
         self,
         mut b: crate::server::Builder<DB>,
     ) -> crate::server::Builder<DB> {
@@ -2686,7 +2689,7 @@ async fn open_registry(
 /// The `[admin]` keys the tenant admin honours: title, subtitle, the
 /// visible tables and the read-only ones.
 #[cfg(all(feature = "config", feature = "tenancy"))]
-fn tenant_admin_settings<DB: sqlx::Database>(
+fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
     s: &crate::config::Settings,
 ) -> crate::server::Builder<DB> {
@@ -4600,11 +4603,11 @@ mod assemble_app_tests {
         assert_eq!(status(&app, "/ready").await, StatusCode::OK);
     }
 
-    /// `Cli::api` handlers still get the deprecated `Extension<sqlx::PgPool>`
-    /// beside `Extension<sql::Pool>` on a Postgres pool.
+    /// `Cli::api` handlers get `Extension<sql::Pool>` on a Postgres pool; the
+    /// sqlx `PgPool` is no longer injected beside it.
     #[cfg(feature = "postgres")]
     #[tokio::test]
-    async fn api_handlers_get_the_pg_pool_too() {
+    async fn api_handlers_get_the_pool_not_the_pg_pool() {
         let _serial = serialized();
         let pool = crate::sql::Pool::connect_lazy("postgres://u@127.0.0.1:1/none").expect("lazy");
         let api = Router::new()
@@ -4617,7 +4620,7 @@ mod assemble_app_tests {
                 axum::routing::get(|_: axum::Extension<crate::sql::Pool>| async { "ok" }),
             );
         let app = Cli::new().api(api).assemble_app(pool).expect("app");
-        assert_eq!(status(&app, "/pg").await, StatusCode::OK);
+        assert_eq!(status(&app, "/pg").await, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(status(&app, "/any").await, StatusCode::OK);
     }
 

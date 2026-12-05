@@ -570,6 +570,7 @@ async fn send(pool: &Pool, method: &str, uri: &str, form: &str) -> (StatusCode, 
 fn unescape(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&#x27;", "'")
+        .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")

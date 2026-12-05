@@ -686,91 +686,94 @@ pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLaye
         .redact_additional("token")
 }
 
+/// The operator console's templates, by name.
+pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "_theme_tokens.html",
+        include_str!("../../styles/theme_tokens.html"),
+    ),
+    (
+        "_op_styles.html",
+        include_str!("../templates/_op_styles.html"),
+    ),
+    (
+        "_op_pager.html",
+        include_str!("../templates/_op_pager.html"),
+    ),
+    (
+        "_theme_toggle.html",
+        include_str!("../../admin/templates/_theme_toggle.html"),
+    ),
+    (
+        "op_layout.html",
+        include_str!("../templates/op_layout.html"),
+    ),
+    ("op_login.html", include_str!("../templates/op_login.html")),
+    (
+        "op_welcome.html",
+        include_str!("../templates/op_welcome.html"),
+    ),
+    (
+        "op_operators.html",
+        include_str!("../templates/op_operators.html"),
+    ),
+    ("op_orgs.html", include_str!("../templates/op_orgs.html")),
+    (
+        "op_orgs_edit.html",
+        include_str!("../templates/op_orgs_edit.html"),
+    ),
+    (
+        "op_org_hosts.html",
+        include_str!("../templates/op_org_hosts.html"),
+    ),
+    (
+        "op_change_password.html",
+        include_str!("../templates/op_change_password.html"),
+    ),
+    (
+        "op_sso_shared.html",
+        include_str!("../templates/op_sso_shared.html"),
+    ),
+    (
+        "op_sso_shared_edit.html",
+        include_str!("../templates/op_sso_shared_edit.html"),
+    ),
+    (
+        "_op_sso_shared_form.html",
+        include_str!("../templates/_op_sso_shared_form.html"),
+    ),
+    (
+        "op_orgs_new.html",
+        include_str!("../templates/op_orgs_new.html"),
+    ),
+    (
+        "op_provision_run.html",
+        include_str!("../templates/op_provision_run.html"),
+    ),
+    (
+        "op_provision_runs.html",
+        include_str!("../templates/op_provision_runs.html"),
+    ),
+    ("op_audit.html", include_str!("../templates/op_audit.html")),
+    (
+        "op_db_servers.html",
+        include_str!("../templates/op_db_servers.html"),
+    ),
+    (
+        "op_db_server_edit.html",
+        include_str!("../templates/op_db_server_edit.html"),
+    ),
+    (
+        "op_login_totp.html",
+        include_str!("../templates/op_login_totp.html"),
+    ),
+    ("op_totp.html", include_str!("../templates/op_totp.html")),
+];
+
 /// The operator console's bundled templates.
 pub(crate) fn operator_tera() -> Tera {
-    crate::templates::extensions::builtin_html_tera([
-        (
-            "_theme_tokens.html",
-            include_str!("../../styles/theme_tokens.html"),
-        ),
-        (
-            "_op_styles.html",
-            include_str!("../templates/_op_styles.html"),
-        ),
-        (
-            "_op_pager.html",
-            include_str!("../templates/_op_pager.html"),
-        ),
-        (
-            "_theme_toggle.html",
-            include_str!("../../admin/templates/_theme_toggle.html"),
-        ),
-        (
-            "op_layout.html",
-            include_str!("../templates/op_layout.html"),
-        ),
-        ("op_login.html", include_str!("../templates/op_login.html")),
-        (
-            "op_welcome.html",
-            include_str!("../templates/op_welcome.html"),
-        ),
-        (
-            "op_operators.html",
-            include_str!("../templates/op_operators.html"),
-        ),
-        ("op_orgs.html", include_str!("../templates/op_orgs.html")),
-        (
-            "op_orgs_edit.html",
-            include_str!("../templates/op_orgs_edit.html"),
-        ),
-        (
-            "op_org_hosts.html",
-            include_str!("../templates/op_org_hosts.html"),
-        ),
-        (
-            "op_change_password.html",
-            include_str!("../templates/op_change_password.html"),
-        ),
-        (
-            "op_sso_shared.html",
-            include_str!("../templates/op_sso_shared.html"),
-        ),
-        (
-            "op_sso_shared_edit.html",
-            include_str!("../templates/op_sso_shared_edit.html"),
-        ),
-        (
-            "_op_sso_shared_form.html",
-            include_str!("../templates/_op_sso_shared_form.html"),
-        ),
-        (
-            "op_orgs_new.html",
-            include_str!("../templates/op_orgs_new.html"),
-        ),
-        (
-            "op_provision_run.html",
-            include_str!("../templates/op_provision_run.html"),
-        ),
-        (
-            "op_provision_runs.html",
-            include_str!("../templates/op_provision_runs.html"),
-        ),
-        ("op_audit.html", include_str!("../templates/op_audit.html")),
-        (
-            "op_db_servers.html",
-            include_str!("../templates/op_db_servers.html"),
-        ),
-        (
-            "op_db_server_edit.html",
-            include_str!("../templates/op_db_server_edit.html"),
-        ),
-        (
-            "op_login_totp.html",
-            include_str!("../templates/op_login_totp.html"),
-        ),
-        ("op_totp.html", include_str!("../templates/op_totp.html")),
-    ])
-    .expect("operator-console templates parse")
+    crate::templates::extensions::builtin_html_tera(OPERATOR_TEMPLATES.iter().copied())
+        .expect("operator-console templates parse")
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -210,6 +210,7 @@ vaciado.
 | `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: un fixture construido una vez por proceso |
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` devuelve `settings` dentro del future |
 | `testkit::filter` | `tags!("slow")` al inicio de una prueba; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` eligen qué corre |
+| `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: sqlx crudo sobre texto SQL construido en tiempo de ejecución, que sqlx 0.9 rechaza sin `AssertSqlSafe`. Solo para pruebas; mantén los valores en binds |
 
 ---
 
@@ -227,7 +228,7 @@ ejecutado. Conviene saberlo antes de leer un resultado en verde como cobertura.
 
 | Variable | Suites | Qué necesitan |
 |---|---:|---|
-| *(ninguna)* | 235 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
+| *(ninguna)* | 236 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
 | `DATABASE_URL` | 216 | Un servidor PostgreSQL accesible. |
 | `MYSQL_TEST_URL` | 145 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis accesible. |

@@ -297,7 +297,7 @@ assert_eq!(sent[0].subject, "Welcome");
 ## Templates
 
 Für alles jenseits einer Textzeile rendere den Body aus einem [Tera](html-views.md)-Template,
-statt HTML inline zu setzen. `email_templates::EmailRenderer` (Features `email` + `admin`, beide im Standardsatz)
+statt HTML inline zu setzen. `email::templates::EmailRenderer` (Features `email` + `admin`, beide im Standardsatz)
 folgt einer `name.subject.txt` / `name.txt` / `name.html`-Konvention — ein Template-Satz
 produziert den Betreff, den Klartextteil und den HTML-Teil zusammen, sodass die
 drei nie auseinanderdriften. Das `Mailable`-Trait verpackt „ein Ding, das weiß, wie es sich
@@ -313,7 +313,7 @@ email_templates/welcome.html          <p>Hi {{ name }}, thanks for signing up.</
 
 Der Betreff und die `.txt`-Datei sind Pflicht; die `.html`-Datei ist optional. Lade
 den Ordner dann einmal und rendere nach Namen. Die Werte kommen aus einem
-Tera-`Context`, also füge `tera = "1"` zu `[dependencies]` in deiner `Cargo.toml`
+Tera-`Context`, also füge `tera = "2.4"` zu `[dependencies]` in deiner `Cargo.toml`
 hinzu:
 
 ```rust
@@ -342,7 +342,7 @@ Antwort an dessen Verfügbarkeit. Versende sie stattdessen aus einem [Hintergrun
 der Handler kehrt sofort zurück und ein Worker stellt sie zu (mit Retries, falls SMTP
 ausgefallen ist).
 
-`email_jobs` (Features `email` + `jobs`, beide im Standardsatz) erledigt das für
+`email::jobs` (Features `email` + `jobs`; `jobs` ist in `batteries`, nicht im Standardsatz) erledigt das für
 dich. `register_email_job` gibt einer Job-Queue einen Handler, der deinen Mailer
 hält. `dispatch_email` stellt eine `Email` in die Queue. Es validiert die E-Mail
 vorher, und nur ein `Transport`-Fehler wird wiederholt. Anhänge werden als base64

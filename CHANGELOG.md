@@ -4,6 +4,60 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.90.0] — 2026-12-05
+
+### Added
+
+- `ExecError::is_not_found()` and `ExecError::db_code()` (SQLSTATE on PostgreSQL/MySQL, result code on SQLite), so callers need not match driver errors.
+- `testkit::sql::{query, query_as, query_scalar, raw_sql}`: raw sqlx on SQL text built at run time, for tests.
+- `manage check --templates [--dir <path>]...` loads the built-in templates and the app's template dirs and reports each syntax error and unknown name with its file and line; no database needed, non-zero exit on error.
+- RELEASING.md states the stored-format policy for migration files, job rows, sessions and cookies; tests load files written by 0.69.0, 0.71.0 and 0.80.0.
+- `templates::extensions::load_glob` loads templates into a Tera you set up first (a UTF-8 or UTF-16 BOM is not rendered), `EmailRenderer::from_tera` builds a renderer from it, and `default_filters::FILTERS` lists the built-in filters.
+
+### Changed
+
+- sqlx 0.9.1 (was 0.8). SQLite is the bundled 3.54 from `libsqlite3-sys` 0.39+ (RUSTSEC-2026-0459 fixed), built with unlock-notify as before; extension loading stays off. sqlx's MySQL RSA login is not built in: MySQL `caching_sha2_password` logins need TLS; a login refused for want of it is diagnosed as a TLS fault, and a MySQL database server saved with TLS `disable` gets a warning (`add-db-server`, `test-db-server`, the console).
+- MySQL pools, registry and tenant, set the connection collation to `utf8mb4_unicode_ci`, as sqlx 0.8 did; a URL's `collation=` wins, and a non-utf8mb4 `charset=` keeps its own default.
+- A PostgreSQL URL's `hostaddr` counts before `host` when pools, tenant databases and servers are matched, as under sqlx 0.8.
+- Schema-scoped pools leave escaping the startup `search_path` to sqlx, and refuse a schema name holding a tab or line break.
+- The `ensure_table*` helpers, the `orm::audit` pool functions, `PgJobQueue::reclaim_stuck_jobs*`, `run_ddl_idempotent`, `user_roles_qs_pool` and `PoolTx::commit` / `rollback` return `ExecError` instead of `sqlx::Error`; refusals keep their variant instead of becoming `Protocol` text.
+- User-built config, options and settings structs are `#[non_exhaustive]` with `Default`/`new` and `with_*` setters from one internal macro; a guard test fails for a new one without the attribute.
+- Templates render with Tera 2.4 (was 1.20); `rustango::templates::tera` re-exports it. User filters keep their signature through a JSON adapter. See UPGRADING.md for the template syntax changes.
+- `html_tera()` registers every rustango filter and function and the `register_template_filter!` extensions, since Tera 2 checks names when templates load.
+- `json_encode` (rustango's own, since Tera 2 dropped it) escapes `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, so `| safe` output inside `<script>` cannot close the element.
+- The `default` feature set is slimmer: `postgres` plus `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email`. `batteries` keeps the full old set, and the Cargo.toml comments give the measured crate counts.
+- The minimum supported Rust version is now 1.94 (was 1.88). RELEASING.md states the MSRV policy: raised only in minor releases, never newer than N-2 stable.
+- The ORM layer (`core`, `sql`, `query`, `migrate`, `orm`) no longer names `tenancy`, `api::openapi`, `i18n` or `email`: `m2m_changed`, admin writes and the mounted tenant resolver reach the upper layers through registered hooks. Public paths and behaviour are unchanged.
+- Queued email jobs and webhook deliveries decode with their optional fields left out, so a later release can skip empty values in the row.
+- reqwest is 0.13. TLS stays rustls on ring with pinned webpki roots (no aws-lc, no OS trust store); `deny.toml` bans `aws-lc-sys` and `aws-lc-rs`, and a guard test reads the lockfile.
+- The reqwest hooks live in the semver-exempt `rustango::http::reqwest` (also `http_client::reqwest`): `client_builder()`, `client()`, `ClientConfig` and the `FromReqwest`, `WithHttp` and `WithClientConfig` traits.
+- No public error type converts from `reqwest::Error` any more; `Egress::public()` and `public_or_allowed()` return `TargetError` (new `Client` variant) and `CheckedTarget::url()` returns `&str`.
+- `jobs::Job`, `jobs::JobQueue` and `oauth2::ProviderLoader` use native async (`-> impl Future + Send`), no Box per call; traits used as `dyn` keep `#[async_trait]`, and a guard test holds the split. The `jobs` and `oauth2` features no longer pull `async-trait`, nor do generated projects.
+- Tenancy code is generic over one sealed `TenantDb` trait (Postgres, MySQL, SQLite) instead of `sqlx::Database` plus `sql::Pool: From<sqlx::Pool<DB>>`. `database_pool_for_org` returns the pool itself, and a MySQL or SQLite `TenantPool` can no longer hold a schema-mode value.
+
+### Fixed
+
+- The admin login gate sent a signed-out visit to a nested admin root back to `{prefix}/`, which 404s; it now returns to the prefix.
+- An admin create that left out a required column now names it in the error, and the admin logs a warning at boot for a form that omits a required column with no default.
+- The examples' committed system migration chains are regenerated and match the framework models.
+- Migrations engine v2: a ledger row whose plan a newer release wrote no longer breaks an older pod's boot or status mid-deploy; only resuming or rolling back that row is refused, naming the release to upgrade to.
+- Migrations engine v2: a ledger state a newer release added no longer breaks an older pod's boot; boot leaves that row alone with a warning (refusing if its own files would run past it), status marks it `[?]`, and rollback or prune over it is refused.
+- `rustango::migrate::make_data_migration`, `make_data_migration_in_scope` and `append_data_op` are no longer gated on the `postgres` feature.
+- PostgreSQL errors no longer end in ` at line N` (sqlx 0.9 added the server's source line); driver error text matches 0.8 again.
+- `cookbook_blog` passes its loaded settings to `Cli`, so `create-tenant` uses `[tenancy] apex_domain` from `config/default.toml`.
+- A SQLite or MySQL tenancy `runserver` given a URL for a backend the build lacks names the missing Cargo feature instead of timing out.
+- `dbmigrate --help` lists `apply --resume-forward`.
+- The operator console's new-tenant form capitalises the `Database` and `Skip` labels.
+
+### Removed
+
+- `Cli::api` no longer injects the deprecated `Extension<sqlx::PgPool>`; handlers take `Extension<rustango::sql::Pool>`.
+- The `rustango-orm-macros` crate; all its versions are yanked. Use the `Model`, `Form` and `embed_migrations!` re-exports of `rustango`.
+
+### Deprecated
+
+- `oauth2::ClientConfig`: use `rustango::http::reqwest::ClientConfig`.
+
 ## [0.80.0] — 2026-12-04
 
 ### Added

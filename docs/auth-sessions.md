@@ -11,7 +11,7 @@ request.
 
 > **Source:** `rustango::auth::session_store` (`Session`, `SessionStore`, `SessionLayer`, `CurrentSession`) +
 > `rustango::cache` (`BoxedCache`, `InMemoryCache`) — behind the `sessions`
-> feature (on by default; pulls `cache`). For a Redis-backed store in
+> feature (in `batteries`, not in the default set; pulls `cache`). For a Redis-backed store in
 > production, add the `cache-redis` feature (off by default) to get `RedisCache`.
 >
 > **Runnable version:** snippets below are copied from the tested

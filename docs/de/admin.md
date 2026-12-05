@@ -163,8 +163,8 @@ Eine Facetten-Karte zeigt bis zu 15 Werte; der Rest klappt in einen Link "+N mor
 
 [![Die nach status=published gefilterte Beitragsliste: ein aktiver Filter-Chip, die passende hervorgehobene Facette, das Suchfeld und der Massenaktionsauswähler](../img/admin-list-filtered.png)](../img/admin-list-filtered.png)
 
-**Sortieren.** Klicke auf einen Spaltenkopf zum Sortieren; erneut klicken, um die
-Richtung umzukehren (`?sort=col&order=asc|desc`). Der Standard kommt aus `ordering`.
+**Sortieren.** Die Listenreihenfolge kommt aus der Admin-Option `ordering`. Spaltenköpfe
+sortieren nicht, und `?sort=` wird ignoriert.
 
 **Paginierung.** `list_per_page` legt die Seitengröße fest; navigiere mit `?page=N`.
 Eine Seite hinter Zeile 100 000 (Liste und Audit-Log) antwortet mit 400; grenze mit Suche oder Filtern ein.
@@ -191,6 +191,10 @@ Spalte hinzu, unter Verwendung der tri-dialektalen Datumsextraktion (PostgreSQL
 (bearbeiten) rendern das Formular. `fieldsets` gruppiert die Eingaben in benannte
 Abschnitte; ohne es erscheinen alle bearbeitbaren Felder in einem Block.
 
+Ein Erstellen-Formular, das eine Pflichtspalte weglässt (not null, ohne Default), lässt
+sich nicht speichern, wenn kein Hook den Wert setzt. Der Admin loggt beim Start eine
+Warnung, die solche Spalten nennt; er verweigert den Start nicht.
+
 [![Das Post-Änderungsformular gegliedert in die Feldgruppen Content und Publishing, jedes Feld mit dem passenden Eingabe-Widget für seinen Typ](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
 Das Absenden eines Formulars validiert die Eingabe, schreibt die Zeile, erfasst einen
@@ -203,8 +207,8 @@ Formular und zur Löschbestätigung.
 
 Jedes Feld rendert standardmäßig eine seinem Typ entsprechende Eingabe —
 `<input type="number">` für Ganzzahlen, `type="date"`/`datetime-local` für Datumsangaben,
-`type="checkbox"` für Booleans, ein `<textarea>` für lange Zeichenketten, ein `<select>`
-für FK-Spalten und so weiter. Ein `choices`- oder `text_enum`-Feld ist ein
+`type="checkbox"` für Booleans, ein `<textarea>` für lange Zeichenketten, und so weiter.
+Eine FK-Spalte ist ein einfaches Eingabefeld (siehe unten). Ein `choices`- oder `text_enum`-Feld ist ein
 `<select>` seiner Werte; jeder andere gesendete Wert wird mit einem
 Formularfehler abgelehnt. Überschreibe pro Feld mit
 `formfield_overrides = "field:widget"`:
@@ -225,11 +229,10 @@ Formularfehler abgelehnt. Überschreibe pro Feld mit
 
 FK-Spalten haben drei Bearbeitungsmodi:
 
-- **Standard** — ein `<select>`, befüllt aus der Zieltabelle, das den `display`-Wert
-  jeder Zeile anzeigt.
+- **Standard** — ein einfaches Eingabefeld für die Ziel-ID.
 - **`raw_id_fields`** — eine reine ID-Eingabe plus ein Nachschlage-Link; am besten, wenn
-  die Zieltabelle zu groß ist, um sie in einem Dropdown aufzuzählen.
-- **`autocomplete_fields`** — eine Ajax-Vervollständigung, die die `search_fields` des
+  die Zieltabelle zu groß ist, um sie von Hand nachzuschlagen.
+- **`autocomplete_fields`** — ein Eingabefeld mit `<datalist>`, das Vorschläge holt; es fragt die `search_fields` des
   Zielmodells über `GET /<prefix>/<target>/__autocomplete?q=…` abfragt.
 
 Viele-zu-viele-Felder lassen sich im Admin nicht bearbeiten. Das Formular hat kein Eingabefeld

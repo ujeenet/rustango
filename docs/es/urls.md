@@ -212,7 +212,7 @@ assert!(dups.is_empty(), "duplicate URL names: {dups:?}");
 | `MalformedPattern { name, detail }` | El patrón registrado está malformado (p. ej. una `{` sin cerrar). |
 
 En los templates estos afloran como errores de render de Tera (un 500 vía
-`shortcuts::render` / `template_views`), así que un `{{ url(...) }}` erróneo falla
+`http::shortcuts::render` / `template_views`), así que un `{{ url(...) }}` erróneo falla
 de forma visible en lugar de renderizar un enlace roto.
 
 ---

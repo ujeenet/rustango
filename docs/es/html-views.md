@@ -34,7 +34,7 @@ Cada tipo de vista (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Las cinco vistas de modelo](#las-cinco-vistas-de-modelo)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
-- [El contexto de Tera](#el-contexto-de-tera)
+- [El contexto de Tera](#el-contexto-de-tera) · [Filtros y comprobaciones de plantillas](#filtros-y-comprobaciones-de-plantillas)
 - [TemplateView y RedirectView](#templateview-y-redirectview)
 - [Mono-inquilino vs multi-inquilino](#mono-inquilino-vs-multi-inquilino)
 - [Servir un modelo de ambas formas](#servir-un-modelo-de-ambas-formas)
@@ -107,7 +107,7 @@ pool fijo solo cuenta un usuario que tu propia capa de auth de base única puso
 en la petición; el usuario de un tenant recibe `403`. Con
 `permissions_for_model()`, un `ListView` con `.bulk_actions(true)` necesita
 `view`, `change` y `delete` para su POST. Para enviar a los visitantes anónimos a
-una página de login en vez de un `401`, envuelve el router en `auth_decorators::login_required("/login")`.
+una página de login en vez de un `401`, envuelve el router en `auth::decorators::login_required("/login")`.
 
 Las vistas aplican las mismas reglas de fila que un ViewSet: los scopes
 `register_queryset_scope!` acotan cada lectura y escritura, y el hook `view`
@@ -350,7 +350,7 @@ ellas:
 | `DeleteView` | `object` (la fila a confirmar) |
 
 Las filas se exponen como mapas planos indexados por nombre de columna (`{{ post.title }}`), con
-el `NULL` de SQL renderizado como `null`. Usa `.context_object_name("posts" / "post")` para
+el `NULL` de SQL como `null`, que se renderiza como texto vacío. Usa `.context_object_name("posts" / "post")` para
 añadir un alias más amigable junto a `object_list` / `object`.
 
 Cada entrada de `form.fields` lleva `name`, `column`, `ty`, `required`, `max_length` y
@@ -364,6 +364,43 @@ formulario de creación: enviado vacío, toma el default de la columna.
 `CreateView` no estampa ningún `object`, así que `{{ object.title }}` en un formulario de
 creación queda indefinido en lugar de vacío — usa `{{ field.value }}` de `form.fields`, que
 está poblado en ambos casos.
+
+### Filtros y comprobaciones de plantillas
+
+Las plantillas se renderizan con Tera 2 (`rustango::templates::tera` lo reexporta).
+`html_tera()` escapa todas las plantillas y ya incluye los filtros y funciones de
+rustango (`url`, `querystring`, `localtime`, `json_encode`, `filesizeformat`,
+`striptags`, `pluralize`, …) y todo filtro que registres con
+`register_template_filter!`. `html_tera_from_glob(glob)` es lo mismo más tus archivos.
+
+Tera comprueba cada nombre de filtro, función y test al cargar una plantilla, así que
+un filtro debe existir antes que las plantillas. Registra los filtros de toda la app
+con la macro:
+
+```rust
+use std::collections::HashMap;
+use serde_json::Value;
+
+fn shout(value: &Value, _args: &HashMap<String, Value>) -> rustango::templates::extensions::Result<Value> {
+    Ok(Value::String(value.as_str().unwrap_or("").to_uppercase()))
+}
+rustango::register_template_filter!("shout", shout);
+```
+
+Un filtro que necesita estado en tiempo de ejecución (el traductor, un manifiesto de
+assets) va primero en el valor de `html_tera()`; después llama a
+`rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
+
+Tera 2 eliminó algunos filtros integrados de Tera 1 (`date`, `slice`, `urlencode`,
+`slugify`, `json_encode`, …), renombró otros (`linebreaksbr` es `newlines_to_br`) y
+usa argumentos con nombre (`default(value="")`, `truncate(length=20)`).
+[UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista todos los cambios. El `json_encode`
+de rustango escapa `<`, `>` y `&`, así que `{{ data | json_encode | safe }}` dentro de un
+`<script>` no puede cerrarlo.
+
+`cargo run -- check --templates` carga tus plantillas sin base de datos e
+imprime cada error de sintaxis y cada nombre desconocido con su archivo y línea
+([manage check](manage.md#check---deploy)).
 
 ---
 

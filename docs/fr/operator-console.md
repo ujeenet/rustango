@@ -271,7 +271,10 @@ droits. Quand il ne peut pas provisionner de tenants, il dit pourquoi (un droit
 manquant, ou PostgreSQL avant 15) et affiche les instructions `GRANT` /
 `ALTER ROLE` qui corrigent cela. Les droits issus de rôles MySQL actifs comptent.
 
-TLS vaut `require` par défaut pour un nouveau serveur. Une modification faite
+TLS vaut `require` par défaut pour un nouveau serveur. Un serveur MySQL enregistré avec TLS
+`disable` affiche un avertissement : les connexions de tenant MySQL 8 exigent TLS,
+donc créer un tenant là échoue (voir
+[Notes MySQL](tenant-databases.md#notes-mysql)). Une modification faite
 depuis une page que quelqu'un d'autre a changée entre-temps est refusée ;
 rechargez et modifiez à nouveau.
 

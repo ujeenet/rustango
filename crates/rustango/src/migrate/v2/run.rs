@@ -10,7 +10,7 @@ use std::path::Path;
 use super::format::{File, Kind, Op, OpEnvelope, Phase};
 use super::history::History;
 use super::invert::{invert, Allow};
-use super::ledger::{Ledger, Row, RowState};
+use super::ledger::{Ledger, ReadState, Row, RowState};
 use super::load::{load_project, Loaded, Project};
 use super::probe::{drift, probe, Verdict};
 use super::render::{render_plan, Unit, UnitKind};
@@ -1426,7 +1426,8 @@ async fn step_changes(
                 "data step `{}:{id}` changed since it ran in `{}`",
                 f.file.app, f.file.id
             );
-            if row.state == RowState::Applied {
+            // A row this run never resumes: a warning, not a refusal.
+            if row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_)) {
                 tracing::warn!(target: "rustango::migrate", "{what}");
                 warnings.push(what);
                 continue;
@@ -1732,7 +1733,7 @@ async fn session_timeouts(
     tx.execute_unprepared(&sql)
         .await
         .map_err(MigrateError::Driver)?;
-    tx.commit().await.map_err(MigrateError::Driver)?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1754,7 +1755,7 @@ async fn heartbeats(
         if let Err(e) = ledger.touch(pool).await {
             tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
         }
-        return beat_every(every, || ledger.touch(pool)).await;
+        match beat_every(every, || ledger.touch(pool)).await {}
     };
     // SQLite: a beat outside the database, which a long unit cannot block.
     struct Gone(std::path::PathBuf);
@@ -2034,15 +2035,56 @@ impl Runner<'_> {
         stopping(self.opts)
     }
 
-    /// Rows this binary has no file for: a newer one migrated the database
-    /// (7.8). With nothing pending it is ahead: warn and go on. With files
-    /// pending, they would run on a schema this binary cannot replay.
+    /// Rows this binary has no file for, or in a state it does not know: a
+    /// newer one migrated the database (7.8). With nothing pending it is
+    /// ahead: warn and go on, never touching them. With work pending, it
+    /// would run on a schema this binary cannot replay.
     fn refuse_unknown_rows(
         &mut self,
         project: &Project,
         order: &[usize],
         rows: &HashMap<(String, String), Row>,
     ) -> Result<(), RunError> {
+        let mut newer: Vec<(&Row, &str)> = rows
+            .values()
+            .filter_map(|r| match &r.state {
+                ReadState::Newer(raw) => Some((r, raw.as_str())),
+                ReadState::Known(_) => None,
+            })
+            .collect();
+        if !newer.is_empty() {
+            newer.sort_by(|a, b| (&a.0.app, &a.0.id).cmp(&(&b.0.app, &b.0.id)));
+            // Files with no row, or rows this run would resume or roll on.
+            let work: Vec<String> = order
+                .iter()
+                .map(|&i| &project.files[i].file)
+                .filter(|f| {
+                    rows.get(&(f.app.clone(), f.id.clone())).is_none_or(
+                        |r| matches!(r.state, ReadState::Known(s) if s != RowState::Applied),
+                    )
+                })
+                .map(|f| format!("{}:{}", f.app, f.id))
+                .collect();
+            let (row, raw) = newer[0];
+            if !work.is_empty() {
+                return Err(refused(
+                    Code::State,
+                    "ledger",
+                    format!(
+                        "{}; {} would run past it",
+                        row.newer(&format!("state `{raw}`")),
+                        work.join(", ")
+                    ),
+                ));
+            }
+            for (r, raw) in newer {
+                self.warnings.push(format!(
+                    "`{}:{}` is in state `{raw}`, written by rustango {}: this binary leaves it \
+                     alone",
+                    r.app, r.id, r.engine_version
+                ));
+            }
+        }
         let known: std::collections::HashSet<(&str, &str)> = project
             .files
             .iter()
@@ -2209,12 +2251,13 @@ impl Runner<'_> {
                         ));
                     }
                     match row.state {
-                        RowState::Applied => {}
-                        RowState::RollingBack if self.opts.resume_forward => {
+                        // A newer state: nothing here runs past it (checked above).
+                        ReadState::Known(RowState::Applied) | ReadState::Newer(_) => {}
+                        ReadState::Known(RowState::RollingBack) if self.opts.resume_forward => {
                             self.resume_forward(f, row, &state).await?;
                             applied.push(f.file.id.clone());
                         }
-                        RowState::RollingBack => {
+                        ReadState::Known(RowState::RollingBack) => {
                             return Err(refused(
                                 Code::State,
                                 &f.at,
@@ -2222,11 +2265,14 @@ impl Runner<'_> {
                                  down` first, or `apply --resume-forward` to go forward again",
                             ))
                         }
-                        RowState::Running | RowState::Failed if self.opts.dry_run => {
+                        ReadState::Known(RowState::Running | RowState::Failed)
+                            if self.opts.dry_run =>
+                        {
+                            let units = row.units()?;
                             let from = usize::try_from(row.pos + 1).unwrap_or(0);
-                            self.plan(&f.file.id, &row.unit_plan[from.min(row.unit_plan.len())..]);
+                            self.plan(&f.file.id, &units[from.min(units.len())..]);
                         }
-                        RowState::Running | RowState::Failed => {
+                        ReadState::Known(RowState::Running | RowState::Failed) => {
                             self.resume(f, row).await?;
                             applied.push(f.file.id.clone());
                         }
@@ -2814,7 +2860,7 @@ impl Runner<'_> {
             .await?
             .and_then(|r| r.parse().ok())
             .ok_or_else(|| refused(Code::State, &f.at, "no record of where this rollback began"))?;
-        let back = &row.unit_plan;
+        let back = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0).min(back.len());
         let mut touched: Vec<usize> = back[..done].iter().map(|u| u.op).collect();
         if let Some(next) = back.get(done) {
@@ -2868,7 +2914,8 @@ impl Runner<'_> {
     async fn resume(&mut self, f: &Loaded, row: &Row) -> Result<(), RunError> {
         let k = key(&f.file);
         // Decide before taking the row: a refusal leaves the ledger untouched.
-        let at = self.resume_point(row, &f.at).await?;
+        let units = row.units()?;
+        let at = self.resume_point(row, &units, &f.at).await?;
         if row.run_id != self.run_id {
             self.ledger
                 .claim(self.pool, k, &row.run_id, self.run_id)
@@ -2884,23 +2931,26 @@ impl Runner<'_> {
                 None,
             )
             .await?;
-        let units = &row.unit_plan;
         let from = self.take_resume(k, at).await?;
-        self.finish(f, units, from).await
+        self.finish(f, &units, from).await
     }
 
     /// Where a crashed row goes on: after its last unit, or, for an
     /// autocommit unit cut off after it started, what its probe says. Ends
     /// the unit's dead DDL session first; writes nothing to the ledger.
-    async fn resume_point(&self, row: &Row, at: &str) -> Result<ResumeAt, RunError> {
-        let units = &row.unit_plan;
+    async fn resume_point(
+        &self,
+        row: &Row,
+        units: &[Unit],
+        at: &str,
+    ) -> Result<ResumeAt, RunError> {
         let from = usize::try_from(row.pos + 1).unwrap_or(0);
         let Some(started) = row.started_unit else {
             return Ok(ResumeAt::Unit(from));
         };
         let unit = usize::try_from(started).unwrap_or(0);
         // A dead client's DDL keeps running: end it before probing (6.5).
-        if let Some(s) = &row.session {
+        if let Some(s) = &row.ddl_session()? {
             let reaped = super::session::reap(
                 self.pool,
                 s,
@@ -3508,7 +3558,11 @@ impl Runner<'_> {
     }
 
     /// Test failpoint: report a commit that went through as lost.
-    fn lose_ack(&self, batched: bool, r: Result<(), sqlx::Error>) -> Result<(), sqlx::Error> {
+    fn lose_ack(
+        &self,
+        batched: bool,
+        r: Result<(), crate::sql::ExecError>,
+    ) -> Result<(), crate::sql::ExecError> {
         #[cfg(test)]
         if r.is_ok()
             && self.opts.crash
@@ -3518,9 +3572,7 @@ impl Runner<'_> {
                     Crash::LostUnitAck(self.units_run)
                 })
         {
-            return Err(sqlx::Error::Protocol(
-                "test: the commit's answer was lost".into(),
-            ));
+            return Err(sqlx::Error::Protocol("test: the commit's answer was lost".into()).into());
         }
         let _ = batched;
         r
@@ -3645,7 +3697,7 @@ impl Runner<'_> {
         n: i64,
         r: Result<(), MigrateError>,
     ) -> Result<(), RunError> {
-        let r = r.and_then(|()| self.lose_ack(false, Ok(())).map_err(MigrateError::Driver));
+        let r = r.and_then(|()| self.lose_ack(false, Ok(())).map_err(MigrateError::from));
         let Err(e) = r else {
             return Ok(());
         };
@@ -3703,7 +3755,7 @@ impl Runner<'_> {
                 .expect_err("not one row")
                 .into());
         }
-        let r = tx.commit().await.map_err(MigrateError::Driver);
+        let r = tx.commit().await.map_err(MigrateError::from);
         self.commit_outcome(k, n, r).await
     }
 
@@ -3728,7 +3780,7 @@ impl Runner<'_> {
             let after = crate::migrate::rebuild::orphans(&mut tx, table).await?;
             crate::migrate::rebuild::refuse_new_orphans(&what, &before, after)?;
             let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-            let mut q = crate::sql::sqlx::query(&sql);
+            let mut q = crate::sql::audited::query(sql);
             for b in binds {
                 q = match b {
                     crate::core::SqlValue::I64(v) => q.bind(v),
@@ -4055,20 +4107,21 @@ impl Runner<'_> {
             apply_file(&mut after, &file, &at, &self.ctx())?;
             let (mut units, _) = render_plan(&after, &down, &at, &self.ctx(), self.b)?;
             // A batched reverse walks down the progress its forward unit
-            // left; an undo restore reads that unit's undo rows.
+            // left; an undo restore reads that unit's undo rows. Only those
+            // read the forward plan.
+            let reads_fwd = |u: &Unit| u.batch.is_some() || u.step.as_ref().is_some_and(|s| s.undo);
+            let fwd = if units.iter().any(reads_fwd) {
+                row.units()?
+            } else {
+                Vec::new()
+            };
             for u in &mut units {
                 let fwd_op = of[u.op];
                 if let Some(bp) = u.batch.as_mut() {
-                    bp.down_of = row
-                        .unit_plan
-                        .iter()
-                        .position(|f| f.op == fwd_op && f.batch.is_some());
+                    bp.down_of = fwd.iter().position(|f| f.op == fwd_op && f.batch.is_some());
                 }
                 if let Some(sr) = u.step.as_mut().filter(|s| s.undo) {
-                    sr.undo_of = row
-                        .unit_plan
-                        .iter()
-                        .position(|f| f.op == fwd_op && f.step.is_some());
+                    sr.undo_of = fwd.iter().position(|f| f.op == fwd_op && f.step.is_some());
                 }
                 // From here on a reverse unit names the forward op it undoes.
                 u.op = fwd_op;
@@ -4127,7 +4180,7 @@ impl Runner<'_> {
         // `--plan`: every blocker above was checked; nothing runs.
         if self.opts.dry_run {
             for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-                self.plan(&row.id, &row.unit_plan);
+                self.plan(&row.id, &row.units()?);
             }
             for (row, units) in &plan {
                 self.plan(&row.id, units);
@@ -4137,7 +4190,7 @@ impl Runner<'_> {
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.unit_plan, None, &[]).await?;
+            self.finish_rollback(row, &row.units()?, None, &[]).await?;
             done.push(row.id.clone());
         }
         for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
@@ -4188,7 +4241,7 @@ impl Runner<'_> {
             Some(n) => ResumeAt::Unit(n),
             None => {
                 let at = format!("ledger:{}:{}", row.app, row.id);
-                self.resume_point(row, &at).await?
+                self.resume_point(row, units, &at).await?
             }
         };
         if row.run_id != self.run_id {
@@ -4322,7 +4375,7 @@ impl Runner<'_> {
     /// one the ops its committed units cover, plus a batched op whose
     /// batches began. A cut inside any other multi-unit op is refused.
     async fn in_effect(&self, row: &Row, file: File, at: &str) -> Result<File, RunError> {
-        if row.state == RowState::Applied {
+        if row.known_state()? == RowState::Applied {
             return Ok(file);
         }
         if row.started_unit.is_some() {
@@ -4333,7 +4386,7 @@ impl Runner<'_> {
                  roll back",
             ));
         }
-        let units = &row.unit_plan;
+        let units = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0);
         let mut ops = units[..done.min(units.len())]
             .iter()

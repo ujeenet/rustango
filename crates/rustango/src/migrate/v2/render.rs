@@ -96,6 +96,8 @@ pub(crate) enum Expect {
 
 /// One unit: its op index, how it runs, its SQL and, for autocommit units,
 /// the probe of the state after it.
+/// Stored format: additive (ledger `unit_plan`); a new variant fails an older
+/// reader's resume or rollback of that row, never its boot or status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Unit {
     pub(crate) op: usize,

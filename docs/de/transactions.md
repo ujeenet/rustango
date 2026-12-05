@@ -141,7 +141,7 @@ atomic(pool, move |_tx| {
             })
         })
         .await;
-        assert!(inner.is_err()); // b@ is rolled back, a@ is kept
+        assert!(inner.is_err_and(|e| e.is_not_found())); // b@ is rolled back, a@ is kept
         Ok(())
     })
 })
@@ -449,7 +449,7 @@ nicht schreiben. Nutze dort die Pool-Formen.
   mit ihr zurück.
 - **MySQL:** DDL committet die Transaktion. `run_ddl_idempotent` (und die darauf
   aufbauenden `ensure_table`-Helfer) verweigert in einem Block mit einem
-  `sqlx::Error::Protocol`, dessen Meldung mit `DDL on MySQL is refused inside
+  `ExecError::InAtomic`, dessen Meldung mit `DDL on MySQL is refused inside
   an atomic block on its pool` beginnt. Rohes DDL über `raw_execute_pool` läuft,
   committet die bisherige Arbeit, und der Block liefert
   `ExecError::AtomicEndedEarly`.

@@ -194,7 +194,9 @@ Un pool de tenant **refuse de s'ouvrir** quand :
   verraient en premier ;
 - un schéma d'extensions du chemin, comme `public`, contient une table de
   tenant absente du schéma du tenant. Les requêtes liraient cette table à la
-  place.
+  place ;
+- un nom de schéma du chemin contient une tabulation ou un saut de ligne.
+  Renommez le schéma.
 
 Une extension dans le schéma du tenant ne pose pas de problème : ce schéma
 est le premier du chemin. Une extension dans le schéma d'un autre tenant, ou
@@ -243,7 +245,7 @@ cargo run -- create-tenant initech --mode database --database-url "postgres://..
 - **Construit au premier usage.** La première requête pour un tenant résout
   son URL et se connecte. Plusieurs requêtes pour un tenant froid partagent
   une seule construction.
-- **En cache et plafonné.** Jusqu'à 64 pools en mode base et 64 en mode
+- **En cache et plafonné.** Jusqu'à 64 pools en mode base et 16 tenants en mode
   schéma, comptés à part. Au-delà, le tenant utilisé il y a le plus
   longtemps est évincé et se reconnecte à sa prochaine requête.
 - **Deux par tenant sur Postgres.** Un pour les requêtes (`t.pool()`), un
@@ -265,25 +267,29 @@ Les connexions se multiplient par tenant et par processus. Réglez-les avec
 `Builder::tenant_pools` :
 
 ```rust
-use rustango::sql::sqlx::Database;
-use rustango::tenancy::TenantPoolsConfig;
+use rustango::tenancy::{TenantDb, TenantPoolsConfig};
 
-fn sized<DB: Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
-    b.tenant_pools(TenantPoolsConfig {
-        max_cached_database_pools: 200,
-        database_pool_max_connections: 4,
-        ..Default::default()
-    })
+fn sized<DB: TenantDb>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
+    b.tenant_pools(TenantPoolsConfig::default()
+        .with_max_cached_database_pools(200)
+        .with_database_pool_max_connections(4))
 }
 ```
 
 Pour ouvrir d'avance le pool de chaque tenant actif en mode base, lancez
 [`prewarm-pools`](manage.md#prewarm-pools), utilisez le bouton de la console
-ou mettez `prewarm_active_tenants: true`.
+ou mettez `.with_prewarm_active_tenants(true)`.
 
 Les constructions de pool à froid sont bornées : au plus 16 à la fois
 (`max_concurrent_pool_builds`) et 600 par minute (`max_pool_builds_per_minute`) ;
 au-delà une requête reçoit un 503 avec `Retry-After`. `0` lève une limite.
+
+Le code tenancy générique prend `DB: TenantDb`, un trait scellé pour Postgres,
+MySQL et SQLite (comme le fait `sized` plus haut). `DB::into_pool(p)` transforme un
+`sqlx::Pool<DB>` en `rustango::sql::Pool`. Pour un tenant en mode base,
+`pools.database_pool_for_org(&org)` renvoie son pool (`Arc<sqlx::Pool<DB>>`).
+`TenantPool::Schema` existe sur tous les backends, mais hors Postgres il ne peut
+contenir aucune valeur (son type de registre est le vide `NoSchemaPool`).
 
 ## Migrations
 

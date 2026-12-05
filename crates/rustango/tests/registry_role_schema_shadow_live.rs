@@ -41,12 +41,12 @@ async fn cli_refuses_a_registry_shadowed_by_a_role_schema() {
         .await
         .unwrap();
     let schema = format!("\"{}\"", role.replace('"', "\"\""));
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    rustango::testkit::sql::query(&format!("CREATE SCHEMA {schema}"))
         .execute(&raw)
         .await
         .unwrap();
     run(&["list-tenants"]).await.expect("empty role schema");
-    sqlx::query(&format!("CREATE TABLE {schema}.rustango_orgs (id INT)"))
+    rustango::testkit::sql::query(&format!("CREATE TABLE {schema}.rustango_orgs (id INT)"))
         .execute(&raw)
         .await
         .unwrap();

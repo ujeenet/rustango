@@ -69,8 +69,11 @@ const LAYERS: &[(&str, Layer)] = &[
     ("text::numberformat", L0),
     ("text::timesince", L0),
     ("text::dateformat", L0),
+    ("text::tera_adapter", L0),
     ("text::dateparse", L0),
     ("text::dates", L0),
+    // raw sqlx entry points for tests; names nothing in the crate
+    ("testkit::sql", L0),
     ("text::http_date", L0),
     ("text::base36", L0),
     ("text::base62", L0),
@@ -105,6 +108,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::vary", L0),
     ("http::urls", L0),
     ("http::outbound", L0),
+    ("http::reqwest", L0),
     ("http::webhook", L0),
     ("auth::login_field", L0),
     // opaque error bodies; reads env vars only
@@ -990,7 +994,10 @@ mod parser_tests {
     fn group_children_are_units() {
         let g = GROUPS[0];
         let (a, b) = (format!("{g}::a"), format!("{g}::b"));
-        assert_eq!(refs(&format!("use crate::{g}::a::X;"), 1), [a.clone()]);
+        assert_eq!(
+            refs(&format!("use crate::{g}::a::X;"), 1),
+            std::slice::from_ref(&a)
+        );
         assert_eq!(refs(&format!("use crate::{g}::Item;"), 1), [g.to_owned()]);
         assert_eq!(
             refs(&format!("use crate::{g}::{{a, b::Y, Item}};"), 1),
@@ -1000,7 +1007,7 @@ mod parser_tests {
             refs(&format!("use crate::{{sql, {g}::b}};"), 1),
             ["sql".to_owned(), b.clone()]
         );
-        assert_eq!(refs("use crate::old_a::X;", 1), [a.clone()]);
+        assert_eq!(refs("use crate::old_a::X;", 1), std::slice::from_ref(&a));
         // From `src/<g>/b.rs`: `super::a` is a sibling, `super::super::sql` the root.
         assert_eq!(
             refs_in("use super::a::X; use super::super::sql::P;", 2, Some(g)),

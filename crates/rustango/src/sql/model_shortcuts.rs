@@ -28,14 +28,14 @@ use crate::sql::{ExecError, Pool};
 /// typed builder API.
 ///
 /// Surfaces unknown columns as
-/// [`ExecError::Query(QueryError::UnknownField)`] keyed by the
+/// `ExecError::Query(QueryError::UnknownField)` keyed by the
 /// model's SCHEMA name. Used by the macro-emitted shortcuts
 /// (`Model::value` / `Model::sum` / `Model::increment` /
 /// `Model::where_any` / …) — kept in one place so the error
 /// message + field-not-found mapping stays consistent.
 ///
 /// # Errors
-/// [`ExecError::Query(QueryError::UnknownField)`] when the model
+/// `ExecError::Query(QueryError::UnknownField)` when the model
 /// has no field with that name.
 pub fn resolve_col<T: Model>(col: &str) -> Result<&'static str, ExecError> {
     Ok(T::SCHEMA

@@ -735,7 +735,10 @@ async fn org_row(pool: &PgPool, slug: &str) -> Org {
 }
 
 async fn sqlx_exec(pool: &PgPool, sql: &str) {
-    rustango::sql::sqlx::query(sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// A migrated registry of the test's own: other suites' extensions on the
@@ -1052,12 +1055,10 @@ async fn a_move_and_a_create_racing_for_one_schema_never_share_it() {
                 barrier.wait().await;
                 // Spread the create over the move's whole run.
                 tokio::time::sleep(std::time::Duration::from_millis(round * 400)).await;
-                let opts = CreateTenantOpts {
-                    mode: StorageMode::Schema,
-                    schema_name: Some(schema),
-                    no_migrate: true,
-                    ..CreateTenantOpts::default()
-                };
+                let opts = CreateTenantOpts::default()
+                    .with_mode(StorageMode::Schema)
+                    .with_schema_name(Some(schema))
+                    .with_no_migrate(true);
                 let dir = std::path::Path::new("no-migrations");
                 let slug = format!("t1487-c{round}");
                 let opts = rustango::testkit::routed_opts(&slug, opts);

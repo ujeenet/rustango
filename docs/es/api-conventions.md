@@ -31,7 +31,7 @@ El nombre de un método te dice lo que hace. Una vez que aprendes estos sufijos,
 
 - **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — el nombre escueto recibe un `rustango::sql::Pool` y es el camino habitual. Funciona en Postgres, MySQL y SQLite, eligiendo el dialecto internamente. Es lo que quiere casi todo el código de aplicación. La regla cubre los métodos de `Model` y `QuerySet`. Las funciones libres de `tenancy`, `auth` y módulos similares (`has_perm_pool`, `authenticate_user_pool`) conservan el sufijo `_pool` hasta 1.0: es el nombre soportado, no un resto obsoleto.
 - **`fetch_on(executor)`, `count_on(executor)`** — el sufijo `_on` significa «ejecuta esto contra el *executor* que te entrego» — una conexión o una transacción abierta en lugar del pool. Úsalo cuando necesites varias sentencias dentro de una misma transacción. `fetch_on` / `first_on` / `count_on` / `exists_on` y el `fetch_on` de `values` / `aggregate` aceptan cualquier `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) en los tres backends; también el resto de la familia `_on`.
-- **Las escrituras siguen la misma regla.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` y `bulk_insert(rows, &pool)` reciben un `rustango::sql::Pool` en todos los backends; sus formas `_on` reciben cualquier `SqlExecutor`. Un modelo auditado rechaza las formas `_on`, así que usa ahí las variantes `&pool`. Los antiguos nombres `_pool` de estos métodos aún compilan, pero están obsoletos.
+- **Las escrituras siguen la misma regla.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` y `bulk_insert(rows, &pool)` reciben un `rustango::sql::Pool` en todos los backends; sus formas `_on` reciben cualquier `SqlExecutor`. Un modelo auditado rechaza las formas `_on`, así que usa ahí las variantes `&pool`. Los antiguos nombres `_pool` de estos métodos (`save_pool`, `insert_pool`, `delete_pool`) se eliminaron en 0.80.0.
 - **`from_X(value)`** — convierte DESDE otro valor (p. ej. `from_model(post)`, `from_base32(s)`).
 - **`with_X(value)`** — un método de builder que establece una opción y devuelve el objeto, de modo que puedes encadenar llamadas (p. ej. `with_default_ttl(d)`, `with_access_ttl(secs)`).
 - **`new()`** — el constructor mínimo. Cualquier argumento que reciba es una dependencia obligatoria (p. ej. `RedisCache::new(url)` — no puedes construir la caché sin una URL).
@@ -60,7 +60,8 @@ Cómo construyes un objeto depende de lo que necesita. Hay unas pocas formas est
 |---|---|---|
 | `T::new()` | Mínimo — sin dependencias obligatorias | `InMemoryCache::new()`, `Validator::new()` |
 | `T::new(arg)` | Una dependencia obligatoria | `EnvSecrets::with_prefix(s)`, `RedisCache::new(url)` |
-| `T::with_X(arg)` | Sobrescritura estilo builder tras `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s).with_access_ttl(60)` |
+| `T::with_X(arg)` | Sobrescritura estilo builder tras `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s)
+    .with_access_ttl(60)` |
 | `T::from_X(arg)` | Convertir DESDE Y | `TotpSecret::from_base32(s)`, `Locale::new(s)` (a veces `from_str`) |
 | `T::for_Y(arg)` | Construir un T acotado a un Y específico | `ViewSet::for_model(schema, &fields)` |
 
@@ -180,6 +181,8 @@ Puedes **mezclar las tres** en un mismo queryset.
 | Secrets | `secrets::*` | `SecretsError` |
 | Respuestas de API | `api_errors::*` | `ApiError` (con forma HTTP, no interno) |
 
+Para ramificar según un error de base de datos, pregunta al propio `ExecError`: `e.is_not_found()` (ninguna fila coincidió), `e.is_unique_violation()` (un choque de UNIQUE o de clave primaria) y `e.db_code()` (el SQLSTATE, o el código extendido de SQLite) funcionan en todos los backends. No hagas match sobre el error del driver dentro de `ExecError::Driver`.
+
 **El que hay que usar en los handlers:** existe un enum `RustangoError` de nivel superior (exportado desde `lib.rs`, junto con el alias `RustangoResult<T> = Result<T, RustangoError>`). Envuelve cada uno de los errores anteriores con conversiones `From`, de modo que el operador `?` promueve automáticamente cualquier error de módulo hacia él. También implementa `IntoResponse`, lo que significa que cada variante se mapea a un estado HTTP sensato cuando se devuelve desde un handler. La división es simple: usa los errores específicos por módulo en lo profundo de tu código, y `RustangoError` / `RustangoResult` en la frontera del handler. Para errores de crates de terceros, `RustangoError::other(msg)` / `RustangoError::other_from(e)` envuelven cualquier `std::error::Error + Send + Sync + 'static`.
 
 **Un ejemplo de handler:**
@@ -242,12 +245,11 @@ let l = SecurityHeadersLayer::strict()
 ### Struct de configuración: establecer campos directamente, recurrir a `Default`
 
 ```rust
-let e = Email {
-    to: vec!["ada@example.com".into()],
-    subject: "Welcome".into(),
-    body: "Hello".into(),
-    ..Default::default()
-};
+let mut e = Email::default()
+    .with_to(vec!["ada@example.com".into()])
+    .with_subject("Welcome".into())
+    .with_body("Hello".into());
+e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
 Úsalo cuando:
@@ -264,8 +266,10 @@ let e = Email {
 Un *feature* es un flag de compilación de Cargo (el `[features]` de `Cargo.toml`) que activa o desactiva una parte del crate — la lista de piezas instaladas de tu aplicación, pero resuelta en tiempo de compilación. Cada módulo que arrastra una dependencia extra queda detrás de uno. El conjunto por defecto es «casi seguro que quieres estos»:
 
 ```toml
-default = ["postgres", "batteries"]
+default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
+           "template_views", "email"]
 
+# every optional battery, without the backend; the old `default`
 batteries = [
     "manage", "admin", "config", "forms", "serializer", "cache", "signals",
     "email", "storage", "scheduler", "secrets", "totp", "webhook",
@@ -291,7 +295,7 @@ backend: `default-features = false, features = ["batteries", "sqlite"]`. La alte
 Para adelgazar un binario que no necesita todo, desactiva los valores por defecto y lista solo lo que uses:
 
 ```toml
-rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.90", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

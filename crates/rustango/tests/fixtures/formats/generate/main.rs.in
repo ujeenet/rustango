@@ -1,0 +1,194 @@
+//! Writes `tests/fixtures/formats/<tag>/` with the rustango release it builds
+//! against. Make a crate from `Cargo.toml.in` (`__RUSTANGO__` = the tag's
+//! `crates/rustango`) and this file as `src/main.rs`, copy the tag's
+//! Cargo.lock, then from a scratch cwd run it once built with `--features v2`
+//! (0.71.0 and later; no features before) and once with `--features payloads`,
+//! passing the output dir.
+#![allow(deprecated)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use rustango::sql::{Auto, ForeignKey, Pool};
+use rustango::Model;
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_author")]
+pub struct Author {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 100, unique)]
+    pub name: String,
+    pub bio: Option<String>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_post")]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 200)]
+    pub title: String,
+    pub author: ForeignKey<Author>,
+    #[rustango(default = "0")]
+    pub views: i64,
+    pub published: bool,
+}
+
+fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
+    let text = serde_json::to_string_pretty(v).unwrap();
+    std::fs::write(dir.join(name), text + "\n").unwrap();
+}
+
+async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
+    let mut out = Vec::new();
+    let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out)));
+    print!("{}", String::from_utf8_lossy(&out));
+}
+
+use rustango::migrate::file::{CallbackOp, Migration, Operation};
+
+#[tokio::main]
+async fn main() {
+    let out = PathBuf::from(std::env::args().nth(1).expect("out dir"));
+
+    #[cfg(not(feature = "payloads"))]
+    migrations(&out).await;
+    #[cfg(feature = "payloads")]
+    payloads(&out);
+}
+
+#[cfg(not(feature = "payloads"))]
+async fn migrations(out: &Path) {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    // Engine v1 migration files.
+    let v1 = out.join("v1");
+    std::fs::create_dir_all(&v1).unwrap();
+    manage(&pool, &v1, &["makemigrations"]).await;
+    let data = rustango::migrate::manage::make_data_migration(
+        &v1,
+        "backfill_views",
+        "UPDATE fmt_post SET views = 1 WHERE views = 0",
+        Some("UPDATE fmt_post SET views = 0 WHERE views = 1"),
+    )
+    .unwrap();
+    let callback = Migration {
+        name: data.name.replace("0002_backfill_views", "0003_seed"),
+        prev: Some(data.name.clone()),
+        atomic: false,
+        forward: vec![Operation::Callback(CallbackOp {
+            name: "fmt_seed".into(),
+            reverse_name: Some("fmt_unseed".into()),
+        })],
+        ..data.clone()
+    };
+    rustango::migrate::file::write(&v1.join(format!("{}.json", callback.name)), &callback).unwrap();
+
+    // Engine v2 migration files.
+    #[cfg(feature = "v2")]
+    {
+        let v2 = out.join("v2");
+        std::fs::create_dir_all(&v2).unwrap();
+        manage(&pool, &v2, &["dbmigrate", "make", "initial"]).await;
+    }
+}
+
+#[cfg(feature = "payloads")]
+fn payloads(out: &Path) {
+    // Cookie, session and token payloads.
+    let p = out.join("payloads");
+    std::fs::create_dir_all(&p).unwrap();
+    let secret = rustango::session::SessionSecret::from_bytes(vec![7u8; 32]);
+    let pwf = rustango::session::PasswordFingerprint::of(&secret, "argon2$hash");
+    put(
+        &p,
+        "tenancy_session.json",
+        &rustango::tenancy::session::SessionPayload::new(42, 3600, pwf.clone()),
+    );
+    put(
+        &p,
+        "member_session.json",
+        &rustango::tenancy::member_auth::MemberSessionPayload::new(
+            7,
+            &rustango::tenancy::TenantSlug::new(3, "acme"),
+            3600,
+            pwf.clone(),
+        ),
+    );
+    put(
+        &p,
+        "impersonation_handoff.json",
+        &rustango::tenancy::impersonation_handoff::HandoffPayload {
+            op: 1,
+            slug: "acme".into(),
+            org: 3,
+            exp: 1_900_000_000,
+            jti: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+            pwf: pwf.clone(),
+            iat: 1_800_000_000,
+        },
+    );
+    put(
+        &p,
+        "admin_session.json",
+        &rustango::admin::session::AdminSession::new(5, "alice", true),
+    );
+    let mut bag = rustango::sessions::Session::new();
+    bag.set("cart", vec![1, 2, 3]);
+    bag.set("theme", "dark");
+    put(&p, "session_store.json", &bag);
+    put(
+        &p,
+        "messages.json",
+        &vec![rustango::messages::Message {
+            level: rustango::messages::Level::Success,
+            body: "Saved".into(),
+            tags: "flash".into(),
+        }],
+    );
+    put(
+        &p,
+        "oauth2_flow.json",
+        &rustango::oauth2::OAuth2Flow {
+            state: "st".into(),
+            pkce_verifier: "pv".into(),
+            created_at: 1_800_000_000,
+            nonce: Some("n".into()),
+            next: Some("/after".into()),
+        },
+    );
+    let token = rustango::signing::dumps(&serde_json::json!({"user": 9}), "fmt.salt", b"k3y").unwrap();
+    std::fs::write(p.join("signing_dumps.txt"), token + "\n").unwrap();
+
+    // Job payloads.
+    let j = out.join("jobs");
+    std::fs::create_dir_all(&j).unwrap();
+    let email = rustango::email::Email::new()
+        .to("a@example.com")
+        .cc("c@example.com")
+        .from("noreply@example.com")
+        .subject("Hi")
+        .body("Plain")
+        .html_body("<p>Html</p>")
+        .header("X-Tag", "fmt")
+        .attach_text("note.txt", "hello");
+    put(&j, "email_job.json", &rustango::email_jobs::EmailJob { email });
+    put(
+        &j,
+        "webhook_event.json",
+        &rustango::webhook_delivery::WebhookEvent {
+            id: "evt_1".into(),
+            event: "order.created".into(),
+            target_url: "https://hooks.example.com/in".into(),
+            body: "{\"order_id\":42}".into(),
+            signature: "sha256=00".into(),
+            headers: HashMap::from([("X-Env".to_owned(), "prod".to_owned())]),
+            timeout_secs: 10,
+            retry_status_codes: vec![409],
+            allow_private_targets: false,
+        },
+    );
+}

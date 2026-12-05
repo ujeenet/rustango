@@ -11,6 +11,7 @@ use super::*;
 use crate::migrate::v2::ledger::cache_all;
 use crate::migrate::v2::ledger::Ledger;
 use crate::sql::{raw_execute_pool, raw_query_pool, Pool};
+use crate::tenancy::TenantDb;
 
 /// Every test here shares servers: one at a time.
 fn serial() -> &'static tokio::sync::Mutex<()> {
@@ -557,12 +558,12 @@ async fn the_tenant_login_cannot_write_the_ledger() {
         .await
         .unwrap();
     let ledger = format!("s_t1.{}", Ledger::default_names().table);
-    let read: (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {ledger}"))
+    let read: (i64,) = crate::testkit::sql::query_as(&format!("SELECT COUNT(*) FROM {ledger}"))
         .fetch_one(&mut conn)
         .await
         .unwrap();
     assert!(read.0 >= 1);
-    let write = sqlx::query(&format!("UPDATE {ledger} SET pos = pos"))
+    let write = crate::testkit::sql::query(&format!("UPDATE {ledger} SET pos = pos"))
         .execute(&mut conn)
         .await
         .expect_err("refused");
@@ -628,15 +629,13 @@ async fn a_separate_migrator_role_runs_the_fleet() {
 
 /// DB mode on `DB`: a registry and two tenant databases; the same row ids
 /// in both; rolling one back leaves the other as it was (8.6).
-async fn db_mode_tenants_stay_apart<DB: sqlx::Database>(
+async fn db_mode_tenants_stay_apart<DB: TenantDb>(
     registry_url: String,
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -1405,15 +1404,13 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_schema_mode() {
 }
 
 /// The FK ban in DB mode on `DB`.
-async fn fk_to_registry_refused_db_mode<DB: sqlx::Database>(
+async fn fk_to_registry_refused_db_mode<DB: TenantDb>(
     registry_url: String,
     tenant_url: String,
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -1584,7 +1581,7 @@ async fn no_system_ddl(pool: &Pool) {
     assert!(!rows.is_empty(), "no system rows");
     let ran: Vec<String> = rows
         .iter()
-        .filter(|r| !r.unit_plan.is_empty())
+        .filter(|r| !r.units().unwrap().is_empty())
         .map(|r| r.app.clone())
         .collect();
     assert!(ran.is_empty(), "system apps ran DDL: {ran:?}");
@@ -1593,15 +1590,13 @@ async fn no_system_ddl(pool: &Pool) {
 /// The 0.69.0 upgrade under tenancy in DB mode on `DB`: v1 registry and
 /// tenant chains, adopt, then the fleet takes over every framework table
 /// in the registry and in each tenant database with no DDL.
-async fn upgrade_from_0_69_db_mode<DB: sqlx::Database>(
+async fn upgrade_from_0_69_db_mode<DB: TenantDb>(
     registry_url: String,
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -1795,14 +1790,12 @@ async fn live_columns(pool: &Pool, table: &str) -> Vec<String> {
 /// After `adopt` of a v1 tenancy folder: `check` is clean, a registry
 /// change goes to a registry file and alters only the registry, a tenant
 /// change goes to a tenant file, and no tenant ever has the registry table.
-async fn registry_models_stay_in_the_registry<DB: sqlx::Database>(
+async fn registry_models_stay_in_the_registry<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     tenants: &TenantsAt,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     use crate::migrate::v2::{check, make};
     let registry = pools.registry_pool();
     let b = run::backend_of(&registry);
@@ -1906,15 +1899,13 @@ async fn registry_models_stay_in_the_registry_schema_mode() {
 }
 
 /// [`registry_models_stay_in_the_registry`] with database-mode tenants.
-async fn registry_models_stay_db_mode<DB: sqlx::Database>(
+async fn registry_models_stay_db_mode<DB: TenantDb>(
     registry_url: String,
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -2186,7 +2177,7 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
         "CREATE TABLE t (id INT PRIMARY KEY)".to_owned(),
         format!("GRANT INSERT ON `{}`.`t` TO '{narrow}'@'%'", db.name),
     ] {
-        sqlx::raw_sql(&sql)
+        crate::testkit::sql::raw_sql(&sql)
             .execute(&raw)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -2198,9 +2189,9 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
     }
     for who in [&card, &roled, &narrow] {
         let sql = format!("DROP USER IF EXISTS '{who}'@'%'");
-        let _ = sqlx::raw_sql(&sql).execute(&raw).await;
+        let _ = crate::testkit::sql::raw_sql(&sql).execute(&raw).await;
     }
-    let _ = sqlx::raw_sql(&format!("DROP ROLE IF EXISTS '{role}'"))
+    let _ = crate::testkit::sql::raw_sql(&format!("DROP ROLE IF EXISTS '{role}'"))
         .execute(&raw)
         .await;
     raw.close().await;
@@ -2373,14 +2364,12 @@ async fn mysql_revoke_case(wide_case: bool) {
 /// checkpoint replaces; allowed once it caught up with the old files.
 /// `slugs` are orgs already on `pools`, the registry chain run.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn prune_waits_for_tenants<DB: sqlx::Database>(
+async fn prune_waits_for_tenants<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     slugs: [&str; 2],
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     let registry = pools.registry_pool();
@@ -2552,15 +2541,13 @@ async fn ledger_ids(pool: &Pool) -> Vec<String> {
 /// `every_database` (design item 20) in DB mode on `DB`: once on the
 /// registry and once on each tenant database, before the tenant chain,
 /// with each database's ledger recording it; PG tenants get the extension.
-async fn every_database_runs_on_each_database<DB: sqlx::Database>(
+async fn every_database_runs_on_each_database<DB: TenantDb>(
     registry_url: String,
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -3164,15 +3151,12 @@ async fn requires_tenants_waits_for_an_unreachable_tenant() {
 }
 
 /// `manage <args>` from the tenancy CLI; its output.
-async fn tenancy_cli<DB: sqlx::Database>(
+async fn tenancy_cli<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: &[&str],
-) -> Result<String, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<String, TenancyError> {
     let mut out = Vec::new();
     let args = args.iter().map(|a| (*a).to_owned());
     crate::tenancy::manage::run_with_writer(pools, registry_url, dir, args, &mut out).await?;
@@ -3191,14 +3175,12 @@ async fn has_table(pool: &Pool, table: &str) -> bool {
 /// and `check --drift` see every database; `down` needs a target and rolls
 /// tenants back before the registry; `--plan` writes nothing. `tenants`
 /// are `(slug, pool on that tenant)`, the registry chain already applied.
-async fn dbmigrate_routes_through_the_fleet<DB: sqlx::Database>(
+async fn dbmigrate_routes_through_the_fleet<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     tenants: &[(&str, Pool)],
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let cli = |args: &'static [&'static str]| tenancy_cli(pools, registry_url, dir, args);
     let registry = pools.registry_pool();
     put(
@@ -3353,15 +3335,13 @@ async fn dbmigrate_routes_through_the_fleet_in_schema_mode() {
 }
 
 /// The DB-mode set-up of [`dbmigrate_routes_through_the_fleet`].
-async fn dbmigrate_routes_in_db_mode<DB: sqlx::Database>(
+async fn dbmigrate_routes_in_db_mode<DB: TenantDb>(
     registry_url: String,
     urls: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -3757,12 +3737,9 @@ async fn a_booting_waiter_waits_on_a_live_fleet_holder() {
 
 /// A booting replica gives up on a fleet holder whose record's heartbeat is
 /// older than its staleness limit, on each backend's clock (6.11).
-async fn a_waiter_leaves_a_hung_fleet_holder<DB: sqlx::Database>(registry_url: String)
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+async fn a_waiter_leaves_a_hung_fleet_holder<DB: TenantDb>(registry_url: String) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -3937,20 +3914,18 @@ async fn a_refused_fleet_run_writes_nothing() {
 /// Database-mode tenants open short-lived connections: the peak follows
 /// `--parallel`, not the tenant count, and none stays open after.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn db_mode_connections_follow_parallel<DB: sqlx::Database>(
+async fn db_mode_connections_follow_parallel<DB: TenantDb>(
     admin: &str,
     kind: crate::core::tenant::BackendKind,
     tenants: usize,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let r = Scratch::create(admin, "dbcr").await;
     let mut dbs = Vec::new();
     for _ in 0..tenants {
         dbs.push(Scratch::create(admin, "dbct").await);
     }
     let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -4037,15 +4012,12 @@ async fn db_mode_connections_follow_parallel_mysql() {
 
 /// The tenancy CLI's output, also when the verb fails.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-async fn tenancy_cli_out<DB: sqlx::Database>(
+async fn tenancy_cli_out<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     args: &[&str],
-) -> (Result<(), TenancyError>, String)
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> (Result<(), TenancyError>, String) {
     let mut out = Vec::new();
     let args = args.iter().map(|a| (*a).to_owned());
     let r = crate::tenancy::manage::run_with_writer(pools, registry_url, dir, args, &mut out).await;
@@ -4306,7 +4278,7 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
         sqlx::PgPool::connect(&db.url).await.unwrap(),
     );
     let mut tx = a.begin().await.unwrap();
-    sqlx::query(&format!(
+    crate::testkit::sql::query(&format!(
         "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC",
         db.name
     ))
@@ -4326,13 +4298,11 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
 /// Squash under the fleet (item 30): a tenant `requires` naming a squashed
 /// registry id follows the checkpoint; a tenant squash marker over another
 /// app's row rolls back with `down`, and the next apply runs the kept file.
-async fn squash_under_the_fleet<DB: sqlx::Database>(
+async fn squash_under_the_fleet<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let table = |name: &str, scope: &str, fk_to: Option<&str>| {
         let mut fields =
             vec![json!({"column": "id", "ty": "i64", "primary_key": true, "nullable": false})];
@@ -4420,15 +4390,13 @@ async fn squash_under_the_fleet_in_schema_mode() {
 }
 
 #[cfg(any(feature = "mysql", feature = "sqlite"))]
-async fn squash_under_the_fleet_db_mode<DB: sqlx::Database>(
+async fn squash_under_the_fleet_db_mode<DB: TenantDb>(
     registry_url: String,
     urls: [String; 2],
     kind: crate::core::tenant::BackendKind,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
-    let registry: Pool = raw.clone().into();
+    let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
@@ -4492,14 +4460,12 @@ async fn squash_under_the_fleet_in_db_mode_sqlite() {
 /// A tenant's fast fresh install cut off once finishes on the next fleet
 /// run, and through provisioning (item 30).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn a_cut_off_fast_fresh_tenant_finishes<DB: sqlx::Database>(
+async fn a_cut_off_fast_fresh_tenant_finishes<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
     orgs: [Org; 2],
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     let table = |name: &str| {
         json!([{"op": "create_table", "v": 1, "table": {"name": name, "scope": "tenant",
             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])

@@ -48,6 +48,11 @@ pub mod base62;
 #[cfg(feature = "_rand")]
 pub mod lorem;
 
+/// The JSON adapter that runs Tera 1-shaped filters on Tera 2; public as
+/// [`crate::templates::extensions`].
+#[cfg(feature = "_tera")]
+pub(crate) mod tera_adapter;
+
 /// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
 pub mod csv;
 
@@ -1502,20 +1507,27 @@ pub fn json_script<T: serde::Serialize>(
     value: &T,
     element_id: &str,
 ) -> Result<String, serde_json::Error> {
-    let raw = serde_json::to_string(value)?;
-    // Escape set: `<` `>` `&` plus U+2028 / U+2029.
-    // We escape via `\uXXXX` so the JSON stays valid for client-
-    // side `JSON.parse`.
-    let escaped = raw
-        .replace('<', "\\u003C")
-        .replace('>', "\\u003E")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
+    let escaped = json_for_html(value)?;
     let id_safe = html_escape(element_id);
     Ok(format!(
         r#"<script id="{id_safe}" type="application/json">{escaped}</script>"#
     ))
+}
+
+/// `value` as JSON that is safe inside HTML and `<script>`: `<` `>` `&` and
+/// U+2028 / U+2029 become `\uXXXX`, so `JSON.parse` still reads it.
+///
+/// # Errors
+/// The serializer's error.
+pub(crate) fn json_for_html<T: serde::Serialize + ?Sized>(
+    value: &T,
+) -> Result<String, serde_json::Error> {
+    Ok(serde_json::to_string(value)?
+        .replace('<', "\\u003C")
+        .replace('>', "\\u003E")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029"))
 }
 
 /// Truncate `text` to the first `max_lines` lines, appending

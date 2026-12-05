@@ -16,8 +16,8 @@ Ambos se difunden a través del mismo **bus de difusión** en proceso ([`EventBu
 
 > **Fuente:** `rustango::http::sse` (`EventBus`) — tras la característica **`sse`**; y
 > `rustango::http::ws` (`WsHub`, `WsConfig`, `ws_handler`) — tras la
-> característica **`websocket`** (implica `admin` + `sse` + `axum/ws`). Ambas están en
-> el conjunto de características por defecto. El canal servidor→cliente del servidor MCP
+> característica **`websocket`** (implica `sse` + `axum/ws`). Ambas están en `batteries`,
+> no en el conjunto de características por defecto. El canal servidor→cliente del servidor MCP
 > (`rustango::mcp::transport`) es un consumidor de producción del lado SSE.
 >
 > **Referencia ejecutable:** los snippets autorizados y actualizados son las
@@ -181,7 +181,8 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 **Los consumidores lentos** no se descartan en silencio: a un cliente rezagado se le indica que
 se perdió `n` mensajes para que pueda resincronizarse o continuar: recibe el frame
 de texto `{"_lagged": n}`. Los frames binarios del cliente se descartan. Para pasar
-una `WsConfig` completa usa `WsHub::with_config(bus, config)`;
+una `WsConfig` completa, constrúyela con `WsConfig::default().with_keepalive(..)` (también
+`with_on_message`, `with_max_message_bytes`) y usa `WsHub::with_config(bus, config)`;
 `hub.receiver_count()` cuenta los sockets abiertos.
 
 Ambos toman [`Shutdown`] como extractor. Cuando el servidor se detiene, un flujo SSE envuelto en `shutdown.cut(..)` termina y un socket recibe Close 1001 (going away), así un despliegue no espera el plazo de drenaje.
@@ -295,13 +296,13 @@ señal `Lagged` en lugar de un crecimiento de memoria ilimitado.
 ## Flags de características
 
 ```toml
-# Cargo.toml — both are in Rustango's default set; list them if you slim features.
-rustango = { version = "0.80", features = ["sse", "websocket"] }
+# Cargo.toml — both are in `batteries`, not in the default set.
+rustango = { version = "0.90", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — el bus de difusión `EventBus` (sin dependencias extra). Suficiente
   para SSE, ya que el formato de cable SSE proviene del propio `response::sse` de
   axum. No confundir con `rustango::events::EventBus`, un bus tipado de eventos de
   dominio siempre presente, con handlers async.
-- **`websocket`** — el andamiaje `WsHub` / `ws_handler`; implica `admin` (axum)
-  + `sse` + `axum/ws`.
+- **`websocket`** — el andamiaje `WsHub` / `ws_handler`; implica `sse` + `axum/ws`
+  (y axum, no `admin`).

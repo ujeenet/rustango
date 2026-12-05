@@ -15,7 +15,7 @@ result.
 
 > **Source:** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
 > `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) and
-> `rustango::tenancy::{RouterAuthExt, CurrentUser}` — behind the `tenancy`
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — behind the `tenancy`
 > feature.
 >
 > **Runnable version:** every snippet is copied from
@@ -230,8 +230,17 @@ let app = Router::new()
 Resolution: a **superuser** (active) passes everything; a **deactivated** user
 is denied even with grants; an explicit per-user override wins over role grants;
 otherwise any role the user holds that grants the codename passes. Grant with
-`set_user_perm_pool` / roles via `create_role_pool` + `assign_role_pool` (the
-permission tables are created by `ensure_tables_pool`).
+`set_user_perm_pool` / roles via `create_role_pool` + `assign_role_pool`, all in
+`rustango::auth::permissions` (the permission tables are created by
+`ensure_tables_pool`). They take a typed `UserId` / `RoleId`, not an `i64`:
+
+```rust
+use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+
+let editor: RoleId = create_role_pool("editor", "", &pool).await?;
+assign_role_pool(user.user_id()?, editor, &pool).await?;
+set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+```
 
 `ViewSet` and the template views read the same user for their codename gates,
 but only on `tenant_router`. On a fixed-pool `.router(..)` they refuse a user

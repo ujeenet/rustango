@@ -19,15 +19,20 @@ docker compose -f ../../../../docker-compose.yml exec postgres \
     createdb -U rustango cookbook_blog
 DATABASE_URL=postgres://rustango:rustango@localhost:5432/cookbook_blog \
     cargo run -- migrate
+# Create the `acme` tenant and a superuser (the password is printed once).
+DATABASE_URL=postgres://rustango:rustango@localhost:5432/cookbook_blog \
+    cargo run --bin cookbook_blog -- create-tenant acme
+DATABASE_URL=postgres://rustango:rustango@localhost:5432/cookbook_blog \
+    cargo run --bin cookbook_blog -- create-superuser acme root --generate
 DATABASE_URL=postgres://rustango:rustango@localhost:5432/cookbook_blog \
     cargo run --bin cookbook_blog
 ```
 
+Only tenant hosts serve pages; the apex `http://localhost:8080/` answers 404.
 Visit:
 
-* `http://localhost:8080/`           landing
-* `http://localhost:8080/admin/`     auto-admin
-* `http://acme.localhost:8080/`      tenant `acme`
+* `http://acme.localhost:8080/admin`        auto-admin (log in as `root`)
+* `http://acme.localhost:8080/api/authors`  JSON API
 
 ## Test
 

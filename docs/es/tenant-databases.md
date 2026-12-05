@@ -344,7 +344,13 @@ apunta el servidor guardado al host nuevo con `edit-db-server`.
   que permita la red del servidor. Limítalo con la red o con el `bind-address`
   del servidor; aún no se ofrecen logins por host.
 - Las bases de datos de tenant son `utf8mb4` con la collation de la base de
-  datos del registry.
+  datos del registry. Los pools de tenant fijan la collation de la conexión en
+  `utf8mb4_unicode_ci`; un `collation=` en la URL prevalece.
+- **TLS es obligatorio en MySQL 8.** Cada login de tenant nuevo usa
+  `caching_sha2_password`, que rustango solo puede enviar por TLS. Guarda el
+  servidor con `--tls prefer` o `require`. Con `--tls disable`, `add-db-server`,
+  `test-db-server` y la consola avisan, y crear un tenant falla cuando el login
+  nuevo inicia sesión. MariaDB no se ve afectada.
 - Las contraseñas dobles necesitan MySQL 8.0.14+; MariaDB rota sin ellas.
 
 ## Desarrollo local con Docker

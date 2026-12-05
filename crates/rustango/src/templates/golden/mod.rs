@@ -68,7 +68,7 @@ pub(crate) fn golden_name(group: &str, case: &str) -> String {
 /// Render `case`'s template with `ctx` and compare with its golden file.
 pub(crate) fn check_render(group: &str, tera: &tera::Tera, case: &str, ctx: serde_json::Value) {
     let template = split_case(case).0;
-    let ctx = tera::Context::from_value(ctx).expect("context is an object");
+    let ctx = tera::Context::from_serialize(&ctx).expect("context is an object");
     let out = tera
         .render(template, &ctx)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));

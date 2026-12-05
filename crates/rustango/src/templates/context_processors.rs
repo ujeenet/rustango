@@ -76,7 +76,7 @@ pub fn apply_to_context(ctx: &mut Context, parts: &Parts) {
             if ctx.contains_key(&k) {
                 continue;
             }
-            ctx.insert(&k, &v);
+            ctx.insert(k.clone(), &v);
         }
     }
 }
@@ -136,11 +136,9 @@ mod tests {
         ctx.insert("a", &"original");
         apply_to_context(&mut ctx, &parts);
         // Only the key we inserted is present.
-        assert_eq!(
-            ctx.into_json().as_object().unwrap().len(),
-            1,
-            "no registrations → no injected keys"
-        );
+        let mut only_a = Context::new();
+        only_a.insert("a", &"original");
+        assert_eq!(ctx, only_a, "no registrations → no injected keys");
     }
 
     #[test]
@@ -166,18 +164,17 @@ mod tests {
             if ctx.contains_key(&k) {
                 continue;
             }
-            ctx.insert(&k, &v);
+            ctx.insert(k.clone(), &v);
         }
-        let json = ctx.into_json();
-        let obj = json.as_object().unwrap();
-        assert_eq!(obj.get("winner").unwrap(), &json!("caller"));
-        assert_eq!(obj.get("only_in_processor").unwrap(), &json!(42));
+        let json = |k| serde_json::to_value(ctx.get(k)).unwrap();
+        assert_eq!(json("winner"), json!("caller"));
+        assert_eq!(json("only_in_processor"), json!(42));
     }
 
     #[test]
     fn context_from_processors_returns_fresh_context_without_registrations() {
         let parts = parts_for_path("/");
         let ctx = context_from_processors(&parts);
-        assert!(ctx.into_json().as_object().unwrap().is_empty());
+        assert_eq!(ctx, Context::new());
     }
 }

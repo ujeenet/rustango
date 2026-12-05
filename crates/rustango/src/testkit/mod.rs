@@ -46,6 +46,10 @@ mod tracing_capture;
 #[cfg(all(any(test, feature = "testkit"), feature = "runtime"))]
 pub use tracing_capture::CaptureWriter;
 
+/// Raw sqlx on run-time SQL text, for tests; semver-exempt.
+#[cfg(any(test, feature = "testkit"))]
+pub mod sql;
+
 #[cfg(any(test, feature = "testkit"))]
 mod support;
 #[cfg(any(test, feature = "testkit"))]

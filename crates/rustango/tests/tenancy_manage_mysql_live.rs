@@ -70,7 +70,7 @@ async fn pools_or_skip() -> Option<(TenantPools<sqlx::MySql>, String)> {
         "__rustango_migrations__",
         "__rustango_system_migrations__",
     ] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
             .execute(&pool)
             .await;
     }

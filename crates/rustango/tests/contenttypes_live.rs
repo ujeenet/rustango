@@ -148,7 +148,9 @@ async fn fresh_pool() -> Option<sqlx::PgPool> {
         "ct_live_activity",
     ] {
         let drop_sql = format!(r#"DROP TABLE IF EXISTS "{tbl}" CASCADE"#);
-        let _ = sqlx::query(&drop_sql).execute(&pool).await;
+        let _ = rustango::testkit::sql::query(&drop_sql)
+            .execute(&pool)
+            .await;
     }
     // Phase 1 — CREATE TABLE for every registered model. We do this
     // manually rather than via `apply_all` because apply_all also
@@ -158,7 +160,7 @@ async fn fresh_pool() -> Option<sqlx::PgPool> {
     use rustango::core::Model as _;
     use rustango::migrate::ddl::{create_constraints_sql, create_table_sql};
     for entry in rustango::core::inventory::iter::<rustango::core::ModelEntry> {
-        let _ = sqlx::query(&create_table_sql(entry.schema))
+        let _ = rustango::testkit::sql::query(&create_table_sql(entry.schema))
             .execute(&pool)
             .await;
     }
@@ -173,7 +175,7 @@ async fn fresh_pool() -> Option<sqlx::PgPool> {
     // Best-effort; some FKs may already exist from earlier runs.
     for entry in rustango::core::inventory::iter::<rustango::core::ModelEntry> {
         for stmt in create_constraints_sql(entry.schema) {
-            let _ = sqlx::query(&stmt).execute(&pool).await;
+            let _ = rustango::testkit::sql::query(&stmt).execute(&pool).await;
         }
     }
     let _ = AuditTarget::SCHEMA; // silence "unused import" if Model's only use is here

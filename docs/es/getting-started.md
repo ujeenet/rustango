@@ -36,12 +36,12 @@ trabajo de verdad, el [glosario](glossary.md) lo define en lenguaje llano.
 
 | Herramienta | Para qué | Instalación |
 |---|---|---|
-| Rust 1.88+ | Compilador | <https://rustup.rs> |
+| Rust 1.94+ | Compilador | <https://rustup.rs> |
 | Una base de datos | Esta guía usa Postgres | ver [Elegir base de datos](#elegir-base-de-datos) abajo |
 | `psql` (opcional) | Inspeccionar la BD | `brew install libpq` / `apt install postgresql-client` |
 
 ```bash
-rustc --version    # should print 1.88+
+rustc --version    # should print 1.94+
 ```
 
 ### Elegir base de datos
@@ -178,7 +178,7 @@ Esto añade el subcomando `cargo rustango ...` de forma global. Confirma que est
 cargo rustango --help
 ```
 
-La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.80.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
+La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.90.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
 
 ---
 
@@ -292,14 +292,14 @@ Un valor que no sean 32 bytes de base64 no se puede usar. Fuera del nivel prod, 
 El proyecto incluye un `docker-compose.yml` que ejecuta Postgres en un contenedor, para que no instales una base de datos a mano. La app en sí la ejecutaremos con `cargo` en el host, así que arranca solo el servicio `postgres` en segundo plano (el archivo de compose también define un contenedor de desarrollo `rust` opcional que, de lo contrario, ocuparía el puerto 8080):
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Confirma que está en marcha:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -595,7 +595,7 @@ Ejecútalo:
 cargo run
 ```
 
-Abre <http://localhost:8080/admin> (sin barra final) e inicia sesión como `alice`. Verás la página de inicio del admin con un enlace `posts`. Haz clic en él para ver tu publicación en borrador en la lista, haz clic en la publicación para abrir su formulario de edición y guarda. La pestaña de rastro de auditoría registra cada escritura.
+Abre <http://localhost:8080/admin> (sin barra final) e inicia sesión como `alice`. Verás la página de inicio del admin con un enlace `Post`. Haz clic en él para ver tu publicación en borrador en la lista, haz clic en la publicación para abrir su formulario de edición y guarda. La pestaña de rastro de auditoría registra cada escritura.
 
 ---
 
@@ -742,7 +742,7 @@ Primero, algunas palabras:
 - El cliente devuelve el token en cada petición, en la cabecera `Authorization: Bearer <token>`.
 - Un **middleware** es código que se ejecuta antes de tu handler. Aquí comprueba el token.
 
-`rustango::auth::passwords` calcula hashes de contraseñas (argon2id). `rustango::auth::jwt` firma y comprueba tokens (HS256). Ambos están activos por defecto. El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
+`rustango::auth::passwords` calcula hashes de contraseñas (argon2id). `rustango::auth::jwt` firma y comprueba tokens (HS256). `passwords` está activo por defecto; `jwt` viene con `batteries` (o añade la característica `jwt`). El código terminado está en el proyecto de ejemplo [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), y su `tests/auth_flow.rs` comprueba cada caso de abajo.
 
 ### 14a. Un modelo de usuario
 
@@ -811,7 +811,7 @@ use rustango::auth::jwt::{self, Claims};
 use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
 use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
-use rustango::sql::{sqlx, ExecError, Pool};
+use rustango::sql::Pool;
 use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -919,7 +919,7 @@ pub async fn register(
     match user.save(&pool).await {
         Ok(_) => {}
         // The unique index on `username` decides, so two parallel sign-ups cannot both win.
-        Err(ExecError::Driver(sqlx::Error::Database(db))) if db.is_unique_violation() => {
+        Err(e) if e.is_unique_violation() => {
             return Err(ApiError::conflict("username already taken").with_field("username"));
         }
         Err(e) => return Err(server_error(e)),

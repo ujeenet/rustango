@@ -754,7 +754,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
         Some(Arc::new(move |b: reqwest::ClientBuilder| {
             c.fetch_add(1, Ordering::SeqCst);
             b
-        }) as rustango::auth::oauth2::ClientConfig)
+        }) as rustango::http::reqwest::ClientConfig)
     });
 
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
@@ -1409,8 +1409,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
     let html = env.shared_list().await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     env.shared_provider("corp", false).await;
-    // Tera escapes `/` as `&#x2F;`.
-    let html = env.shared_list().await.replace("&#x2F;", "/");
+    let html = env.shared_list().await;
     assert!(
         html.contains("https://&lt;tenant host&gt;/login/sso/corp/callback"),
         "{html}"
@@ -1420,7 +1419,7 @@ async fn the_shared_page_shows_callback_urls_and_the_issuer_row() {
         "{html}"
     );
     let edit = env.email_link_path().await.replace("/email-link", "/edit");
-    let html = env.console_page(&edit).await.replace("&#x2F;", "/");
+    let html = env.console_page(&edit).await;
     assert!(html.contains("class=\"sso-issuer-row\">"), "{html}");
     assert!(
         html.contains("acme.app.test/login/sso/corp/callback"),
@@ -1760,11 +1759,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
         .unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
     assert!(body.contains("Ask your administrator for access"), "{body}");
-    assert!(
-        body.contains("&lt;b&gt;Ask IT&lt;&#x2F;b&gt;")
-            || body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"),
-        "{body}"
-    );
+    assert!(body.contains("&lt;b&gt;Ask IT&lt;/b&gt;"), "{body}");
     assert!(!body.contains("domain_not_allowed") && !body.contains("client.org"));
 }
 
@@ -1788,10 +1783,9 @@ async fn member_domain_rule_refuses_before_provisioning() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let member = |sub: &'static str, email: &'static str| {
         let app = app.clone();
@@ -2309,11 +2303,11 @@ async fn a_bare_admin_password_login_lands_back_on_the_deep_link() {
     )
     .await;
     let to = location(&gate);
-    assert_eq!(to, "/__admin/login?next=%2F__admin%2F%3Ftab%3D1");
+    assert_eq!(to, "/__admin/login?next=%2F__admin%3Ftab%3D1");
     let next = to.split_once("next=").unwrap().1;
     let done = bare_password_login(&app, &format!("&next={next}")).await;
     assert!(signed_in(&done), "{}", location(&done));
-    assert_eq!(location(&done), "/__admin/?tab=1");
+    assert_eq!(location(&done), "/__admin?tab=1");
     for hostile in [
         "%2F%2Fevil.example",
         "%2F%5Cevil.example",
@@ -2343,10 +2337,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     let prompt = bare_password_login(&app, "&next=%2Fcms-admin").await;
     assert!(!signed_in(&prompt));
     let html = body_of(prompt).await;
-    assert!(
-        html.contains(r#"name="next" value="&#x2F;cms-admin""#),
-        "{html}"
-    );
+    assert!(html.contains(r#"name="next" value="/cms-admin""#), "{html}");
     let code = rustango::auth::totp::generate(&device, 30, 6);
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));
@@ -2623,10 +2614,9 @@ async fn member_callback_signs_in_by_link_only() {
             .any(|c| c.starts_with(&format!("{MEMBER_COOKIE}="))),
         "default config provisioned a stranger"
     );
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let member = |sub: &'static str, email: &'static str| {
         let app = app.clone();
@@ -2691,10 +2681,9 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     let begin = send(
         &app,
@@ -2843,10 +2832,9 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         take(),
         ["failed:member_sso:InvalidCredentials:new@example.com:acme"]
     );
-    let open = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let open = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     handshake(&open, &host, "/auth", "corp").await;
     assert_eq!(take(), ["in:member_sso:new:acme"]);
@@ -3388,10 +3376,9 @@ async fn the_member_session_ttl_is_the_shortest() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-new", "new@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
@@ -3860,10 +3847,9 @@ async fn the_member_landing_is_sealed_at_begin() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-m", "m@example.com");
     let host = &env.tenants[0].host;
@@ -3961,10 +3947,9 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let members = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let members = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-m", "m@example.com");
     let member_session = |r: &axum::response::Response| {
@@ -4533,10 +4518,9 @@ async fn member_sso_ignores_the_landing_rules() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
+    let app = member_sso_router_for::<sqlx::Sqlite>(
+        MemberAuthConfig::default().with_auto_provision(true),
+    )
     .layer(axum::Extension(ctx));
     env.idp.assert("sub-mem", "mem@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
@@ -4565,11 +4549,8 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
         session_secret: env.secret.clone(),
         operator_secret: env.secret.clone(),
     });
-    let app = member_sso_router(MemberAuthConfig {
-        auto_provision: true,
-        ..MemberAuthConfig::default()
-    })
-    .layer(axum::Extension(ctx));
+    let app = member_sso_router(MemberAuthConfig::default().with_auto_provision(true))
+        .layer(axum::Extension(ctx));
     env.idp.assert("sub-dflt", "dflt@example.com");
     let resp = handshake(&app, &env.tenants[0].host, "/auth", "corp").await;
     assert!(

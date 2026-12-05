@@ -32,7 +32,7 @@ async fn pool() -> Option<sqlx::PgPool> {
 async fn fresh_fixture(pool: &sqlx::PgPool) {
     // Drop in dependency order so the FK doesn't block.
     for tbl in ["inspectdb_post", "inspectdb_author"] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {tbl} CASCADE"))
+        rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {tbl} CASCADE"))
             .execute(pool)
             .await
             .unwrap();

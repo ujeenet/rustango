@@ -52,6 +52,8 @@ pub enum SecretsError {
 ///
 /// `reference` shape is implementation-defined. The default
 /// [`LiteralSecretsResolver`] passes through verbatim.
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: the database pools and [`ChainSecretsResolver`] hold `dyn SecretsResolver`.
 #[async_trait]
 pub trait SecretsResolver: Send + Sync + 'static {
     /// Resolve `reference` to its plaintext secret.

@@ -57,7 +57,6 @@ static RAN_PENDING: AtomicUsize = AtomicUsize::new(0);
 #[derive(Serialize, Deserialize)]
 struct MysqlDispatchInc;
 
-#[async_trait::async_trait]
 impl Job for MysqlDispatchInc {
     const NAME: &'static str = "mysql_live:dispatch_inc";
     async fn run(&self) -> Result<(), JobError> {
@@ -69,7 +68,6 @@ impl Job for MysqlDispatchInc {
 #[derive(Serialize, Deserialize)]
 struct MysqlPendingInc;
 
-#[async_trait::async_trait]
 impl Job for MysqlPendingInc {
     const NAME: &'static str = "mysql_live:pending_inc";
     async fn run(&self) -> Result<(), JobError> {

@@ -14,7 +14,7 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 > **Fuente:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) y
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — tras las funcionalidades `signed_url` / `auth_flows`
-> (activadas por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
+> (en `batteries`, no en el conjunto por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
 >
 > **Versión ejecutable:** cada fragmento está copiado de
 > [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs)

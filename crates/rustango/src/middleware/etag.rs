@@ -40,11 +40,16 @@ use axum::Router;
 
 /// ETag middleware configuration.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EtagLayer {
     /// Biggest body to hash. A larger response passes through
     /// unchanged. Default 4 MiB; `None` means no cap.
     pub max_body_bytes: Option<usize>,
 }
+
+with_setters!(EtagLayer {
+    with_max_body_bytes => max_body_bytes: Option<usize>,
+});
 
 impl Default for EtagLayer {
     fn default() -> Self {

@@ -17,16 +17,17 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.80"                                        # Postgres (the default backend)
+//! rustango = "0.90"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.80", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.80", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.90", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.90", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
-//! `default = ["postgres", "batteries"]`. **`batteries`** is everything except
-//! the backend (admin, serializers, auth, jobs, cache, media, middleware, …).
-//! You pick the backend separately, so you can keep the batteries and still
-//! choose your database. Drop `batteries` for the bare ORM (no axum, no Tera).
+//! The default features are Postgres plus `manage`, `admin`, `config`,
+//! `serializer`, `runserver`, `template_views` and `email`. **`batteries`** is
+//! everything except the backend (also auth, jobs, cache, media, middleware, …).
+//! You pick the backend separately; `default-features = false` with only a
+//! backend gives the bare ORM (no axum, no Tera).
 //!
 //! # A taste
 //!
@@ -94,6 +95,9 @@
 //! [`examples/cookbook_blog`](https://github.com/ujeenet/rustango/tree/main/crates/rustango/examples/cookbook_blog)
 //! is a runnable multi-tenant blog with one chapter per feature.
 
+// Headroom for sqlx 0.9's deeper futures (the tenant pool build is boxed, so
+// user crates need no raise). A test pins the value: raise it only with a reason.
+#![recursion_limit = "256"]
 // Sync argon2 calls in `clippy.toml` must go through the `*_async` variants.
 #![deny(clippy::disallowed_methods)]
 
@@ -119,6 +123,24 @@ macro_rules! redacted_debug {
                     $(.field(stringify!($secret), &format_args!("[redacted]")))*
                     .finish_non_exhaustive()
             }
+        }
+    };
+}
+
+/// `with_*` consuming setters for the public fields of a `#[non_exhaustive]`
+/// config struct, so downstream code builds it as `Foo::default().with_x(..)`.
+#[allow(unused_macros)]
+macro_rules! with_setters {
+    ($ty:ident { $($setter:ident => $field:ident : $fty:ty),* $(,)? }) => {
+        impl $ty {
+            $(
+                #[doc = concat!("Set `", stringify!($field), "`.")]
+                #[must_use]
+                pub fn $setter(mut self, $field: $fty) -> Self {
+                    self.$field = $field;
+                    self
+                }
+            )*
         }
     };
 }
@@ -446,3 +468,50 @@ pub use rustango_macros::ViewSet;
 /// feature is on.
 #[cfg(feature = "serializer")]
 pub use rustango_macros::Serializer;
+
+#[cfg(test)]
+mod build_guard_tests {
+    /// `sqlx-core` is pinned for `TransactionManager`, an API sqlx does not
+    /// keep stable: the pin must name the sqlx release the lock resolves.
+    #[test]
+    fn the_sqlx_core_pin_matches_the_locked_sqlx() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let manifest = std::fs::read_to_string(format!("{dir}/Cargo.toml")).unwrap();
+        let pin = manifest
+            .lines()
+            .find(|l| l.starts_with("sqlx-core"))
+            .and_then(|l| l.split("version = \"=").nth(1))
+            .and_then(|v| v.split('"').next())
+            .expect("sqlx-core pinned with `=`");
+        // A packaged crate has no workspace lock: nothing to compare.
+        let Ok(lock) = std::fs::read_to_string(format!("{dir}/../../Cargo.lock")) else {
+            return;
+        };
+        let locked = |name: &str| {
+            let entry = format!("name = \"{name}\"\nversion = \"");
+            let v: Vec<&str> = lock
+                .split(&entry)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .collect();
+            assert_eq!(v.len(), 1, "one {name} in Cargo.lock: {v:?}");
+            v[0]
+        };
+        assert_eq!(
+            locked("sqlx"),
+            pin,
+            "sqlx moved: move the sqlx-core pin with it"
+        );
+        assert_eq!(locked("sqlx-core"), pin);
+    }
+
+    /// The limit sqlx 0.9 needs, and no more: a deeper future is a layout to box.
+    #[test]
+    fn the_recursion_limit_does_not_creep() {
+        let attrs: Vec<&str> = include_str!("lib.rs")
+            .lines()
+            .filter(|l| l.starts_with("#![recursion_limit"))
+            .collect();
+        assert_eq!(attrs, ["#![recursion_limit = \"256\"]"]);
+    }
+}

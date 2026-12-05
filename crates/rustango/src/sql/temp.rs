@@ -179,9 +179,9 @@ impl TempHost for PoolConn {
 macro_rules! database_conn_host {
     ($feature:literal, $db:ty, $variant:ident) => {
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl host::Sealed for crate::tenancy::DatabaseConn<$db> {}
+        impl host::Sealed for crate::sql::database_conn::DatabaseConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl TempHost for crate::tenancy::DatabaseConn<$db> {
+        impl TempHost for crate::sql::database_conn::DatabaseConn<$db> {
             fn into_pool_conn(self) -> PoolConn {
                 let (inner, pool) = self.into_parts();
                 PoolConn::from_parts(PooledConn::$variant(inner), pool)

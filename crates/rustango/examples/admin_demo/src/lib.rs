@@ -43,7 +43,7 @@ pub struct Tag {
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),

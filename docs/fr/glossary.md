@@ -167,10 +167,9 @@ méthodes courantes.
 **Executor** — *pas* un synonyme de pool. Un executor est une seule connexion ou une
 transaction ouverte : ce sur quoi une instruction s'exécute réellement. Les méthodes
 qui finissent par `_on` en prennent un, et c'est ainsi que vous placez plusieurs
-instructions dans une même transaction. `fetch_on`, `first_on`, `count_on` et
-`exists_on` acceptent n'importe quel executor sur les trois backends ; le reste de la
-famille `_on` reste réservé à Postgres. La distinction décide des méthodes qui existent
-dans votre build, donc [api-conventions](api-conventions.md#fonctions) détaille la règle.
+instructions dans une même transaction. Toute la famille `_on` (`fetch_on`, `count_on`, `save_on`,
+`insert_on`, `delete_on`, …) accepte n'importe quel executor sur les trois backends.
+[api-conventions](api-conventions.md#fonctions) détaille la règle.
 
 **QuerySet** — une requête de base de données que vous construisez étape par étape en Rust
 (`Post::objects().filter(...).order_by(...)`) avant de l'exécuter. Elle est paresseuse (lazy) :
@@ -178,7 +177,7 @@ rien ne touche la base de données tant que vous ne la `fetch`ez pas.
 
 **Feature flag (drapeau de fonctionnalité)** — un interrupteur marche/arrêt, défini dans `Cargo.toml`, qui inclut ou
 exclut un morceau du framework à la compilation. Il vous permet de garder votre application petite
-en ne compilant que ce que vous utilisez. La plupart des fonctionnalités sont activées par défaut.
+en ne compilant que ce que vous utilisez. L'ensemble par défaut est petit ; `batteries` active le reste.
 
 **Reverse (construire une URL par son nom)** — produire une URL à partir de son
 nom au lieu de taper le chemin, pour qu'un chemin renommé ne casse aucun lien.

@@ -84,16 +84,13 @@ async fn grant(pool: &Pool, uid: i64, codename: &str) {
 
 async fn seed_media(mgr: &MediaManager) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: Some(1),
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(Some(1))
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed media");
     match m.id {
@@ -276,16 +273,13 @@ async fn collection_with_media(mgr: &MediaManager) -> (i64, i64) {
         _ => panic!("no id"),
     };
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: Some(1),
-            collection_id: Some(cid),
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(Some(1))
+                .with_collection_id(Some(cid))
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed media");
     let mid = match m.id {

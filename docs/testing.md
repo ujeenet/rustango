@@ -203,6 +203,7 @@ Run such tests one at a time behind a shared `tokio::sync::Mutex`.
 | `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: a fixture built once per process |
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` returns `settings` inside the future |
 | `testkit::filter` | `tags!("slow")` at the top of a test; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` pick what runs |
+| `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: raw sqlx on SQL text built at run time, which sqlx 0.9 refuses without `AssertSqlSafe`. Tests only; keep values in binds |
 
 ---
 
@@ -220,7 +221,7 @@ you read a green result as coverage.
 
 | Variable | Suites | What they need |
 |---|---:|---|
-| *(none)* | 235 | Nothing — an in-memory or temp-file SQLite. Always run. |
+| *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
 | `DATABASE_URL` | 216 | A reachable PostgreSQL server. |
 | `MYSQL_TEST_URL` | 145 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | A reachable Redis. |

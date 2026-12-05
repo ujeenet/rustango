@@ -73,7 +73,10 @@ fn fresh_dir(label: &str) -> PathBuf {
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 fn args_vec(parts: &[&str]) -> Vec<String> {
@@ -324,7 +327,7 @@ async fn list_tenants_prints_all_orgs() {
     // `IF NOT EXISTS` in Postgres, so a re-run's "already exists" is
     // swallowed; a genuine failure surfaces at the connection check.
     let tenant_db = "rustango_tenant_list_test";
-    let _ = sqlx::query(&format!("CREATE DATABASE {tenant_db}"))
+    let _ = rustango::testkit::sql::query(&format!("CREATE DATABASE {tenant_db}"))
         .execute(&pool)
         .await;
     let tenant_url = sibling_database_url(&url, tenant_db);
@@ -369,11 +372,11 @@ async fn migrate_tenants_seeds_reserved_perms_in_a_database_mode_tenant() {
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
     let tenant_db = "rustango_tenant_perm_test";
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {tenant_db} WITH (FORCE)"))
+    rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS {tenant_db} WITH (FORCE)"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {tenant_db}"))
+    rustango::testkit::sql::query(&format!("CREATE DATABASE {tenant_db}"))
         .execute(&pool)
         .await
         .unwrap();
@@ -631,7 +634,10 @@ async fn purge_tenant_schema_mode_drops_schema_and_org_row() {
     // wiped it. (`rustango_users` doesn't exist without a migrate
     // run; this is a tiny direct table for the assertion.)
     let marker_sql = format!(r#"CREATE TABLE "{slug}"."widget" (id INT)"#);
-    sqlx::query(&marker_sql).execute(&pool).await.unwrap();
+    rustango::testkit::sql::query(&marker_sql)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // Brand files in the default store go with the tenant (#1933).
     let brand = tempfile::tempdir().unwrap();
@@ -1090,7 +1096,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     // system migrations re-apply on this run.
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
             .execute(&pool)
             .await
             .unwrap();
@@ -1220,7 +1226,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     res5.unwrap();
     assert!(out5.contains("alice"), "{out5}");
 
-    let user_count: i64 = sqlx::query_as::<_, (i64,)>(&format!(
+    let user_count: i64 = rustango::testkit::sql::query_as::<_, (i64,)>(&format!(
         r#"SELECT COUNT(*)::bigint FROM "{slug}"."rustango_users""#,
     ))
     .fetch_one(&pool)
@@ -1244,7 +1250,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
         let (_out, res) = run(&pools, &url, &dir, parts).await;
         res.unwrap();
     }
-    let (is_super, hash): (bool, String) = sqlx::query_as(&format!(
+    let (is_super, hash): (bool, String) = rustango::testkit::sql::query_as(&format!(
         r#"SELECT is_superuser, password_hash FROM "{slug}"."rustango_users" WHERE username = 'alice'"#,
     ))
     .fetch_one(&pool)
@@ -1261,7 +1267,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
 {out}"
         )
     });
-    let user_count: i64 = sqlx::query_as::<_, (i64,)>(&format!(
+    let user_count: i64 = rustango::testkit::sql::query_as::<_, (i64,)>(&format!(
         r#"SELECT COUNT(*)::bigint FROM "{slug}"."rustango_users""#,
     ))
     .fetch_one(&pool)
@@ -1314,7 +1320,10 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
         format!(r#"CREATE TABLE public.rustango_users AS SELECT * FROM "{slug}"."rustango_users""#),
         format!(r#"DROP TABLE "{slug}"."rustango_users" CASCADE"#),
     ] {
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        rustango::testkit::sql::query(&sql)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let (_out, res) = run(
         &pools,
@@ -1350,7 +1359,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     drop_schema(&pool, &slug).await;
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
             .execute(&pool)
             .await
             .unwrap();

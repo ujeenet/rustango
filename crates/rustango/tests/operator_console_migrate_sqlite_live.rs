@@ -271,11 +271,9 @@ async fn migrating_everything_records_one_run_naming_each_tenant() {
 
 /// Sources of every audit row on `table` / `pk`.
 async fn audited(b: &Booted, table: &str, pk: &str) -> Vec<String> {
-    let filter = rustango::orm::audit::AuditFilter {
-        entity_table: Some(table.to_owned()),
-        entity_pk: Some(pk.to_owned()),
-        ..Default::default()
-    };
+    let filter = rustango::orm::audit::AuditFilter::default()
+        .with_entity_table(Some(table.to_owned()))
+        .with_entity_pk(Some(pk.to_owned()));
     rustango::orm::audit::list(&b.registry, &filter, 100, 0)
         .await
         .expect("read the audit log")

@@ -76,16 +76,13 @@ async fn manager() -> MediaManager {
 /// Without this an empty table could make a 404 look like a refusal.
 async fn seed(mgr: &MediaManager) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "secret/".into(),
-            bytes: b"not yours".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "secret.txt".into(),
-            uploaded_by_id: Some(1),
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"not yours".to_vec(), "text/plain", "secret.txt")
+                .with_key_prefix("secret/".into())
+                .with_uploaded_by_id(Some(1))
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed media row");
     match m.id {
@@ -841,16 +838,18 @@ async fn seed_n(mgr: &MediaManager, collection_id: Option<i64>, n: usize) -> Vec
     let mut ids = Vec::with_capacity(n);
     for i in 0..n {
         let m = mgr
-            .save_bytes(SaveOpts {
-                disk: "default".into(),
-                key_prefix: "bulk/".into(),
-                bytes: format!("row {i}").into_bytes(),
-                mime: "text/plain".into(),
-                original_filename: format!("f{i}.txt"),
-                uploaded_by_id: Some(1),
-                collection_id,
-                metadata: serde_json::json!({}),
-            })
+            .save_bytes(
+                SaveOpts::new(
+                    "default",
+                    format!("row {i}").into_bytes(),
+                    "text/plain",
+                    format!("f{i}.txt"),
+                )
+                .with_key_prefix("bulk/".into())
+                .with_uploaded_by_id(Some(1))
+                .with_collection_id(collection_id)
+                .with_metadata(serde_json::json!({})),
+            )
             .await
             .expect("seed");
         if let rustango::sql::Auto::Set(v) = m.id {

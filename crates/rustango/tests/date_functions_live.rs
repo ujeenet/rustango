@@ -172,7 +172,7 @@ async fn count_signups_by_month_headline_acceptance() {
         ("e", "2024-02-20 16:00:00+00"),
         ("f", "2024-03-25 11:00:00+00"),
     ] {
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('{name}', '{ts}')"#
         ))
         .execute(&pool)
@@ -308,7 +308,7 @@ async fn cookbook_store_then_filter_by_weekday_pattern() {
         ("fri", "2024-01-12 12:00:00+00"),
         ("sat", "2024-01-13 12:00:00+00"),
     ] {
-        sqlx::query(&format!(
+        rustango::testkit::sql::query(&format!(
             r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('{name}', '{ts}')"#
         ))
         .execute(&pool)
@@ -372,7 +372,7 @@ async fn cookbook_rust_computed_year_boundary_pattern() {
     // One row from "two years ago", one from "this year".
     let this_year = chrono::Utc::now().year();
     let two_years_ago = this_year - 2;
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "dt_signup" ("username", "created_at") VALUES ('old', '{two_years_ago}-06-15 12:00:00+00'), ('new', '{this_year}-06-15 12:00:00+00')"#
     )).execute(&pool)
     .await

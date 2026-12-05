@@ -265,7 +265,7 @@ impl sqlx::Decode<'_, sqlx::Postgres> for Point {
 
 #[cfg(feature = "postgres")]
 fn decode_hex(s: &str) -> Result<Vec<u8>, sqlx::error::BoxDynError> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("EWKB hex: odd length".into());
     }
     (0..s.len())

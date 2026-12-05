@@ -12,6 +12,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::session::SessionSecret;
+use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
     SubdomainResolver, TenantPools, User,
@@ -52,10 +53,7 @@ struct Tenant {
     _dir: tempfile::TempDir,
 }
 
-fn wire<DB: sqlx::Database>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> Router
-where
-    Pool: From<sqlx::Pool<DB>>,
-{
+fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> Router {
     let b = TenantAdminBuilder::new(
         pools,
         url,

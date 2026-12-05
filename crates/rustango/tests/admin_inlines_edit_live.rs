@@ -75,7 +75,7 @@ register_admin_inline!(
 
 async fn fresh(pool: &sqlx::PgPool) {
     for t in ["ile_blog_post", "ile_blog"] {
-        sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
+        rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{t}" CASCADE"#))
             .execute(pool)
             .await
             .unwrap();

@@ -55,7 +55,7 @@ async fn fresh_pool() -> Option<Pool> {
         }
         values.push_str(&format!("({i})"));
     }
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "iter_live_row" ("value") VALUES {values}"#
     ))
     .execute(&pg)

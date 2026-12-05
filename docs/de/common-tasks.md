@@ -24,7 +24,7 @@ Ausführen. Diese Zeilen verlinken die nächstbeste Seite und sagen
 | Eine E-Mail senden | Baue eine `Email`, wähle einen Mailer und rufe `email.send(&mailer)` auf. | [E-Mails senden](email.md#schritt-1--eine-e-mail-bauen) |
 | Einen Hintergrundjob ausführen | Implementiere `Job`, registriere ihn an einer Queue, starte die Queue und rufe `dispatch` aus einem Handler auf. | [Hintergrundjobs](jobs.md#schritt-1--einen-job-definieren) |
 | Eine View testen | Pack deinen Router in einen `TestClient` und sende Requests im Prozess, ohne Server. | [Testen](testing.md#schritt-1--steuere-deine-app-mit-testclient-an) |
-| Deployen | Setze `RUSTANGO_ENV=prod`, führe `migrate` und `check --deploy` aus und baue dann mit `cargo build --release`. | [Erste Schritte, Schritt 18](getting-started.md#schritt-18-in-die-produktion-deployen) · [Vor dem Deploy auditieren](security.md#vor-dem-deploy-auditieren) |
+| Deployen | Setze `RUSTANGO_ENV=prod`, führe `dbmigrate apply` und `check --deploy` aus und baue dann mit `cargo build --release`. | [Erste Schritte, Schritt 18](getting-started.md#schritt-18-in-die-produktion-deployen) · [Vor dem Deploy auditieren](security.md#vor-dem-deploy-auditieren) |
 
 ## Mehr Rezepte: das Kochbuch
 

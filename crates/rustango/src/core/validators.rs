@@ -316,13 +316,13 @@ pub fn is_email(s: &str) -> bool {
 /// pass [`validate_email`].
 ///
 /// Gated on the `email` feature since the implementation routes
-/// through `crate::email::parseaddr`. Operators on a non-`email`
+/// through `email::parseaddr`. Operators on a non-`email`
 /// build can still parse + validate manually by hand-rolling
 /// the `Name <addr>` split themselves and passing the address
 /// through [`validate_email`].
 #[cfg(feature = "email")]
 pub fn validate_email_with_name(s: &str) -> Result<(), ValidationError> {
-    let (_name, address) = crate::email::parseaddr(s);
+    let (_name, address) = super::email_address::parseaddr(s);
     validate_email(&address)
 }
 
@@ -711,7 +711,7 @@ pub fn validate_creditcard_luhn(s: &str) -> Result<(), ValidationError> {
         sum += d;
         double = !double;
     }
-    if sum % 10 != 0 {
+    if !sum.is_multiple_of(10) {
         return Err(err::invalid_card_number());
     }
     Ok(())
@@ -763,7 +763,7 @@ fn validate_isbn_10(s: &str) -> Result<(), ValidationError> {
         // Weight = (i + 1) per the ISBN-10 spec.
         sum += digit * (u32::try_from(i).unwrap_or(0) + 1);
     }
-    if sum % 11 != 0 {
+    if !sum.is_multiple_of(11) {
         return Err(err::invalid_isbn());
     }
     Ok(())
@@ -780,7 +780,7 @@ fn validate_isbn_13(s: &str) -> Result<(), ValidationError> {
         let weight = if i.is_multiple_of(2) { 1 } else { 3 };
         sum += d * weight;
     }
-    if sum % 10 != 0 {
+    if !sum.is_multiple_of(10) {
         return Err(err::invalid_isbn());
     }
     Ok(())

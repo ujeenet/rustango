@@ -2395,6 +2395,13 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
                 )
             }
         }
+        Some(Refusal::NotNull) => match e
+            .not_null_column()
+            .filter(|c| model.scalar_fields().any(|f| f.column == c))
+        {
+            Some(c) => format!("A required value is missing: {c}."),
+            None => Refusal::NotNull.message().to_owned(),
+        },
         Some(r) => r.message().to_owned(),
         None => "The change could not be saved.".to_owned(),
     };

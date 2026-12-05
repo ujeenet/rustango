@@ -241,8 +241,8 @@ mod tests {
         assert!(page.contains("broken.html"), "must echo template name");
         // The error's Display includes the parser diagnostic.
         assert!(
-            page.contains("Failed to parse") || page.contains("parse"),
-            "should surface the parse failure text, got: {page}"
+            page.contains("broken.html:1:7"),
+            "should surface the parse diagnostic, got: {page}"
         );
         // Inline CSS, so the page needs no static asset.
         assert!(page.contains("<style>"));

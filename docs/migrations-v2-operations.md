@@ -39,7 +39,7 @@ Names are at most 63 bytes. `{"scope": ...}` of a table must equal the file's `t
 
 A column is an object with `column`, `ty` and `nullable`, and optionally the keys in the table below. The type
 tokens are `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `date`, `time`, `uuid`, `json`,
-`decimal` and `binary`, plus the PostgreSQL-only ones.
+`decimal` (or `decimal(P,S)`, from `max_digits` / `decimal_places`) and `binary`, plus the PostgreSQL-only ones.
 
 | Column key | Meaning |
 |---|---|

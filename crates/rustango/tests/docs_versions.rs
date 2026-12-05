@@ -408,16 +408,11 @@ mod tests {
 /// Scoped to lines naming `rustango`, so the `axum = "0.8"` and
 /// `serde = "1"` pins beside them are left alone.
 /// Crates this workspace publishes, longest name first so
-/// `rustango-orm-macros` is tried before `rustango`.
+/// `rustango-macros` is tried before `rustango`.
 ///
 /// `rustango-renamed-smoke` is absent on purpose — it is `publish =
 /// false`, so no reader ever pins it.
-const PUBLISHED_CRATES: &[&str] = &[
-    "rustango-orm-macros",
-    "rustango-macros",
-    "cargo-rustango",
-    "rustango",
-];
+const PUBLISHED_CRATES: &[&str] = &["rustango-macros", "cargo-rustango", "rustango"];
 
 fn install_pins(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
@@ -431,9 +426,7 @@ fn install_pins(text: &str) -> Vec<(usize, String)> {
         // The bare form is matched for every crate this workspace
         // publishes, not just `rustango`. They all take
         // `version.workspace = true`, so a pin naming any of them names
-        // this version — and `rustango-orm-macros = "0.42"` sat in its
-        // own README for fifteen releases because only `rustango = "`
-        // was looked for.
+        // this version.
         let Some(pos) = line.find("version = \"").or_else(|| {
             PUBLISHED_CRATES.iter().find_map(|c| {
                 let needle = format!("{c} = \"");

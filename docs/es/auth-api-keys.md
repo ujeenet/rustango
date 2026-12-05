@@ -15,7 +15,7 @@ las claves y autentica las peticiones `Authorization: Bearer`.
 
 > **Fuente:** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
 > `split_token`, `ApiKeyError`) — el ayudante autónomo, tras la característica
-> `api_keys` (activada por defecto). El backend con almacenamiento es
+> `api_keys` (en `batteries`, no en el conjunto por defecto). El backend con almacenamiento es
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
 > `ensure_api_keys_table_pool`, `set_api_key_secret`) — tras la característica
 > `tenancy`.

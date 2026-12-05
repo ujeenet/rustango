@@ -614,7 +614,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `related_filter(fk_field, backend)` | Limit which target rows a body's FK may name; any other is a `422`. |
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
-| `permissions(ViewSetPerms{…})` / `permissions_for_model::<T>()` | Per-action codename gates; both need `tenancy`. |
+| `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Per-action codename gates; both need `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset pagination (skips `COUNT(*)`). Any totally-ordered NOT NULL column: integer, timestamp, date, uuid or string. |
 | `limit_offset_pagination()` | `?limit=&offset=` windowing. |
 | `pagination(PaginationStyle::…)` | Set the style explicitly. |
@@ -721,6 +721,10 @@ Independently of a serializer, the write path always enforces the **schema**:
 
 - **Types are coerced and checked** — a bad `i64` / `DateTime` / `Uuid` / `bool`
   value is a `400` naming the field.
+- **JSON types must fit the field** — a JSON number, bool, array or object is
+  never read as text: `true` or `5` on a string field, or `1` on a bool, is a
+  `400`. Arrays and objects fit only JSON, array, range, hstore, vector and
+  geometry fields. JSON strings read as before (`"5"` fills an integer field).
 - **Required / NOT NULL** — a missing non-nullable field (or empty string for a
   non-nullable `String`) is a `400`; nullable fields accept empty → `NULL`.
   In a JSON body only `null` is `NULL`: `""` on a nullable `String` stays `""`.
@@ -766,13 +770,12 @@ your own handlers send:
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-    .permissions(ViewSetPerms {
-        list:     vec!["posts.view".into()],
-        retrieve: vec!["posts.view".into()],
-        create:   vec!["posts.add".into()],
-        update:   vec!["posts.change".into()],
-        destroy:  vec!["posts.delete".into()],
-    })
+    .permissions(ViewSetPerms::default()
+        .with_list(vec!["posts.view".into()])
+        .with_retrieve(vec!["posts.view".into()])
+        .with_create(vec!["posts.add".into()])
+        .with_update(vec!["posts.change".into()])
+        .with_destroy(vec!["posts.delete".into()]))
     .tenant_router("/api/posts");
 ```
 
@@ -813,8 +816,8 @@ layer in full: reads public, writes need a Bearer token.
 `change` checks the stored row only: a queryset scope, or a pinned column
 (`OwnedBy`, `WritePin`), is what stops a row moving to another owner. A
 credential bound to another tenant than the routed one is a `403`.
-`object_permissions::Actor::of(&parts)` tells a hook who is asking (an admin
-session, a user token, an agent, nobody); `object_permissions::is_superuser`
+`auth::object_permissions::Actor::of(&parts)` tells a hook who is asking (an admin
+session, a user token, an agent, nobody); `auth::object_permissions::is_superuser`
 is the superuser rule, and an agent token is never a superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
 `rustango_admin_users` and the SSO tables are refused by
@@ -924,7 +927,7 @@ working on the next request, not when the token expires), and inserts both
 `AuthenticatedUser` and `Principal`. Use it as an extractor anywhere:
 
 ```rust
-use rustango::tenancy::{OptionalPrincipal, Principal};
+use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
     format!("user {}", principal.user_id)

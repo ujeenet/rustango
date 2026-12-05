@@ -3,8 +3,8 @@
 //!
 //! ## The hole this guards
 //!
-//! `default = ["postgres", "batteries"]`, and `batteries` pulls in
-//! neither `sqlite` nor `mysql`. A suite gated on one of those —
+//! Neither `default` nor `batteries` pulls in
+//! `sqlite` or `mysql`. A suite gated on one of those —
 //! `#![cfg(feature = "sqlite")]` and friends — compiles to an **empty
 //! crate** without it. It builds, it reports `ok`, and it contains
 //! nothing. Evaluated against the feature set `clippy` resolves, that

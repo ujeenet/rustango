@@ -618,7 +618,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `related_filter(fk_field, backend)` | Begrenzt, welche Zielzeilen ein FK im Body nennen darf; jede andere ist ein `422`. |
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
-| `permissions(ViewSetPerms{…})` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
+| `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset-Paginierung (überspringt `COUNT(*)`). Jede total geordnete NOT-NULL-Spalte: Integer, Timestamp, Datum, UUID oder String. |
 | `limit_offset_pagination()` | `?limit=&offset=`-Fensterung. |
 | `pagination(PaginationStyle::…)` | Den Stil explizit setzen. |
@@ -711,6 +711,11 @@ Unabhängig von einem Serializer erzwingt der Schreibpfad immer das **Schema**:
 
 - **Typen werden konvertiert und geprüft** — ein ungültiger `i64`- / `DateTime`- / `Uuid`- / `bool`-
   Wert ergibt einen `400`, der das Feld nennt.
+- **JSON-Typen müssen zum Feld passen** — eine JSON-Zahl, ein Bool, ein Array oder
+  ein Objekt wird nie als Text gelesen: `true` oder `5` auf einem String-Feld oder `1`
+  auf einem Bool ist ein `400`. Arrays und Objekte passen nur zu JSON-, Array-, Range-,
+  hstore-, Vektor- und Geometrie-Feldern. JSON-Strings werden wie bisher gelesen
+  (`"5"` füllt ein Integer-Feld).
 - **Erforderlich / NOT NULL** — ein fehlendes nicht-nullbares Feld (oder ein leerer String für einen
   nicht-nullbaren `String`) ergibt einen `400`; nullbare Felder akzeptieren leer → `NULL`.
   In einem JSON-Body ist nur `null` gleich `NULL`: `""` auf einem nullbaren `String` bleibt `""`.
@@ -757,13 +762,12 @@ die deine eigenen Handler senden:
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-    .permissions(ViewSetPerms {
-        list:     vec!["posts.view".into()],
-        retrieve: vec!["posts.view".into()],
-        create:   vec!["posts.add".into()],
-        update:   vec!["posts.change".into()],
-        destroy:  vec!["posts.delete".into()],
-    })
+    .permissions(ViewSetPerms::default()
+        .with_list(vec!["posts.view".into()])
+        .with_retrieve(vec!["posts.view".into()])
+        .with_create(vec!["posts.add".into()])
+        .with_update(vec!["posts.change".into()])
+        .with_destroy(vec!["posts.delete".into()]))
     .tenant_router("/api/posts");
 ```
 
@@ -789,7 +793,7 @@ eine solche Schicht vollständig: Lesen öffentlich, Schreiben mit Bearer-Token.
 `delete` (`403`, auch beim Soft Delete); `view` in Listen (verborgene Zeilen
 fehlen in Seite und `count`, ab `view_hook_scan_cap` ist eine Seiten- oder
 Offset-Liste ein `400`: Queryset-Scope ergänzen oder Cursor-Paginierung nutzen). Queryset-Scopes schränken jedes Lesen und Schreiben ein; ein Schreiben, dessen Zeile sie verließe, ist ein `403`, ebenso ein Create oder Update, das der `view`-Hook verbergen würde. Hooks lesen die Zeile gesperrt in der Schreib-Transaktion; ein Credential eines anderen Mandanten ist ein `403`.
-`change` prüft nur die gespeicherte Zeile. `object_permissions::Actor::of(&parts)`
+`change` prüft nur die gespeicherte Zeile. `auth::object_permissions::Actor::of(&parts)`
 sagt einem Hook, wer fragt; ein Agent-Token ist nie Superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
 `rustango_admin_users` und die SSO-Tabellen lehnen
@@ -899,7 +903,7 @@ bei der nächsten Anfrage auf zu funktionieren, nicht erst wenn das Token abläu
 `AuthenticatedUser` als auch `Principal` ein. Verwende sie überall als Extraktor:
 
 ```rust
-use rustango::tenancy::{OptionalPrincipal, Principal};
+use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
     format!("user {}", principal.user_id)

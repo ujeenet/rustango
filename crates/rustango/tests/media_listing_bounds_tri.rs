@@ -88,16 +88,13 @@ async fn seed_collections(pool: &Pool, prefix: &str, n: usize, parent: Option<i6
 
 async fn seed_media(mgr: &MediaManager, collection_id: Option<i64>) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: None,
-            collection_id,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(None)
+                .with_collection_id(collection_id)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed media");
     let Auto::Set(id) = m.id else { panic!("no id") };

@@ -141,7 +141,7 @@ nicht erlaubte Erweiterungen verweigert werden.
 Standardwerte: `max_bytes` 10 MiB, `max_files` 20, `randomize_filename` an (ein
 UUID-Präfix im Key). Ohne `allowed_extensions` wird jede Erweiterung akzeptiert,
 außer denen, die ein Browser als Skript ausführt (`html`, `svg`, `xml`, `js`, … —
-`uploads::ACTIVE_EXTENSIONS`). Der erste Fehler stoppt die Schleife und löscht die
+`storage::uploads::ACTIVE_EXTENSIONS`). Der erste Fehler stoppt die Schleife und löscht die
 schon gespeicherten Dateien; eine abgelehnte Anfrage hinterlässt also nichts. Jedes
 `SavedUpload` trägt `key`, `original_filename`, `content_type` (wie vom Client
 behauptet — nicht vertrauen) und `size_bytes`. Ein Body über axums Limit
@@ -459,7 +459,8 @@ Unterschiede zu S3, die ein Direkt-Upload beachten muss:
 um den Bucket privat zu halten und Uploads durch deinen Server zu leiten, nimm
 `save_stream` und `load_stream`: Chunks gehen durch, sobald sie ankommen, der
 Speicher bleibt also flach. Ein `ByteStream` entsteht aus einem axum-`Body`,
-einer `reqwest::Response`, `Bytes` oder einem `Vec<u8>`.
+`Bytes` oder einem `Vec<u8>` (`ByteStream::from`) oder aus jedem Stream von
+`Result<Bytes, StorageError>` (`ByteStream::new`).
 
 ```rust
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}};
@@ -729,7 +730,7 @@ Schritt „beim ersten Gebrauch anlegen"; ist das Feature aus, werden die Tabell
 ## Statische Assets: gehashte Namen, SRI und Ein-Datei-Images
 
 Dein eigenes CSS, JS und WASM sind keine Uploads; liefere sie mit
-`static_files::StaticFiles` aus. Apps ohne `admin` aktivieren nur das Feature
+`http::static_files::StaticFiles` aus. Apps ohne `admin` aktivieren nur das Feature
 `static-files` (und bei Bedarf `security-headers`, `test-client`).
 
 `AssetManifest` gibt jeder Datei einen inhaltsgehashten Namen und einen

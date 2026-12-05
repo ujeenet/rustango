@@ -88,16 +88,16 @@ async fn maybe_setup() -> Option<MediaManager> {
 }
 
 fn save_opts(name: &str) -> SaveOpts {
-    SaveOpts {
-        disk: DISK_NAME.into(),
-        key_prefix: "collections-live".into(),
-        bytes: format!("body-of-{name}").into_bytes(),
-        mime: "image/png".into(),
-        original_filename: format!("{name}.png"),
-        uploaded_by_id: None,
-        collection_id: None,
-        metadata: serde_json::json!({}),
-    }
+    SaveOpts::new(
+        DISK_NAME,
+        format!("body-of-{name}").into_bytes(),
+        "image/png",
+        format!("{name}.png"),
+    )
+    .with_key_prefix("collections-live".into())
+    .with_uploaded_by_id(None)
+    .with_collection_id(None)
+    .with_metadata(serde_json::json!({}))
 }
 
 // =====================================================================
@@ -191,17 +191,11 @@ async fn list_in_collection_recursive_descends_subfolders() {
 
     // One file in root, one in sub.
     let m_root = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(root_id),
-            ..save_opts("root-file")
-        })
+        .save_bytes(save_opts("root-file").with_collection_id(Some(root_id)))
         .await
         .unwrap();
     let m_sub = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(sub_id),
-            ..save_opts("sub-file")
-        })
+        .save_bytes(save_opts("sub-file").with_collection_id(Some(sub_id)))
         .await
         .unwrap();
 
@@ -231,10 +225,7 @@ async fn delete_collection_orphans_media_not_storage() {
         _ => unreachable!(),
     };
     let m = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(cid),
-            ..save_opts("orphan-me")
-        })
+        .save_bytes(save_opts("orphan-me").with_collection_id(Some(cid)))
         .await
         .unwrap();
     let mid = match m.id {
@@ -277,10 +268,7 @@ async fn move_to_collection_updates_fk() {
         _ => unreachable!(),
     };
     let m = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(aid),
-            ..save_opts("move-me")
-        })
+        .save_bytes(save_opts("move-me").with_collection_id(Some(aid)))
         .await
         .unwrap();
     let mid = match m.id {
@@ -644,7 +632,7 @@ async fn router_begin_then_finalize_upload_via_axum() {
     assert_eq!(v["content_type"], "image/png");
 
     // 2. Browser PUTs to the presigned URL.
-    let put = reqwest::Client::new()
+    let put = rustango::http::reqwest::client()
         .put(&upload_url)
         .header("Content-Type", "image/png")
         .header(
@@ -757,17 +745,11 @@ async fn router_collection_contents_with_recursive_query() {
     };
 
     let _root_m = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(root_id),
-            ..save_opts("rf")
-        })
+        .save_bytes(save_opts("rf").with_collection_id(Some(root_id)))
         .await
         .unwrap();
     let _sub_m = manager
-        .save_bytes(SaveOpts {
-            collection_id: Some(sub_id),
-            ..save_opts("sf")
-        })
+        .save_bytes(save_opts("sf").with_collection_id(Some(sub_id)))
         .await
         .unwrap();
 

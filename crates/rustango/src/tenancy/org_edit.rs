@@ -30,6 +30,7 @@ use crate::tenancy::{Org, SecretsResolver as _, TenantSecrets};
 /// Which fields an edit touches. `None` means "leave alone" — distinct
 /// from `Some("")`, which clears an optional column.
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct OrgPatch {
     pub display_name: Option<String>,
     pub host_pattern: Option<String>,
@@ -38,6 +39,15 @@ pub struct OrgPatch {
     pub active: Option<bool>,
     pub database_url: Option<String>,
 }
+
+with_setters!(OrgPatch {
+    with_display_name => display_name: Option<String>,
+    with_host_pattern => host_pattern: Option<String>,
+    with_path_prefix => path_prefix: Option<String>,
+    with_port => port: Option<String>,
+    with_active => active: Option<bool>,
+    with_database_url => database_url: Option<String>,
+});
 
 /// The password in `database_url` is masked.
 impl std::fmt::Debug for OrgPatch {

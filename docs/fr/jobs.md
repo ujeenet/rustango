@@ -18,7 +18,7 @@ en Rust.
 > `JobError`, `JobDeadLetter`) et `rustango::jobs::DatabaseJobQueue` (la file
 > adossée à une table, alias de `pg::PgJobQueue`) — derrière la feature `jobs` ;
 > `DatabaseJobQueue` et `make:worker` demandent aussi `jobs-postgres` (toutes
-> deux activées par défaut).
+> deux dans `batteries`, pas dans l'ensemble par défaut).
 >
 > **Version exécutable :** les extraits in-memory, nouvelle tentative et
 > dead-letter sont copiés depuis [`jobs_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/jobs_doc.rs)
@@ -66,7 +66,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]   // the scaffolded Cargo.toml has `async-trait`
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -231,7 +230,6 @@ pub struct WelcomeEmail {
     pub to: String,
 }
 
-#[async_trait::async_trait]
 impl Job for WelcomeEmail {
     const NAME: &'static str = "welcome_email";
 
@@ -492,7 +490,6 @@ exponentiel** (1s, 2s, 4s, 8s, …, plafonné à 1024s) jusqu'à épuisement des
 timeout, une API rate-limitée, un deadlock :
 
 ```rust
-#[async_trait::async_trait]
 impl Job for FlakyImport {
     const NAME: &'static str = "flaky_import";
     async fn run(&self) -> Result<(), JobError> {
@@ -543,7 +540,6 @@ une portée qui distingue les tables, comme le slug du tenant :
 ```rust
 use rustango::jobs::{Job, JobCtx, JobError};
 
-#[async_trait::async_trait]
 impl Job for ChargeCard {
     const NAME: &'static str = "charge_card";
 
@@ -692,7 +688,8 @@ Construisez les files au démarrage, une par tenant actif :
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, JobQueue};
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::core::tenant::Org;
+use rustango::tenancy::TenantPools;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -765,8 +762,8 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 Le même problème — « un worker n'est pas une requête » — frappe le travail
 *basé sur le temps*, et les helpers de balayage du framework sont l'endroit où
-ça mord : `MediaManager::purge_orphans`, `audit::cleanup_older_than_pool` et
-`prunable::prune_all` prennent chacun **un seul pool**, et chaque table qu'ils
+ça mord : `MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` et
+`orm::prunable::prune_all` prennent chacun **un seul pool**, et chaque table qu'ils
 touchent est par tenant. Un pool veut dire un tenant — et un pool du registry en
 mode schéma veut dire seulement `public`, pendant que les lignes de chaque
 tenant s'accumulent et que le balayage annonce quand même une réussite.

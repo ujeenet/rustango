@@ -66,6 +66,7 @@ const KNOWN_CLIENT_MEMORY_CAP: usize = 10_000;
 
 /// Limits for [`LoginThrottle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoginLimits {
     /// Failed attempts one IP may make per `ip_window`.
     pub ip_limit: u32,
@@ -75,6 +76,13 @@ pub struct LoginLimits {
     pub global_limit: u32,
     pub global_window: Duration,
 }
+
+with_setters!(LoginLimits {
+    with_ip_limit => ip_limit: u32,
+    with_ip_window => ip_window: Duration,
+    with_global_limit => global_limit: u32,
+    with_global_window => global_window: Duration,
+});
 
 impl Default for LoginLimits {
     fn default() -> Self {

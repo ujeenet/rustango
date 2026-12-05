@@ -2,6 +2,8 @@
 
 Dieser Leitfaden behandelt jede Sicherheitsfunktion, die **Rustango** mitbringt, und wie man sie kombiniert. Wenn du schon einmal ein Web-Framework benutzt hast, werden dir die meisten davon vertraut vorkommen — die Namen unterscheiden sich, aber die Ideen sind dieselben. Jede der folgenden Funktionen benötigt in der Regel eine Zeile Setup. Wenn du bereit bist, in Produktion zu gehen, führe `manage check --deploy` für ein automatisiertes Audit aus.
 
+Die Middleware-Layer, CSRF und Passwort-Hashing gehören zu den Standard-Features. JWT (`jwt`), API-Schlüssel (`api_keys`), TOTP (`totp`), signierte URLs (`signed_url`), HMAC-Signierung (`hmac-auth`), Sessions (`sessions`), OAuth2 (`oauth2`), Webhooks (`webhook`), Secrets (`secrets`), CSP-Nonces (`csp-nonce`) und der ausgehende Client (`http-client`) gehören nicht dazu: Fügen Sie `features = ["batteries"]` hinzu oder nur das eine Feature, das Sie brauchen.
+
 [![Der gehärtete Middleware-Stack in einer Kette verdrahtet: Request-IDs, Zugriffsprotokollierung, Rate Limiting, CORS und Security-Header](../img/security.png)](../img/security.png)
 
 ## Inhaltsverzeichnis
@@ -296,7 +298,7 @@ let app = Router::new()
     .layer(csrf::layer());
 ```
 
-`csrf::layer()` nimmt das `Secure`-Flag des Cookies aus `session::secure_cookies()`: der Boot-Policy (`[security] secure_cookies`, die der `manage`-Pfad standardmäßig auf `true` setzt), sonst `Secure` auf dem Prod-Tier. Die `template_views`-CBVs setzen ihr Cookie über `forms::csrf::ensure_token`, das derselben Policy folgt. `csrf::with_config(CsrfConfig)` nutzt stattdessen `CsrfConfig::secure` (Standard `true`); auf `http://localhost` rufe `CsrfConfig::default().allow_insecure_for_dev()` auf, sonst verwirft der Browser das Cookie und jedes POST bekommt `403`. `with_config` setzt auch die Cookie-/Header-Namen und `trusted_origins` — zusätzliche Origins neben dem eigenen Host der Anfrage (`.trust_origin("https://app.example.com")`, `*.example.com`-Wildcards erlaubt). Die Origin-Prüfung läuft auch bei leerer Liste: ein fremder `Origin` bekommt `403`, über TLS auch ein POST ohne `Origin`. In Templates gibt `{{ csrf_token }}` das rohe Token und `{{ csrf_input }}` ein fertiges verstecktes `<input>` — schreib es als `{{ csrf_input | safe }}`, denn Tera escapt `.html`-Templates automatisch: ohne den Filter rendert die Seite ein sichtbares literales `<input …>`, das Formular trägt kein `_csrf`-Feld und jedes POST endet in 403. Beide Variablen liegen nur für die `template_views`-CBVs im Context oder nachdem du `forms::csrf::stamp_into_context` selbst aufgerufen hast — ein handgeschriebener Handler hat keine davon. Es verwendet das Double-Submit-Cookie-Muster. GET, HEAD, OPTIONS und TRACE sind sicher, ebenso QUERY, solange `require_csrf_on_query` nicht gesetzt ist. Bei jeder anderen Methode prüft der Layer den `X-CSRF-Token`-Header (oder das `_csrf`-Formularfeld) gegen das `rustango_csrf`-Cookie; eine Nichtübereinstimmung gibt `403 Forbidden` zurück.
+`csrf::layer()` nimmt das `Secure`-Flag des Cookies aus `rustango::auth::signed_cookie::secure_cookies()`: der Boot-Policy (`[security] secure_cookies`, die der `manage`-Pfad standardmäßig auf `true` setzt), sonst `Secure` auf dem Prod-Tier. Die `template_views`-CBVs setzen ihr Cookie über `forms::csrf::ensure_token`, das derselben Policy folgt. `csrf::with_config(CsrfConfig)` nutzt stattdessen `CsrfConfig::secure` (Standard `true`); auf `http://localhost` rufe `CsrfConfig::default().allow_insecure_for_dev()` auf, sonst verwirft der Browser das Cookie und jedes POST bekommt `403`. `with_config` setzt auch die Cookie-/Header-Namen und `trusted_origins` — zusätzliche Origins neben dem eigenen Host der Anfrage (`.trust_origin("https://app.example.com")`, `*.example.com`-Wildcards erlaubt). Die Origin-Prüfung läuft auch bei leerer Liste: ein fremder `Origin` bekommt `403`, über TLS auch ein POST ohne `Origin`. In Templates gibt `{{ csrf_token }}` das rohe Token und `{{ csrf_input }}` ein fertiges verstecktes `<input>` — schreib es als `{{ csrf_input | safe }}`, denn Tera escapt `.html`-Templates automatisch: ohne den Filter rendert die Seite ein sichtbares literales `<input …>`, das Formular trägt kein `_csrf`-Feld und jedes POST endet in 403. Beide Variablen liegen nur für die `template_views`-CBVs im Context oder nachdem du `forms::csrf::stamp_into_context` selbst aufgerufen hast — ein handgeschriebener Handler hat keine davon. Es verwendet das Double-Submit-Cookie-Muster. GET, HEAD, OPTIONS und TRACE sind sicher, ebenso QUERY, solange `require_csrf_on_query` nicht gesetzt ist. Bei jeder anderen Methode prüft der Layer den `X-CSRF-Token`-Header (oder das `_csrf`-Formularfeld) gegen das `rustango_csrf`-Cookie; eine Nichtübereinstimmung gibt `403 Forbidden` zurück.
 
 **Collector-Endpunkte ausnehmen.** `CsrfConfig::exempt_prefix("/path")` (wiederholbar) überspringt die CSRF-Durchsetzung für unsichere Methoden bei Anfragen, deren Pfad mit dem angegebenen Präfix beginnt. Das ist für Append-only-, zustandslose Endpunkte gedacht, die per `navigator.sendBeacon` angesprochen werden — z. B. ein Analytics-Collector — die keinen `X-CSRF-Token`-Header setzen können und, wenn die Seite aus einem CDN-Cache ausgeliefert wird, der `Set-Cookie` entfernt, möglicherweise gar kein CSRF-Cookie mitführen. Halte Präfixe eng und nimm niemals etwas aus, das Auth-Zustand liest oder schreibt.
 
@@ -316,7 +318,7 @@ Die Bedingung ist Absicht, kein Zufall: CSRF schützt Credentials, die der Brows
 
 XSS (Cross-Site Scripting) tritt auf, wenn Benutzereingaben als HTML gerendert werden und als Code im Browser einer anderen Person laufen. Die Lösung ist, jede Benutzereingabe zu escapen, bevor sie die Seite erreicht. **Rustango** löst das auf zwei Wegen:
 
-**1. Tera-Template-Auto-Escape** — Tera ist **Rustango**s Template-Engine. Jedes `{{ var }}` wird in jedem Template, das das Framework baut, automatisch HTML-escapt, egal welche Endung. Mit `template_extensions::html_tera()` / `html_tera_from_glob(glob)` bekommt deine eigene Engine dasselbe; ein nacktes `Tera::new` escapt nur `.html`, `.htm` und `.xml`. Nur die Klartext-Teile von E-Mails (`EmailRenderer`-Betreff und `.txt`-Body) werden roh gerendert. Verwende `{{ var | safe }}`, um dich abzumelden — selten und gefährlich, also tue das nur für HTML, dem du vollständig vertraust.
+**1. Tera-Template-Auto-Escape** — Tera ist **Rustango**s Template-Engine. Jedes `{{ var }}` wird in jedem Template, das das Framework baut, automatisch HTML-escapt, egal welche Endung. Mit `rustango::templates::extensions::html_tera()` / `html_tera_from_glob(glob)` bekommt deine eigene Engine dasselbe; ein nacktes `Tera::new` escapt nur `.html`, `.htm` und `.xml`. Nur die Klartext-Teile von E-Mails (`EmailRenderer`-Betreff und `.txt`-Body) werden roh gerendert. Verwende `{{ var | safe }}`, um dich abzumelden — selten und gefährlich, also tue das nur für HTML, dem du vollständig vertraust.
 
 **2. Manueller Escape-Helper** — für den Fall, dass du HTML in Rust-Code statt in einem Template baust:
 
@@ -357,8 +359,12 @@ sqlx::query("SELECT * FROM posts WHERE id = $1")
 
 // ❌ NEVER interpolate a user-supplied identifier into the SQL string
 let sql = format!("SELECT * FROM \"{user_table}\" WHERE id = $1");
-sqlx::query(&sql).bind(1).fetch_all(&pool).await?;
+sqlx::query(sqlx::AssertSqlSafe(sql)).bind(1).fetch_all(&pool).await?;
 ```
+
+sqlx 0.9 nimmt in `sqlx::query` nur einen `&'static str` (etwa ein Literal). Zur Laufzeit gebauter
+Text muss in `sqlx::AssertSqlSafe(...)` gewickelt werden; das ist Ihr Versprechen,
+dass er keine Nutzereingabe enthält. Halten Sie jeden Wert in einem Bind.
 
 ---
 
@@ -451,14 +457,19 @@ Ein JWT (JSON Web Token) ist ein signiertes Token, das ein Client sendet, anstat
 
 ```rust
 use rustango::tenancy::jwt_lifecycle::{JwtLifecycle, JwtTokenPair, JwtIssueError};
+use rustango::tenancy::DbJtiStore;
 use serde_json::json;
+use std::sync::Arc;
 
 let jwt = JwtLifecycle::new(secret)
     .with_access_ttl(900)                         // 15 min
-    .with_refresh_ttl(7 * 86400);                 // 7 days
+    .with_refresh_ttl(7 * 86400)                  // 7 days
+    // Outside `auth_routes` / the MCP router a lifecycle needs a store,
+    // or it refuses every token (see "Revoking a token" below).
+    .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 ```
 
-Das sind auch die Standardwerte. `JwtLifecycle::new` bricht mit einem Panic ab, wenn `secret` kürzer als 32 Bytes ist, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
+Die beiden TTLs sind auch die Standardwerte. `JwtLifecycle::new` bricht mit einem Panic ab, wenn `secret` kürzer als 32 Bytes ist, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
 
 ### Ein Token mit benutzerdefinierten Claims ausstellen (kein DB-Lookup beim Verify)
 
@@ -850,7 +861,7 @@ Für Prüfungen jenseits des Mitgelieferten registriere ein eigenes Verb mit `re
 
 Ein paar End-to-End-Flows müssen noch aus den untenstehenden Primitiven zusammengeklebt werden:
 
-- **Passwort-Reset + E-Mail-Verifizierung** — die Token-Issue-/Verify-Helper existieren (`auth_flows::confirm_password_reset_pool`, plus E-Mail-Verifizierungs-Round-Trips) und die E-Mail-Pipeline wird separat mitgeliefert, aber es gibt keinen einzelnen vorgefertigten View- + E-Mail- + Validate-Zyklus, der für dich verdrahtet ist.
+- **Passwort-Reset + E-Mail-Verifizierung** — die Token-Issue-/Verify-Helper existieren (`rustango::auth::flows::confirm_password_reset_pool`, plus E-Mail-Verifizierungs-Round-Trips) und die E-Mail-Pipeline wird separat mitgeliefert, aber es gibt keinen einzelnen vorgefertigten View- + E-Mail- + Validate-Zyklus, der für dich verdrahtet ist.
 - **PII-Redaktion von Request-Body / Headern** in `access_log` — feldbasierte Log-Redaktion existiert (siehe [Secrets aus deinen Logs heraushalten](#secrets-aus-deinen-logs-heraushalten)), aber keine automatische Bereinigung des Request-Bodys oder der Header.
 
 Bereits mitgeliefert (greife nicht zu einem Workaround):
@@ -860,7 +871,7 @@ Bereits mitgeliefert (greife nicht zu einem Workaround):
 - **CSP-Report-Endpunkt** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Verteiltes Rate Limiting** — `rate_limit_cache::CacheRateLimitLayer` (siehe [Anfragen per Rate Limiting drosseln](#anfragen-per-rate-limiting-drosseln)).
 
-Bis die nicht mitgelieferten Flows landen, klebe sie aus den obigen Primitiven zusammen (`signed_url::sign` für Passwort-Reset-Tokens, die E-Mail-Pipeline für die Zustellung usw.).
+Bis die nicht mitgelieferten Flows landen, klebe sie aus den obigen Primitiven zusammen (`rustango::crypto::signed_url::sign` für Passwort-Reset-Tokens, die E-Mail-Pipeline für die Zustellung usw.).
 
 ---
 

@@ -202,7 +202,7 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
     for sql in pool.dialect().clear_tables_sql(tables) {
         raw_execute_tx(&mut tx, &sql, Vec::new()).await?;
     }
-    tx.commit().await.map_err(ExecError::Driver)?;
+    tx.commit().await?;
     Ok(())
 }
 

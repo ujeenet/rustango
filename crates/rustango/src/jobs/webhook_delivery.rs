@@ -113,8 +113,10 @@ pub static USER_AGENT: &str = concat!("rustango-webhook/", env!("CARGO_PKG_VERSI
 /// retries and finally delivers or dead-letters.
 ///
 /// [`WebhookSubscription::dispatch`] builds these for you.
+/// Stored format: additive; reads the pre-signing shape too.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "QueuedEvent")]
+#[non_exhaustive]
 pub struct WebhookEvent {
     pub id: String,
     pub event: String,
@@ -131,6 +133,42 @@ pub struct WebhookEvent {
     /// Allow loopback, private and link-local targets. Off by default.
     #[serde(default)]
     pub allow_private_targets: bool,
+}
+
+with_setters!(WebhookEvent {
+    with_id => id: String,
+    with_event => event: String,
+    with_target_url => target_url: String,
+    with_body => body: String,
+    with_signature => signature: String,
+    with_headers => headers: HashMap<String, String>,
+    with_timeout_secs => timeout_secs: u64,
+    with_retry_status_codes => retry_status_codes: Vec<u16>,
+    with_allow_private_targets => allow_private_targets: bool,
+});
+
+impl WebhookEvent {
+    /// An event with no extra headers, a 10 s timeout and no retry statuses.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        event: impl Into<String>,
+        target_url: impl Into<String>,
+        body: impl Into<String>,
+        signature: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            event: event.into(),
+            target_url: target_url.into(),
+            body: body.into(),
+            signature: signature.into(),
+            headers: HashMap::new(),
+            timeout_secs: 10,
+            retry_status_codes: Vec::new(),
+            allow_private_targets: false,
+        }
+    }
 }
 
 /// A queued row in either shape: rows queued before the body was signed at
@@ -150,13 +188,16 @@ struct SignedEvent {
     target_url: String,
     body: String,
     signature: String,
+    #[serde(default)]
     headers: HashMap<String, String>,
     timeout_secs: u64,
+    #[serde(default)]
     retry_status_codes: Vec<u16>,
     #[serde(default)]
     allow_private_targets: bool,
 }
 
+/// Stored format: frozen: rows queued before signing at dispatch.
 #[derive(Deserialize)]
 struct LegacyEvent {
     id: String,
@@ -240,7 +281,6 @@ fn url_origin(url: &str) -> String {
     )
 }
 
-#[async_trait::async_trait]
 impl Job for WebhookEvent {
     const NAME: &'static str = "rustango.webhook_delivery";
     /// 8 attempts in total, so 7 retries. With the queue's
@@ -255,6 +295,7 @@ impl Job for WebhookEvent {
 
 /// The job [`WebhookSubscription::register`] runs: the event plus the
 /// subscription's retry settings, left out of the row when unset.
+/// Stored format: additive (RELEASING.md, "Stored formats").
 #[derive(Serialize, Deserialize)]
 struct Delivery {
     #[serde(flatten)]
@@ -265,7 +306,6 @@ struct Delivery {
     backoff_ms: Option<u64>,
 }
 
-#[async_trait::async_trait]
 impl Job for Delivery {
     const NAME: &'static str = WebhookEvent::NAME;
     const MAX_ATTEMPTS: u32 = WebhookEvent::MAX_ATTEMPTS;
@@ -1209,7 +1249,6 @@ mod tests {
         #[derive(Serialize, Deserialize)]
         #[serde(transparent)]
         struct OlderRow(serde_json::Value);
-        #[async_trait::async_trait]
         impl Job for OlderRow {
             const NAME: &'static str = WebhookEvent::NAME;
             async fn run(&self) -> Result<(), JobError> {

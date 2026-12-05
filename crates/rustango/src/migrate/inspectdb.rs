@@ -671,7 +671,7 @@ async fn list_tables_my(
                ORDER BY TABLE_NAME"#
         }
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -717,7 +717,7 @@ async fn list_columns_my(
            WHERE TABLE_SCHEMA = {schema_filter} AND TABLE_NAME = ?
            ORDER BY ORDINAL_POSITION"#
     );
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -788,7 +788,7 @@ async fn list_pk_columns_my(
              AND tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
            ORDER BY kcu.ORDINAL_POSITION"#
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -822,7 +822,7 @@ async fn list_fks_my(
            WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
            ORDER BY ORDINAL_POSITION"#
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -871,7 +871,7 @@ async fn list_views_my(
                ORDER BY TABLE_NAME"#
         }
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);
     }
@@ -924,7 +924,7 @@ async fn list_tables_sqlite(
     } else {
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if let Some(t) = only {
         q = q.bind(t);
     }
@@ -946,7 +946,7 @@ async fn list_columns_sqlite(
     // default and the PK flag; `sqlite_master` gives the declared
     // type and whether AUTOINCREMENT is set.
     let pragma = format!("PRAGMA table_info({})", crate::sql::quote_with(table, '"'));
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
@@ -996,7 +996,7 @@ async fn list_pk_columns_sqlite(
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
     let pragma = format!("PRAGMA table_info({})", crate::sql::quote_with(table, '"'));
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
@@ -1028,7 +1028,7 @@ async fn list_fks_sqlite(
         "PRAGMA foreign_key_list({})",
         crate::sql::quote_with(table, '"')
     );
-    let rows = sqlx::query(&pragma)
+    let rows = crate::sql::audited::query(pragma)
         .fetch_all(pool)
         .await
         .map_err(MigrateError::Driver)?;
@@ -1052,7 +1052,7 @@ async fn list_views_sqlite(
     } else {
         "SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     };
-    let mut q = sqlx::query(&sql);
+    let mut q = crate::sql::audited::query(sql);
     if let Some(v) = only {
         q = q.bind(v);
     }

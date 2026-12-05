@@ -146,16 +146,11 @@ fn the_storefront_escapes_product_text() {
 /// The tenant database for this build's backend, or `None` to skip:
 /// `DATABASE_URL` on Postgres, `MYSQL_TEST_URL` on MySQL, a temp file named
 /// for `test` on SQLite. CI sets the URL on every leg, so a missing one fails there.
-#[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "sqlite", not(feature = "postgres"))),
+    allow(unused_variables)
+)]
 fn tenant_db(test: &str) -> Option<(String, &'static str)> {
-    let from_env = |var: &str, backend: &'static str| match std::env::var(var)
-        .ok()
-        .filter(|u| !u.is_empty())
-    {
-        Some(u) => Some((u, backend)),
-        None if std::env::var_os("CI").is_some() => panic!("CI must set {var}"),
-        None => None,
-    };
     #[cfg(feature = "postgres")]
     return from_env("DATABASE_URL", "postgres");
     #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
@@ -170,6 +165,16 @@ fn tenant_db(test: &str) -> Option<(String, &'static str)> {
     ));
     #[cfg(all(feature = "mysql", not(any(feature = "postgres", feature = "sqlite"))))]
     return from_env("MYSQL_TEST_URL", "mysql");
+}
+
+/// The URL in `var`, or `None` to skip; CI must set it.
+#[cfg(any(feature = "postgres", all(feature = "mysql", not(feature = "sqlite"))))]
+fn from_env(var: &str, backend: &'static str) -> Option<(String, &'static str)> {
+    match std::env::var(var).ok().filter(|u| !u.is_empty()) {
+        Some(u) => Some((u, backend)),
+        None if std::env::var_os("CI").is_some() => panic!("CI must set {var}"),
+        None => None,
+    }
 }
 
 /// Removes the SQLite temp file when the test ends.
@@ -200,8 +205,8 @@ impl rustango::tenancy::OrgResolver for OneTenant {
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
-    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
+    use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};
 
@@ -219,10 +224,7 @@ async fn api_app(url: &str, backend: &str) -> axum::Router {
         session_secret: SessionSecret::from_bytes(vec![1; 32]),
         operator_secret: SessionSecret::from_bytes(vec![2; 32]),
     });
-    let auth = JwtAuth::new(Config {
-        session_secret: Some(vec![3; 32]),
-        ..Config::default()
-    });
+    let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![3; 32])));
     let state = super::urls::AppState {
         queues: std::sync::Arc::default(),
         fail_ratio_pct: 0,
@@ -313,8 +315,8 @@ async fn anonymous_api_writes_are_refused() {
 async fn order_writes_need_the_change_codename() {
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
-    use rustango::core::Model as _;
     use rustango::auth::permissions;
+    use rustango::core::Model as _;
     use tower::ServiceExt as _;
 
     let Some((url, backend)) = tenant_db("perm") else {

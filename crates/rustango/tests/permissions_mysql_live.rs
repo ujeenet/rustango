@@ -70,7 +70,7 @@ async fn mysql_pool_or_skip() -> Option<Pool> {
         "rustango_permissions",
         "rustango_users",
     ] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
             .execute(&p)
             .await;
     }

@@ -10,7 +10,7 @@ backend `postgres`.
 ```sh
 cp .env.example .env
 docker compose up -d                 # boots postgres + rust + cargo-watch
-docker compose run --rm rust cargo run -- migrate
+docker compose run --rm rust cargo run -- dbmigrate apply
 # server lives at http://localhost:8080 — edits to src/ trigger rebuild
 ```
 
@@ -24,13 +24,16 @@ scratch.
 ```sh
 cp .env.example .env                 # then change `postgres` -> `localhost` in DATABASE_URL
 docker compose up -d --no-deps postgres  # only the DB: the rust service holds 8080
-cargo run -- migrate                 # apply pending migrations
+cargo run -- dbmigrate apply          # apply pending migrations
 cargo run                            # boot the HTTP server
 cargo run -- --help                  # full verb list (makemigrations, startapp, etc.)
 ```
 
+The server is at <http://localhost:8080>; the auto-admin is at
+<http://localhost:8080/__admin> (no trailing slash).
+
 Either way: `cargo run` (no args) is `runserver`. Every other
-management verb (`makemigrations`, `migrate`, `startapp`, `check`, …)
+management verb (`makemigrations`, `dbmigrate`, `startapp`, `check`, …)
 flows through the same binary via `rustango::manage::Cli` — see
 `src/main.rs`.
 

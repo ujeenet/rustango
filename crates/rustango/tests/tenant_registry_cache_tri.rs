@@ -96,11 +96,9 @@ impl Env {
     /// A tenant with storage of its own: a PG schema (with its login role),
     /// a MySQL scratch database, a SQLite file.
     async fn tenant(&mut self, tag: &str) -> Org {
-        let mut opts = CreateTenantOpts {
-            mode: StorageMode::Database,
-            backend: Some(self.backend()),
-            ..CreateTenantOpts::default()
-        };
+        let mut opts = CreateTenantOpts::default()
+            .with_mode(StorageMode::Database)
+            .with_backend(Some(self.backend()));
         match self.backend() {
             BackendKind::Postgres => {
                 opts.mode = StorageMode::Schema;

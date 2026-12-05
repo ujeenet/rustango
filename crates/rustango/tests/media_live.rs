@@ -78,16 +78,13 @@ async fn save_bytes_inserts_row_and_uploads_object() {
 
     let payload = b"\x89PNG\r\n\x1a\n-fake-png-bytes-for-test";
     let media = manager
-        .save_bytes(SaveOpts {
-            disk: DISK_NAME.into(),
-            key_prefix: "media-live/save-bytes".into(),
-            bytes: payload.to_vec(),
-            mime: "image/png".into(),
-            original_filename: "test.png".into(),
-            uploaded_by_id: Some(99),
-            collection_id: None,
-            metadata: serde_json::json!({"alt": "test fixture"}),
-        })
+        .save_bytes(
+            SaveOpts::new(DISK_NAME, payload.to_vec(), "image/png", "test.png")
+                .with_key_prefix("media-live/save-bytes".into())
+                .with_uploaded_by_id(Some(99))
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({"alt": "test fixture"})),
+        )
         .await
         .expect("save_bytes");
 
@@ -119,16 +116,11 @@ async fn begin_then_finalize_upload_flips_pending_to_ready() {
         return;
     };
 
-    let intent = UploadIntent {
-        disk: DISK_NAME.into(),
-        key_prefix: "media-live/direct".into(),
-        mime: "image/png".into(),
-        original_filename: "direct.png".into(),
-        size_bytes: 23,
-        uploaded_by_id: Some(7),
-        collection_id: None,
-        ttl: Duration::from_secs(60),
-    };
+    let intent = UploadIntent::new(DISK_NAME, "image/png", "direct.png", 23)
+        .with_key_prefix("media-live/direct".into())
+        .with_uploaded_by_id(Some(7))
+        .with_collection_id(None)
+        .with_ttl(Duration::from_secs(60));
 
     // Server: begin upload — row goes to Pending, presigned URL returned.
     let ticket = manager.begin_upload(intent).await.expect("begin");
@@ -138,7 +130,7 @@ async fn begin_then_finalize_upload_flips_pending_to_ready() {
 
     // Browser: PUT directly to the presigned URL.
     let payload = b"-direct-upload-payload-";
-    let resp = reqwest::Client::new()
+    let resp = rustango::http::reqwest::client()
         .put(&ticket.upload_url)
         .header("Content-Type", "image/png")
         .header("If-None-Match", "*")
@@ -202,7 +194,7 @@ async fn direct_upload_stores_a_safe_type_and_the_signed_size() {
     let ticket = manager.begin_upload(intent).await.expect("begin");
     assert_eq!(ticket.content_type, "application/octet-stream");
     let put = |ct: &'static str, body: Vec<u8>| {
-        reqwest::Client::new()
+        rustango::http::reqwest::client()
             .put(&ticket.upload_url)
             .header("Content-Type", ct)
             .header("If-None-Match", "*")
@@ -241,7 +233,9 @@ async fn upload_url_is_create_only() {
         Some("*")
     );
     let put = |body: &'static [u8], headers: bool| {
-        let mut req = reqwest::Client::new().put(&ticket.upload_url).body(body);
+        let mut req = rustango::http::reqwest::client()
+            .put(&ticket.upload_url)
+            .body(body);
         if headers {
             for (k, v) in &ticket.headers {
                 req = req.header(k, v);
@@ -291,16 +285,13 @@ async fn delete_soft_then_get_returns_none() {
     };
 
     let media = manager
-        .save_bytes(SaveOpts {
-            disk: DISK_NAME.into(),
-            key_prefix: "media-live/delete".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: None,
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new(DISK_NAME, b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("media-live/delete".into())
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("save");
 
@@ -349,16 +340,18 @@ async fn purge_orphans_clears_old_soft_deleted_rows_and_storage() {
     let mut keys: Vec<String> = Vec::new();
     for i in 0..2 {
         let m = manager
-            .save_bytes(SaveOpts {
-                disk: DISK_NAME.into(),
-                key_prefix: format!("media-live/orphan-{i}"),
-                bytes: format!("orphan-{i}").into_bytes(),
-                mime: "text/plain".into(),
-                original_filename: format!("o{i}.txt"),
-                uploaded_by_id: None,
-                collection_id: None,
-                metadata: serde_json::json!({}),
-            })
+            .save_bytes(
+                SaveOpts::new(
+                    DISK_NAME,
+                    format!("orphan-{i}").into_bytes(),
+                    "text/plain",
+                    format!("o{i}.txt"),
+                )
+                .with_key_prefix(format!("media-live/orphan-{i}"))
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+            )
             .await
             .expect("save");
         let id = match m.id {

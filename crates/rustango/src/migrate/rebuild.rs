@@ -290,7 +290,7 @@ pub(crate) async fn orphans(
         return Ok(Vec::new());
     }
     let Some(table) = table else {
-        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK} c"))
+        let rows: Vec<OrphanRow> = crate::sql::audited::query_as(format!("{FK_CHECK} c"))
             .fetch_all(&mut *tx.tx)
             .await?;
         return Ok(rows.into_iter().map(Orphan::from).collect());
@@ -305,7 +305,7 @@ pub(crate) async fn orphans(
     tables.push(table.to_owned());
     let mut out = Vec::new();
     for t in &tables {
-        let rows: Vec<OrphanRow> = sqlx::query_as(&format!("{FK_CHECK}(?) c"))
+        let rows: Vec<OrphanRow> = crate::sql::audited::query_as(format!("{FK_CHECK}(?) c"))
             .bind(t)
             .fetch_all(&mut *tx.tx)
             .await?;
@@ -361,7 +361,10 @@ pub(crate) async fn swap(
         .await?;
     let mut ran = Ok(());
     for stmt in statements {
-        ran = sqlx::query(stmt).execute(&mut *tx.tx).await.map(drop);
+        ran = crate::sql::audited::query(stmt.to_owned())
+            .execute(&mut *tx.tx)
+            .await
+            .map(drop);
         if ran.is_err() {
             break;
         }
@@ -377,7 +380,9 @@ pub(crate) async fn swap(
             .fetch_one(&mut *tx.tx)
             .await?;
         if left == 0 {
-            sqlx::query(sql).execute(&mut *tx.tx).await?;
+            crate::sql::audited::query(sql.to_owned())
+                .execute(&mut *tx.tx)
+                .await?;
         }
     }
     for view in &views {
@@ -425,7 +430,10 @@ async fn probe_view(tx: &mut RebuildTx<'_>, view: &str) -> Result<(), sqlx::Erro
         "SELECT * FROM {} LIMIT 0",
         crate::sql::quote_with(view, '"')
     );
-    sqlx::query(&probe).execute(&mut *tx.tx).await.map(drop)
+    crate::sql::audited::query(probe)
+        .execute(&mut *tx.tx)
+        .await
+        .map(drop)
 }
 
 /// `after` with `table` as it is after the op that `later` follows: its

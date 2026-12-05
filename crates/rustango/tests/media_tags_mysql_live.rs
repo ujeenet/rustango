@@ -55,7 +55,7 @@ async fn manager_or_skip() -> Option<(MediaManager, Pool)> {
         "rustango_media",
         "rustango_media_collections",
     ] {
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
+        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
             .execute(&p)
             .await;
     }
@@ -76,16 +76,13 @@ async fn manager_or_skip() -> Option<(MediaManager, Pool)> {
 
 async fn seed(mgr: &MediaManager) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: Some(1),
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(Some(1))
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed media");
     match m.id {

@@ -14,8 +14,8 @@ sea cuestión de unas pocas líneas. Cada uno es una capa adjunta a tu router.
 > componentes integrados se reparten entre
 > `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > más `rustango::forms::csrf` (la feature `csrf`) y `rustango::i18n`
-> (`middleware::LocaleMiddleware`, `timezone`). La mayoría están activos por
-> defecto.
+> (`middleware::LocaleMiddleware`, `timezone`). La mayoría vienen con
+> `batteries`.
 >
 > **Versión ejecutable:** cada fragmento a continuación está copiado del ejemplo
 > probado en
@@ -67,13 +67,13 @@ Hay dos formas, y usarás ambas:
    | --- | --- | --- |
    | `forms::csrf::CsrfLayer` | Bloquea envíos de formulario falsificados | [Protección CSRF](#protección-csrf) |
    | `i18n::middleware::LocaleMiddleware` | Elige el idioma de cada petición | [Middleware consciente del locale](#middleware-consciente-del-locale) |
-   | `hmac_auth::HmacAuthLayer` | Verifica peticiones firmadas | [Firma de peticiones HMAC](auth-hmac.md) |
-   | `cache_page::CachePageLayer` | Guarda en caché respuestas GET completas | [Caché de páginas completas](caching.md#caché-de-páginas-completas) |
-   | `tracing_layer::TracingLayer` | Envuelve cada petición en un span de `tracing` | [Spans de petición](logging.md#spans-de-petición-y-opentelemetry) |
-   | `signals::request::RequestSignalsLayer` | Dispara `request_started` / `request_finished` | [Ciclo de vida de la petición](orm.md#ciclo-de-vida-de-la-petición) |
-   | `method_override::MethodOverrideLayer` | Permite que un formulario HTML envíe PUT / PATCH / DELETE | [El catálogo integrado](#el-catálogo-integrado) |
-   | `api_version::VersionStrategy::as_layer()` | Pone en la petición la versión de API solicitada | — |
-   | `auth_decorators::login_required(…)` y las demás guardas | Deja pasar la petición solo al usuario correcto | [Decoradores de acceso](auth-decorators.md) |
+   | `auth::hmac_auth::HmacAuthLayer` | Verifica peticiones firmadas | [Firma de peticiones HMAC](auth-hmac.md) |
+   | `cache::page::CachePageLayer` | Guarda en caché respuestas GET completas | [Caché de páginas completas](caching.md#caché-de-páginas-completas) |
+   | `middleware::tracing_layer::TracingLayer` | Envuelve cada petición en un span de `tracing` | [Spans de petición](logging.md#spans-de-petición-y-opentelemetry) |
+   | `orm::signals::request::RequestSignalsLayer` | Dispara `request_started` / `request_finished` | [Ciclo de vida de la petición](orm.md#ciclo-de-vida-de-la-petición) |
+   | `middleware::method_override::MethodOverrideLayer` | Permite que un formulario HTML envíe PUT / PATCH / DELETE | [El catálogo integrado](#el-catálogo-integrado) |
+   | `api::api_version::VersionStrategy::as_layer()` | Pone en la petición la versión de API solicitada | — |
+   | `auth::decorators::login_required(…)` y las demás guardas | Deja pasar la petición solo al usuario correcto | [Decoradores de acceso](auth-decorators.md) |
 
    Cada módulo integrado exporta un trait `…RouterExt` (`SecurityHeadersRouterExt`,
    `RateLimitRouterExt`, …). Tráelo al scope y obtienes un método
@@ -445,7 +445,7 @@ una pequeña struct `Layer` que construye un `Service`, más (por convención) u
 trait de extensión `…RouterExt` para el one-liner. `rustango::middleware::request_id` es la
 referencia completa más pequeña para copiar:
 
-- `RequestIdLayer` — el layer configurable (`::default()`, `.always_generate()`),
+- `RequestIdLayer` — el layer configurable (`::default()`, `::always_generate()`, `.with_always_generate(bool)`),
 - `RequestId` — un extractor `FromRequestParts` para que los handlers puedan leer
   el id,
 - `RequestIdRouterExt` — proporciona `Router::request_id(layer)`.

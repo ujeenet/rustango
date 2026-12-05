@@ -144,12 +144,18 @@ macro_rules! register_prunable {
 
 /// Picks which models a prune run covers.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct PruneOptions {
     /// Run only these table names. Empty means all of them.
     pub only: Vec<String>,
     /// Always skip these table names. Wins over `only`.
     pub except: Vec<String>,
 }
+
+with_setters!(PruneOptions {
+    with_only => only: Vec<String>,
+    with_except => except: Vec<String>,
+});
 
 impl PruneOptions {
     /// `true` when this entry should run.

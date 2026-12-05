@@ -11,6 +11,34 @@ Public signature changes ship only in a minor release (`0.X.0`). The
 it blocks a break on `main` and on `release/**` PRs, and labels any other
 PR `semver:breaking` so it waits for the next minor.
 
+## MSRV
+
+The minimum Rust version (`rust-version` in the root `Cargo.toml`, and
+`rust-toolchain.toml`) is raised only in a minor release, and never to a
+version newer than N-2 stable. A bump is listed in UPGRADING.md and CHANGELOG.md.
+
+## Stored formats
+
+Data one release writes and a later (or, mid-deploy, an older) one reads:
+migration files, the migration ledger, job rows, session data, cookies and
+signed tokens. Each such type's doc comment names its rule:
+
+- **additive** — no `deny_unknown_fields`, so an older reader skips a field
+  it does not know. A new field reads as `#[serde(default)]`. Never rename,
+  retype or remove one. An unknown enum variant fails the decode; the type's
+  doc says what that costs (a dropped cookie, a job run as `system`).
+- **versioned** — engine v2 migration files. A new top-level key or op kind
+  bumps `FORMAT`, a new op field bumps `OP_VERSION`; strict keys stay, so
+  typos fail. A newer reader takes every older file; an older one says
+  "upgrade rustango".
+- **frozen** — engine v1 files (`Migration`, `Operation`, `SchemaChange`,
+  the snapshots) and other legacy shapes: no new fields or variants.
+
+`crates/rustango/tests/stored_formats.rs` loads files written by older
+releases from `tests/fixtures/formats/<tag>/`. Add a tag's fixtures with the
+generator next to them when a release changes a stored format; never
+hand-write them.
+
 ## 1. The bump PR — `release/vX.Y.Z` → `develop`
 
 Use the script — it does every step below and verifies the result:
@@ -92,16 +120,12 @@ reintroduce it on develop rather than a silent deletion.
 ```bash
 cargo publish -p rustango-macros
 cargo publish -p rustango
-cargo publish -p rustango-orm-macros
 cargo publish -p cargo-rustango
 ```
 
-The order is not the one the manifests suggest at a glance:
+The order:
 
 - `rustango` normal-depends on `rustango-macros`.
-- `rustango-orm-macros` normal-depends on `rustango-macros` **and
-  dev-depends on `rustango`** — which is why it publishes *after*
-  `rustango`, not before.
 - `cargo-rustango` is an independent leaf. It does not depend on
   `rustango` at all, so it can go anywhere; last is as good a place as
   any.

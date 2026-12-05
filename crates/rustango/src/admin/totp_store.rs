@@ -102,9 +102,9 @@ const WINDOW: i64 = 1;
 /// # Errors
 /// Driver or SQL failures. Duplicate-object errors are ignored, so
 /// repeat calls succeed.
-pub async fn ensure_table(pool: &Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?;
-    add_new_columns(pool).await
+    Ok(add_new_columns(pool).await?)
 }
 
 /// The table as [`ensure_table`] creates it.
@@ -195,7 +195,9 @@ pub(crate) trait DeviceTable: crate::core::Model + Send + 'static {
     /// `None` when `stored` does not decode for `owner`.
     fn open(owner: i64, stored: &str) -> Option<TotpSecret>;
     /// Bring an older table up to date, after a write failed on it.
-    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send;
+    fn upgrade(
+        pool: &Pool,
+    ) -> impl std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send;
 }
 
 impl DeviceTable for AdminTotp {
@@ -208,8 +210,8 @@ impl DeviceTable for AdminTotp {
     fn open(_: i64, stored: &str) -> Option<TotpSecret> {
         TotpSecret::from_base32(stored)
     }
-    fn upgrade(pool: &Pool) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send {
-        add_new_columns(pool)
+    async fn upgrade(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+        Ok(add_new_columns(pool).await?)
     }
 }
 

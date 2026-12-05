@@ -58,6 +58,7 @@ pub(crate) const RUSTANGO_PNG: &[u8] = include_bytes!("static/rustango.png");
 /// middleware rejects with [`SessionError::WrongTenant`] if the
 /// resolved org's slug doesn't match.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TenantSessionPayload {
     /// `rustango_users.id` in the tenant's storage. For
     /// **impersonation** cookies (#78), this is `0` — the
@@ -96,6 +97,17 @@ pub struct TenantSessionPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
 }
+
+with_setters!(TenantSessionPayload {
+    with_uid => uid: i64,
+    with_slug => slug: String,
+    with_org => org: i64,
+    with_exp => exp: i64,
+    with_imp => imp: Option<i64>,
+    with_iat => iat: i64,
+    with_pwf => pwf: PasswordFingerprint,
+    with_sid => sid: Option<String>,
+});
 
 impl TenantSessionPayload {
     /// `pwf` is the [`PasswordFingerprint`] of the user's current hash.

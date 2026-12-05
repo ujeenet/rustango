@@ -2,6 +2,8 @@
 
 Ce guide couvre chaque fonctionnalité de sécurité fournie par **Rustango** et la manière de les combiner. Si vous avez déjà utilisé un framework web, la plupart vous sembleront familières — les noms diffèrent, mais les idées sont les mêmes. Chaque fonctionnalité ci-dessous se met généralement en place en une seule ligne. Quand vous êtes prêt à déployer, lancez `manage check --deploy` pour un audit automatisé.
 
+Les couches de middleware, CSRF et le hachage des mots de passe sont dans les fonctionnalités par défaut. JWT (`jwt`), clés d'API (`api_keys`), TOTP (`totp`), URL signées (`signed_url`), signature HMAC (`hmac-auth`), sessions (`sessions`), OAuth2 (`oauth2`), webhooks (`webhook`), secrets (`secrets`), nonces CSP (`csp-nonce`) et le client sortant (`http-client`) ne le sont pas : ajoutez `features = ["batteries"]`, ou seulement la fonctionnalité dont vous avez besoin.
+
 [![La pile de middleware renforcée câblée dans une seule chaîne : identifiants de requête, journalisation des accès, limitation de débit, CORS et en-têtes de sécurité](../img/security.png)](../img/security.png)
 
 ## Table des matières
@@ -297,7 +299,7 @@ let app = Router::new()
     .layer(csrf::layer());
 ```
 
-`csrf::layer()` prend le flag `Secure` du cookie dans `session::secure_cookies()` : la politique de démarrage (`[security] secure_cookies`, que le chemin `manage` met à `true` par défaut), sinon `Secure` sur le tier prod. Les CBV `template_views` émettent leur cookie via `forms::csrf::ensure_token`, qui suit la même politique. `csrf::with_config(CsrfConfig)` utilise plutôt `CsrfConfig::secure` (défaut `true`) ; sur `http://localhost`, appelez `CsrfConfig::default().allow_insecure_for_dev()`, sinon le navigateur rejette le cookie et chaque POST reçoit `403`. `with_config` fixe aussi les noms de cookie/en-tête et `trusted_origins` — des origines supplémentaires admises en plus du Host de la requête (`.trust_origin("https://app.example.com")`, jokers `*.example.com` acceptés). La vérification d'Origin s'exécute même si la liste est vide : un `Origin` étranger reçoit `403`, et en TLS un POST sans `Origin` aussi. Dans les templates, `{{ csrf_token }}` vous donne le jeton brut et `{{ csrf_input }}` un `<input>` caché prêt à l'emploi — écrivez-le `{{ csrf_input | safe }}`, car Tera échappe automatiquement les templates `.html` : sans le filtre, la page affiche un `<input …>` littéral visible, le formulaire ne porte aucun champ `_csrf` et chaque POST renvoie 403. Les deux variables ne sont dans le contexte que pour les CBV `template_views`, ou après avoir appelé vous-même `forms::csrf::stamp_into_context` — un handler écrit à la main n'a ni l'une ni l'autre. Il utilise le motif du cookie à double soumission. GET, HEAD, OPTIONS et TRACE sont sûres, ainsi que QUERY sauf si `require_csrf_on_query` est activé. Sur toute autre méthode, la couche vérifie l'en-tête `X-CSRF-Token` (ou le champ de formulaire `_csrf`) par rapport au cookie `rustango_csrf` ; une discordance renvoie `403 Forbidden`.
+`csrf::layer()` prend le flag `Secure` du cookie dans `rustango::auth::signed_cookie::secure_cookies()` : la politique de démarrage (`[security] secure_cookies`, que le chemin `manage` met à `true` par défaut), sinon `Secure` sur le tier prod. Les CBV `template_views` émettent leur cookie via `forms::csrf::ensure_token`, qui suit la même politique. `csrf::with_config(CsrfConfig)` utilise plutôt `CsrfConfig::secure` (défaut `true`) ; sur `http://localhost`, appelez `CsrfConfig::default().allow_insecure_for_dev()`, sinon le navigateur rejette le cookie et chaque POST reçoit `403`. `with_config` fixe aussi les noms de cookie/en-tête et `trusted_origins` — des origines supplémentaires admises en plus du Host de la requête (`.trust_origin("https://app.example.com")`, jokers `*.example.com` acceptés). La vérification d'Origin s'exécute même si la liste est vide : un `Origin` étranger reçoit `403`, et en TLS un POST sans `Origin` aussi. Dans les templates, `{{ csrf_token }}` vous donne le jeton brut et `{{ csrf_input }}` un `<input>` caché prêt à l'emploi — écrivez-le `{{ csrf_input | safe }}`, car Tera échappe automatiquement les templates `.html` : sans le filtre, la page affiche un `<input …>` littéral visible, le formulaire ne porte aucun champ `_csrf` et chaque POST renvoie 403. Les deux variables ne sont dans le contexte que pour les CBV `template_views`, ou après avoir appelé vous-même `forms::csrf::stamp_into_context` — un handler écrit à la main n'a ni l'une ni l'autre. Il utilise le motif du cookie à double soumission. GET, HEAD, OPTIONS et TRACE sont sûres, ainsi que QUERY sauf si `require_csrf_on_query` est activé. Sur toute autre méthode, la couche vérifie l'en-tête `X-CSRF-Token` (ou le champ de formulaire `_csrf`) par rapport au cookie `rustango_csrf` ; une discordance renvoie `403 Forbidden`.
 
 **Exempter les endpoints collecteurs.** `CsrfConfig::exempt_prefix("/path")` (répétable) ignore l'application du CSRF pour les méthodes non sûres sur les requêtes dont le chemin commence par le préfixe donné. Ceci concerne les endpoints append-only, sans état d'authentification, atteints via `navigator.sendBeacon` — par exemple un collecteur d'analytics — qui ne peuvent pas définir un en-tête `X-CSRF-Token` et, lorsque la page est servie depuis un cache CDN qui supprime `Set-Cookie`, peuvent ne porter aucun cookie CSRF du tout. Gardez les préfixes étroits et n'exemptez jamais quoi que ce soit qui lit ou écrit un état d'authentification.
 
@@ -317,7 +319,7 @@ Dans les anciennes versions, ce paragraphe affirmait que la protection était in
 
 Le XSS (cross-site scripting) survient lorsqu'une entrée utilisateur est rendue en HTML et s'exécute comme du code dans le navigateur de quelqu'un d'autre. La solution est d'échapper toute entrée utilisateur avant qu'elle n'atteigne la page. **Rustango** gère cela de deux façons :
 
-**1. Auto-échappement des templates Tera** — Tera est le moteur de templates de **Rustango**. Chaque `{{ var }}` est automatiquement échappé en HTML dans chaque template que construit le framework, quelle que soit son extension. `template_extensions::html_tera()` / `html_tera_from_glob(glob)` donnent la même chose à votre propre moteur ; un `Tera::new` nu n'échappe que `.html`, `.htm` et `.xml`. Seules les parties texte des e-mails (sujet et corps `.txt` d'`EmailRenderer`) sont rendues brutes. Utilisez `{{ var | safe }}` pour vous en soustraire — rare, et dangereux, donc ne le faites que pour du HTML auquel vous faites entièrement confiance.
+**1. Auto-échappement des templates Tera** — Tera est le moteur de templates de **Rustango**. Chaque `{{ var }}` est automatiquement échappé en HTML dans chaque template que construit le framework, quelle que soit son extension. `rustango::templates::extensions::html_tera()` / `html_tera_from_glob(glob)` donnent la même chose à votre propre moteur ; un `Tera::new` nu n'échappe que `.html`, `.htm` et `.xml`. Seules les parties texte des e-mails (sujet et corps `.txt` d'`EmailRenderer`) sont rendues brutes. Utilisez `{{ var | safe }}` pour vous en soustraire — rare, et dangereux, donc ne le faites que pour du HTML auquel vous faites entièrement confiance.
 
 **2. Fonction d'échappement manuelle** — pour quand vous construisez du HTML dans du code Rust au lieu d'un template :
 
@@ -358,8 +360,12 @@ sqlx::query("SELECT * FROM posts WHERE id = $1")
 
 // ❌ NEVER interpolate a user-supplied identifier into the SQL string
 let sql = format!("SELECT * FROM \"{user_table}\" WHERE id = $1");
-sqlx::query(&sql).bind(1).fetch_all(&pool).await?;
+sqlx::query(sqlx::AssertSqlSafe(sql)).bind(1).fetch_all(&pool).await?;
 ```
+
+sqlx 0.9 n'accepte qu'un `&'static str` (comme un littéral) dans `sqlx::query`. Le texte construit à
+l'exécution doit être enveloppé dans `sqlx::AssertSqlSafe(...)`, ce qui est votre promesse
+qu'il ne contient aucune saisie utilisateur. Gardez chaque valeur dans un bind.
 
 ---
 
@@ -452,14 +458,19 @@ Un JWT (JSON Web Token) est un jeton signé qu'un client envoie au lieu de se co
 
 ```rust
 use rustango::tenancy::jwt_lifecycle::{JwtLifecycle, JwtTokenPair, JwtIssueError};
+use rustango::tenancy::DbJtiStore;
 use serde_json::json;
+use std::sync::Arc;
 
 let jwt = JwtLifecycle::new(secret)
     .with_access_ttl(900)                         // 15 min
-    .with_refresh_ttl(7 * 86400);                 // 7 days
+    .with_refresh_ttl(7 * 86400)                  // 7 days
+    // Outside `auth_routes` / the MCP router a lifecycle needs a store,
+    // or it refuses every token (see "Revoking a token" below).
+    .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 ```
 
-Ce sont aussi les valeurs par défaut. `JwtLifecycle::new` panique quand `secret` fait moins de 32 octets, car une clé courte permet à n'importe qui de forger des jetons. `issue_pair(user_id)` émet une paire sans claims personnalisés, `issue_access_with` un seul jeton d'accès, et `verify_refresh` vérifie un jeton de rafraîchissement.
+Les deux TTL sont aussi les valeurs par défaut. `JwtLifecycle::new` panique quand `secret` fait moins de 32 octets, car une clé courte permet à n'importe qui de forger des jetons. `issue_pair(user_id)` émet une paire sans claims personnalisés, `issue_access_with` un seul jeton d'accès, et `verify_refresh` vérifie un jeton de rafraîchissement.
 
 ### Émettre un jeton avec des claims personnalisés (pas de lookup DB à la vérification)
 
@@ -853,7 +864,7 @@ Pour des vérifications au-delà de ce qui est fourni, enregistrez votre propre 
 
 Quelques flux de bout en bout ont encore besoin d'être assemblés à partir des primitives ci-dessous :
 
-- **Réinitialisation de mot de passe + vérification d'email** — les helpers d'émission/vérification de jeton existent (`auth_flows::confirm_password_reset_pool`, plus les allers-retours de vérification d'email) et le pipeline d'email est fourni séparément, mais il n'y a pas de cycle unique préconstruit vue + email + validation câblé pour vous.
+- **Réinitialisation de mot de passe + vérification d'email** — les helpers d'émission/vérification de jeton existent (`rustango::auth::flows::confirm_password_reset_pool`, plus les allers-retours de vérification d'email) et le pipeline d'email est fourni séparément, mais il n'y a pas de cycle unique préconstruit vue + email + validation câblé pour vous.
 - **Masquage PII du corps de requête / des en-têtes** dans `access_log` — le masquage de journal au niveau des champs existe (voir [Garder les secrets hors de vos journaux](#garder-les-secrets-hors-de-vos-journaux)), mais pas le nettoyage automatique du corps de requête ou des en-têtes.
 
 Déjà fournis (n'allez pas chercher un contournement) :
@@ -863,7 +874,7 @@ Déjà fournis (n'allez pas chercher un contournement) :
 - **Endpoint de rapport CSP** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Limitation de débit distribuée** — `rate_limit_cache::CacheRateLimitLayer` (voir [Limiter le débit des requêtes](#limiter-le-débit-des-requêtes)).
 
-Jusqu'à ce que les flux non fournis arrivent, assemblez-les à partir des primitives ci-dessus (`signed_url::sign` pour les jetons de réinitialisation de mot de passe, le pipeline d'email pour la livraison, etc.).
+Jusqu'à ce que les flux non fournis arrivent, assemblez-les à partir des primitives ci-dessus (`rustango::crypto::signed_url::sign` pour les jetons de réinitialisation de mot de passe, le pipeline d'email pour la livraison, etc.).
 
 ---
 

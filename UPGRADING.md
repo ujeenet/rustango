@@ -155,6 +155,58 @@ untouched.
 
 ## Unreleased
 
+## 0.90.0
+
+- **Config structs are `#[non_exhaustive]`**: struct literals for them no longer compile. Use `Foo::default()` (or `Foo::new(..)`) plus the `with_*` setters, or assign public fields (`let mut c = Foo::default(); c.x = 1;`). Types: every `*Settings` section and `Settings`, `LoginRequiredConfig`, `LoginLimits`, `CsrfConfig`, `RetryPolicy`, `WsConfig`, `EmailJobConfig`, `StartAppOptions`, `PruneOptions`, `ExplainOptions`, `SaveOpts` (`SaveOpts::new(disk, bytes, mime, filename)`), `UploadIntent`, `CreateTenantOpts`, `MemberAuthConfig`, `TenantPoolsConfig`, `DbServerSpec`, `ProvisionRequest`, `WebhookConfig`, `ServerConfig`, `RouteConfig`, `tenancy::auth_routes::Config`, `ViewSetPerms`, `ViewSetThrottle`, `OrgPatch`, `AuditFilter`, `SecurityHeadersLayer`, `CompressionLayer`, `TrailingSlashLayer`, `CspNonceLayer`, `EtagLayer`, `RequestIdLayer`, and the persisted payloads `SessionPayload`, `MemberSessionPayload`, `TenantSessionPayload`, `HandoffPayload`, `AdminSession`, `OAuth2Flow` (`::new(state, verifier, created_at)`), `WebhookEvent` (`::new(id, event, url, body, signature)`), `email::Email` (`Email::default().with_to(..)`), `email::Attachment` (`::new(name, bytes)`), flash `Message` (`::new(level, body)`). Patterns on them need `..`.
+- **Templates run on Tera 2.4** (was 1.20). Most templates keep working; run `manage check --templates` (no database) to load yours and list every syntax error and unknown name with its file and line. Then check these:
+  - Template macros are gone: `{% macro %}` / `{% import %}` become Tera components, defined as `{% component card(title) %}…{% endcomponent card %}` and called as `{{<card title={post.title}/>}}`.
+  - Removed built-ins: filters `date`, `slice`, `concat`, `map`, `filter`, `urlencode`, `urlencode_strict`, `slugify`, `filesizeformat`, `striptags`, `addslashes`, `spaceless`, `trim_start_matches`, `trim_end_matches`, `json_encode`; renamed `linebreaksbr` → `newlines_to_br`, `as_str` → `str`; functions `now`, `get_random`, `get_env`; tests `matching`, `divisibleby` → `divisible_by`, `object` → `map`. `html_tera()` still has rustango's `json_encode` and, with `template_views`, `filesizeformat`, `striptags`, `addslashes`, `slugify_unicode`, `iriencode`, `dateformat` / `timeformat` and the rest of its filters.
+  - `default` takes `value=` and `truncate` takes `length=`; tuple items are `k[0]`, not `k.0`.
+  - Undefined values: `{{ missing.x | default(value="") }}` is an error when `missing` itself is undefined; test with `{% if missing is defined %}`. Tera's own `safe` renders an undefined value as empty (rustango's filters still refuse it).
+  - A struct in the context loops in field order (was alphabetical).
+  - `/` is no longer escaped as `&#x2F;`, and `'` escapes as `&#39;` (was `&#x27;`).
+- Tera checks filter and function names when templates load: register your own (`i18n::tera_tags::register`, `AssetManifest::register_tera`, `tera.register_filter`) on `html_tera()` **before** `load_glob(&mut tera, "templates/**/*")`. `html_tera()` / `html_tera_from_glob()` already hold every rustango filter, function and `register_template_filter!` extension. `EmailRenderer::configure` can no longer add a filter that loaded templates use: build the Tera and call `EmailRenderer::from_tera`.
+- Filters you register with `register_template_filter!` keep their signature; change `tera::Result` to `rustango::templates::extensions::Result`. Code calling Tera directly uses Tera 2's API (`Context::from_serialize`, `Kwargs`); name it as `rustango::templates::tera` or depend on `tera = "2.4"`.
+- `default` shrank to `postgres`, `manage`, `admin`, `config`, `serializer`, `runserver`, `template_views` and `email` (275 crates, was 329). Left out: `http-client`, `oauth2`, `storage`/`storage-s3`/`storage-azure`, `websocket`, `sse`, `jobs`, `webhook-delivery`, `media`, `uploads`, `compression`, `openapi`, `notifications`, `scheduler`, `secrets`, `totp`, `jwt`, `hmac-auth`, `api_keys`, `sessions`, `casts`, `csp-nonce`, `auth_flows`, `signed_url`, `webhook`. Add `features = ["batteries"]` to get the old set; `cargo rustango new` projects already name it.
+- Rust 1.94 or newer is required (was 1.88). Update with `rustup update`.
+- rustango is on sqlx 0.9.1. Move your own `sqlx` dependency to 0.9, or drop it and use `rustango::sql::sqlx`: only one `libsqlite3-sys` can link (`links = "sqlite3"`), so a crate on sqlx 0.8 does not resolve beside rustango.
+- Raw sqlx on SQL text built at run time needs `sqlx::AssertSqlSafe(...)` (literals do not): `sqlx::query(sqlx::AssertSqlSafe(format!(...)))`. Tests can call `rustango::testkit::sql::query(...)` instead. Keep values in binds.
+- MySQL logins using `caching_sha2_password` need TLS (the default `ssl-mode=PREFERRED`, or `REQUIRED`): with `ssl-mode=DISABLED` a login the server has not cached is refused. So a MySQL 8 database server saved with TLS `disable` can no longer provision tenants (each new login is uncached): set it to `prefer` or `require`.
+- A schema-mode tenant whose stored schema name holds a tab or line break no longer gets a scoped pool: rename the schema.
+- `rustango-orm-macros` is removed and all its versions are yanked on crates.io: drop the dependency and write `use rustango::{Form, Model};` (same macros).
+- `Cli::api` handlers no longer get `Extension<sqlx::PgPool>` (deprecated in 0.80.0); a handler still asking for it fails with a 500. Extract `Extension<rustango::sql::Pool>` and call `pool.as_postgres()` for the sqlx pool.
+- The `ensure_table*` helpers, `orm::audit::{list, count, facet_counts, emit_one, emit_many, fetch_for_entity_pool, cleanup_*}`, `PgJobQueue::reclaim_stuck_jobs*`, `run_ddl_idempotent`, `user_roles_qs_pool` and `PoolTx::commit` / `rollback` return `ExecError` (was `sqlx::Error`). `?` into `ExecError` keeps working; a match on the driver error becomes `ExecError::Driver(e)`. Prefer `e.is_not_found()` over matching `Driver(RowNotFound)` and `e.db_code()` over reading the driver's code.
+
+- reqwest is 0.13, and rustango builds its clients on rustls with ring and the webpki roots. A client you build yourself (`reqwest::Client::new()` or `builder()`) panics unless a rustls crypto provider is installed: start from `rustango::http::reqwest::client_builder()` or install ring first. Roots you add with `tls_certs_merge` join the pinned ones.
+- `HttpClient::from_reqwest`, `S3Storage::with_http`, `AzureBlobStorage::with_http` and `OAuth2Provider::with_client_config` are now trait methods: `use rustango::http::reqwest::{FromReqwest, WithHttp, WithClientConfig};`. That module is exempt from semver; `oauth2::ClientConfig` is a deprecated alias of `http::reqwest::ClientConfig`.
+- `From<reqwest::Error>` for `OAuthError` and `HttpError`, and `From<reqwest::Response>` for `ByteStream`, are gone. `Egress::public()` and `public_or_allowed()` return `Result<_, TargetError>` (match arms on `TargetError` need `_` for the new `Client` variant), and `CheckedTarget::url()` returns `&str`.
+- Enable `query` or `form` on your own reqwest dependency if you call `.query()` or `.form()`: reqwest 0.13 made them opt-in.
+- `email::Email` deserializes with any field left out (each takes its default), so JSON without `cc`, `bcc` or `headers` no longer fails to parse.
+- Generic tenancy code takes `DB: rustango::tenancy::TenantDb` (sealed; Postgres, MySQL, SQLite) where it took `DB: sqlx::Database` plus `rustango::sql::Pool: From<sqlx::Pool<DB>>`. `TenantPools`, `TenantPool`, `Tenant`, `DatabasePools`, `DatabaseTenant` and `server::Builder` require it. Use `DB::into_pool(p)` where you wrote `Pool::from(p)` in such code.
+
+  ```rust
+  // before
+  async fn f<DB: sqlx::Database>(pools: &TenantPools<DB>) where Pool: From<sqlx::Pool<DB>> {}
+  // after
+  async fn f<DB: TenantDb>(pools: &TenantPools<DB>) {}
+  ```
+- `TenantPools::database_pool_for_org` returns `Arc<sqlx::Pool<DB>>` (was `TenantPool<DB>`): drop the `TenantPool::Database { pool }` match. `TenantPool::Schema`'s `registry` is `DB::SchemaPool` (`RegistryPool` on Postgres, the empty `NoSchemaPool` on MySQL and SQLite), and the variant exists without the `postgres` feature.
+- `jobs::Job`, `jobs::JobQueue` and `oauth2::ProviderLoader` are native async traits: drop `#[async_trait]` from your impls (it no longer compiles) and keep the `async fn`s. Drop the `async-trait` dependency if nothing else uses it. `Cache`, `Storage`, `Mailer`, `AuthBackend`, `OrgResolver`, `MediaAuthorizer`, `Secrets`, `SecretsResolver` and `S3CredentialProvider` still take `#[async_trait]`.
+
+  ```rust
+  // before
+  #[async_trait::async_trait]
+  impl Job for SendReceipt {
+      const NAME: &'static str = "send_receipt";
+      async fn run(&self) -> Result<(), JobError> { Ok(()) }
+  }
+  // after
+  impl Job for SendReceipt {
+      const NAME: &'static str = "send_receipt";
+      async fn run(&self) -> Result<(), JobError> { Ok(()) }
+  }
+  ```
+
 ---
 
 ## 0.80.0

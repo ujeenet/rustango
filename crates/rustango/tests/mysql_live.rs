@@ -365,3 +365,81 @@ async fn apply_all_pool_creates_unique_together() {
         "apply_all_pool left `unique_together` out"
     );
 }
+
+/// sqlx 0.9 sends no `COLLATE` with `SET NAMES`; the pool keeps 0.8's
+/// `utf8mb4_unicode_ci` connection collation, and a URL's `collation=` wins.
+#[tokio::test]
+async fn the_pool_sets_the_connection_collation() {
+    let Some(url) = std::env::var("MYSQL_TEST_URL").ok() else {
+        eprintln!("MYSQL_TEST_URL unset — skipping");
+        return;
+    };
+    let collation = |pool: Pool| async move {
+        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+            "SELECT CAST(@@collation_connection AS CHAR)",
+            vec![],
+            &pool,
+        )
+        .await
+        .unwrap();
+        rows[0].0.clone()
+    };
+    let pool = Pool::connect(&url).await.unwrap();
+    assert_eq!(collation(pool).await, "utf8mb4_unicode_ci");
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let pool = Pool::connect(&format!("{url}{sep}collation=utf8mb4_bin"))
+        .await
+        .unwrap();
+    assert_eq!(collation(pool).await, "utf8mb4_bin");
+}
+
+/// Text in `utf8mb4_bin` (jobs `unique_key`) and `as_cs` columns decodes as
+/// `String`, through the ORM and through raw sqlx; a `VARBINARY` as bytes.
+#[tokio::test]
+async fn binary_and_case_sensitive_text_decode_as_strings() {
+    let Some(pool) = pool_or_skip().await else {
+        eprintln!("MYSQL_TEST_URL unset — skipping");
+        return;
+    };
+    let _g = live_lock().lock().await;
+    use rustango::sql::raw_execute_pool;
+    raw_execute_pool(&pool, "DROP TABLE IF EXISTS live_collations", vec![])
+        .await
+        .unwrap();
+    raw_execute_pool(
+        &pool,
+        "CREATE TABLE live_collations (\
+         b VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \
+         cs VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs, \
+         raw VARBINARY(20))",
+        vec![],
+    )
+    .await
+    .unwrap();
+    raw_execute_pool(
+        &pool,
+        "INSERT INTO live_collations VALUES ('Ab-é', 'Cd-ü', X'00ff')",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let rows: Vec<(String, String, Vec<u8>)> =
+        rustango::sql::raw_query_pool("SELECT b, cs, raw FROM live_collations", vec![], &pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [("Ab-é".to_owned(), "Cd-ü".to_owned(), vec![0x00, 0xff])]
+    );
+    use rustango::sql::sqlx::Row as _;
+    let row = rustango::sql::sqlx::query("SELECT b, cs, raw FROM live_collations")
+        .fetch_one(pool.as_mysql().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(row.try_get::<String, _>("b").unwrap(), "Ab-é");
+    assert_eq!(row.try_get::<String, _>("cs").unwrap(), "Cd-ü");
+    assert_eq!(row.try_get::<Vec<u8>, _>("raw").unwrap(), [0x00, 0xff]);
+    raw_execute_pool(&pool, "DROP TABLE live_collations", vec![])
+        .await
+        .unwrap();
+}

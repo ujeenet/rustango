@@ -32,11 +32,7 @@ fn ip(s: &str) -> ClientIp {
 async fn replicas_share_the_limits(pool: &Pool) {
     let db = fresh(pool, "rustango_login_throttle_tri").await;
     let cache: BoxedCache = Arc::new(db);
-    let limits = LoginLimits {
-        ip_limit: 2,
-        global_limit: 3,
-        ..LoginLimits::default()
-    };
+    let limits = LoginLimits::default().with_ip_limit(2).with_global_limit(3);
     let a = LoginThrottle::with_cache(limits, cache.clone());
     let b = LoginThrottle::with_cache(limits, cache.clone());
     let s = LoginScope::Admin;
@@ -63,10 +59,7 @@ async fn replicas_share_the_limits(pool: &Pool) {
 async fn a_known_client_passes_a_spent_global_limit(pool: &Pool) {
     let table = "rustango_login_known_tri";
     let cache: BoxedCache = Arc::new(fresh(pool, table).await);
-    let limits = LoginLimits {
-        global_limit: 1,
-        ..LoginLimits::default()
-    };
+    let limits = LoginLimits::default().with_global_limit(1);
     let a = LoginThrottle::with_cache(limits, cache.clone());
     let b = LoginThrottle::with_cache(limits, cache.clone());
     let s = LoginScope::Operator;

@@ -5,13 +5,12 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use axum::{Extension, Router};
-use sqlx::Database;
 use tower::ServiceExt as _;
 
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, DefaultTenantDb, HeaderResolver,
-    ListenerPort, TenantPools,
+    ListenerPort, TenantDb, TenantPools,
 };
 
 /// Stateless API router that the user supplies. The Builder injects
@@ -26,7 +25,7 @@ pub type ApiRouter = Router<()>;
 /// v0.38 — every internal handle (`registry`, `pools`) is per-backend;
 /// sqlite + mysql tenancy apps get the same bundled operator-console +
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
-pub struct Builder<DB: Database = DefaultTenantDb> {
+pub struct Builder<DB: TenantDb = DefaultTenantDb> {
     apex: String,
     /// The apex `run-server --apex` gave; console-created tenants default under it.
     apex_flag: Option<String>,
@@ -158,13 +157,12 @@ impl Builder<sqlx::Postgres> {
     pub async fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let apex = crate::tenancy::server::apex_domain();
         let registry_url = crate::env::database_url_from_env()?;
-        use crate::tenancy::RegistryConnect as _;
         let registry = sqlx::Postgres::connect_registry(&registry_url).await?;
         Ok(Self::from_pool(registry, registry_url, apex))
     }
 }
 
-impl<DB: Database> Builder<DB> {
+impl<DB: TenantDb> Builder<DB> {
     /// Construct a Builder from an already-built `sqlx::Pool<DB>` and
     /// the registry URL string. Use this when you've configured the
     /// pool yourself (custom `PoolOptions`, after-connect hooks, etc.)
@@ -352,7 +350,8 @@ impl<DB: Database> Builder<DB> {
     ///         _ => "This site is not set up yet",
     ///     }
     /// }
-    /// # fn demo<DB: sqlx::Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
+    /// # use rustango::{server::Builder, tenancy::TenantDb};
+    /// # fn demo<DB: TenantDb>(b: Builder<DB>) -> Builder<DB> {
     /// b.unresolved_tenant(Router::new().route("/", get(setup)))
     /// # }
     /// ```
@@ -512,11 +511,9 @@ impl<DB: Database> Builder<DB> {
     /// ```
     /// Custom:
     /// ```ignore
-    /// .routes(rustango::tenancy::RouteConfig {
-    ///     login_url: "/sign-in".into(),
-    ///     admin_url: "/manage".into(),
-    ///     ..Default::default()
-    /// })
+    /// .routes(rustango::tenancy::RouteConfig::default()
+    ///     .with_login_url("/sign-in".into())
+    ///     .with_admin_url("/manage".into()))
     /// ```
     #[must_use]
     pub fn routes(mut self, routes: crate::tenancy::RouteConfig) -> Self {
@@ -567,12 +564,11 @@ impl<DB: Database> Builder<DB> {
     ///
     /// ```no_run
     /// # use rustango::tenancy::TenantPoolsConfig;
-    /// # fn demo<DB: sqlx::Database>(b: rustango::server::Builder<DB>) -> rustango::server::Builder<DB> {
-    /// b.tenant_pools(TenantPoolsConfig {
-    ///     database_pool_max_connections: 4,
-    ///     max_cached_database_pools: 200,
-    ///     ..Default::default()
-    /// })
+    /// # use rustango::{server::Builder, tenancy::TenantDb};
+    /// # fn demo<DB: TenantDb>(b: Builder<DB>) -> Builder<DB> {
+    /// b.tenant_pools(TenantPoolsConfig::default()
+    ///     .with_database_pool_max_connections(4)
+    ///     .with_max_cached_database_pools(200))
     /// # }
     /// ```
     #[must_use]
@@ -771,10 +767,7 @@ impl<DB: Database> Builder<DB> {
     pub async fn migrate<P: AsRef<std::path::Path>>(
         self,
         project_root: P,
-    ) -> Result<Self, Box<dyn std::error::Error>>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         let root = project_root.as_ref();
@@ -817,10 +810,7 @@ impl<DB: Database> Builder<DB> {
     async fn migrate_fleet_v2(
         &self,
         root: &std::path::Path,
-    ) -> Result<(), crate::tenancy::TenancyError>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    ) -> Result<(), crate::tenancy::TenancyError> {
         let report = crate::tenancy::migrate_v2::run_fleet(
             self.pools.as_ref(),
             root,
@@ -876,10 +866,7 @@ impl<DB: Database> Builder<DB> {
     async fn migrate_registry_then_tenants(
         &self,
         dir: &std::path::Path,
-    ) -> Result<(), crate::tenancy::TenancyError>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    ) -> Result<(), crate::tenancy::TenancyError> {
         match crate::tenancy::migrate_registry(self.pools.as_ref(), dir).await {
             Err(crate::tenancy::TenancyError::Migrate(e))
                 if crate::migrate::boot_skips_switched_db(&e) =>
@@ -913,10 +900,7 @@ impl<DB: Database> Builder<DB> {
     ///
     /// # Errors
     /// Pre-warm and bootstrap failures surfaced during assembly.
-    pub async fn into_router(mut self) -> Result<Router, Box<dyn std::error::Error>>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    pub async fn into_router(mut self) -> Result<Router, Box<dyn std::error::Error>> {
         self.routes = self.routes.with_env_overrides()?;
         // A sealed field's first write would panic instead.
         #[cfg(feature = "casts")]
@@ -1026,7 +1010,7 @@ impl<DB: Database> Builder<DB> {
         // Both Host branches serve it: the apex goes to the console.
         let health = self
             .health_endpoints
-            .then(|| crate::http::health::health_router(self.registry.clone()));
+            .then(|| crate::http::health::health_router(DB::into_pool(self.registry.clone())));
         let api = if had_api || health.is_some() || !self.static_dirs.is_empty() {
             let mut r = self.api.unwrap_or_default();
             for (prefix, files) in &self.static_dirs {
@@ -1099,7 +1083,7 @@ impl<DB: Database> Builder<DB> {
                 async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
             }
         }));
-        let registry_pool: crate::sql::Pool = self.registry.clone().into();
+        let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
             let r = r.layer(Extension(crate::tenancy::TenantRegistry::new(
@@ -1137,7 +1121,7 @@ impl<DB: Database> Builder<DB> {
         // on by default.
         // Runs are detached tasks; close the ones a stopped process left `running` (#1883).
         if self.provisioning_dir.is_some() {
-            let registry: crate::sql::Pool = self.registry.clone().into();
+            let registry = DB::into_pool(self.registry.clone());
             let after = self.stale_run_after;
             match crate::tenancy::provision_store::reap_stale_runs(&registry, after).await {
                 Ok(0) => {}
@@ -1174,7 +1158,7 @@ impl<DB: Database> Builder<DB> {
             .erased()
         });
         let operator_admin = operator_console::router_full_unlogged(
-            self.registry.into(),
+            DB::into_pool(self.registry),
             Some(self.pools.clone().into_invalidator()),
             provisioner,
             operator_secret,
@@ -1423,7 +1407,6 @@ impl<DB: Database> Builder<DB> {
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
         H: FnOnce(sqlx::Pool<DB>) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
@@ -1461,10 +1444,7 @@ impl<DB: Database> Builder<DB> {
     }
 
     #[allow(clippy::unused_self)]
-    fn warn_email_gaps(&self)
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    fn warn_email_gaps(&self) {
         #[cfg(feature = "sso")]
         if crate::tenancy::login_field() == crate::auth::login_field::LoginField::Email {
             // Off the boot path: one slow tenant must not delay the bind.
@@ -1477,10 +1457,7 @@ impl<DB: Database> Builder<DB> {
     ///
     /// # Errors
     /// As [`Self::into_router`], plus a bind failure on `addr`.
-    pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>>
-    where
-        crate::sql::Pool: From<sqlx::Pool<DB>>,
-    {
+    pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
@@ -1494,7 +1471,7 @@ impl<DB: Database> Builder<DB> {
 
 /// The standard chain plus path-prefix tenants on the apex; `run-server` uses it too.
 /// Whether `DB` can serve schema-mode tenants (Postgres only).
-fn schema_tenants<DB: Database>() -> bool {
+fn schema_tenants<DB: TenantDb>() -> bool {
     #[cfg(feature = "postgres")]
     if std::any::TypeId::of::<DB>() == std::any::TypeId::of::<sqlx::Postgres>() {
         return true;
@@ -2208,10 +2185,7 @@ pub(crate) mod resolver_tests {
 
         let (status, body) = send(&app, html("GET", "localhost", "/nowhere")).await;
         assert_eq!(status, 404);
-        assert!(
-            page(&body) && body.contains("&#x2F;nowhere"),
-            "apex: {body}"
-        );
+        assert!(page(&body) && body.contains("/nowhere"), "apex: {body}");
 
         let (status, body) = send(&app, html("GET", "ghost.localhost", "/nowhere")).await;
         assert_eq!(status, 404);
@@ -2562,7 +2536,7 @@ mod prefix_tests {
         let html = axum::body::to_bytes(resp.into_body(), 1 << 20)
             .await
             .unwrap();
-        let html = String::from_utf8_lossy(&html).replace("&#x2F;", "/");
+        let html = String::from_utf8_lossy(&html);
         let src = html
             .split('"')
             .find(|s| s.contains("/_brand/"))

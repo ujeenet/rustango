@@ -115,16 +115,13 @@ fn manager(pool: &Pool, storage: GatedStorage) -> MediaManager {
 /// A `pending` upload old enough for any sweep.
 async fn seed_pending(mgr: &MediaManager, pool: &Pool) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "t/".into(),
-            bytes: b"x".to_vec(),
-            mime: "text/plain".into(),
-            original_filename: "x.txt".into(),
-            uploaded_by_id: None,
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new("default", b"x".to_vec(), "text/plain", "x.txt")
+                .with_key_prefix("t/".into())
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("seed");
     let Auto::Set(id) = m.id else { panic!("no id") };

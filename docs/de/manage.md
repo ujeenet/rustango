@@ -754,7 +754,7 @@ auffällt: Ein Worker, der auf `tokio::signal::ctrl_c()` wartet, behandelt SIGIN
 aber **nicht** SIGTERM — und genau das senden `docker stop`, Kubernetes und
 systemd. Das Abarbeiten läuft dann nie, der Container wird nach seiner Schonfrist
 getötet, und laufende Jobs gehen verloren, ohne dass etwas protokolliert wird.
-Der generierte Worker wartet auf `shutdown::shutdown_signal()`, das beide
+Der generierte Worker wartet auf `server::shutdown::shutdown_signal()`, das beide
 Signale annimmt.
 
 ```bash
@@ -852,7 +852,7 @@ Gibt die Version des **Rustango**-Frameworks aus.
 
 ```bash
 $ cargo run -- version
-rustango 0.80.0
+rustango 0.90.0
 ```
 
 ### `about`
@@ -864,7 +864,7 @@ Umgebungsvariablen. Legen Sie dies in Support-Tickets, wenn etwas nicht stimmt.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.80.0
+  version:        0.90.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -917,6 +917,21 @@ der Standard), dem Wert, außer bei Geheimnissen, Schlüsseln, die nichts
 liest, und einer fehlenden oder ungültigen Datenbank-URL. Es liest
 `config/` für die `RUSTANGO_ENV`-Stufe; das kann von den Einstellungen
 abweichen, die die App an `with_settings` übergibt.
+
+`check --templates` braucht ebenfalls keine Datenbank. Es lädt die eingebauten
+Templates und jede Datei unter `templates/` (und im `[errors] templates`-Ordner)
+oder jedes `--dir <path>`, das Sie nennen, so wie es `html_tera_from_glob` tut.
+Jeder Syntaxfehler und jeder unbekannte Filter, jede unbekannte Funktion, jeder
+unbekannte Test oder jedes unbekannte inkludierte Template wird mit Datei und Zeile
+ausgegeben, und der Befehl beendet sich mit Exit-Code ungleich null, passt also in
+einen CI-Schritt. Er kennt die Filter von rustango, die i18n-`translate`-Tags,
+`asset_url` / `asset_integrity` und die, die Sie mit `register_template_filter!` /
+`register_template_function!` registrieren; ein von Hand mit `tera.register_filter`
+hinzugefügter wird als unbekannt gemeldet.
+
+```bash
+cargo run -- check --templates --dir templates --dir email_templates
+```
 
 ### `docs`
 
@@ -1655,7 +1670,7 @@ mehr Replikas hält jeder Pod seine eigene Kopie:
   geteilten Cache.
 - **Login-Drossel und Sperre.** Die Login-Limits pro IP und global und die
   Benutzernamen-Sperre zählen pro Prozess, bis Sie geteilte mit
-  `login_throttle::configure_shared` und `account_lockout::configure_shared`
+  `auth::login_throttle::configure_shared` und `auth::account_lockout::configure_shared`
   installieren ([Sicherheit](security.md)).
 - **Sperren.** Ein `DistributedLock` auf dem In-Memory-Cache sperrt nur einen
   Prozess.

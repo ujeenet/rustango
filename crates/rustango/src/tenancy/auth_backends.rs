@@ -66,8 +66,8 @@ pub struct AuthUser {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
+    #[error("{}", crate::sql::driver_message(.0))]
+    Database(sqlx::Error),
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     #[error("token is malformed or expired")]
@@ -78,6 +78,7 @@ pub enum AuthError {
     #[error("login refused: {0:?}")]
     Refused(crate::auth::login_throttle::LoginRefused),
 }
+crate::sql::from_driver!(AuthError, Database);
 
 impl From<crate::sql::UnsavedRow> for AuthError {
     fn from(e: crate::sql::UnsavedRow) -> Self {
@@ -213,6 +214,8 @@ fn basic_cache_put(slug: &str, key: CacheKey, user_id: i64) {
 /// - `Ok(Some(user))` — authentication succeeded.
 /// - `Ok(None)` — this backend doesn't handle the request; try the next one.
 /// - `Err(_)` — hard failure (wrong password, expired token, DB error).
+///
+/// Keeps `#[async_trait]` because it is used as `dyn`: backend chains hold [`BoxedBackend`] (`Arc<dyn AuthBackend>`).
 #[async_trait]
 pub trait AuthBackend: Send + Sync {
     async fn authenticate(&self, parts: &Parts, pool: &Pool)
@@ -443,7 +446,7 @@ crate::register_admin_superuser_fields!(ApiKey, Change, [user_id]);
 ///
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
-pub async fn ensure_api_keys_table_pool(pool: &Pool) -> Result<(), sqlx::Error> {
+pub async fn ensure_api_keys_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     // Drift-free (v0.47): emit `rustango_api_keys` from `ApiKey::SCHEMA`
     // via the migration render path instead of hand-written per-dialect
     // DDL. Idempotent (swallows "already exists").

@@ -12,7 +12,7 @@ jamais le texte en clair.
 > **Source :** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, leurs
 > formes `_async`, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — derrière la fonctionnalité `passwords`
-> (activée par défaut). Pour les utilitaires de mot de passe utilisateur
+> (activée par défaut : la fonctionnalité par défaut `admin` la tire ; aussi dans `batteries`). Pour les utilitaires de mot de passe utilisateur
 > intégrés à la tenancy, voir `rustango::tenancy::password`.
 >
 > **Version exécutable :** chaque extrait ci-dessous est copié depuis l'exemple

@@ -281,6 +281,8 @@ Una columna de clave foránea se llama como su campo, sin añadir sufijo. Un cam
 `author: ForeignKey<Author>` da la columna `author`:
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
@@ -489,6 +491,8 @@ la lista completa, incluyendo las avanzadas/específicas de PostgreSQL.
 | `audit(track = "…")` | lista de campos | historial de cambios por fila |
 | `scope` | `"tenant"` / `"registry"` | ámbito de multi-tenancy |
 | `proxy` | flag | modelo proxy (comparte la tabla de otro) |
+| `temporary` | flag | una tabla temporal en una conexión; su `table` debe empezar por `tmp_` (ver [tablas temporales](orm.md#tablas-temporales)) |
+| `access` | `"open"` / `"admin_only"` / `"never"` | qué superficies genéricas pueden servir la tabla: cualquiera (admin, ViewSet, vista de plantilla), solo el admin, o ninguna |
 | `global_scope(name, apply = fn)` | nombre + fn | filtro aplicado automáticamente a querysets y atajos, no a los métodos de instancia por PK ni a `truncate` |
 | `through(...)` | especificación de relación | accesor de relación through personalizado |
 | `reverse_has(...)` / `generic_has(...)` | especificación de relación | accesor inverso has-many / inverso de FK genérica |

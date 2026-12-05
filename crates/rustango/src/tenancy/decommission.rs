@@ -20,8 +20,6 @@
 //! [`Action::Deactivate`]: crate::tenancy::decommission::Action::Deactivate
 //! [`Action::Purge`]: crate::tenancy::decommission::Action::Purge
 
-use sqlx::Database;
-
 use super::db_identity::DbIdentity;
 use super::error::TenancyError;
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
@@ -35,6 +33,7 @@ use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::DialectKind;
 use crate::sql::{FetcherPool as _, UpdaterPool as _};
+use crate::tenancy::TenantDb;
 
 /// Caches whose tenant keys a purge deletes.
 static PURGE_CACHES: std::sync::RwLock<Vec<crate::cache::BoxedCache>> =
@@ -129,14 +128,11 @@ pub struct Report {
 /// # Errors
 /// No such tenant, a schema-mode tenant on a non-Postgres registry, a
 /// database-mode purge without `purge_database`, or a driver failure.
-pub async fn decommission<DB: Database>(
+pub async fn decommission<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     action: Action,
-) -> Result<Report, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Report, TenancyError> {
     let registry = pools.registry_pool();
     let rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
@@ -184,16 +180,13 @@ where
 ///
 /// # Errors
 /// As [`decommission`] with [`Action::Purge`]; the run is closed either way.
-pub async fn purge_recorded<DB: Database>(
+pub async fn purge_recorded<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     purge_database: bool,
     observer: Option<&dyn OperationObserver>,
     requested_by: Option<&str>,
-) -> Result<(super::provision_store::ProvisioningRun, Report), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(super::provision_store::ProvisioningRun, Report), TenancyError> {
     use super::provision_store as store;
     let registry = pools.registry_pool();
     let org = tenant(&registry, slug).await?;
@@ -208,16 +201,13 @@ where
 ///
 /// # Errors
 /// As [`purge_recorded`].
-pub async fn purge_in_run<DB: Database>(
+pub async fn purge_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     slug: &str,
     purge_database: bool,
     observer: Option<&dyn OperationObserver>,
     run_id: i64,
-) -> Result<Report, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Report, TenancyError> {
     let registry = pools.registry_pool();
     match tenant(&registry, slug).await {
         Ok(org) => purge_org_in_run(pools, &org, purge_database, observer, run_id).await,
@@ -230,16 +220,13 @@ where
     }
 }
 
-async fn purge_org_in_run<DB: Database>(
+async fn purge_org_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     purge_database: bool,
     observer: Option<&dyn OperationObserver>,
     run_id: i64,
-) -> Result<Report, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Report, TenancyError> {
     let registry = pools.registry_pool();
     let rep = OpReporter::new(observer).persisting(&registry, run_id, &org.slug);
     let mut report = Report {
@@ -283,16 +270,14 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
 /// key can't be found once they are gone (#2569). Only from storage proven
 /// to be the tenant's own; best-effort, what stays is listed in the report.
 #[cfg(feature = "media")]
-async fn purge_media<DB: Database>(
+async fn purge_media<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     mode: StorageMode,
     pg_exclusive: bool,
     report: &mut Report,
-) where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) {
     use crate::core::Model as _;
     use crate::media::Media;
     let table = Media::SCHEMA.table;
@@ -405,14 +390,11 @@ async fn schema_has_table(
 /// `Ok` when no other tenant and not the registry use this database-mode
 /// tenant's database. The purge refuses that before a drop; media checks again.
 #[cfg(feature = "media")]
-async fn exclusive_database<DB: Database>(
+async fn exclusive_database<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
-) -> Result<(), String>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), String> {
     let url = pools
         .resolved_database_url(org)
         .await
@@ -426,16 +408,13 @@ where
 /// `Ok` when neither the registry nor another tenant uses database `me`.
 /// `lenient` only logs what cannot be read: a brought Postgres database
 /// used to be checked by name alone.
-async fn refuse_twins<DB: Database>(
+async fn refuse_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     me: &DbIdentity,
     lenient: bool,
-) -> Result<(), String>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), String> {
     let shared = |why: String| format!("the database may be shared: {why}");
     let unread = |who: &str, e: String| {
         tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "{who}'s database identity is unknown; not compared");
@@ -478,14 +457,11 @@ where
 }
 
 /// `other`'s database identity, unless its URL text already rules out `me`.
-async fn identity_of<'a, DB: Database>(
+async fn identity_of<'a, DB: TenantDb>(
     pools: &TenantPools<DB>,
     me: &DbIdentity,
     other: &'a Org,
-) -> (&'a Org, Result<Option<DbIdentity>, String>)
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> (&'a Org, Result<Option<DbIdentity>, String>) {
     let url = match pools.resolved_database_url(other).await {
         Ok(url) => url,
         Err(e) => return (other, Err(e.to_string())),
@@ -536,17 +512,14 @@ struct ServerDrop {
     tag: String,
 }
 
-async fn purge<DB: Database>(
+async fn purge<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     purge_database: bool,
     report: &mut Report,
     rep: &OpReporter<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     // Every refusal before the org is touched, so a refused purge leaves it active.
     rep.started(Step::Check).await;
     let (mode, id, plan) = match check_purge(pools, registry, org, purge_database).await {
@@ -565,15 +538,12 @@ where
     result
 }
 
-async fn check_purge<DB: Database>(
+async fn check_purge<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     purge_database: bool,
-) -> Result<(StorageMode, i64, DropPlan), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(StorageMode, i64, DropPlan), TenancyError> {
     let slug = &org.slug;
     let mode = org.storage_mode;
     if mode == StorageMode::Database && !purge_database {
@@ -631,15 +601,12 @@ where
 
 /// A brought MySQL database or SQLite file: refused when the registry or
 /// another tenant may use it, as identified by the live server or file.
-async fn check_brought<DB: Database>(
+async fn check_brought<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     url: &str,
-) -> Result<DropPlan, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<DropPlan, TenancyError> {
     let refused = |why: String| {
         TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
     };
@@ -689,15 +656,12 @@ const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 
 /// The refusals for a database rustango made: no other tenant names it,
 /// the admin may drop it and its login, and no foreign session is open.
-async fn check_server_drop<DB: Database>(
+async fn check_server_drop<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
     tenant: ServerTenant,
-) -> Result<ServerDrop, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<ServerDrop, TenancyError> {
     let id = org.id.require()?;
     let backend = tenant.server.backend;
     let others: Vec<Org> = Org::objects()
@@ -829,7 +793,7 @@ async fn server_identity(
 /// Everything after the checks. Each drop is `IF EXISTS`, so a retry
 /// after a partial purge is safe.
 #[allow(clippy::too_many_arguments)]
-async fn destroy<DB: Database>(
+async fn destroy<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
@@ -838,10 +802,7 @@ async fn destroy<DB: Database>(
     plan: &mut DropPlan,
     report: &mut Report,
     rep: &OpReporter<'_>,
-) -> Result<(), TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<(), TenancyError> {
     let slug = &org.slug;
     // Out of service before anything is destroyed (#1930): if a later
     // step fails, the tenant is inactive and a retry finishes the job.
@@ -1147,7 +1108,8 @@ fn same_pg_database(
     a: &crate::sql::sqlx::postgres::PgConnectOptions,
     b: &crate::sql::sqlx::postgres::PgConnectOptions,
 ) -> bool {
-    a.get_host().eq_ignore_ascii_case(b.get_host())
+    use crate::sql::pg_dial_host;
+    pg_dial_host(a).eq_ignore_ascii_case(&pg_dial_host(b))
         && a.get_port() == b.get_port()
         && a.get_database() == b.get_database()
 }
@@ -1171,7 +1133,7 @@ fn parse_pg_url(
 
 /// An early, friendly refusal when the URL names the registry pool's database.
 #[cfg(feature = "postgres")]
-fn refuse_registry_database<DB: Database>(
+fn refuse_registry_database<DB: TenantDb>(
     pools: &TenantPools<DB>,
     tenant: &crate::sql::sqlx::postgres::PgConnectOptions,
 ) -> Result<(), TenancyError> {
@@ -1190,15 +1152,12 @@ fn refuse_registry_database<DB: Database>(
 /// Another Postgres database-mode tenant points at the same database. An idle
 /// one holds no session, so only the registry rows can tell (#2291).
 #[cfg(feature = "postgres")]
-async fn database_claimed<DB: Database>(
+async fn database_claimed<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org_id: i64,
     tenant: &crate::sql::sqlx::postgres::PgConnectOptions,
-) -> Result<Option<String>, TenancyError>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Result<Option<String>, TenancyError> {
     let others: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Database))
         .where_(Org::backend_kind.eq_any_spelling(BackendKind::Postgres))
@@ -1302,7 +1261,10 @@ impl PgDropTarget {
             "DROP DATABASE IF EXISTS \"{}\"",
             self.dbname.replace('"', "\"\"")
         );
-        match crate::sql::sqlx::query(&sql).execute(&mut self.admin).await {
+        match crate::sql::audited::query(sql)
+            .execute(&mut self.admin)
+            .await
+        {
             Ok(_) => Ok(()),
             // 55006 object_in_use.
             Err(crate::sql::sqlx::Error::Database(e)) if e.code().as_deref() == Some("55006") => {

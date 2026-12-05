@@ -234,9 +234,8 @@ Una invitación para registrarse por SSO.
 
 ## Funcionalidades y quién las usa
 
-Desde **0.49** el núcleo de SSO es su propia funcionalidad, independiente del
-auto-admin, de modo que un inicio de sesión de usuario final (miembro) puede
-compilarse sin arrastrar `crate::admin`:
+Desde **0.49** el núcleo de SSO es su propia funcionalidad. `sso` no depende del
+auto-admin; el inicio de sesión de miembro también necesita `tenancy`, que sí:
 
 | Funcionalidad | Arrastra | Te da |
 |---|---|---|
@@ -246,9 +245,9 @@ compilarse sin arrastrar `crate::admin`:
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.80", features = ["admin-sso"] }
-# Member (end-user) SSO without the auto-admin:
-rustango = { version = "0.80", features = ["tenancy", "sso"] }
+rustango = { version = "0.90", features = ["admin-sso"] }
+# Member (end-user) SSO; `tenancy` itself pulls in `admin`:
+rustango = { version = "0.90", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` y las rutas históricas del núcleo `admin::sso::*` son
@@ -376,8 +375,8 @@ usuario final en el propio pool de usuarios de un tenant (`rustango_users`) y
 acuña una **sesión de miembro**, de modo que un socio de gimnasio / cliente SaaS
 puede «Iniciar sesión con Google» sin tocar el admin. Reutiliza exactamente el mismo
 núcleo `rustango::auth::sso` y las propias filas `SsoProvider` del tenant — solo difiere
-la sesión que acuña, razón por la cual vive tras la funcionalidad `sso` (no
-`admin-sso`) y no necesita auto-admin.
+la sesión que acuña, razón por la cual vive tras la funcionalidad `sso` (con `tenancy`),
+no `admin-sso`.
 
 Monta `member_sso_router` en una pila `rustango::server::Builder` (lee el
 `Arc<TenantContext>` resuelto que el builder inyecta):
@@ -385,13 +384,12 @@ Monta `member_sso_router` en una pila `rustango::server::Builder` (lee el
 ```rust
 use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig};
 
-let members = member_sso_router(MemberAuthConfig {
-    login_base:     "/auth".into(),   // buttons link to /auth/sso/<slug>
-    landing_url:    "/".into(),       // post-login destination (a same-origin ?next on the begin URL wins)
-    auto_provision: true,             // create a user from a verified email on first sign-in
-    session_ttl:    7 * 24 * 60 * 60, // 7 days
-    ..Default::default()
-});
+let members = member_sso_router(MemberAuthConfig::default()
+    .with_login_base("/auth".into()) // buttons link to /auth/sso/<slug>
+    .with_landing_url("/".into()) // post-login destination (a same-origin ?next on the begin URL wins)
+    .with_auto_provision(true) // create a user from a verified email on first sign-in
+    .with_session_ttl(7 * 24 * 60 * 60) // 7 days
+);
 ```
 
 Con varios backends compilados, `member_sso_router` es para el tipo de tenant

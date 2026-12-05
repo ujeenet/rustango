@@ -346,6 +346,13 @@ le serveur enregistré vers le nouvel hôte avec `edit-db-server`.
   hôte que le réseau du serveur autorise. Limitez-le par le réseau ou par le
   `bind-address` du serveur ; les logins par hôte ne sont pas encore proposés.
 - Les bases de tenant sont en `utf8mb4` avec la collation de la base du registre.
+  Les pools de tenant fixent la collation de connexion à `utf8mb4_unicode_ci` ;
+  un `collation=` dans l'URL l'emporte.
+- **TLS est obligatoire sur MySQL 8.** Chaque nouveau login de tenant utilise
+  `caching_sha2_password`, que rustango ne peut envoyer que par TLS. Enregistrez
+  le serveur avec `--tls prefer` ou `require`. Avec `--tls disable`,
+  `add-db-server`, `test-db-server` et la console avertissent, et créer un tenant
+  échoue quand le nouveau login se connecte. MariaDB n'est pas concernée.
 - Les doubles mots de passe demandent MySQL 8.0.14+ ; MariaDB fait la rotation
   sans eux.
 

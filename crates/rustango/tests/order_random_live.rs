@@ -59,7 +59,7 @@ async fn fresh(pool: &sqlx::PgPool) {
         }
         values.push_str(&format!("('n{i}')"));
     }
-    sqlx::query(&format!(
+    rustango::testkit::sql::query(&format!(
         r#"INSERT INTO "orl_post" ("label") VALUES {values}"#
     ))
     .execute(pool)

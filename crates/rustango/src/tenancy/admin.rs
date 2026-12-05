@@ -42,7 +42,6 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::sql::sqlx::Database;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -71,7 +70,7 @@ use crate::storage::BoxedStorage;
 /// Schema mode is Postgres-only: on another backend
 /// `TenantPools::scoped_pool_dyn` rejects a schema-mode tenant, so
 /// that arm is never reached.
-pub struct TenantAdminBuilder<DB: Database = DefaultTenantDb> {
+pub struct TenantAdminBuilder<DB: TenantDb = DefaultTenantDb> {
     pools: Arc<TenantPools<DB>>,
     registry_url: String,
     resolver: Arc<dyn OrgResolver>,
@@ -108,28 +107,31 @@ struct TenantSessionConfig {
     link_apex: super::server::LinkApex,
 }
 
+/// The tenant login and change-password templates, by name.
+pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "_theme_tokens.html",
+        include_str!("../styles/theme_tokens.html"),
+    ),
+    (
+        "tenant_login.html",
+        include_str!("templates/tenant_login.html"),
+    ),
+    (
+        "tenant_change_password.html",
+        include_str!("templates/tenant_change_password.html"),
+    ),
+];
+
 /// The tenant admin's login and change-password pages.
 pub(crate) fn tenant_tera() -> Tera {
     // `tenant_login.html` includes `_theme_tokens.html`, so the partial
     // must be in the same registry or the login page comes out blank.
-    crate::templates::extensions::builtin_html_tera([
-        (
-            "_theme_tokens.html",
-            include_str!("../styles/theme_tokens.html"),
-        ),
-        (
-            "tenant_login.html",
-            include_str!("templates/tenant_login.html"),
-        ),
-        (
-            "tenant_change_password.html",
-            include_str!("templates/tenant_change_password.html"),
-        ),
-    ])
-    .expect("tenant admin templates parse")
+    crate::templates::extensions::builtin_html_tera(TENANT_TEMPLATES.iter().copied())
+        .expect("tenant admin templates parse")
 }
 
-impl<DB: Database> TenantAdminBuilder<DB> {
+impl<DB: TenantDb> TenantAdminBuilder<DB> {
     /// Build a tenant-aware admin handler.
     ///
     /// `registry_url` is used to open short-lived schema-mode admin
@@ -269,10 +271,7 @@ impl<DB: Database> TenantAdminBuilder<DB> {
     }
 }
 
-impl<DB: Database> TenantAdminBuilder<DB>
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+impl<DB: TenantDb> TenantAdminBuilder<DB> {
     /// Turn on per-tenant auth. Anonymous traffic goes to `/__login`,
     /// which checks credentials against `rustango_users` in the
     /// resolved tenant. Non-superusers get a read-only admin.
@@ -392,7 +391,7 @@ where
     }
 }
 
-async fn handle_request<DB: Database>(
+async fn handle_request<DB: TenantDb>(
     req: Request<Body>,
     admin_router: Router,
     pools: &TenantPools<DB>,
@@ -406,10 +405,7 @@ async fn handle_request<DB: Database>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
-) -> Response
-where
-    crate::sql::Pool: From<sqlx::Pool<DB>>,
-{
+) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool_dyn`.
     // Kept in the signature so the published `TenantAdminBuilder::new`
@@ -2050,6 +2046,7 @@ use crate::http::url_codec::url_encode as urlencoding_lite;
 // Percent-decoder consolidated into [`crate::http::url_codec`] — same
 // behavior the local `url_decode_lite` had (lossy UTF-8 conversion).
 use crate::http::url_codec::url_decode as url_decode_lite;
+use crate::tenancy::TenantDb;
 
 /// Where a login lands by default: a path-prefix tenant's root, else `/`.
 fn tenant_home(cookie_path: &str) -> String {

@@ -1,0 +1,29 @@
+{
+  "email": {
+    "to": [
+      "a@example.com"
+    ],
+    "cc": [
+      "c@example.com"
+    ],
+    "bcc": [],
+    "from": "noreply@example.com",
+    "reply_to": null,
+    "subject": "Hi",
+    "body": "Plain",
+    "html_body": "<p>Html</p>",
+    "headers": [
+      [
+        "X-Tag",
+        "fmt"
+      ]
+    ],
+    "attachments": [
+      {
+        "filename": "note.txt",
+        "content": "aGVsbG8=",
+        "mimetype": "text/plain"
+      }
+    ]
+  }
+}

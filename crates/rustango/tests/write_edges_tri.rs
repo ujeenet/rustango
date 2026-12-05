@@ -192,9 +192,38 @@ async fn do_nothing_upsert_conflict_is_ok(pool: &Pool) {
     assert_eq!(Mark::objects().fetch(pool).await.unwrap().len(), 1);
 }
 
+/// `is_not_found` and `db_code` name the failure without matching driver errors.
+async fn exec_error_names_not_found_and_the_db_code(pool: &Pool) {
+    let mut p = Post {
+        id: Auto::Unset,
+        title: "t".into(),
+    };
+    let r = p.save_partial(&["title"], pool).await;
+    assert!(r.as_ref().is_err_and(ExecError::is_not_found), "{r:?}");
+    assert_eq!(r.unwrap_err().db_code(), None);
+    let page = || Page {
+        id: Auto::Unset,
+        created_at: Auto::Unset,
+        slug: "dup".into(),
+        lang: "en".into(),
+        body: "b".into(),
+    };
+    page().insert(pool).await.unwrap();
+    let err = page().insert(pool).await.unwrap_err();
+    assert!(!err.is_not_found());
+    let want = match pool.dialect().kind() {
+        rustango::sql::DialectKind::Postgres => "23505",
+        rustango::sql::DialectKind::Mysql => "23000",
+        rustango::sql::DialectKind::Sqlite => "2067",
+        other => panic!("no code expected for {other:?}"),
+    };
+    assert_eq!(err.db_code().as_deref(), Some(want), "{err}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        exec_error_names_not_found_and_the_db_code,
         save_partial_of_an_unsaved_row_is_not_found,
         save_partial_of_a_deleted_row_is_not_found,
         upsert_reads_back_the_stored_created_at,

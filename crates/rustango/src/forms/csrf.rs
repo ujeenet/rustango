@@ -99,6 +99,7 @@ enum SecureFrom {
 /// Configuration for the CSRF layer. All fields have sensible
 /// defaults; override only what diverges.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CsrfConfig {
     /// Cookie name. Default `"rustango_csrf"`.
     pub cookie_name: String,
@@ -180,6 +181,17 @@ pub struct CsrfConfig {
     /// token. Default `["/__csp-report"]`.
     pub report_paths: Vec<String>,
 }
+
+with_setters!(CsrfConfig {
+    with_cookie_name => cookie_name: String,
+    with_header_name => header_name: String,
+    with_secure => secure: bool,
+    with_exempt_prefixes => exempt_prefixes: Vec<String>,
+    with_exempt_paths => exempt_paths: Vec<String>,
+    with_token_api_prefixes => token_api_prefixes: Vec<String>,
+    with_require_csrf_on_query => require_csrf_on_query: bool,
+    with_report_paths => report_paths: Vec<String>,
+});
 
 impl Default for CsrfConfig {
     fn default() -> Self {
@@ -1294,16 +1306,19 @@ pub(crate) fn stamp_cookie_into_context(
 /// doesn't blow up on accidental wiring.
 #[cfg(feature = "template_views")]
 pub fn register_csrf_filter(tera: &mut tera::Tera) {
-    tera.register_filter("csrf_input", csrf_input_filter);
+    tera.register_filter(
+        "csrf_input",
+        crate::templates::extensions::adapt_filter(csrf_input_filter),
+    );
 }
 
 #[cfg(feature = "template_views")]
 fn csrf_input_filter(
-    value: &tera::Value,
-    _: &std::collections::HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
+    value: &serde_json::Value,
+    _: &std::collections::HashMap<String, serde_json::Value>,
+) -> crate::templates::extensions::Result<serde_json::Value> {
     if let Some(s) = value.as_str() {
-        Ok(tera::Value::String(csrf_input_html(s)))
+        Ok(serde_json::Value::String(csrf_input_html(s)))
     } else {
         Ok(value.clone())
     }
@@ -1804,12 +1819,11 @@ mod tests {
         let set_cookie = stamp_into_context(&headers, &mut ctx);
 
         assert!(set_cookie.is_some(), "fresh GET should return Set-Cookie");
-        let json = ctx.into_json();
-        let token = json
+        let token = ctx
             .get("csrf_token")
             .and_then(|v| v.as_str())
             .expect("csrf_token stamped");
-        let input_html = json
+        let input_html = ctx
             .get("csrf_input")
             .and_then(|v| v.as_str())
             .expect("csrf_input stamped");
@@ -1834,9 +1848,8 @@ mod tests {
         let set_cookie = stamp_into_context(&headers, &mut ctx);
 
         assert!(set_cookie.is_none(), "existing cookie should not re-mint");
-        let json = ctx.into_json();
         assert_eq!(
-            json.get("csrf_token").and_then(|v| v.as_str()),
+            ctx.get("csrf_token").and_then(|v| v.as_str()),
             Some("fixed_value-fixed_value-fixed_value-fixed_v")
         );
     }

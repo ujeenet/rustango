@@ -99,12 +99,18 @@ fn write_migration(dir: &std::path::Path, mig: &Migration) {
 
 async fn drop_ledger(pool: &PgPool, ledger: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn drop_table(pool: &PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS "{table}" CASCADE"#);
-    sqlx::query(&sql).execute(pool).await.unwrap();
+    rustango::testkit::sql::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -62,16 +62,18 @@ async fn manager_with_cdn() -> MediaManager {
 
 async fn save_one(mgr: &MediaManager) -> i64 {
     let m = mgr
-        .save_bytes(SaveOpts {
-            disk: "default".into(),
-            key_prefix: "hero/".into(),
-            bytes: b"not really a png".to_vec(),
-            mime: "image/png".into(),
-            original_filename: "hero.png".into(),
-            uploaded_by_id: None,
-            collection_id: None,
-            metadata: serde_json::json!({}),
-        })
+        .save_bytes(
+            SaveOpts::new(
+                "default",
+                b"not really a png".to_vec(),
+                "image/png",
+                "hero.png",
+            )
+            .with_key_prefix("hero/".into())
+            .with_uploaded_by_id(None)
+            .with_collection_id(None)
+            .with_metadata(serde_json::json!({})),
+        )
         .await
         .expect("save_bytes");
     match m.id {

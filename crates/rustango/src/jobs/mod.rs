@@ -10,7 +10,6 @@
 //! #[derive(Serialize, Deserialize)]
 //! struct SendWelcomeEmail { user_id: i64 }
 //!
-//! #[async_trait::async_trait]
 //! impl Job for SendWelcomeEmail {
 //!     const NAME: &'static str = "welcome_email";
 //!
@@ -87,7 +86,9 @@ pub enum JobError {
 ///
 /// `NAME` identifies the job kind for routing (the queue uses it to find
 /// the registered handler). Two job structs can't share the same NAME.
-#[async_trait::async_trait]
+///
+/// Native async: implement the methods with plain `async fn`, no
+/// `#[async_trait]`. The futures must be `Send`.
 pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     /// Stable identifier for this job kind. Routes payloads to handlers.
     const NAME: &'static str;
@@ -131,13 +132,15 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     ///
     /// **Neither queue carries a session or a tenant.** Anything else a
     /// job needs travels in its payload.
-    async fn run(&self) -> Result<(), JobError>;
+    fn run(&self) -> impl Future<Output = Result<(), JobError>> + Send;
 
     /// What the queues call: [`Self::run`] by default. Override it to read the
     /// run's [`JobCtx`], such as the job id as an idempotency key.
-    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
-        let _ = ctx;
-        self.run().await
+    fn run_with(&self, ctx: &JobCtx) -> impl Future<Output = Result<(), JobError>> + Send {
+        async move {
+            let _ = ctx;
+            self.run().await
+        }
     }
 }
 
@@ -445,72 +448,86 @@ impl LeaseSignal {
 // ------------------------------------------------------------------ Queue trait
 
 /// Pluggable job-queue backend.
-#[async_trait::async_trait]
+///
+/// Native async, never `dyn` (the methods are generic): implement it with
+/// plain `async fn`, no `#[async_trait]`. The futures must be `Send`.
 pub trait JobQueue: Send + Sync + 'static {
     /// Register a job type. Must be called before `dispatch::<T>` or `start`.
-    async fn register<T: Job>(&self);
+    fn register<T: Job>(&self) -> impl Future<Output = ()> + Send;
 
     /// Register `T` with `run` in place of [`Job::run`], so the handler
     /// can hold state the payload cannot carry, such as a mailer.
     ///
     /// Both built-in queues override this. The default ignores `run`
     /// and registers [`Job::run`], so a custom queue keeps compiling.
-    async fn register_with<T, F, Fut>(&self, run: F)
+    fn register_with<T, F, Fut>(&self, run: F) -> impl Future<Output = ()> + Send
     where
         T: Job,
         F: Fn(T) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
-        drop(run);
-        tracing::warn!(
-            target: "rustango::jobs",
-            job = T::NAME,
-            "this JobQueue does not override register_with; the handler is ignored \
-             and Job::run (with any process-wide fallback) runs instead"
-        );
-        self.register::<T>().await;
+        async move {
+            drop(run);
+            tracing::warn!(
+                target: "rustango::jobs",
+                job = T::NAME,
+                "this JobQueue does not override register_with; the handler is ignored \
+                 and Job::run (with any process-wide fallback) runs instead"
+            );
+            self.register::<T>().await;
+        }
     }
 
     /// Enqueue a job for asynchronous execution.
-    async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError>;
+    fn dispatch<T: Job>(&self, payload: &T) -> impl Future<Output = Result<(), JobError>> + Send;
 
     /// Enqueue with [`Dispatch`] options and return the job's id.
     ///
     /// Both built-in queues implement it. The default refuses, so a
     /// custom queue keeps compiling.
-    async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
-        drop(opts);
-        let _ = payload;
-        Err(JobError::Queue(format!(
-            "this JobQueue does not implement enqueue (job `{}`)",
-            T::NAME
-        )))
+    fn enqueue<T: Job>(
+        &self,
+        payload: &T,
+        opts: Dispatch,
+    ) -> impl Future<Output = Result<Enqueued, JobError>> + Send {
+        async move {
+            drop(opts);
+            let _ = payload;
+            Err(JobError::Queue(format!(
+                "this JobQueue does not implement enqueue (job `{}`)",
+                T::NAME
+            )))
+        }
     }
 
     /// Enqueue `payload` to run no earlier than `when`. Keep the id to
     /// [`Self::cancel`] it.
-    async fn dispatch_at<T: Job>(
+    fn dispatch_at<T: Job>(
         &self,
         payload: &T,
         when: chrono::DateTime<chrono::Utc>,
-    ) -> Result<JobId, JobError> {
-        self.enqueue(payload, Dispatch::at(when))
-            .await
-            .map(Enqueued::into_id)
+    ) -> impl Future<Output = Result<JobId, JobError>> + Send {
+        async move {
+            self.enqueue(payload, Dispatch::at(when))
+                .await
+                .map(Enqueued::into_id)
+        }
     }
 
     /// Drop a job no worker has started, or one waiting on a retry:
     /// `Ok(true)` when it was dropped, `Ok(false)` when it is running,
     /// done or unknown. A running job is never stopped.
-    async fn cancel(&self, id: &JobId) -> Result<bool, JobError> {
-        Err(JobError::Queue(format!(
-            "this JobQueue does not implement cancel (job {id})"
-        )))
+    fn cancel(&self, id: &JobId) -> impl Future<Output = Result<bool, JobError>> + Send {
+        async move {
+            Err(JobError::Queue(format!(
+                "this JobQueue does not implement cancel (job {id})"
+            )))
+        }
     }
 
     /// Spawn worker tasks. Calling `start` twice is a no-op; `start`
     /// after [`Self::shutdown`] starts a fresh set of workers.
-    async fn start(&self);
+    fn start(&self) -> impl Future<Output = ()> + Send;
 
     /// Stop all workers: running jobs get the shutdown grace period
     /// ([`DEFAULT_SHUTDOWN_GRACE`]), then are aborted and handed back
@@ -519,10 +536,10 @@ pub trait JobQueue: Send + Sync + 'static {
     /// A running job sees the stop through [`JobCtx::stopping`]. An aborted
     /// one runs again from the start, so jobs are at-least-once: make them
     /// idempotent, for example with [`JobCtx::id`].
-    async fn shutdown(&self);
+    fn shutdown(&self) -> impl Future<Output = ()> + Send;
 
     /// Number of jobs currently queued (waiting to be picked up).
-    async fn pending_count(&self) -> usize;
+    fn pending_count(&self) -> impl Future<Output = usize> + Send;
 }
 
 // ------------------------------------------------------------------ Lifecycle
@@ -1056,7 +1073,6 @@ pub fn inmemory_from_settings(s: &crate::config::JobsSettings) -> Arc<InMemoryJo
     Arc::new(InMemoryJobQueue::with_workers(workers))
 }
 
-#[async_trait::async_trait]
 impl JobQueue for InMemoryJobQueue {
     async fn register<T: Job>(&self) {
         self.registry.lock().await.register::<T>();
@@ -1452,7 +1468,6 @@ mod tests {
     async fn a_runaway_backoff_hook_is_capped_at_a_year() {
         #[derive(Serialize, Deserialize)]
         struct Forever;
-        #[async_trait::async_trait]
         impl Job for Forever {
             const NAME: &'static str = "test:forever";
             fn retry_backoff(_: u32) -> Duration {
@@ -1477,7 +1492,6 @@ mod tests {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         #[derive(Serialize, Deserialize)]
         struct Quick;
-        #[async_trait::async_trait]
         impl Job for Quick {
             const NAME: &'static str = "test:quick_backoff";
             const MAX_ATTEMPTS: u32 = 3;
@@ -1506,7 +1520,6 @@ mod tests {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         #[derive(Serialize, Deserialize)]
         struct Hooked;
-        #[async_trait::async_trait]
         impl Job for Hooked {
             const NAME: &'static str = "test:panicking_hooks";
             const MAX_ATTEMPTS: u32 = 3;
@@ -1555,7 +1568,6 @@ mod tests {
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for Increment {
         const NAME: &'static str = "test:increment";
         async fn run(&self) -> Result<(), JobError> {
@@ -1569,7 +1581,6 @@ mod tests {
         fatal: bool,
     }
 
-    #[async_trait::async_trait]
     impl Job for AlwaysFail {
         const NAME: &'static str = "test:always_fail";
         const MAX_ATTEMPTS: u32 = 2;
@@ -1591,7 +1602,6 @@ mod tests {
     static SUCCESSES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
     static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for EventuallyOk {
         const NAME: &'static str = "test:eventually_ok";
         const MAX_ATTEMPTS: u32 = 5;
@@ -1621,7 +1631,6 @@ mod tests {
         #[derive(serde::Serialize, serde::Deserialize)]
         struct RecordSource;
 
-        #[async_trait::async_trait]
         impl Job for RecordSource {
             const NAME: &'static str = "record_source";
             async fn run(&self) -> Result<(), JobError> {
@@ -1663,7 +1672,6 @@ mod tests {
         #[derive(serde::Serialize, serde::Deserialize)]
         struct RecordPlain;
 
-        #[async_trait::async_trait]
         impl Job for RecordPlain {
             const NAME: &'static str = "record_plain";
             async fn run(&self) -> Result<(), JobError> {
@@ -1705,7 +1713,6 @@ mod tests {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         #[derive(Serialize, Deserialize)]
         struct Once;
-        #[async_trait::async_trait]
         impl Job for Once {
             const NAME: &'static str = "test:once_after_commit";
             async fn run(&self) -> Result<(), JobError> {
@@ -1773,7 +1780,6 @@ mod tests {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         #[derive(Serialize, Deserialize)]
         struct NoAttempts;
-        #[async_trait::async_trait]
         impl Job for NoAttempts {
             const NAME: &'static str = "test:no_attempts";
             const MAX_ATTEMPTS: u32 = 0;
@@ -1852,7 +1858,6 @@ mod tests {
     #[derive(Serialize, Deserialize, Debug)]
     struct Panics;
 
-    #[async_trait::async_trait]
     impl Job for Panics {
         const NAME: &'static str = "test:panics";
         const MAX_ATTEMPTS: u32 = 1;
@@ -1866,7 +1871,6 @@ mod tests {
 
     static AFTER_PANIC: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for AfterPanic {
         const NAME: &'static str = "test:after_panic";
         async fn run(&self) -> Result<(), JobError> {
@@ -1905,7 +1909,6 @@ mod tests {
         #[derive(Serialize, Deserialize)]
         struct UnregisteredJob;
 
-        #[async_trait::async_trait]
         impl Job for UnregisteredJob {
             const NAME: &'static str = "test:unregistered";
             async fn run(&self) -> Result<(), JobError> {
@@ -1945,7 +1948,6 @@ mod tests {
     static DRAIN_RUNS: AtomicUsize = AtomicUsize::new(0);
     static DRAINED: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for SlowOnce {
         const NAME: &'static str = "test:slow_once";
         async fn run(&self) -> Result<(), JobError> {
@@ -1963,7 +1965,6 @@ mod tests {
 
     static RETRY_RUNS: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for RetryOnce {
         const NAME: &'static str = "test:retry_once";
         async fn run(&self) -> Result<(), JobError> {
@@ -2074,7 +2075,6 @@ mod tests {
 
     static MARKED: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for Marker {
         const NAME: &'static str = "test:marker";
         async fn run(&self) -> Result<(), JobError> {
@@ -2089,7 +2089,6 @@ mod tests {
 
     static HANG_RUNS: AtomicUsize = AtomicUsize::new(0);
 
-    #[async_trait::async_trait]
     impl Job for HangOnce {
         const NAME: &'static str = "test:hang_once";
         const MAX_ATTEMPTS: u32 = 1;
@@ -2191,7 +2190,6 @@ mod tests {
         token: u64,
     }
 
-    #[async_trait::async_trait]
     impl Job for CtxProbe {
         const NAME: &'static str = "test:ctx_probe";
         fn retry_backoff(_: u32) -> Duration {
@@ -2267,7 +2265,6 @@ mod tests {
     #[derive(Serialize, Deserialize)]
     struct UntilStop;
 
-    #[async_trait::async_trait]
     impl Job for UntilStop {
         const NAME: &'static str = "test:until_stop";
         async fn run(&self) -> Result<(), JobError> {
@@ -2314,7 +2311,6 @@ mod tests {
     #[derive(Serialize, Deserialize)]
     struct RunOnly;
 
-    #[async_trait::async_trait]
     impl Job for RunOnly {
         const NAME: &'static str = "test:run_only";
         async fn run(&self) -> Result<(), JobError> {
