@@ -261,7 +261,7 @@ pub enum MediaError {
     UnknownDisk(String),
     #[error(transparent)]
     Storage(#[from] StorageError),
-    #[error(transparent)]
+    #[error("{}", crate::sql::driver_message(.0))]
     Db(#[from] sqlx::Error),
     #[error("{0}")]
     Other(String),

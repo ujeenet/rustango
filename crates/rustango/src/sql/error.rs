@@ -243,6 +243,15 @@ pub enum SqlError {
     SetOpOrderOutsideProjection { column: &'static str },
 }
 
+/// Formats a driver error as sqlx 0.8 did. sqlx-postgres 0.9 appends
+/// ` at line N` (a server source line) to database errors.
+pub fn driver_message(e: &sqlx::Error) -> String {
+    match e {
+        sqlx::Error::Database(db) => format!("error returned from database: {}", db.message()),
+        other => other.to_string(),
+    }
+}
+
 /// Raised while compiling, writing, or executing a query end-to-end.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -253,7 +262,7 @@ pub enum ExecError {
     #[error(transparent)]
     Sql(#[from] SqlError),
 
-    #[error(transparent)]
+    #[error("{}", driver_message(.0))]
     Driver(#[from] sqlx::Error),
 
     /// A temporary-table operation refused; see [`super::TempConn`].
@@ -917,5 +926,57 @@ mod not_null_column_tests {
             .unwrap_err();
         let e = super::ExecError::Driver(err);
         assert_eq!(e.not_null_column().as_deref(), Some("slug"));
+    }
+}
+
+#[cfg(test)]
+mod driver_message_tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[derive(Debug)]
+    struct Fake;
+    impl std::fmt::Display for Fake {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("violates foreign key constraint \"fk\" at line 2676")
+        }
+    }
+    impl std::error::Error for Fake {}
+    impl sqlx::error::DatabaseError for Fake {
+        fn message(&self) -> &str {
+            "violates foreign key constraint \"fk\""
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::ForeignKeyViolation
+        }
+    }
+
+    #[test]
+    fn database_errors_drop_the_server_source_line() {
+        let e = ExecError::from(sqlx::Error::Database(Box::new(Fake)));
+        assert_eq!(
+            e.to_string(),
+            "error returned from database: violates foreign key constraint \"fk\""
+        );
+        assert!(e.source().is_some(), "source() must still reach sqlx");
+        let m = crate::migrate::MigrateError::from(sqlx::Error::Database(Box::new(Fake)));
+        assert!(!m.to_string().contains(" at line "));
+    }
+
+    #[test]
+    fn other_driver_errors_keep_their_text() {
+        assert_eq!(
+            driver_message(&sqlx::Error::RowNotFound),
+            sqlx::Error::RowNotFound.to_string()
+        );
     }
 }

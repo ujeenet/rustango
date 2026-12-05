@@ -140,7 +140,7 @@ pub enum AgentError {
     Secret(String),
     #[error(transparent)]
     Db(#[from] ExecError),
-    #[error(transparent)]
+    #[error("{}", crate::sql::driver_message(.0))]
     Driver(#[from] sqlx::Error),
     #[error(transparent)]
     Tenancy(#[from] super::error::TenancyError),
