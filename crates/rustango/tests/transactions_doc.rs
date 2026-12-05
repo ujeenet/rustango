@@ -117,7 +117,7 @@ async fn a_nested_block_is_a_savepoint() -> Result<(), BoxError> {
                 })
             })
             .await;
-            assert!(inner.is_err()); // b@ is rolled back, a@ is kept
+            assert!(inner.is_err_and(|e| e.is_not_found())); // b@ is rolled back, a@ is kept
             Ok(())
         })
     })

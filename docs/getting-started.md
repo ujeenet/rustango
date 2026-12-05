@@ -806,7 +806,7 @@ use rustango::auth::jwt::{self, Claims};
 use rustango::auth::login_throttle::{self, ClientIp, LoginRefused, LoginScope};
 use rustango::auth::passwords::{self, PasswordError};
 use rustango::prelude::*;
-use rustango::sql::{sqlx, ExecError, Pool};
+use rustango::sql::Pool;
 use rustango::api::viewset::{match_nothing, ViewSetFilter, WritePin};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -914,7 +914,7 @@ pub async fn register(
     match user.save(&pool).await {
         Ok(_) => {}
         // The unique index on `username` decides, so two parallel sign-ups cannot both win.
-        Err(ExecError::Driver(sqlx::Error::Database(db))) if db.is_unique_violation() => {
+        Err(e) if e.is_unique_violation() => {
             return Err(ApiError::conflict("username already taken").with_field("username"));
         }
         Err(e) => return Err(server_error(e)),
