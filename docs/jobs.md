@@ -656,7 +656,8 @@ Build the queues at boot, one per active tenant:
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, JobQueue};
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::core::tenant::Org;
+use rustango::tenancy::TenantPools;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -727,7 +728,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 The same "a worker is not a request" problem hits *time-based* work, and the
 framework's own sweep helpers are where it bites: `MediaManager::purge_orphans`,
-`audit::cleanup_older_than_pool` and `prunable::prune_all` each take **one
+`orm::audit::cleanup_older_than_pool` and `orm::prunable::prune_all` each take **one
 pool**, and every table they touch is per-tenant. One pool means one tenant —
 and a registry pool in schema mode means only `public`, while every tenant's
 rows accumulate and the sweep still reports success.

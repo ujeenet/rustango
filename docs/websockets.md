@@ -16,8 +16,8 @@ Both fan out through the same in-process **broadcast bus** ([`EventBus`]), so
 
 > **Source:** `rustango::http::sse` (`EventBus`) — behind the **`sse`** feature; and
 > `rustango::http::ws` (`WsHub`, `WsConfig`, `ws_handler`) — behind the
-> **`websocket`** feature (implies `admin` + `sse` + `axum/ws`). Both are in the
-> default feature set. The MCP server's server→client channel
+> **`websocket`** feature (implies `sse` + `axum/ws`). Both are in `batteries`,
+> not in the default feature set. The MCP server's server→client channel
 > (`rustango::mcp::transport`) is a production consumer of the SSE side.
 >
 > **Runnable reference:** the authoritative, up-to-date snippets are the module
@@ -186,7 +186,8 @@ slots until it closes.
 **Slow consumers** don't get silently dropped: a lagging client is told it
 missed `n` messages so it can resync or carry on: it gets the text frame
 `{"_lagged": n}`. Binary frames from the client are dropped. To pass a full
-`WsConfig` at once, use `WsHub::with_config(bus, config)`; `hub.receiver_count()`
+`WsConfig` at once, build it with `WsConfig::default().with_keepalive(..)` (also
+`with_on_message`, `with_max_message_bytes`) and use `WsHub::with_config(bus, config)`; `hub.receiver_count()`
 counts open sockets.
 
 Both take [`Shutdown`] as an extractor. When the server stops, an SSE stream wrapped in `shutdown.cut(..)` ends and a socket gets Close 1001 (going away), so a deploy does not wait out the drain deadline.
@@ -302,7 +303,7 @@ buffer, and a client that falls further behind than `capacity` gets a
 ## Feature flags
 
 ```toml
-# Cargo.toml — both are in Rustango's default set; list them if you slim features.
+# Cargo.toml — both are in `batteries`, not in the default set.
 rustango = { version = "0.90", features = ["sse", "websocket"] }
 ```
 
@@ -310,5 +311,5 @@ rustango = { version = "0.90", features = ["sse", "websocket"] }
   SSE, since the SSE wire format comes from axum's own `response::sse`. Not to be
   confused with `rustango::events::EventBus`, an always-on typed bus of domain
   events with async handlers.
-- **`websocket`** — the `WsHub` / `ws_handler` scaffold; implies `admin` (axum)
-  + `sse` + `axum/ws`.
+- **`websocket`** — the `WsHub` / `ws_handler` scaffold; implies `sse` + `axum/ws`
+  (and axum, not `admin`).

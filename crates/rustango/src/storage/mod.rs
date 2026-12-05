@@ -143,10 +143,9 @@ fn check_declared_len(key: &str, len: u64, put: &PutConditions) -> Result<(), St
 /// An object's bytes as a stream of chunks, for [`Storage::save_stream`]
 /// and [`Storage::load_stream`].
 ///
-/// Build one from an `axum::body::Body`, a `reqwest::Response`, `Bytes`
-/// or a `Vec<u8>` with `ByteStream::from`, or from any stream with
-/// [`ByteStream::new`]. It is a `Stream`, so `axum::body::Body::from_stream`
-/// takes it as a response body.
+/// Build one from an `axum::body::Body`, `Bytes` or a `Vec<u8>` with
+/// `ByteStream::from`, or from any stream with [`ByteStream::new`]. It is
+/// a `Stream`, so `axum::body::Body::from_stream` takes it as a response body.
 pub struct ByteStream(Pin<Box<dyn Stream<Item = Result<Bytes, StorageError>> + Send>>);
 
 impl ByteStream {
