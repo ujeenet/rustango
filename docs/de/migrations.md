@@ -18,8 +18,8 @@ Engine ohne Kollisionen zu übernehmen.
 > [manage-Leitfaden](manage.md#migrationen) behandelt. Diese Seite ist das konzeptionelle
 > Modell dahinter.
 
-> **Quelle:** `rustango::migrate` (`runner`, `make`, `file`, `manage`)
-> und `rustango::tenancy::migrate` — die Reconciliation des Runners lebt in
+> **Quelle:** `rustango::migrate` (`runner`, `make`, `file`), die CLI in
+> `rustango::manage::migrate` und `rustango::tenancy::migrate` — die Reconciliation des Runners lebt in
 > `migrate::runner::reconcile`.
 
 ---

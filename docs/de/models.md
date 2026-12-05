@@ -489,6 +489,8 @@ spezifischer.
 | `audit(track = "…")` | Feldliste | Änderungshistorie pro Zeile |
 | `scope` | `"tenant"` / `"registry"` | Multi-Tenancy-Scope |
 | `proxy` | Flag | Proxy-Modell (teilt sich die Tabelle eines anderen) |
+| `temporary` | Flag | eine temporäre Tabelle auf einer Verbindung; ihr `table` muss mit `tmp_` beginnen (siehe [temporäre Tabellen](orm.md#temporäre-tabellen)) |
+| `access` | `"open"` / `"admin_only"` / `"never"` | welche generischen Oberflächen die Tabelle bedienen dürfen: alle (Admin, ViewSet, Template-View), nur der Admin oder keine |
 | `global_scope(name, apply = fn)` | Name + fn | Filter, der automatisch auf alle Abfragen angewendet wird |
 | `through(...)` | Relationsspezifikation | benutzerdefinierter Through-Relation-Accessor |
 | `reverse_has(...)` / `generic_has(...)` | Relationsspezifikation | Rückwärts-has-many / Rückwärts-generischer-FK-Accessor |

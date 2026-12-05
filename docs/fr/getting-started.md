@@ -746,7 +746,7 @@ D'abord, quelques mots :
 - Le client renvoie le jeton à chaque requête, dans l'en-tête `Authorization: Bearer <token>`.
 - Un **middleware** est du code qui s'exécute avant votre handler. Ici, il vérifie le jeton.
 
-`rustango::auth::passwords` hache les mots de passe (argon2id). `rustango::auth::jwt` signe et vérifie les jetons (HS256). Les deux sont actifs par défaut. Le code final se trouve dans le projet d'exemple [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), et son `tests/auth_flow.rs` vérifie chaque cas ci-dessous.
+`rustango::auth::passwords` hache les mots de passe (argon2id). `rustango::auth::jwt` signe et vérifie les jetons (HS256). `passwords` est actif par défaut ; `jwt` vient avec `batteries` (ou ajoutez la fonctionnalité `jwt`). Le code final se trouve dans le projet d'exemple [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), et son `tests/auth_flow.rs` vérifie chaque cas ci-dessous.
 
 ### 14a. Un modèle d'utilisateur
 

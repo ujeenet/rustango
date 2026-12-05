@@ -484,6 +484,8 @@ ci-dessus ; voici la liste complète, y compris les avancées/spécifiques à Po
 | `audit(track = "…")` | liste de champs | historique des modifications par ligne |
 | `scope` | `"tenant"` / `"registry"` | portée multi-tenant |
 | `proxy` | indicateur | modèle proxy (partage la table d'un autre) |
+| `temporary` | indicateur | une table temporaire sur une connexion ; son `table` doit commencer par `tmp_` (voir [tables temporaires](orm.md#tables-temporaires)) |
+| `access` | `"open"` / `"admin_only"` / `"never"` | quelles surfaces génériques peuvent servir la table : toutes (admin, ViewSet, vue de template), l'admin seul, ou aucune |
 | `global_scope(name, apply = fn)` | nom + fonction | filtre appliqué automatiquement aux querysets et aux raccourcis, pas aux méthodes d'instance indexées par PK ni à `truncate` |
 | `through(...)` | spécification de relation | accesseur de relation « through » personnalisé |
 | `reverse_has(...)` / `generic_has(...)` | spécification de relation | accesseur has-many inverse / FK générique inverse |

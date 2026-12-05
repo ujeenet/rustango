@@ -210,6 +210,7 @@ vaciado.
 | `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: un fixture construido una vez por proceso |
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` devuelve `settings` dentro del future |
 | `testkit::filter` | `tags!("slow")` al inicio de una prueba; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` eligen qué corre |
+| `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: sqlx crudo sobre texto SQL construido en tiempo de ejecución, que sqlx 0.9 rechaza sin `AssertSqlSafe`. Solo para pruebas; mantén los valores en binds |
 
 ---
 

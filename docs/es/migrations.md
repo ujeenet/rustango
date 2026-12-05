@@ -18,8 +18,8 @@ que una base de datos preexistente adopte el motor sin colisiones.
 > [guía de manage](manage.md#migraciones). Esta página es el modelo conceptual
 > que hay detrás de ellos.
 
-> **Fuente:** `rustango::migrate` (`runner`, `make`, `file`, `manage`)
-> y `rustango::tenancy::migrate` — la reconciliación del runner vive en
+> **Fuente:** `rustango::migrate` (`runner`, `make`, `file`), la CLI en
+> `rustango::manage::migrate` y `rustango::tenancy::migrate` — la reconciliación del runner vive en
 > `migrate::runner::reconcile`.
 
 ---

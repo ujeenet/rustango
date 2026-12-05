@@ -11,9 +11,9 @@ den Testclient und OpenAPI.
 
 > **Quelle:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) und
 > `rustango::http::params` (`Params`) — hinter dem `admin`-Feature. Verwandte Oberfläche:
-> `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
-> `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `testkit::client` / `http_client`.
+> `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
+> `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
+> `testkit::client` / `http::http_client`.
 
 ## Wann man dazu greift
 
@@ -127,8 +127,8 @@ ebenfalls korrekt.
   neben `GET`/`HEAD`/`OPTIONS`/`TRACE`. Browser können `QUERY` nicht per Formular
   absenden, und ein cross-origin `fetch` mit der Methode `QUERY` ist niemals eine
   CORS-safelisted „einfache Anfrage" — sie löst immer einen Preflight aus — es gibt
-  also keinen CSRF-Vektor über Ambient-Credentials. Setzen Sie
-  `CsrfConfig::require_csrf_on_query = true` für reine Defense-in-Depth. Halten Sie
+  also keinen CSRF-Vektor über Ambient-Credentials. Nutzen Sie
+  `CsrfConfig::default().with_require_csrf_on_query(true)` für reine Defense-in-Depth. Halten Sie
   `QUERY`-Handler nebenwirkungsfrei, und fügen Sie `QUERY` niemals zur Allow-List
   des [Method-Overrides](middleware.md) hinzu.
 - **CORS.** `QUERY` ist in den `permissive()`- und aus den Einstellungen

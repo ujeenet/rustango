@@ -11,9 +11,9 @@ vista, los ViewSets, el cliente de pruebas y OpenAPI.
 
 > **Fuente:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) y
 > `rustango::http::params` (`Params`) — detrás de la característica `admin`. Superficie
-> relacionada: `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
-> `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `testkit::client` / `http_client`.
+> relacionada: `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
+> `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
+> `testkit::client` / `http::http_client`.
 
 ## Cuándo recurrir a él
 
@@ -128,8 +128,8 @@ correctamente.
   `GET`/`HEAD`/`OPTIONS`/`TRACE`. Los navegadores no pueden enviar `QUERY` mediante
   formulario, y un `fetch` de origen cruzado con el método `QUERY` nunca es una
   «petición simple» de la lista blanca de CORS — siempre desencadena un preflight —
-  por lo que no hay un vector CSRF por credenciales ambientales. Establece
-  `CsrfConfig::require_csrf_on_query = true` para pura defensa en profundidad. Mantén
+  por lo que no hay un vector CSRF por credenciales ambientales. Usa
+  `CsrfConfig::default().with_require_csrf_on_query(true)` para pura defensa en profundidad. Mantén
   los handlers `QUERY` sin efectos secundarios, y nunca añadas `QUERY` a la lista de
   permitidos de la [sobrescritura de método](middleware.md).
 - **CORS.** `QUERY` está en las listas de métodos `permissive()` y derivadas de la

@@ -203,6 +203,7 @@ Body panict. Führe solche Tests nacheinander hinter einem gemeinsamen
 | `testkit::data` | `setup_test_data!` / `setup_test_data_async!`: ein Fixture, einmal pro Prozess gebaut |
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` gibt in der Future `settings` zurück |
 | `testkit::filter` | `tags!("slow")` am Anfang eines Tests; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` wählen aus, was läuft |
+| `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: rohes sqlx auf zur Laufzeit gebautem SQL-Text, den sqlx 0.9 ohne `AssertSqlSafe` ablehnt. Nur für Tests; Werte gehören in Binds |
 
 ---
 

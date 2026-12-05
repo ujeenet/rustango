@@ -162,10 +162,8 @@ Enum über die drei Backends, und die alltäglichen Methoden nehmen es.
 **Executor** — *kein* Synonym für Pool. Ein Executor ist eine einzelne Verbindung
 oder eine offene Transaktion: das, worauf ein Statement tatsächlich läuft. Methoden
 mit der Endung `_on` nehmen einen, so bringst du mehrere Statements in eine
-Transaktion. `fetch_on`, `first_on`, `count_on` und `exists_on` nehmen jeden
-Executor auf allen drei Backends; der Rest der `_on`-Familie ist weiterhin nur für
-Postgres. Die Unterscheidung entscheidet, welche Methoden es in deinem Build gibt,
-deshalb erklärt [api-conventions](api-conventions.md#funktionen) die Regel vollständig.
+Transaktion. Die ganze `_on`-Familie (`fetch_on`, `count_on`, `save_on`, `insert_on`,
+`delete_on`, …) nimmt jeden Executor auf allen drei Backends. [api-conventions](api-conventions.md#funktionen) erklärt die Regel vollständig.
 
 **QuerySet** — eine Datenbankabfrage, die du Schritt für Schritt in Rust aufbaust
 (`Post::objects().filter(...).order_by(...)`), bevor du sie ausführst. Sie ist lazy:

@@ -78,6 +78,9 @@ En una base de datos desechable, borrar la base de datos y ejecutar `apply` es m
 - **Pasos sin vuelta atrás.** Una operación `raw_sql` sin `down` para un backend en el que corrió, una operación de datos cuyo `down` es
   `{"irreversible": ...}`, un paso de datos que el build no registra, un `create_extension`.
 - **El suelo.** Un checkpoint de adopt, o un checkpoint de squash cuyos archivos reemplazados se borraron con prune.
+- **La fila de una versión más nueva.** Una fila del ledger en un estado que añadió una versión más nueva de
+  rustango, o una fila a medias cuyo plan escribió una versión más nueva. Actualiza rustango primero; mira
+  [despliegues progresivos](migrations-v2.md#despliegues-progresivos).
 
 Revertir un `adopt_table`, un `adopt_column`, un `state_only` o un `extern_table` no ejecuta SQL. Consulta
 [adoptar una tabla a mano](migrations-v2-adopt.md).

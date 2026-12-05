@@ -11,9 +11,9 @@ en cache par vue, les ViewSets, le client de test et OpenAPI.
 
 > **Source :** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) et
 > `rustango::http::params` (`Params`) — derrière la fonctionnalité `admin`. Surface
-> connexe : `viewset::ViewSet`, `cache_page::CachePageLayer::cache_query`,
-> `forms::csrf::CsrfConfig::require_csrf_on_query`, `cors::CorsLayer`,
-> `testkit::client` / `http_client`.
+> connexe : `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
+> `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
+> `testkit::client` / `http::http_client`.
 
 ## Quand y recourir
 
@@ -130,7 +130,7 @@ correctement elles aussi.
   `QUERY` via un formulaire, et un `fetch` cross-origin avec la méthode `QUERY`
   n'est jamais une « requête simple » figurant sur la liste blanche CORS — il
   déclenche toujours un preflight — il n'y a donc pas de vecteur CSRF par
-  identifiants ambiants. Définissez `CsrfConfig::require_csrf_on_query = true` pour
+  identifiants ambiants. Utilisez `CsrfConfig::default().with_require_csrf_on_query(true)` pour
   une défense en profondeur pure. Gardez les handlers `QUERY` sans effet de bord,
   et n'ajoutez jamais `QUERY` à la liste d'autorisation de la
   [surcharge de méthode](middleware.md).

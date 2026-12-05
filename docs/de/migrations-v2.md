@@ -71,6 +71,18 @@ Wert ungleich null, wenn er älter ist als `[migrate] boot_stale_after_secs` (12
 gilt nur für Engine v1. Unter SQLite hält eine lange Einheit das eine Schreib-Lock, daher schreibt der Halter seinen
 Heartbeat zusätzlich in eine Datei neben der Datenbank (`<db-Datei>-rgo-beat`, am Ende des Laufs gelöscht); der Wartende liest diese.
 
+### Rolling Deploys
+
+Bei einem Rolling Deploy kann ein älterer Pod auf Ledger-Zeilen treffen, die ein neueres rustango-Release geschrieben hat.
+
+- Eine Zeile, deren Plan ein neueres Release geschrieben hat: Boot, `status` und ein einfaches `down` funktionieren weiter.
+  Diese Zeile fortzusetzen oder ihr Rollback zu beenden, wird abgelehnt.
+- Eine Zeile in einem Zustand, den ein neueres Release hinzugefügt hat: Der Boot lässt die Zeile mit einer Warnung in Ruhe,
+  lehnt aber ab (und führt nichts aus), wenn die eigenen Dateien dieses Releases über sie hinauslaufen würden. `status`
+  markiert sie mit `[?]`. `down` darüber, `squash --prune` darüber und `check --drift` werden abgelehnt.
+
+Jede Ablehnung nennt die Zeile und das Release, das sie geschrieben hat, und sagt, dass Sie rustango aktualisieren sollen.
+
 ## Targets
 
 Das `target` einer Datei bestimmt, wo sie läuft. `tenant` läuft auf der einzelnen Datenbank oder auf jedem Tenant; `registry` läuft

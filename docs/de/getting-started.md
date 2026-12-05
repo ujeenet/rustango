@@ -742,7 +742,7 @@ Zuerst ein paar Begriffe:
 - Der Client schickt das Token bei jeder Anfrage im Header `Authorization: Bearer <token>` zurück.
 - **Middleware** ist Code, der vor deinem Handler läuft. Hier prüft sie das Token.
 
-`rustango::auth::passwords` hasht Passwörter (argon2id). `rustango::auth::jwt` signiert und prüft Tokens (HS256). Beides ist standardmäßig aktiv. Der fertige Code steht im Beispielprojekt [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), und dessen `tests/auth_flow.rs` prüft jeden Fall unten.
+`rustango::auth::passwords` hasht Passwörter (argon2id). `rustango::auth::jwt` signiert und prüft Tokens (HS256). `passwords` ist standardmäßig aktiv; `jwt` kommt mit `batteries` (oder fügen Sie das Feature `jwt` hinzu). Der fertige Code steht im Beispielprojekt [`getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog), und dessen `tests/auth_flow.rs` prüft jeden Fall unten.
 
 ### 14a. Ein Benutzermodell
 

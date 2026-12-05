@@ -39,7 +39,7 @@ Los nombres tienen como máximo 63 bytes. El `{"scope": ...}` de una tabla debe 
 
 Una columna es un objeto con `column`, `ty` y `nullable`, y opcionalmente las claves de la tabla siguiente. Los tokens
 de tipo son `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `date`, `time`, `uuid`, `json`,
-`decimal` y `binary`, más los exclusivos de PostgreSQL.
+`decimal` (o `decimal(P,S)`, a partir de `max_digits` / `decimal_places`) y `binary`, más los exclusivos de PostgreSQL.
 
 | Clave de columna | Significado |
 |---|---|

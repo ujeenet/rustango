@@ -70,6 +70,18 @@ le battement de cœur du détenteur est récent (renouvelé toutes les 30 s) et 
 `[migrate] boot_stale_after_secs` (120 s) ; `[server] migrate_lock_timeout_secs` ne s'applique qu'au moteur v1. Sous SQLite une unité longue tient l'unique verrou d'écriture, donc le détenteur bat
 aussi dans un fichier à côté de la base (`<fichier de la base>-rgo-beat`, supprimé à la fin de l'exécution) ; l'attente lit celui-là.
 
+### Déploiements progressifs
+
+Pendant un déploiement progressif, un pod plus ancien peut rencontrer des lignes du ledger écrites par une version plus récente de rustango.
+
+- Une ligne dont le plan a été écrit par une version plus récente : le démarrage, `status` et un `down` simple continuent
+  de fonctionner. Reprendre cette ligne, ou terminer son rollback, est refusé.
+- Une ligne dans un état qu'une version plus récente a ajouté : le démarrage laisse la ligne tranquille avec un avertissement,
+  mais refuse (et n'exécute rien) quand les fichiers de cette version passeraient au-delà. `status` la marque `[?]`.
+  `down` dessus, `squash --prune` dessus et `check --drift` sont refusés.
+
+Chaque refus nomme la ligne et la version qui l'a écrite, et dit de mettre rustango à jour.
+
 ## Targets
 
 Le `target` d'un fichier choisit où il s'exécute. `tenant` s'exécute sur la base unique ou sur chaque tenant ; `registry` s'exécute une fois

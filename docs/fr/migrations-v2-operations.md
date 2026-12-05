@@ -39,7 +39,7 @@ Les noms font au plus 63 octets. Le `{"scope": ...}` d'une table doit être éga
 
 Une colonne est un objet avec `column`, `ty` et `nullable`, et éventuellement les clés du tableau ci-dessous. Les jetons
 de type sont `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `date`, `time`, `uuid`, `json`,
-`decimal` et `binary`, plus ceux propres à PostgreSQL.
+`decimal` (ou `decimal(P,S)`, depuis `max_digits` / `decimal_places`) et `binary`, plus ceux propres à PostgreSQL.
 
 | Clé de colonne | Signification |
 |---|---|
