@@ -20,6 +20,7 @@ pub(crate) const VERBS: &[&str] = &[
 const HELP: &str = "manage dbmigrate <verb>   migrations engine v2
   make [name] [--app <app>]        write the next migration from the models
   apply [<id>] [--plan]            apply pending migrations (--plan: print, run nothing)
+        [--resume-forward]         go forward again after a half rolled back migration
   down [<n> | --to <id>] [--plan]  roll back; under tenancy add --registry,
                                    --tenant <slug> or --all-tenants
   status                           applied and pending migrations
