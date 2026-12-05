@@ -292,14 +292,14 @@ Ein Wert, der nicht 32 Bytes Base64 ist, kann nicht verwendet werden. Außerhalb
 Das Projekt bringt eine `docker-compose.yml` mit, die Postgres in einem Container ausführt, sodass du keine Datenbank von Hand installieren musst. Die App selbst führen wir mit `cargo` auf dem Host aus, also starte nur den `postgres`-Dienst im Hintergrund (die Compose-Datei definiert außerdem einen optionalen `rust`-Dev-Container, der andernfalls Port 8080 belegen würde):
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Bestätige, dass er läuft:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -595,7 +595,7 @@ Führe es aus:
 cargo run
 ```
 
-Öffne <http://localhost:8080/admin> (kein abschließender Schrägstrich) und melde dich als `alice` an. Du siehst die Admin-Startseite mit einem `posts`-Link. Klicke ihn an, um deinen Entwurfsbeitrag in der Liste zu sehen, klicke den Beitrag an, um sein Bearbeitungsformular zu öffnen, und speichere. Der Audit-Trail-Tab zeichnet jeden Schreibvorgang auf.
+Öffne <http://localhost:8080/admin> (kein abschließender Schrägstrich) und melde dich als `alice` an. Du siehst die Admin-Startseite mit einem `Post`-Link. Klicke ihn an, um deinen Entwurfsbeitrag in der Liste zu sehen, klicke den Beitrag an, um sein Bearbeitungsformular zu öffnen, und speichere. Der Audit-Trail-Tab zeichnet jeden Schreibvorgang auf.
 
 ---
 

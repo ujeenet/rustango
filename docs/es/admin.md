@@ -165,9 +165,8 @@ Una tarjeta de faceta muestra hasta 15 valores; el resto se agrupa en un enlace
 
 [![La lista de entradas filtrada por status=published: un chip de filtro activo, la faceta coincidente resaltada, el cuadro de búsqueda y el selector de acciones masivas](../img/admin-list-filtered.png)](../img/admin-list-filtered.png)
 
-**Ordenación.** Haz clic en un encabezado de columna para ordenar; clic de nuevo para
-invertir la dirección (`?sort=col&order=asc|desc`). El valor por defecto proviene de
-`ordering`.
+**Ordenación.** El orden de la lista proviene de la opción `ordering` del admin. Los
+encabezados de columna no ordenan y `?sort=` se ignora.
 
 **Paginación.** `list_per_page` establece el tamaño de página; navega con `?page=N`.
 Una página más allá de la fila 100 000 (lista y registro de auditoría) responde 400; acota con búsqueda o filtros.
@@ -210,8 +209,8 @@ formulario y a la confirmación de eliminación.
 
 Cada campo renderiza por defecto una entrada que coincide con su tipo —
 `<input type="number">` para enteros, `type="date"`/`datetime-local` para fechas,
-`type="checkbox"` para booleanos, un `<textarea>` para cadenas largas, un `<select>`
-para columnas FK, y así sucesivamente. Un campo `choices` o `text_enum` es un
+`type="checkbox"` para booleanos, un `<textarea>` para cadenas largas, y así sucesivamente.
+Una columna FK es una entrada simple (ver abajo). Un campo `choices` o `text_enum` es un
 `<select>` de sus valores; cualquier otro valor enviado se rechaza con un error
 de formulario. Sobrescribe por campo con
 `formfield_overrides = "field:widget"`:
@@ -232,11 +231,10 @@ de formulario. Sobrescribe por campo con
 
 Las columnas FK tienen tres modos de edición:
 
-- **Por defecto** — un `<select>` poblado desde la tabla objetivo, que muestra el valor
-  `display` de cada fila.
+- **Por defecto** — una entrada simple para el id del objetivo.
 - **`raw_id_fields`** — una entrada de id simple más un enlace de búsqueda; ideal cuando
-  la tabla objetivo es demasiado grande para enumerarla en un desplegable.
-- **`autocomplete_fields`** — un autocompletado Ajax que consulta los `search_fields` del
+  la tabla objetivo es demasiado grande para buscarla a mano.
+- **`autocomplete_fields`** — una entrada con `<datalist>` que obtiene sugerencias consultando los `search_fields` del
   modelo objetivo mediante `GET /<prefix>/<target>/__autocomplete?q=…`.
 
 Los campos muchos-a-muchos no se pueden editar en el admin. El formulario no tiene entrada

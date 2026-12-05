@@ -280,6 +280,8 @@ Eine Fremdschlüsselspalte heißt wie ihr Feld, es wird kein Suffix angehängt. 
 `author: ForeignKey<Author>` ergibt die Spalte `author`:
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,

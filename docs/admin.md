@@ -162,8 +162,8 @@ A facet card shows up to 15 values; the rest collapse into a "+N more" link
 
 [![The posts list filtered by status=published: an active filter chip, the matching facet highlighted, search box, and the bulk-action picker](img/admin-list-filtered.png)](img/admin-list-filtered.png)
 
-**Sorting.** Click a column header to sort; click again to flip direction
-(`?sort=col&order=asc|desc`). The default comes from `ordering`.
+**Sorting.** The list order comes from the admin `ordering` config. Column
+headers do not sort, and `?sort=` is ignored.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
@@ -205,7 +205,7 @@ the form and the delete confirmation.
 
 Each field renders an input matching its type by default — `<input type="number">`
 for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
-bools, a `<textarea>` for long strings, a `<select>` for FK columns, and so on.
+bools, a `<textarea>` for long strings, and so on. An FK column is a plain input (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
 Override per field with `formfield_overrides = "field:widget"`:
@@ -226,11 +226,10 @@ Override per field with `formfield_overrides = "field:widget"`:
 
 FK columns have three editing modes:
 
-- **Default** — a `<select>` populated from the target table, showing each row's
-  `display` value.
+- **Default** — a plain input for the target id.
 - **`raw_id_fields`** — a plain id input plus a lookup link; best when the target
-  table is too large to enumerate in a dropdown.
-- **`autocomplete_fields`** — an Ajax typeahead that queries the target model's
+  table is too large to look up by hand.
+- **`autocomplete_fields`** — an input with a `<datalist>` that fetches suggestions from the target model's
   `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
 
 Many-to-many fields are not editable in the admin. The form has no input for an

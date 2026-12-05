@@ -287,14 +287,14 @@ A value that is not 32 bytes of base64 cannot be used. Off the prod tier the ser
 The project ships with a `docker-compose.yml` that runs Postgres in a container, so you don't install a database by hand. We'll run the app itself with `cargo` on the host, so start just the `postgres` service in the background (the compose file also defines an optional `rust` dev-container that would otherwise bind port 8080):
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Confirm it's running:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -590,7 +590,7 @@ Run it:
 cargo run
 ```
 
-Open <http://localhost:8080/admin> (no trailing slash) and log in as `alice`. You'll see the admin home with a `posts` link. Click it to see your draft post in the list, click the post to open its edit form, and save. The audit-trail tab records every write.
+Open <http://localhost:8080/admin> (no trailing slash) and log in as `alice`. You'll see the admin home with a `Post` link. Click it to see your draft post in the list, click the post to open its edit form, and save. The audit-trail tab records every write.
 
 ---
 

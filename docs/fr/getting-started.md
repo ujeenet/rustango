@@ -296,14 +296,14 @@ Une valeur qui n'est pas 32 octets de base64 ne peut pas être utilisée. Hors d
 Le projet inclut un `docker-compose.yml` qui exécute Postgres dans un conteneur, afin que vous n'ayez pas à installer une base de données à la main. Nous allons exécuter l'application elle-même avec `cargo` sur l'hôte, donc démarrez uniquement le service `postgres` en arrière-plan (le fichier compose définit aussi un conteneur de développement `rust` optionnel qui occuperait sinon le port 8080) :
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Vérifiez qu'il fonctionne :
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -599,7 +599,7 @@ Exécutez-le :
 cargo run
 ```
 
-Ouvrez <http://localhost:8080/admin> (sans barre oblique finale) et connectez-vous en tant que `alice`. Vous verrez l'accueil de l'administration avec un lien `posts`. Cliquez sur celui-ci pour voir votre article brouillon dans la liste, cliquez sur l'article pour ouvrir son formulaire d'édition, puis enregistrez. L'onglet de piste d'audit enregistre chaque écriture.
+Ouvrez <http://localhost:8080/admin> (sans barre oblique finale) et connectez-vous en tant que `alice`. Vous verrez l'accueil de l'administration avec un lien `Post`. Cliquez sur celui-ci pour voir votre article brouillon dans la liste, cliquez sur l'article pour ouvrir son formulaire d'édition, puis enregistrez. L'onglet de piste d'audit enregistre chaque écriture.
 
 ---
 

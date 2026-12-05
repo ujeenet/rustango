@@ -275,6 +275,8 @@ A foreign key column is named after its field, with no suffix added. A plain
 `author: ForeignKey<Author>` gives the column `author`:
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,

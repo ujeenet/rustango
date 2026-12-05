@@ -275,6 +275,8 @@ Une colonne de clé étrangère porte le nom de son champ, sans suffixe ajouté.
 `author: ForeignKey<Author>` donne la colonne `author` :
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,

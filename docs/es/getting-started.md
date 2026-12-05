@@ -292,14 +292,14 @@ Un valor que no sean 32 bytes de base64 no se puede usar. Fuera del nivel prod, 
 El proyecto incluye un `docker-compose.yml` que ejecuta Postgres en un contenedor, para que no instales una base de datos a mano. La app en sí la ejecutaremos con `cargo` en el host, así que arranca solo el servicio `postgres` en segundo plano (el archivo de compose también define un contenedor de desarrollo `rust` opcional que, de lo contrario, ocuparía el puerto 8080):
 
 ```bash
-docker compose up -d postgres
+docker compose up -d --no-deps postgres
 ```
 
 Confirma que está en marcha:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # should print Postgres version
+psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
 ```
 
 ---
@@ -595,7 +595,7 @@ Ejecútalo:
 cargo run
 ```
 
-Abre <http://localhost:8080/admin> (sin barra final) e inicia sesión como `alice`. Verás la página de inicio del admin con un enlace `posts`. Haz clic en él para ver tu publicación en borrador en la lista, haz clic en la publicación para abrir su formulario de edición y guarda. La pestaña de rastro de auditoría registra cada escritura.
+Abre <http://localhost:8080/admin> (sin barra final) e inicia sesión como `alice`. Verás la página de inicio del admin con un enlace `Post`. Haz clic en él para ver tu publicación en borrador en la lista, haz clic en la publicación para abrir su formulario de edición y guarda. La pestaña de rastro de auditoría registra cada escritura.
 
 ---
 

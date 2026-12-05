@@ -281,6 +281,8 @@ Una columna de clave foránea se llama como su campo, sin añadir sufijo. Un cam
 `author: ForeignKey<Author>` da la columna `author`:
 
 ```rust
+use rustango::sql::ForeignKey; // not in the prelude
+
 // Plain FK column — store the parent's id:
 #[rustango(fk = "authors", on = "id")]
 pub author_id: i64,
