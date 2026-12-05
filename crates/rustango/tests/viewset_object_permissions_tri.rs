@@ -811,7 +811,7 @@ pub struct Post {
     pub label: rustango::sql::ForeignKey<Label>,
 }
 
-#[cfg(feature = "serializer")]
+#[cfg(all(feature = "serializer", feature = "sqlite"))]
 #[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
 #[serializer(model = Label)]
 struct LabelBrief {
@@ -820,7 +820,7 @@ struct LabelBrief {
     pub name: String,
 }
 
-#[cfg(feature = "serializer")]
+#[cfg(all(feature = "serializer", feature = "sqlite"))]
 #[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
 #[serializer(model = Post)]
 struct PostWithLabel {

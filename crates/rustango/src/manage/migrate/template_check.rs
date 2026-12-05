@@ -251,11 +251,12 @@ mod tests {
     #[test]
     fn translator_and_asset_names_are_known() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("p.html"),
-            r#"{{ translate(key="hi") }} {{ "hi" | translate }} {{ asset_url(name="a.css") }}"#,
-        )
-        .unwrap();
+        let mut src = r#"{{ translate(key="hi") }} {{ "hi" | translate }}"#.to_owned();
+        // The asset manifest names exist only with the HTTP layers.
+        if cfg!(feature = "_http_layers") {
+            src.push_str(r#" {{ asset_url(name="a.css") }}"#);
+        }
+        std::fs::write(dir.path().join("p.html"), src).unwrap();
         let (r, out) = run_on(dir.path());
         assert!(r.is_ok(), "{out}");
     }
