@@ -403,3 +403,99 @@ fn temporary_tables_docs_match_the_code() {
     );
     assert!(read("crates/rustango/src/sql/temp.rs").contains("target: \"rustango::sql::temp\""));
 }
+
+/// Tenancy and auth claims that 0.90.0 changed: config structs are
+/// `#[non_exhaustive]`, the pool defaults, MySQL tenant TLS and collation,
+/// and a `JwtLifecycle` built outside the routers needs a JTI store.
+#[test]
+fn tenancy_and_auth_docs_match_the_code() {
+    let root = repo_root();
+    let read =
+        |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // A struct literal for a `#[non_exhaustive]` config does not compile.
+    let pages = published_pages(&root);
+    for page in &pages {
+        let text = read(&format!("docs/{page}"));
+        for ty in [
+            "TenantPoolsConfig",
+            "MemberAuthConfig",
+            "DbServerSpec",
+            "CreateTenantOpts",
+            "CsrfConfig",
+            "LoginLimits",
+            "LoginRequiredConfig",
+        ] {
+            assert!(
+                !text.contains(&format!("{ty} {{")) && !text.contains(&format!("{ty}{{")),
+                "{page} builds `{ty}` with a struct literal; use `{ty}::default()` and `with_*`"
+            );
+        }
+    }
+
+    let pools = flat(&read("crates/rustango/src/tenancy/pools.rs"));
+    let tenancy = flat(&read("docs/tenancy.md"));
+    for (doc, src) in [
+        (
+            "Up to 64 database-mode pools and 16 schema-mode tenants",
+            "max_cached_database_pools: 64,",
+        ),
+        (
+            "Up to 64 database-mode pools and 16 schema-mode tenants",
+            "max_cached_scoped_pools: 16,",
+        ),
+        (
+            "16 connections per database-mode pool",
+            "database_pool_max_connections: 16,",
+        ),
+        (
+            "3 in the queries pool and 1 in the held pool",
+            "scoped_pool_max_connections: 3,",
+        ),
+        (
+            "3 in the queries pool and 1 in the held pool",
+            "scoped_held_pool_max_connections: 1,",
+        ),
+        (
+            "with_schema_tenant_roles(false)",
+            "with_schema_tenant_roles =>",
+        ),
+        (
+            "database_pool_for_org",
+            "-> Result<Arc<sqlx::Pool<DB>>, TenancyError>",
+        ),
+        ("tab or line break", "holds a tab or line break"),
+    ] {
+        assert!(tenancy.contains(doc), "tenancy.md no longer says `{doc}`");
+        assert!(
+            pools.contains(src),
+            "tenancy.md says `{doc}` but `{src}` is gone"
+        );
+    }
+
+    let tdb = flat(&read("docs/tenant-databases.md"));
+    assert!(tdb.contains("utf8mb4_unicode_ci"));
+    assert!(read("crates/rustango/src/sql/pool.rs")
+        .contains("MYSQL_CONNECTION_COLLATION: &str = \"utf8mb4_unicode_ci\""));
+    assert!(tdb.contains("caching_sha2_password") && tdb.contains("--tls prefer"));
+    assert!(read("crates/rustango/src/tenancy/db_server.rs")
+        .contains("TLS is off: MySQL 8 caching_sha2_password logins, such as each new tenant"));
+
+    // Every example that builds a `JwtLifecycle` gives it a store.
+    for page in ["security.md", "auth-jwt-api.md", "auth-backends.md"] {
+        let text = read(&format!("docs/{page}"));
+        for fence in text.split("```rust").skip(1) {
+            let fence = fence.split("```").next().unwrap_or("");
+            if fence.contains("JwtLifecycle::new(") {
+                assert!(
+                    fence.contains(".with_jti_store("),
+                    "{page}: a `JwtLifecycle::new` example has no `.with_jti_store(..)`; \
+                     outside the routers it refuses every token"
+                );
+            }
+        }
+    }
+    assert!(read("crates/rustango/src/tenancy/jwt_lifecycle.rs")
+        .contains("pub fn with_jti_store(mut self, store: Arc<dyn JtiStore>) -> Self"));
+}

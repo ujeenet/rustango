@@ -189,6 +189,10 @@ using tri-dialect date extraction (PostgreSQL `EXTRACT`, MySQL, SQLite `strftime
 (edit) render the form. `fieldsets` groups the inputs into titled sections;
 without it, all editable fields appear in one block.
 
+A create form that leaves out a required column (not null, no default) cannot
+save unless a hook sets the value. The admin logs a warning at boot that names
+such columns; it does not refuse to start.
+
 [![The Post change form grouped into Content and Publishing fieldsets, each field with the right input widget for its type](img/admin-fieldsets.png)](img/admin-fieldsets.png)
 
 Submitting a form validates the input, writes the row, records an audit entry,

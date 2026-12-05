@@ -90,7 +90,9 @@ and refuse them once the user logs out anywhere or changes password.
 `Config::default()` signs with `RUSTANGO_SESSION_SECRET` (the same key as the
 admin session cookie, base64-decoded) and uses 15-min access / 7-day refresh
 TTLs. `JwtAuth::new` panics when the key is under 32 bytes, so a misconfigured
-server refuses to start. The `Config` fields:
+server refuses to start. `Config` is `#[non_exhaustive]`: start from
+`Config::default()` and chain a `with_<field>` setter per field, for example
+`Config::default().with_access_ttl_secs(600)`. The `Config` fields:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -135,9 +137,14 @@ Under the router sits `JwtLifecycle` — usable directly if you want the lifecyc
 without the built-in HTTP shape:
 
 ```rust
+use rustango::auth::jti_store::InMemoryJtiStore;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+use std::sync::Arc;
 
-let jwt = JwtLifecycle::new(secret_32_bytes);
+// Outside `JwtAuth` a lifecycle needs a store, or it refuses every token.
+// InMemoryJtiStore is for one process; see the JTI store section below.
+let jwt = JwtLifecycle::new(secret_32_bytes)
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: issue the pair.
 let pair = jwt.issue_pair(user_id);
@@ -280,8 +287,10 @@ impl JtiStore for PgJtiStore {
 
 `mark_used` MUST be atomic: concurrent callers for the same `jti` must see
 exactly one `true`, or the single-use refresh guarantee is gone.
-Two more methods have defaults: `approx_size` (`None`, used by
-`blacklist_size`) and `is_process_local` (`false`; return `true` only for a
+Three more methods have defaults: `any_used` (one call for several ids; the
+default asks `is_used` for each, so a database store should override it with
+one query), `approx_size` (`None`, used by `blacklist_size`) and
+`is_process_local` (`false`; return `true` only for a
 store that does not share revocations, which makes `JwtAuth::new` log a
 warning).
 

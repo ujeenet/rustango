@@ -183,7 +183,8 @@ A tenant pool **refuses to open** when:
 - the schema has the name of a database role, whose sessions would see it
   first;
 - an extension schema on the path, such as `public`, holds a tenant table
-  the tenant's schema lacks. Queries would read that table instead.
+  the tenant's schema lacks. Queries would read that table instead;
+- a schema name on the path holds a tab or line break. Rename the schema.
 
 **Each schema tenant logs in as its own role.** Tenant pools connect as a
 role (`rgo_t_<hash>`) that can use the tenant's schema and nothing else, so
@@ -223,8 +224,8 @@ schema.
   `default_pool_size` times the tenant count.
 - `max_cached_scoped_pools = 0` is refused at boot: each request would
   open a new login.
-- `TenantPoolsConfig { schema_tenant_roles: false, .. }` turns this off and
-  shares the registry login, as before 0.66.0.
+- `TenantPoolsConfig::default().with_schema_tenant_roles(false)` turns this
+  off and shares the registry login, as before 0.66.0.
 
 An extension in the tenant's own schema is fine: that schema is first on
 the path. An extension in another tenant's schema, or in a schema with
@@ -270,8 +271,8 @@ cargo run -- create-tenant initech --mode database --database-url "postgres://..
 
 - **Built on first use.** The first request for a tenant resolves its URL
   and connects. Many requests for a cold tenant share one build.
-- **Cached and capped.** Up to 64 database-mode pools and 64 schema-mode
-  pools, counted apart. Past the cap the least recently used tenant is
+- **Cached and capped.** Up to 64 database-mode pools and 16 schema-mode
+  tenants, counted apart. Past the cap the least recently used tenant is
   evicted and reconnects on its next request.
 - **Two per tenant on Postgres.** One for queries (`t.pool()`), one for the
   connection a `Tenant` extractor holds, so a held connection never waits on
@@ -302,11 +303,18 @@ fn sized<DB: TenantDb>(b: rustango::server::Builder<DB>) -> rustango::server::Bu
 
 To open every active database-mode tenant's pool up front, run
 [`prewarm-pools`](manage.md#prewarm-pools), use the console button, or set
-`prewarm_active_tenants: true`.
+`.with_prewarm_active_tenants(true)`.
 
 Cold pool builds are bounded: at most 16 at once (`max_concurrent_pool_builds`)
 and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
 503 with `Retry-After`. `0` lifts a limit.
+
+Generic tenancy code takes `DB: TenantDb`, a sealed trait for Postgres, MySQL
+and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `sqlx::Pool<DB>`
+into a `rustango::sql::Pool`. For a database-mode tenant,
+`pools.database_pool_for_org(&org)` returns its pool (`Arc<sqlx::Pool<DB>>`).
+`TenantPool::Schema` exists on every backend, but off Postgres it can hold no
+value (its registry type is the empty `NoSchemaPool`).
 
 ## Migrations
 
