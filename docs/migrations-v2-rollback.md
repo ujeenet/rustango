@@ -78,6 +78,8 @@ On a throwaway database, dropping the database and running `apply` is quicker.
 - **Steps with no way back.** A `raw_sql` op with no `down` for a backend it ran on, a data op whose `down` is
   `{"irreversible": ...}`, a data step the build does not register, a `create_extension`.
 - **The floor.** An adopt checkpoint, or a squash checkpoint whose replaced files were pruned.
+- **A newer release's row.** A ledger row in a state a newer rustango release added, or a half done row whose
+  plan a newer release wrote. Upgrade rustango first; see [rolling deploys](migrations-v2.md#rolling-deploys).
 
 Rolling back an `adopt_table`, an `adopt_column`, a `state_only` or an `extern_table` runs no SQL. See
 [adopting a table by hand](migrations-v2-adopt.md).
