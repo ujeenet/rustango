@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+## 0.90.0
+
 - **Config structs are `#[non_exhaustive]`**: struct literals for them no longer compile. Use `Foo::default()` (or `Foo::new(..)`) plus the `with_*` setters, or assign public fields (`let mut c = Foo::default(); c.x = 1;`). Types: every `*Settings` section and `Settings`, `LoginRequiredConfig`, `LoginLimits`, `CsrfConfig`, `RetryPolicy`, `WsConfig`, `EmailJobConfig`, `StartAppOptions`, `PruneOptions`, `ExplainOptions`, `SaveOpts` (`SaveOpts::new(disk, bytes, mime, filename)`), `UploadIntent`, `CreateTenantOpts`, `MemberAuthConfig`, `TenantPoolsConfig`, `DbServerSpec`, `ProvisionRequest`, `WebhookConfig`, `ServerConfig`, `RouteConfig`, `tenancy::auth_routes::Config`, `ViewSetPerms`, `ViewSetThrottle`, `OrgPatch`, `AuditFilter`, `SecurityHeadersLayer`, `CompressionLayer`, `TrailingSlashLayer`, `CspNonceLayer`, `EtagLayer`, `RequestIdLayer`, and the persisted payloads `SessionPayload`, `MemberSessionPayload`, `TenantSessionPayload`, `HandoffPayload`, `AdminSession`, `OAuth2Flow` (`::new(state, verifier, created_at)`), `WebhookEvent` (`::new(id, event, url, body, signature)`), `email::Email` (`Email::default().with_to(..)`), `email::Attachment` (`::new(name, bytes)`), flash `Message` (`::new(level, body)`). Patterns on them need `..`.
 - **Templates run on Tera 2.4** (was 1.20). Most templates keep working; run `manage check --templates` (no database) to load yours and list every syntax error and unknown name with its file and line. Then check these:
   - Template macros are gone: `{% macro %}` / `{% import %}` become Tera components, defined as `{% component card(title) %}…{% endcomponent card %}` and called as `{{<card title={post.title}/>}}`.

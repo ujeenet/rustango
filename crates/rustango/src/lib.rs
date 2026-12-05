@@ -17,16 +17,17 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.80"                                        # Postgres (the default backend)
+//! rustango = "0.90"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.80", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.80", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.90", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.90", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
-//! `default = ["postgres", "batteries"]`. **`batteries`** is everything except
-//! the backend (admin, serializers, auth, jobs, cache, media, middleware, …).
-//! You pick the backend separately, so you can keep the batteries and still
-//! choose your database. Drop `batteries` for the bare ORM (no axum, no Tera).
+//! The default features are Postgres plus `manage`, `admin`, `config`,
+//! `serializer`, `runserver`, `template_views` and `email`. **`batteries`** is
+//! everything except the backend (also auth, jobs, cache, media, middleware, …).
+//! You pick the backend separately; `default-features = false` with only a
+//! backend gives the bare ORM (no axum, no Tera).
 //!
 //! # A taste
 //!

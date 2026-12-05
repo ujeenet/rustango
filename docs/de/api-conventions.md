@@ -293,7 +293,7 @@ eine Liste zu schreiben, hieße, dass jeder, der sie einschalten will, alle acht
 Um ein Binary zu verschlanken, das nicht alles braucht, deaktivieren Sie die Standardwerte und listen Sie nur auf, was Sie verwenden:
 
 ```toml
-rustango = { version = "0.80", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.90", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

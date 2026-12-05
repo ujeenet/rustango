@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.90.0] — 2026-12-05
+
 ### Added
 
 - `ExecError::is_not_found()` and `ExecError::db_code()` (SQLSTATE on PostgreSQL/MySQL, result code on SQLite), so callers need not match driver errors.
