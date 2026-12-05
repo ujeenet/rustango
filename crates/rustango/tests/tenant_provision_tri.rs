@@ -1119,6 +1119,7 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
     let c = Console::boot(&env, &env.dir("good")).await;
     let unescape = |t: &str| {
         t.replace("&#x27;", "'")
+            .replace("&#39;", "'")
             .replace("&quot;", "\"")
             .replace("&#x2F;", "/")
     };

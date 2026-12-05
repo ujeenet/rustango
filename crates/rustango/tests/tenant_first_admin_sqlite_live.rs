@@ -167,6 +167,7 @@ fn unescape(s: &str) -> String {
     s.replace("&#x2F;", "/")
         .replace("&quot;", "\"")
         .replace("&#x27;", "'")
+        .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
