@@ -768,7 +768,7 @@ qu'en production : un worker qui attend `tokio::signal::ctrl_c()` traite SIGINT
 mais **pas** SIGTERM, qui est précisément ce qu'envoient `docker stop`,
 Kubernetes et systemd. La vidange ne s'exécute alors jamais, le conteneur est tué
 à l'expiration de son délai de grâce, et les tâches en vol sont perdues sans que
-rien ne soit journalisé. Le worker généré attend `shutdown::shutdown_signal()`,
+rien ne soit journalisé. Le worker généré attend `server::shutdown::shutdown_signal()`,
 qui traite les deux signaux.
 
 ```bash
@@ -936,6 +936,21 @@ par défaut), la valeur sauf pour un secret, les clés que rien ne lit et
 une URL de base manquante ou invalide. Il lit `config/` pour le niveau
 `RUSTANGO_ENV`, qui peut différer des paramètres que l'application passe
 à `with_settings`.
+
+`check --templates` n'a pas non plus besoin de base de données. Il charge les
+templates intégrés et chaque fichier sous `templates/` (et le dossier
+`[errors] templates`), ou chaque `--dir <path>` que vous nommez, comme le fait
+`html_tera_from_glob`. Chaque erreur de syntaxe et chaque filtre, fonction, test ou
+template inclus inconnu est affiché avec son fichier et sa ligne, et la commande
+sort avec un code non nul, donc elle convient à une étape de CI. Elle connaît les
+filtres de rustango, les balises i18n `translate`, `asset_url` / `asset_integrity`
+et ceux que vous enregistrez avec `register_template_filter!` /
+`register_template_function!` ; un filtre ajouté à la main avec
+`tera.register_filter` est signalé comme inconnu.
+
+```bash
+cargo run -- check --templates --dir templates --dir email_templates
+```
 
 ### `docs`
 
@@ -1699,8 +1714,8 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
   cache partagé.
 - **Freinage et verrouillage des connexions.** Les limites de connexion par IP
   et globales et le verrou par nom d'utilisateur comptent par processus tant que
-  vous n'en installez pas de partagés avec `login_throttle::configure_shared` et
-  `account_lockout::configure_shared` ([sécurité](security.md)).
+  vous n'en installez pas de partagés avec `auth::login_throttle::configure_shared` et
+  `auth::account_lockout::configure_shared` ([sécurité](security.md)).
 - **Verrous.** Un `DistributedLock` sur le cache en mémoire ne verrouille qu'un
   processus.
 - **Révocation JWT.** Le `InMemoryJtiStore` par défaut ne signale pas un token

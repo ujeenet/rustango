@@ -275,7 +275,10 @@ permiso que falta, o PostgreSQL anterior a 15) y muestra las sentencias
 `GRANT` / `ALTER ROLE` que lo arreglan. Cuentan los permisos de roles MySQL
 activos.
 
-TLS es `require` por defecto para un servidor nuevo. Una edición hecha desde
+TLS es `require` por defecto para un servidor nuevo. Un servidor MySQL guardado con TLS
+`disable` muestra un aviso: los inicios de sesión de tenant en MySQL 8 necesitan TLS,
+así que crear un tenant ahí falla (ver
+[Notas sobre MySQL](tenant-databases.md#notas-sobre-mysql)). Una edición hecha desde
 una página que otra persona cambió entretanto se rechaza; recarga y vuelve a
 editar.
 

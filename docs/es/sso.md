@@ -234,9 +234,8 @@ Una invitación para registrarse por SSO.
 
 ## Funcionalidades y quién las usa
 
-Desde **0.49** el núcleo de SSO es su propia funcionalidad, independiente del
-auto-admin, de modo que un inicio de sesión de usuario final (miembro) puede
-compilarse sin arrastrar `crate::admin`:
+Desde **0.49** el núcleo de SSO es su propia funcionalidad. `sso` no depende del
+auto-admin; el inicio de sesión de miembro también necesita `tenancy`, que sí:
 
 | Funcionalidad | Arrastra | Te da |
 |---|---|---|
@@ -247,7 +246,7 @@ compilarse sin arrastrar `crate::admin`:
 [dependencies]
 # Admin login with SSO:
 rustango = { version = "0.90", features = ["admin-sso"] }
-# Member (end-user) SSO without the auto-admin:
+# Member (end-user) SSO; `tenancy` itself pulls in `admin`:
 rustango = { version = "0.90", features = ["tenancy", "sso"] }
 ```
 
@@ -376,8 +375,8 @@ usuario final en el propio pool de usuarios de un tenant (`rustango_users`) y
 acuña una **sesión de miembro**, de modo que un socio de gimnasio / cliente SaaS
 puede «Iniciar sesión con Google» sin tocar el admin. Reutiliza exactamente el mismo
 núcleo `rustango::auth::sso` y las propias filas `SsoProvider` del tenant — solo difiere
-la sesión que acuña, razón por la cual vive tras la funcionalidad `sso` (no
-`admin-sso`) y no necesita auto-admin.
+la sesión que acuña, razón por la cual vive tras la funcionalidad `sso` (con `tenancy`),
+no `admin-sso`.
 
 Monta `member_sso_router` en una pila `rustango::server::Builder` (lee el
 `Arc<TenantContext>` resuelto que el builder inyecta):

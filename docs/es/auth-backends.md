@@ -15,7 +15,7 @@ rutas y el extractor `CurrentUser` para leer el resultado.
 
 > **Fuente:** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
 > `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) y
-> `rustango::tenancy::{RouterAuthExt, CurrentUser}` — detrás de la característica
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — detrás de la característica
 > `tenancy`.
 >
 > **Versión ejecutable:** cada fragmento está copiado de
@@ -231,8 +231,17 @@ Resolución: un **superusuario** (activo) pasa todo; un usuario **desactivado** 
 denegado incluso con concesiones; una anulación explícita por usuario prevalece
 sobre las concesiones de rol; en caso contrario, cualquier rol que el usuario
 posea que conceda el codename pasa. Concede con
-`set_user_perm_pool` / los roles mediante `create_role_pool` + `assign_role_pool`
-(las tablas de permisos las crea `ensure_tables_pool`).
+`set_user_perm_pool` / los roles mediante `create_role_pool` + `assign_role_pool`,
+todos en `rustango::auth::permissions` (las tablas de permisos las crea
+`ensure_tables_pool`). Reciben un `UserId` / `RoleId` tipado, no un `i64`:
+
+```rust
+use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+
+let editor: RoleId = create_role_pool("editor", "", &pool).await?;
+assign_role_pool(user.user_id()?, editor, &pool).await?;
+set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+```
 
 `ViewSet` y las vistas de plantilla leen el mismo usuario para sus codenames,
 pero solo en `tenant_router`. En un `.router(..)` con pool fijo rechazan al

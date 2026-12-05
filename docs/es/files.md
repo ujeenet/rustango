@@ -141,7 +141,7 @@ rechazan y que las extensiones no permitidas se deniegan.
 Valores por defecto: `max_bytes` 10 MiB, `max_files` 20, `randomize_filename`
 activo (un prefijo UUID en la clave). Sin `allowed_extensions` se acepta cualquier
 extensión salvo las que un navegador ejecuta como script (`html`, `svg`, `xml`,
-`js`, … — `uploads::ACTIVE_EXTENSIONS`). El primer error detiene el bucle y borra
+`js`, … — `storage::uploads::ACTIVE_EXTENSIONS`). El primer error detiene el bucle y borra
 los archivos ya guardados, así que una petición rechazada no deja nada. Cada
 `SavedUpload` lleva `key`, `original_filename`, `content_type` (lo que dice el
 cliente — no te fíes) y `size_bytes`. Un cuerpo que pasa el límite de axum
@@ -452,8 +452,9 @@ Diferencias con S3 que una subida directa debe respetar:
 `save` y `load` reciben y devuelven buffers completos. Para un objeto grande, o
 para mantener el bucket privado y pasar las subidas por tu servidor, usa
 `save_stream` y `load_stream`: los fragmentos pasan según llegan, así que la
-memoria se mantiene plana. Un `ByteStream` sale de un `Body` de axum, una
-`reqwest::Response`, `Bytes` o un `Vec<u8>`.
+memoria se mantiene plana. Un `ByteStream` sale de un `Body` de axum, `Bytes` o un `Vec<u8>`
+(`ByteStream::from`), o de cualquier stream de `Result<Bytes, StorageError>`
+(`ByteStream::new`).
 
 ```rust
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}};
@@ -716,7 +717,7 @@ framework, cada vez que ejecutas `migrate` / aprovisionas un inquilino. No hay u
 ## Archivos estáticos: nombres con hash, SRI e imágenes en un solo archivo
 
 Tus propios CSS, JS y WASM no son subidas; sírvelos con
-`static_files::StaticFiles`. Las apps sin `admin` activan solo la feature
+`http::static_files::StaticFiles`. Las apps sin `admin` activan solo la feature
 `static-files` (y `security-headers`, `test-client` según haga falta).
 
 `AssetManifest` da a cada archivo un nombre con hash del contenido y un hash de

@@ -625,7 +625,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
 | `max_bulk_create(n)` | Máximo de filas que puede llevar una creación masiva (1000 por defecto). |
-| `permissions(ViewSetPerms{…})` / `permissions_for_model::<T>()` | Compuertas de codename por acción; ambas requieren `tenancy`. |
+| `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Compuertas de codename por acción; ambas requieren `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Paginación por keyset (omite `COUNT(*)`). Cualquier columna NOT NULL de orden total: entero, timestamp, fecha, uuid o cadena. |
 | `limit_offset_pagination()` | Ventaneo `?limit=&offset=`. |
 | `pagination(PaginationStyle::…)` | Establece el estilo explícitamente. |
@@ -735,6 +735,10 @@ Independientemente de un serializador, la ruta de escritura siempre aplica el
 
 - **Los tipos se coaccionan y verifican** — un valor `i64` / `DateTime` / `Uuid` /
   `bool` inválido es un `400` que nombra el campo.
+- **Los tipos JSON deben encajar con el campo** — un número, bool, array u objeto JSON
+  nunca se lee como texto: `true` o `5` en un campo de cadena, o `1` en un bool, es un
+  `400`. Los arrays y objetos solo encajan en campos JSON, array, rango, hstore, vector
+  y geometría. Las cadenas JSON se leen como antes (`"5"` rellena un campo entero).
 - **Requerido / NOT NULL** — un campo no anulable faltante (o cadena vacía para un
   `String` no anulable) es un `400`; los campos anulables aceptan vacío → `NULL`.
   En un cuerpo JSON solo `null` es `NULL`: `""` en un `String` anulable sigue siendo `""`.
@@ -814,7 +818,7 @@ leer, actualizar y eliminar (oculto es `404`), luego `change` o `delete` (`403`,
 también con soft delete); `view` en listas (las filas ocultas salen de la página
 y del `count`; por encima de `view_hook_scan_cap`, una lista por página u offset
 es un `400`: añade un scope de queryset o usa paginación por cursor). Los scopes de queryset acotan cada lectura y escritura; una escritura cuya fila saldría de ellos es un `403`, igual que una creación o actualización que el hook `view` ocultaría. Los hooks leen la fila bloqueada en la transacción de escritura; una credencial de otro tenant es un `403`. `change` solo
-comprueba la fila guardada. `object_permissions::Actor::of(&parts)` le dice a un
+comprueba la fila guardada. `auth::object_permissions::Actor::of(&parts)` le dice a un
 hook quién pregunta; un token de agente nunca es superuser. `ViewSet::for_model`
 y las cinco vistas de plantilla rechazan `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
 `rustango_operators`, `rustango_admin_users` y las tablas SSO.
@@ -929,7 +933,7 @@ expira), e inserta tanto `AuthenticatedUser` como `Principal`. Úsalo como
 extractor en cualquier lugar:
 
 ```rust
-use rustango::tenancy::{OptionalPrincipal, Principal};
+use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
     format!("user {}", principal.user_id)

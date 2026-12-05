@@ -298,7 +298,7 @@ assert_eq!(sent[0].subject, "Welcome");
 ## Templates
 
 Pour tout ce qui va au-delà d'une ligne de texte, rendez le corps à partir d'un template
-[Tera](html-views.md) plutôt que d'inliner du HTML. `email_templates::EmailRenderer`
+[Tera](html-views.md) plutôt que d'inliner du HTML. `email::templates::EmailRenderer`
 (fonctionnalités `email` + `admin`, toutes deux par défaut) suit une convention `name.subject.txt` / `name.txt` / `name.html` — un seul
 ensemble de templates produit l'objet, la partie texte brut et la partie HTML ensemble, si bien que
 les trois ne divergent jamais. Le trait `Mailable` empaquette « une chose qui sait se transformer
@@ -343,7 +343,7 @@ réponse à sa disponibilité. Envoyez-le plutôt depuis une [tâche d'arrière-
 le handler renvoie immédiatement et un worker le livre (avec des relances si le SMTP est
 indisponible).
 
-`email_jobs` (fonctionnalités `email` + `jobs`, toutes deux dans l'ensemble par
+`email::jobs` (fonctionnalités `email` + `jobs` ; `jobs` est dans `batteries`, pas dans l'ensemble par
 défaut) le fait pour vous. `register_email_job` donne à une file de tâches un
 handler qui garde votre mailer. `dispatch_email` met un `Email` dans la file. Il
 valide d'abord l'e-mail, et seul un échec `Transport` est relancé. Les octets des

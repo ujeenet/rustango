@@ -12,7 +12,7 @@ requête suivante.
 
 > **Source :** `rustango::auth::session_store` (`Session`, `SessionStore`) +
 > `rustango::cache` (`BoxedCache`, `InMemoryCache`) — derrière la fonctionnalité
-> `sessions` (activée par défaut ; tire `cache`). Pour un magasin adossé à Redis
+> `sessions` (dans `batteries`, pas dans l'ensemble par défaut ; tire `cache`). Pour un magasin adossé à Redis
 > en production, ajoutez la fonctionnalité `cache-redis` (désactivée par défaut)
 > pour obtenir `RedisCache`.
 >

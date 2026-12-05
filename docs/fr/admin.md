@@ -204,6 +204,10 @@ SQLite `strftime`).
 sections titrées ; sans lui, tous les champs modifiables apparaissent en un
 seul bloc.
 
+Un formulaire de création qui omet une colonne obligatoire (not null, sans valeur par
+défaut) ne peut pas enregistrer, sauf si un hook fixe la valeur. L'admin journalise au
+démarrage un avertissement qui nomme ces colonnes ; il ne refuse pas de démarrer.
+
 [![Le formulaire de modification de Post regroupé en fieldsets Content et Publishing, chaque champ avec le widget de saisie adapté à son type](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
 Soumettre un formulaire valide la saisie, écrit la ligne, enregistre une

@@ -12,7 +12,7 @@ oder vergleichen den Klartext niemals.
 > **Quelle:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, ihre
 > `_async`-Formen, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — hinter dem Feature `passwords`
-> (standardmäßig aktiviert). Für die in die Mandantenfähigkeit integrierten
+> (standardmäßig aktiviert: das Standard-Feature `admin` zieht es nach; auch in `batteries`). Für die in die Mandantenfähigkeit integrierten
 > Passwort-Hilfsfunktionen siehe `rustango::tenancy::password`.
 >
 > **Ausführbare Version:** jeder Ausschnitt unten ist aus dem getesteten Beispiel

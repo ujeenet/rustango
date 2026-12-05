@@ -297,7 +297,7 @@ assert_eq!(sent[0].subject, "Welcome");
 ## Plantillas
 
 Para cualquier cosa más allá de una línea de texto, renderiza el cuerpo a partir de una plantilla
-[Tera](html-views.md) en lugar de incrustar HTML. `email_templates::EmailRenderer`
+[Tera](html-views.md) en lugar de incrustar HTML. `email::templates::EmailRenderer`
 (características `email` + `admin`, ambas por defecto) sigue una convención `name.subject.txt` / `name.txt` / `name.html` — un solo
 conjunto de plantillas produce el asunto, la parte de texto plano y la parte HTML juntos, de modo
 que las tres nunca divergen. El trait `Mailable` empaqueta «algo que sabe convertirse
@@ -341,7 +341,7 @@ respuesta a su disponibilidad. Envíalo en su lugar desde un [trabajo en segundo
 el handler retorna de inmediato y un worker lo entrega (con reintentos si el SMTP está
 caído).
 
-`email_jobs` (características `email` + `jobs`, ambas en el conjunto por defecto)
+`email::jobs` (características `email` + `jobs`; `jobs` está en `batteries`, no en el conjunto por defecto)
 lo hace por ti. `register_email_job` le da a una cola de trabajos un handler que
 guarda tu mailer. `dispatch_email` pone un `Email` en la cola. Primero valida el
 correo, y solo un fallo de `Transport` se reintenta. Los bytes de los adjuntos se

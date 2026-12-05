@@ -173,7 +173,7 @@ Nichts trifft die Datenbank, bis du sie `fetch`st.
 
 **Feature-Flag** — ein An/Aus-Schalter, gesetzt in `Cargo.toml`, der ein Stück des Frameworks zur
 Buildzeit einschließt oder ausschließt. Er lässt dich deine App klein halten,
-indem nur kompiliert wird, was du verwendest. Die meisten Features sind standardmäßig an.
+indem nur kompiliert wird, was du verwendest. Der Standardsatz ist klein; `batteries` schaltet den Rest ein.
 
 **Reverse (eine URL aus dem Namen bauen)** — eine URL aus ihrem Namen erzeugen,
 statt den Pfad zu tippen. So bricht kein Link, wenn sich ein Pfad ändert. Siehe

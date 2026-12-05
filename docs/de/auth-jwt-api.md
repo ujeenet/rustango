@@ -97,7 +97,9 @@ oder sein Passwort ändert.
 wie das Admin-Session-Cookie, base64-dekodiert) und verwendet TTLs von 15 Min.
 Access / 7 Tage Refresh. `JwtAuth::new` bricht mit einem Panic ab, wenn der
 Schlüssel kürzer als 32 Bytes ist, sodass ein falsch konfigurierter Server
-nicht startet. Die `Config`-Felder:
+nicht startet. `Config` ist `#[non_exhaustive]`: Gehen Sie von
+`Config::default()` aus und verketten Sie pro Feld einen `with_<field>`-Setter,
+zum Beispiel `Config::default().with_access_ttl_secs(600)`. Die `Config`-Felder:
 
 | Feld | Standard | Bedeutung |
 |---|---|---|
@@ -144,9 +146,14 @@ Unter dem Router sitzt `JwtLifecycle` — direkt nutzbar, wenn Sie den
 Lebenszyklus ohne die eingebaute HTTP-Form wollen:
 
 ```rust
+use rustango::auth::jti_store::InMemoryJtiStore;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+use std::sync::Arc;
 
-let jwt = JwtLifecycle::new(secret_32_bytes);
+// Außerhalb von `JwtAuth` braucht ein Lifecycle einen Store, sonst lehnt er jedes Token ab.
+// InMemoryJtiStore gilt für einen Prozess; siehe den Abschnitt zum JTI-Store unten.
+let jwt = JwtLifecycle::new(secret_32_bytes)
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: das Paar ausstellen.
 let pair = jwt.issue_pair(user_id);
@@ -293,7 +300,9 @@ impl JtiStore for PgJtiStore {
 darf genau einer `true` sehen — ein einziger bedingter Schreibvorgang
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), niemals Lesen-dann-Schreiben.
 Sonst ist die Einmalverwendungs-Garantie für Refresh-Tokens verloren.
-Zwei weitere Methoden haben Standardwerte: `approx_size` (`None`, genutzt von
+Drei weitere Methoden haben Standardwerte: `any_used` (ein Aufruf für mehrere IDs;
+der Standard fragt `is_used` je ID ab, ein Datenbank-Store sollte es mit einer
+Abfrage überschreiben), `approx_size` (`None`, genutzt von
 `blacklist_size`) und `is_process_local` (`false`; liefern Sie `true` nur für
 einen Store, der Sperren nicht teilt — dann loggt `JwtAuth::new` eine
 Warnung).

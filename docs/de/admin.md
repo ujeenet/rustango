@@ -191,6 +191,10 @@ Spalte hinzu, unter Verwendung der tri-dialektalen Datumsextraktion (PostgreSQL
 (bearbeiten) rendern das Formular. `fieldsets` gruppiert die Eingaben in benannte
 Abschnitte; ohne es erscheinen alle bearbeitbaren Felder in einem Block.
 
+Ein Erstellen-Formular, das eine Pflichtspalte weglässt (not null, ohne Default), lässt
+sich nicht speichern, wenn kein Hook den Wert setzt. Der Admin loggt beim Start eine
+Warnung, die solche Spalten nennt; er verweigert den Start nicht.
+
 [![Das Post-Änderungsformular gegliedert in die Feldgruppen Content und Publishing, jedes Feld mit dem passenden Eingabe-Widget für seinen Typ](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
 Das Absenden eines Formulars validiert die Eingabe, schreibt die Zeile, erfasst einen

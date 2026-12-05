@@ -96,7 +96,9 @@ change de mot de passe.
 `Config::default()` signe avec `RUSTANGO_SESSION_SECRET` (la même clé que le
 cookie de session admin, décodée du base64) et utilise des TTL de 15 min pour
 l'accès / 7 jours pour le rafraîchissement. `JwtAuth::new` panique quand la clé
-fait moins de 32 octets, donc un serveur mal configuré refuse de démarrer. Les
+fait moins de 32 octets, donc un serveur mal configuré refuse de démarrer. `Config` est `#[non_exhaustive]` : partez de
+`Config::default()` et chaînez un setter `with_<field>` par champ, par exemple
+`Config::default().with_access_ttl_secs(600)`. Les
 champs de `Config` :
 
 | Champ | Défaut | Rôle |
@@ -144,9 +146,14 @@ Sous le routeur se trouve `JwtLifecycle` — utilisable directement si vous voul
 le cycle de vie sans la forme HTTP intégrée :
 
 ```rust
+use rustango::auth::jti_store::InMemoryJtiStore;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+use std::sync::Arc;
 
-let jwt = JwtLifecycle::new(secret_32_bytes);
+// Hors de `JwtAuth`, un lifecycle a besoin d'un magasin, sinon il refuse tous les tokens.
+// InMemoryJtiStore vaut pour un seul processus ; voir la section sur le magasin JTI plus bas.
+let jwt = JwtLifecycle::new(secret_32_bytes)
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login : émettre la paire.
 let pair = jwt.issue_pair(user_id);
@@ -293,7 +300,9 @@ impl JtiStore for PgJtiStore {
 `jti`, exactement un doit obtenir `true` — une seule écriture conditionnelle
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), jamais une lecture suivie
 d'une écriture. Sinon la garantie d'usage unique des tokens de rafraîchissement
-disparaît. Deux autres méthodes ont une valeur par défaut : `approx_size`
+disparaît. Trois autres méthodes ont une valeur par défaut : `any_used` (un appel pour
+plusieurs ids ; par défaut il interroge `is_used` pour chacun, donc un magasin en
+base devrait le surcharger avec une seule requête), `approx_size`
 (`None`, utilisée par `blacklist_size`) et `is_process_local` (`false` ;
 renvoyez `true` seulement pour un magasin qui ne partage pas les révocations,
 ce qui fait journaliser un avertissement par `JwtAuth::new`).

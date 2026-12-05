@@ -141,7 +141,7 @@ extensions non autorisées sont refusées.
 Valeurs par défaut : `max_bytes` 10 Mio, `max_files` 20, `randomize_filename` actif
 (un préfixe UUID dans la clé). Sans `allowed_extensions`, toute extension est
 acceptée sauf celles qu'un navigateur exécute comme script (`html`, `svg`, `xml`,
-`js`, … — `uploads::ACTIVE_EXTENSIONS`). La première erreur arrête la boucle et
+`js`, … — `storage::uploads::ACTIVE_EXTENSIONS`). La première erreur arrête la boucle et
 supprime les fichiers déjà enregistrés : une requête refusée ne laisse rien. Chaque
 `SavedUpload` porte `key`, `original_filename`, `content_type` (tel que le client
 l'annonce — ne vous y fiez pas) et `size_bytes`. Un corps au-delà de la limite
@@ -462,7 +462,8 @@ Différences avec S3 qu'un téléversement direct doit respecter :
 ou pour garder le bucket privé et faire passer les téléversements par votre
 serveur, utilisez `save_stream` et `load_stream` : les morceaux passent au fur et
 à mesure de leur arrivée, donc la mémoire reste stable. Un `ByteStream` vient
-d'un `Body` axum, d'une `reqwest::Response`, de `Bytes` ou d'un `Vec<u8>`.
+d'un `Body` axum, de `Bytes` ou d'un `Vec<u8>` (`ByteStream::from`), ou de tout
+flux de `Result<Bytes, StorageError>` (`ByteStream::new`).
 
 ```rust
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}};
@@ -735,7 +736,7 @@ jamais créées.
 ## Ressources statiques : noms hachés, SRI et images en un seul fichier
 
 Vos propres CSS, JS et WASM ne sont pas des téléversements ; servez-les avec
-`static_files::StaticFiles`. Les applications sans `admin` activent simplement
+`http::static_files::StaticFiles`. Les applications sans `admin` activent simplement
 la fonctionnalité `static-files` (et `security-headers`, `test-client` selon les
 besoins).
 

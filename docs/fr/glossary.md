@@ -178,7 +178,7 @@ rien ne touche la base de données tant que vous ne la `fetch`ez pas.
 
 **Feature flag (drapeau de fonctionnalité)** — un interrupteur marche/arrêt, défini dans `Cargo.toml`, qui inclut ou
 exclut un morceau du framework à la compilation. Il vous permet de garder votre application petite
-en ne compilant que ce que vous utilisez. La plupart des fonctionnalités sont activées par défaut.
+en ne compilant que ce que vous utilisez. L'ensemble par défaut est petit ; `batteries` active le reste.
 
 **Reverse (construire une URL par son nom)** — produire une URL à partir de son
 nom au lieu de taper le chemin, pour qu'un chemin renommé ne casse aucun lien.

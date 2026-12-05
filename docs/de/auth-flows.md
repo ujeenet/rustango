@@ -14,7 +14,7 @@ der Server ihren Parametern vertrauen kann, ohne irgendetwas zu speichern.
 > **Quelle:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) und
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
 > `confirm_password_reset_pool_into`) — hinter den Features `signed_url` / `auth_flows`
-> (standardmäßig aktiv; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
+> (in `batteries`, nicht im Standardsatz; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
 >
 > **Ausführbare Version:** jeder Ausschnitt ist aus
 > [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs) kopiert

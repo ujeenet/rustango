@@ -744,7 +744,7 @@ producción: un worker que espera `tokio::signal::ctrl_c()` atiende SIGINT pero
 **no** SIGTERM, que es lo que envían `docker stop`, Kubernetes y systemd.
 Entonces el vaciado nunca se ejecuta, el contenedor muere al agotarse su periodo
 de gracia, y los trabajos en vuelo se pierden sin que se registre nada. El worker
-generado espera `shutdown::shutdown_signal()`, que atiende ambas señales.
+generado espera `server::shutdown::shutdown_signal()`, que atiende ambas señales.
 
 ```bash
 cargo run -- make:worker JobsWorker
@@ -907,6 +907,20 @@ el valor salvo si es un secreto, las claves que nada lee y una URL de base
 de datos que falte o no sea válida. Lee `config/` para el nivel de
 `RUSTANGO_ENV`, que puede diferir de los ajustes que la app pasa a
 `with_settings`.
+
+`check --templates` tampoco necesita base de datos. Carga las plantillas
+integradas y cada archivo bajo `templates/` (y el directorio `[errors] templates`),
+o cada `--dir <path>` que indiques, como hace `html_tera_from_glob`. Cada error de
+sintaxis y cada filtro, función, test o plantilla incluida desconocidos se imprime
+con su archivo y línea, y el comando termina con código distinto de cero, así que
+encaja en un paso de CI. Conoce los filtros de rustango, las etiquetas `translate`
+de i18n, `asset_url` / `asset_integrity` y los que registres con
+`register_template_filter!` / `register_template_function!`; uno que añadas a mano
+con `tera.register_filter` se informa como desconocido.
+
+```bash
+cargo run -- check --templates --dir templates --dir email_templates
+```
 
 ### `docs`
 
@@ -1638,8 +1652,8 @@ réplicas, cada pod guarda su propia copia:
   caché compartida.
 - **Freno y bloqueo de inicio de sesión.** Los límites de inicio de sesión por
   IP y globales y el bloqueo por nombre de usuario cuentan por proceso hasta que
-  instale unos compartidos con `login_throttle::configure_shared` y
-  `account_lockout::configure_shared` ([seguridad](security.md)).
+  instale unos compartidos con `auth::login_throttle::configure_shared` y
+  `auth::account_lockout::configure_shared` ([seguridad](security.md)).
 - **Bloqueos.** Un `DistributedLock` sobre la caché en memoria solo bloquea un
   proceso.
 - **Revocación de JWT.** El `InMemoryJtiStore` por defecto no avisa a otras

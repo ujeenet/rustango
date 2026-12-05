@@ -239,9 +239,8 @@ Une invitation à s'inscrire par SSO.
 
 ## Fonctionnalités et qui les utilise
 
-Depuis la **0.49**, le cœur SSO est sa propre fonctionnalité, indépendante
-de l'auto-admin, si bien qu'une connexion d'utilisateur final (membre)
-peut se compiler sans tirer `crate::admin` :
+Depuis la **0.49**, le cœur SSO est sa propre fonctionnalité. `sso` ne dépend pas de
+l'auto-admin ; la connexion membre nécessite aussi `tenancy`, qui en dépend :
 
 | Fonctionnalité | Tire | Vous donne |
 |---|---|---|
@@ -252,7 +251,7 @@ peut se compiler sans tirer `crate::admin` :
 [dependencies]
 # Connexion admin avec SSO :
 rustango = { version = "0.90", features = ["admin-sso"] }
-# SSO membre (utilisateur final) sans l'auto-admin :
+# SSO membre (utilisateur final) ; `tenancy` tire lui-même `admin` :
 rustango = { version = "0.90", features = ["tenancy", "sso"] }
 ```
 
@@ -390,8 +389,8 @@ utilisateur final au pool d'utilisateurs propre au tenant
 salle de sport / client SaaS puisse « Se connecter avec Google » sans
 toucher à l'admin. Il réutilise exactement le même cœur `rustango::auth::sso`
 et les lignes `SsoProvider` du tenant — seule la session émise diffère,
-d'où le fait qu'il vive derrière la fonctionnalité `sso` (et non
-`admin-sso`) et n'ait besoin d'aucun auto-admin.
+d'où le fait qu'il vive derrière la fonctionnalité `sso` (avec `tenancy`),
+et non `admin-sso`.
 
 Montez `member_sso_router` dans une pile `rustango::server::Builder` (il
 lit l'`Arc<TenantContext>` résolu que le builder injecte) :

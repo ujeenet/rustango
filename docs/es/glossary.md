@@ -175,7 +175,7 @@ nada llega a la base de datos hasta que la `fetch`eas.
 
 **Feature flag (bandera de funcionalidad)** — un interruptor de encendido/apagado, definido en `Cargo.toml`, que incluye o
 excluye una parte del framework en tiempo de compilación. Te permite mantener tu app pequeña
-compilando solo lo que usas. La mayoría de las features están activadas por defecto.
+compilando solo lo que usas. El conjunto por defecto es pequeño; `batteries` activa el resto.
 
 **Reverse (construir una URL por su nombre)** — generar una URL a partir de su
 nombre en lugar de escribir la ruta, para que cambiar una ruta no rompa enlaces.

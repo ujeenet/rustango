@@ -190,7 +190,9 @@ Un pool de tenant **no se abre** cuando:
 - el schema tiene el nombre de un rol de la base de datos, cuyas sesiones lo
   verían primero;
 - un schema de extensiones en la ruta, como `public`, tiene una tabla de
-  tenant que falta en el schema del tenant. Las consultas leerían esa tabla.
+  tenant que falta en el schema del tenant. Las consultas leerían esa tabla;
+- un nombre de schema en la ruta contiene un tabulador o un salto de línea.
+  Renombra el schema.
 
 Una extensión en el propio schema del tenant no es problema: ese schema va
 primero en la ruta. Una extensión en el schema de otro tenant, o en un
@@ -238,7 +240,7 @@ cargo run -- create-tenant initech --mode database --database-url "postgres://..
 - **Se construye al primer uso.** La primera petición de un tenant resuelve
   su URL y conecta. Muchas peticiones a un tenant frío comparten una sola
   construcción.
-- **En caché y con límite.** Hasta 64 pools de modo database y 64 de modo
+- **En caché y con límite.** Hasta 64 pools de modo database y 16 tenants de modo
   schema, contados por separado. Pasado el límite se expulsa el tenant usado
   hace más tiempo, que reconecta en su siguiente petición.
 - **Dos por tenant en Postgres.** Uno para consultas (`t.pool()`) y otro
@@ -271,11 +273,18 @@ fn sized<DB: TenantDb>(b: rustango::server::Builder<DB>) -> rustango::server::Bu
 
 Para abrir de antemano el pool de cada tenant activo en modo database,
 ejecuta [`prewarm-pools`](manage.md#prewarm-pools), usa el botón de la
-consola o pon `prewarm_active_tenants: true`.
+consola o pon `.with_prewarm_active_tenants(true)`.
 
 Las construcciones de pool en frío están limitadas: como máximo 16 a la vez
 (`max_concurrent_pool_builds`) y 600 por minuto (`max_pool_builds_per_minute`);
 por encima una petición recibe un 503 con `Retry-After`. `0` quita un límite.
+
+El código de tenancy genérico recibe `DB: TenantDb`, un trait sellado para Postgres,
+MySQL y SQLite (como hace `sized` arriba). `DB::into_pool(p)` convierte un
+`sqlx::Pool<DB>` en un `rustango::sql::Pool`. Para un tenant de modo database,
+`pools.database_pool_for_org(&org)` devuelve su pool (`Arc<sqlx::Pool<DB>>`).
+`TenantPool::Schema` existe en todos los backends, pero fuera de Postgres no puede
+contener ningún valor (su tipo de registry es el vacío `NoSchemaPool`).
 
 ## Migraciones
 

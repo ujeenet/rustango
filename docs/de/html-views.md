@@ -33,7 +33,7 @@ Die einzelnen View-Typen (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Die fünf Modell-Views](#die-fünf-modell-views)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
-- [Der Tera-Kontext](#der-tera-kontext)
+- [Der Tera-Kontext](#der-tera-kontext) · [Filter und Template-Prüfungen](#filter-und-template-prüfungen)
 - [TemplateView und RedirectView](#templateview-und-redirectview)
 - [Single-Tenant vs Multi-Tenant](#single-tenant-vs-multi-tenant)
 - [Ein Modell auf beide Arten ausliefern](#ein-modell-auf-beide-arten-ausliefern)
@@ -104,7 +104,7 @@ einem `.router(prefix, tera, pool)` mit festem Pool zählt nur ein Benutzer aus
 deiner eigenen Single-Database-Auth-Schicht; der Benutzer eines Tenants bekommt `403`. Mit
 `permissions_for_model()` braucht ein `ListView` mit `.bulk_actions(true)` für
 seinen POST `view`, `change` und `delete`. Um anonyme Besucher statt mit `401` auf
-eine Login-Seite zu schicken, lege `auth_decorators::login_required("/login")` um den Router.
+eine Login-Seite zu schicken, lege `auth::decorators::login_required("/login")` um den Router.
 
 Die Views wenden dieselben Zeilenregeln wie ein ViewSet an:
 `register_queryset_scope!`-Scopes schränken jedes Lesen und Schreiben ein, und
@@ -345,7 +345,7 @@ Jeder View stempelt einen konsistenten Kontext ein, damit Templates sauber zwisc
 | `DeleteView` | `object` (die zu bestätigende Zeile) |
 
 Zeilen werden als schlichte, nach Spaltennamen indizierte Maps bereitgestellt (`{{ post.title }}`),
-wobei SQL-`NULL` als `null` gerendert wird. Verwende `.context_object_name("posts" / "post")`, um
+wobei SQL-`NULL` als `null` erscheint, das als leerer Text gerendert wird. Verwende `.context_object_name("posts" / "post")`, um
 neben `object_list` / `object` einen freundlicheren Alias hinzuzufügen.
 
 Jeder Eintrag in `form.fields` trägt `name`, `column`, `ty`, `required`, `max_length` und
@@ -359,6 +359,43 @@ Eine Checkbox und ein `blank`-String sind nie `required`, ebenso wenig ein Feld 
 `CreateView` stempelt kein `object` ein, daher ist `{{ object.title }}` in einem
 Erstellformular undefiniert statt leer — verwende `{{ field.value }}` aus `form.fields`, das
 in beiden Fällen befüllt ist.
+
+### Filter und Template-Prüfungen
+
+Templates werden mit Tera 2 gerendert (`rustango::templates::tera` re-exportiert es).
+`html_tera()` escaped jedes Template und enthält bereits die Filter und Funktionen von
+rustango (`url`, `querystring`, `localtime`, `json_encode`, `filesizeformat`,
+`striptags`, `pluralize`, …) sowie jeden Filter, den Sie mit
+`register_template_filter!` registrieren. `html_tera_from_glob(glob)` ist dasselbe plus Ihre Dateien.
+
+Tera prüft beim Laden eines Templates jeden Filter-, Funktions- und Testnamen. Ein
+Filter muss also vor den Templates existieren. Registrieren Sie App-weite Filter mit dem
+Makro:
+
+```rust
+use std::collections::HashMap;
+use serde_json::Value;
+
+fn shout(value: &Value, _args: &HashMap<String, Value>) -> rustango::templates::extensions::Result<Value> {
+    Ok(Value::String(value.as_str().unwrap_or("").to_uppercase()))
+}
+rustango::register_template_filter!("shout", shout);
+```
+
+Ein Filter, der Laufzeitzustand braucht (den Übersetzer, ein Asset-Manifest), kommt
+zuerst auf den `html_tera()`-Wert; rufen Sie danach
+`rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")` auf.
+
+Tera 2 hat einige Tera-1-Built-ins gestrichen (`date`, `slice`, `urlencode`, `slugify`,
+`json_encode`, …), andere umbenannt (`linebreaksbr` heißt `newlines_to_br`) und
+nimmt benannte Argumente (`default(value="")`, `truncate(length=20)`).
+[UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jede Änderung. Das `json_encode`
+von rustango escaped `<`, `>` und `&`, sodass `{{ data | json_encode | safe }}` in einem
+`<script>` es nicht schließen kann.
+
+`cargo run -- check --templates` lädt Ihre Templates ohne Datenbank und
+gibt jeden Syntaxfehler und unbekannten Namen mit Datei und Zeile aus
+([manage check](manage.md#check---deploy)).
 
 ---
 

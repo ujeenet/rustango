@@ -94,7 +94,9 @@ y los rechazan en cuanto el usuario cierra sesión en cualquier sitio o cambia l
 `Config::default()` firma con `RUSTANGO_SESSION_SECRET` (la misma clave que la
 cookie de sesión del admin, decodificada de base64) y usa TTL de 15 min de
 acceso / 7 días de refresco. `JwtAuth::new` hace panic cuando la clave tiene
-menos de 32 bytes, así un servidor mal configurado no arranca. Los campos de
+menos de 32 bytes, así un servidor mal configurado no arranca. `Config` es `#[non_exhaustive]`:
+parte de `Config::default()` y encadena un setter `with_<field>` por campo, por
+ejemplo `Config::default().with_access_ttl_secs(600)`. Los campos de
 `Config`:
 
 | Campo | Por defecto | Significado |
@@ -142,9 +144,14 @@ Bajo el router se encuentra `JwtLifecycle` — utilizable directamente si quiere
 el ciclo de vida sin la forma HTTP integrada:
 
 ```rust
+use rustango::auth::jti_store::InMemoryJtiStore;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+use std::sync::Arc;
 
-let jwt = JwtLifecycle::new(secret_32_bytes);
+// Fuera de `JwtAuth` un lifecycle necesita un almacén, o rechaza todos los tokens.
+// InMemoryJtiStore sirve para un proceso; mira la sección del almacén JTI más abajo.
+let jwt = JwtLifecycle::new(secret_32_bytes)
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: emitir el par.
 let pair = jwt.issue_pair(user_id);
@@ -288,7 +295,9 @@ impl JtiStore for PgJtiStore {
 exactamente una debe obtener `true` — una única escritura condicional
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), nunca una lectura seguida de
 una escritura. De lo contrario se pierde la garantía de un solo uso de los tokens
-de refresco. Otros dos métodos tienen valor por defecto: `approx_size` (`None`,
+de refresco. Otros tres métodos tienen valor por defecto: `any_used` (una llamada para varios
+ids; el valor por defecto consulta `is_used` por cada uno, así que un almacén de
+base de datos debería sobrescribirlo con una sola consulta), `approx_size` (`None`,
 lo usa `blacklist_size`) y `is_process_local` (`false`; devuelve `true` solo en
 un almacén que no comparte revocaciones, lo que hace que `JwtAuth::new` registre
 un aviso).

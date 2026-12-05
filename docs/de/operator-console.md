@@ -270,7 +270,10 @@ er keine Tenants provisionieren, sagt es warum (ein fehlendes Recht oder
 PostgreSQL vor 15) und zeigt die `GRANT`- / `ALTER ROLE`-Anweisungen, die es
 beheben. Rechte aus aktiven MySQL-Rollen zählen.
 
-TLS ist für einen neuen Server standardmäßig `require`. Eine Bearbeitung von
+TLS ist für einen neuen Server standardmäßig `require`. Ein MySQL-Server, der mit TLS
+`disable` gespeichert wurde, zeigt eine Warnung: MySQL-8-Tenant-Logins brauchen TLS,
+ein Tenant lässt sich dort also nicht anlegen (siehe
+[Hinweise zu MySQL](tenant-databases.md#hinweise-zu-mysql)). Eine Bearbeitung von
 einer Seite aus, die zwischenzeitlich jemand anderes geändert hat, wird
 abgelehnt; lade neu und bearbeite erneut.
 

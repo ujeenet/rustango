@@ -11,7 +11,7 @@ control total, los mismos tipos te permiten construir a mano cualquier especific
 
 > **Fuente:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) y
-> `ViewSet::openapi_paths` — tras la característica `openapi` (activada por defecto; el
+> `ViewSet::openapi_paths` — tras la característica `openapi` (en `batteries`, no en el conjunto por defecto; el
 > router del visor también necesita `admin`).
 >
 > **Versión ejecutable:** cada fragmento de abajo está copiado del ejemplo probado

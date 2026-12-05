@@ -194,6 +194,10 @@ columna usando extracción de fechas tri-dialecto (PostgreSQL `EXTRACT`, MySQL, 
 renderizan el formulario. `fieldsets` agrupa las entradas en secciones con título; sin
 él, todos los campos editables aparecen en un solo bloque.
 
+Un formulario de creación que omite una columna obligatoria (not null, sin valor por
+defecto) no puede guardar, salvo que un hook fije el valor. El admin registra un aviso
+al arrancar que nombra esas columnas; no se niega a arrancar.
+
 [![El formulario de cambio de Post agrupado en los conjuntos de campos Content y Publishing, cada campo con el widget de entrada adecuado para su tipo](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
 Enviar un formulario valida la entrada, escribe la fila, registra una entrada de

@@ -14,8 +14,8 @@ votre routeur.
 > `axum::middleware::from_fn`. Les composants intégrés se répartissent dans
 > `rustango::{middleware::access_log, middleware::rate_limit, middleware::cors, middleware::security_headers, middleware::request_id, …}`,
 > plus `rustango::forms::csrf` (la feature `csrf`) et `rustango::i18n`
-> (`middleware::LocaleMiddleware`, `timezone`). La plupart sont activés par
-> défaut.
+> (`middleware::LocaleMiddleware`, `timezone`). La plupart viennent avec
+> `batteries`.
 >
 > **Version exécutable :** chaque extrait ci-dessous est copié depuis l'exemple
 > testé situé dans
@@ -68,13 +68,13 @@ Il existe deux formes, et vous utiliserez les deux :
    | --- | --- | --- |
    | `forms::csrf::CsrfLayer` | Bloque les envois de formulaire falsifiés | [Protection CSRF](#protection-csrf) |
    | `i18n::middleware::LocaleMiddleware` | Choisit la langue de chaque requête | [Middleware sensible à la locale](#middleware-sensible-à-la-locale) |
-   | `hmac_auth::HmacAuthLayer` | Vérifie les requêtes signées | [Signature de requêtes HMAC](auth-hmac.md) |
-   | `cache_page::CachePageLayer` | Met en cache des réponses GET entières | [Mettre en cache des pages entières](caching.md#mettre-en-cache-des-pages-entières) |
-   | `tracing_layer::TracingLayer` | Enveloppe chaque requête dans un span `tracing` | [Spans de requête](logging.md#spans-de-requête-et-opentelemetry) |
-   | `signals::request::RequestSignalsLayer` | Déclenche `request_started` / `request_finished` | [Cycle de vie de la requête](orm.md#cycle-de-vie-de-la-requête) |
-   | `method_override::MethodOverrideLayer` | Permet à un formulaire HTML d'envoyer PUT / PATCH / DELETE | [Le catalogue intégré](#le-catalogue-intégré) |
-   | `api_version::VersionStrategy::as_layer()` | Place sur la requête la version d'API demandée | — |
-   | `auth_decorators::login_required(…)` et les autres gardes | Ne laisse passer la requête que pour le bon utilisateur | [Décorateurs d'accès](auth-decorators.md) |
+   | `auth::hmac_auth::HmacAuthLayer` | Vérifie les requêtes signées | [Signature de requêtes HMAC](auth-hmac.md) |
+   | `cache::page::CachePageLayer` | Met en cache des réponses GET entières | [Mettre en cache des pages entières](caching.md#mettre-en-cache-des-pages-entières) |
+   | `middleware::tracing_layer::TracingLayer` | Enveloppe chaque requête dans un span `tracing` | [Spans de requête](logging.md#spans-de-requête-et-opentelemetry) |
+   | `orm::signals::request::RequestSignalsLayer` | Déclenche `request_started` / `request_finished` | [Cycle de vie de la requête](orm.md#cycle-de-vie-de-la-requête) |
+   | `middleware::method_override::MethodOverrideLayer` | Permet à un formulaire HTML d'envoyer PUT / PATCH / DELETE | [Le catalogue intégré](#le-catalogue-intégré) |
+   | `api::api_version::VersionStrategy::as_layer()` | Place sur la requête la version d'API demandée | — |
+   | `auth::decorators::login_required(…)` et les autres gardes | Ne laisse passer la requête que pour le bon utilisateur | [Décorateurs d'accès](auth-decorators.md) |
 
    Chaque module intégré exporte un trait `…RouterExt` (`SecurityHeadersRouterExt`,
    `RateLimitRouterExt`, …). Amenez-le dans la portée et vous obtenez une méthode
@@ -451,7 +451,7 @@ Le pattern est une petite structure `Layer` qui construit un `Service`, plus
 (par convention) un trait d'extension `…RouterExt` pour le one-liner.
 `rustango::middleware::request_id` est la plus petite référence complète à copier :
 
-- `RequestIdLayer` — le layer configurable (`::default()`, `.always_generate()`),
+- `RequestIdLayer` — le layer configurable (`::default()`, `::always_generate()`, `.with_always_generate(bool)`),
 - `RequestId` — un extracteur `FromRequestParts` pour que les handlers puissent
   lire l'identifiant,
 - `RequestIdRouterExt` — fournit `Router::request_id(layer)`.

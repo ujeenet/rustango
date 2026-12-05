@@ -211,7 +211,7 @@ assert!(dups.is_empty(), "duplicate URL names: {dups:?}");
 | `MalformedPattern { name, detail }` | Das registrierte Muster ist fehlerhaft (z. B. eine nicht geschlossene `{`). |
 
 In Templates tauchen sie als Tera-Render-Fehler auf (ein 500 via
-`shortcuts::render` / `template_views`), sodass ein fehlerhaftes `{{ url(...) }}`
+`http::shortcuts::render` / `template_views`), sodass ein fehlerhaftes `{{ url(...) }}`
 sichtbar fehlschlägt, statt einen kaputten Link zu rendern.
 
 ---

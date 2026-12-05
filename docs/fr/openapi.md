@@ -12,7 +12,7 @@ types permettent de construire n'importe quelle spécification à la main.
 
 > **Source :** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) et
-> `ViewSet::openapi_paths` — derrière la feature `openapi` (activée par défaut ; le
+> `ViewSet::openapi_paths` — derrière la feature `openapi` (dans `batteries`, pas dans l'ensemble par défaut ; le
 > routeur du visualiseur nécessite aussi `admin`).
 >
 > **Version exécutable :** chaque extrait ci-dessous est copié de l'exemple testé

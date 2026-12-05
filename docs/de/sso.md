@@ -237,9 +237,8 @@ Eine Einladung zur Registrierung über SSO.
 
 ## Features & wer sie nutzt
 
-Seit **0.49** ist der SSO-Kern ein eigenes Feature, unabhängig vom
-Auto-Admin, sodass eine Endbenutzer-Anmeldung (Member) gebaut werden kann, ohne
-`crate::admin` hereinzuziehen:
+Seit **0.49** ist der SSO-Kern ein eigenes Feature. `sso` hängt nicht vom
+Auto-Admin ab; die Member-Anmeldung braucht außerdem `tenancy`, und das tut es:
 
 | Feature | Zieht herein | Gibt Ihnen |
 |---|---|---|
@@ -250,7 +249,7 @@ Auto-Admin, sodass eine Endbenutzer-Anmeldung (Member) gebaut werden kann, ohne
 [dependencies]
 # Admin login with SSO:
 rustango = { version = "0.90", features = ["admin-sso"] }
-# Member (end-user) SSO without the auto-admin:
+# Member (end-user) SSO; `tenancy` itself pulls in `admin`:
 rustango = { version = "0.90", features = ["tenancy", "sso"] }
 ```
 
@@ -381,7 +380,7 @@ prägt eine **Member-Session**, sodass ein Fitnessstudio-Mitglied / SaaS-Kunde
 „Mit Google anmelden“ kann, ohne den Admin zu berühren. Es verwendet exakt
 denselben `rustango::auth::sso`-Kern und die eigenen `SsoProvider`-Zeilen des Tenants —
 nur die Session, die es prägt, unterscheidet sich, weshalb es hinter dem
-`sso`-Feature (nicht `admin-sso`) lebt und keinen Auto-Admin braucht.
+`sso`-Feature (mit `tenancy`), nicht `admin-sso`, lebt.
 
 Hängen Sie `member_sso_router` in einen `rustango::server::Builder`-Stack ein (es
 liest den aufgelösten `Arc<TenantContext>`, den der Builder injiziert):
