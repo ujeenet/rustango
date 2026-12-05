@@ -146,16 +146,11 @@ fn the_storefront_escapes_product_text() {
 /// The tenant database for this build's backend, or `None` to skip:
 /// `DATABASE_URL` on Postgres, `MYSQL_TEST_URL` on MySQL, a temp file named
 /// for `test` on SQLite. CI sets the URL on every leg, so a missing one fails there.
-#[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "sqlite", not(feature = "postgres"))),
+    allow(unused_variables)
+)]
 fn tenant_db(test: &str) -> Option<(String, &'static str)> {
-    let from_env = |var: &str, backend: &'static str| match std::env::var(var)
-        .ok()
-        .filter(|u| !u.is_empty())
-    {
-        Some(u) => Some((u, backend)),
-        None if std::env::var_os("CI").is_some() => panic!("CI must set {var}"),
-        None => None,
-    };
     #[cfg(feature = "postgres")]
     return from_env("DATABASE_URL", "postgres");
     #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
@@ -170,6 +165,16 @@ fn tenant_db(test: &str) -> Option<(String, &'static str)> {
     ));
     #[cfg(all(feature = "mysql", not(any(feature = "postgres", feature = "sqlite"))))]
     return from_env("MYSQL_TEST_URL", "mysql");
+}
+
+/// The URL in `var`, or `None` to skip; CI must set it.
+#[cfg(any(feature = "postgres", all(feature = "mysql", not(feature = "sqlite"))))]
+fn from_env(var: &str, backend: &'static str) -> Option<(String, &'static str)> {
+    match std::env::var(var).ok().filter(|u| !u.is_empty()) {
+        Some(u) => Some((u, backend)),
+        None if std::env::var_os("CI").is_some() => panic!("CI must set {var}"),
+        None => None,
+    }
 }
 
 /// Removes the SQLite temp file when the test ends.
