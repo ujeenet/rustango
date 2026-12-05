@@ -742,7 +742,7 @@ production: a worker that awaits `tokio::signal::ctrl_c()` handles
 SIGINT but **not** SIGTERM, which is what `docker stop`, Kubernetes and
 systemd send. The drain then never runs, the container is killed after
 its grace period, and in-flight jobs are lost with nothing logged. The
-generated worker awaits `shutdown::shutdown_signal()`, which takes both.
+generated worker awaits `server::shutdown::shutdown_signal()`, which takes both.
 
 ```bash
 cargo run -- make:worker JobsWorker
@@ -907,7 +907,8 @@ templates and every file under `templates/` (and the `[errors] templates`
 dir), or each `--dir <path>` you name, the way `html_tera_from_glob` does.
 Each syntax error and unknown filter, function, test or included template
 is printed with its file and line, and the command exits non-zero, so it
-fits a CI step. It knows rustango's filters and the ones you register with
+fits a CI step. It knows rustango's filters, the i18n `translate` tags, `asset_url` /
+`asset_integrity`, and the ones you register with
 `register_template_filter!` / `register_template_function!`; one you add
 with `tera.register_filter` by hand is reported as unknown.
 
@@ -1642,7 +1643,7 @@ replicas, each pod keeps its own copy:
   the limit times the replica count. Use `CacheRateLimitLayer` on a shared cache.
 - **Login throttle and lockout.** The per-IP and global login limits and the
   username lock count per process until you install shared ones with
-  `login_throttle::configure_shared` and `account_lockout::configure_shared`
+  `auth::login_throttle::configure_shared` and `auth::account_lockout::configure_shared`
   ([security](security.md)).
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep

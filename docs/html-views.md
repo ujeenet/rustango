@@ -33,7 +33,7 @@ templates.
 - [The five model views](#the-five-model-views)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
-- [The Tera context](#the-tera-context)
+- [The Tera context](#the-tera-context) · [Filters and template checks](#filters-and-template-checks)
 - [TemplateView and RedirectView](#templateview-and-redirectview)
 - [Single-tenant vs multi-tenant](#single-tenant-vs-multi-tenant)
 - [Serving one model both ways](#serving-one-model-both-ways)
@@ -106,7 +106,7 @@ only a user your own single-database auth layer put on the request counts; a
 tenant's user is refused (403). With `permissions_for_model()`, a
 `ListView` with `.bulk_actions(true)` needs `view`, `change` and `delete` for its
 POST. To send anonymous visitors to a login page instead of a `401`, wrap the
-router in `auth_decorators::login_required("/login")`.
+router in `auth::decorators::login_required("/login")`.
 
 The views run the same row rules as a ViewSet: `register_queryset_scope!`
 scopes narrow every read and write, and the `view` hook hides rows (a `404` on
@@ -347,7 +347,7 @@ Every view stamps a consistent context so templates port cleanly between them:
 | `DeleteView` | `object` (the row to confirm) |
 
 Rows are exposed as plain maps keyed by column name (`{{ post.title }}`), with
-SQL `NULL` rendered as `null`. Use `.context_object_name("posts" / "post")` to
+SQL `NULL` as `null`, which renders as empty text. Use `.context_object_name("posts" / "post")` to
 add a friendlier alias alongside `object_list` / `object`.
 
 Each entry in `form.fields` carries `name`, `column`, `ty`, `required`,
@@ -361,6 +361,43 @@ A checkbox and a `blank` string are never `required`, nor is a field with a
 `CreateView` stamps no `object`, so `{{ object.title }}` on a create form is
 undefined rather than empty — use `{{ field.value }}` from `form.fields`, which
 is populated on both.
+
+### Filters and template checks
+
+Templates render with Tera 2 (`rustango::templates::tera` re-exports it).
+`html_tera()` escapes every template and already holds rustango's filters and
+functions (`url`, `querystring`, `localtime`, `json_encode`, `filesizeformat`,
+`striptags`, `pluralize`, …) and every filter you register with
+`register_template_filter!`. `html_tera_from_glob(glob)` is the same plus your files.
+
+Tera checks every filter, function and test name when a template loads, so a
+filter must exist before the templates do. Register app-wide filters with the
+macro:
+
+```rust
+use std::collections::HashMap;
+use serde_json::Value;
+
+fn shout(value: &Value, _args: &HashMap<String, Value>) -> rustango::templates::extensions::Result<Value> {
+    Ok(Value::String(value.as_str().unwrap_or("").to_uppercase()))
+}
+rustango::register_template_filter!("shout", shout);
+```
+
+A filter that needs runtime state (the translator, an asset manifest) goes on
+the `html_tera()` value first; then call
+`rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
+
+Tera 2 dropped some Tera 1 built-ins (`date`, `slice`, `urlencode`, `slugify`,
+`json_encode`, …), renamed others (`linebreaksbr` is `newlines_to_br`), and
+takes named arguments (`default(value="")`, `truncate(length=20)`).
+[UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists every change. rustango's `json_encode`
+escapes `<`, `>` and `&`, so `{{ data | json_encode | safe }}` inside a
+`<script>` cannot close it.
+
+`cargo run -- check --templates` loads your templates without a database and
+prints each syntax error and unknown name with its file and line
+([manage check](manage.md#check---deploy)).
 
 ---
 
