@@ -2887,7 +2887,7 @@ where
     /// ```
     ///
     /// A model with no primary key gives
-    /// [`ExecError::Query(QueryError::UnknownField)`].
+    /// `ExecError::Query(QueryError::UnknownField)`.
     ///
     /// # Errors
     /// As [`FetcherPool::fetch`].
@@ -2901,7 +2901,7 @@ where
     ///
     /// # Errors
     /// As [`Self::first`]; additionally
-    /// [`ExecError::Driver(sqlx::Error::RowNotFound)`] when the
+    /// `ExecError::Driver(sqlx::Error::RowNotFound)` when the
     /// queryset returns no rows.
     pub async fn first_or_fail(self, pool: &Pool) -> Result<T, ExecError> {
         match self.first(pool).await? {
@@ -2939,7 +2939,7 @@ where
     ///
     /// # Errors
     /// As [`FetcherPool::fetch`]; additionally
-    /// [`ExecError::Driver(sqlx::Error::RowNotFound)`] on empty
+    /// `ExecError::Driver(sqlx::Error::RowNotFound)` on empty
     /// result, [`ExecError::MultipleRowsReturned`] on >1 matches.
     pub async fn sole(self, pool: &Pool) -> Result<T, ExecError> {
         let mut rows = self.limit(2).fetch(pool).await?;

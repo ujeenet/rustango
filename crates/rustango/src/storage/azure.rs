@@ -144,7 +144,7 @@ pub struct AzureBlobStorage {
     blocks: Split,
 }
 
-/// The default timeouts are those of [`S3Storage`](super::S3Storage).
+/// The default timeouts are those of [`S3Storage`](crate::storage::s3::S3Storage).
 impl crate::http::reqwest::WithHttp for AzureBlobStorage {
     fn with_http(mut self, http: reqwest::Client) -> Self {
         self.http = Http::Custom(http);

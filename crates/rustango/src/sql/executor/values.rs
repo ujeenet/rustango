@@ -928,7 +928,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// ```
     ///
     /// # Errors
-    /// [`ExecError::Query(QueryError::UnknownField)`] when the model
+    /// `ExecError::Query(QueryError::UnknownField)` when the model
     /// has no primary key, otherwise as [`Self::pluck`].
     pub async fn pks<K>(self, pool: &Pool) -> Result<Vec<K>, ExecError>
     where
@@ -1022,7 +1022,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`crate::sql::fetch_aggregate_pool`], plus
-    /// [`ExecError::Query(QueryError::UnknownField)`] when the model
+    /// `ExecError::Query(QueryError::UnknownField)` when the model
     /// has no such column.
     pub async fn sum<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
     where

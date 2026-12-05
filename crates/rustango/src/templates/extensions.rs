@@ -35,7 +35,7 @@
 //!
 //! ## Your own Tera instances
 //!
-//! [`html_tera`] and [`html_tera_from_glob`] already hold every
+//! [`html_tera`](crate::templates::extensions::html_tera) and [`html_tera_from_glob`](crate::templates::extensions::html_tera_from_glob) already hold every
 //! registered extension. Tera checks filter and function names when
 //! templates load, so on a Tera you build yourself call
 //! [`apply_to_tera`] before adding templates:
