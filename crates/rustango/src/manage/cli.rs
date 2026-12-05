@@ -1297,11 +1297,9 @@ impl Cli {
         // (e.g. tunnel-only setups, fresh-clone scenarios).
         if matches!(args.first().map(String::as_str), Some("dbshell")) {
             let url = crate::env::database_url_or_advice()?;
-            // On Unix `dbshell::run` swaps the process and never
-            // returns; on other targets it returns after the client
-            // exits. Either way, propagate the result.
-            let _ = crate::dbshell::run(&url)?;
-            return Ok(());
+            // `dbshell::run` swaps the process or exits with the client's
+            // status; it only comes back with an error.
+            match crate::dbshell::run(&url)? {}
         }
 
         if let Some(res) = self.run_pool_free(&args, &mut std::io::stdout()) {

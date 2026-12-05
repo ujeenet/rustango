@@ -1755,7 +1755,7 @@ async fn heartbeats(
         if let Err(e) = ledger.touch(pool).await {
             tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
         }
-        return beat_every(every, || ledger.touch(pool)).await;
+        match beat_every(every, || ledger.touch(pool)).await {}
     };
     // SQLite: a beat outside the database, which a long unit cannot block.
     struct Gone(std::path::PathBuf);

@@ -551,11 +551,18 @@ struct OpenSavepoint {
 }
 
 fn mark_cancelled(slot: &Slot, depth: usize) {
-    let _ = slot
-        .cancelled
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-            Some(if c == 0 { depth } else { c.min(depth) })
-        });
+    // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+    let mut c = slot.cancelled.load(Ordering::SeqCst);
+    loop {
+        let next = if c == 0 { depth } else { c.min(depth) };
+        match slot
+            .cancelled
+            .compare_exchange_weak(c, next, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => break,
+            Err(now) => c = now,
+        }
+    }
 }
 
 impl Drop for OpenSavepoint {
