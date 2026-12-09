@@ -66,14 +66,14 @@ votre propre schéma.
 ```rust
 use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
-// À la création : renvoie (full_token, prefix, hash).
-let (token, prefix, hash) = generate_key()?;
-// → token  = "a1b2c3d4.<secret>"   à montrer à l'utilisateur UNE FOIS
-// → prefix = "a1b2c3d4"            à stocker comme clé de recherche
-// → hash   = "$argon2id$v=19$..."  à stocker au lieu du secret
+// À la création : renvoie `NewApiKey { token, prefix, hash }`.
+let key = generate_key()?;
+// → key.token  = "a1b2c3d4.<secret>"   à montrer à l'utilisateur UNE FOIS
+// → key.prefix = "a1b2c3d4"            à stocker comme clé de recherche
+// → key.hash   = "$argon2id$v=19$..."  à stocker au lieu du secret
 
 // Sur une requête entrante : extraire le token, trouver la ligne par préfixe, vérifier.
-let (prefix, secret) = split_token(&token).expect("well-formed token");
+let (prefix, secret) = split_token(&key.token).expect("well-formed token");
 let stored_hash = lookup_hash_by_prefix(prefix);     // votre requête
 if verify_key(secret, &stored_hash)? {
     // authentifié
