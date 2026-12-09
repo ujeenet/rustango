@@ -50,6 +50,13 @@
 // from `TenantPools<DB>::scoped_pool_dyn` with a message pointing
 // the user at database-mode.
 #[cfg(feature = "admin")]
+/// Seals the erased tenant handles; not public API.
+#[doc(hidden)]
+pub mod __sealed {
+    /// Only the framework's own handles, and test doubles, implement it.
+    pub trait Sealed {}
+}
+
 pub mod admin;
 // Agents + skills are an MCP-only concept (the grant unit for tool
 // authorization). Gated behind `mcp` so non-MCP tenancy projects don't

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
+use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
 use rustango::tenancy::provision::{Provisioner, TenantProvisioner};
 use rustango::tenancy::TenantPools;
@@ -84,15 +84,10 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein";
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let told = provisioner_url.map_or_else(|| url.clone(), ToOwned::to_owned);
@@ -244,15 +239,10 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash("letmein").unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let app = rustango::tenancy::operator_console::router_with_pools(
@@ -1652,6 +1642,9 @@ struct SlowResume {
     gate: Arc<tokio::sync::Notify>,
     calls: AtomicU64,
 }
+
+// The trait is sealed; the hidden hook lets a test double through.
+impl rustango::tenancy::__sealed::Sealed for SlowResume {}
 
 impl TenantProvisioner for SlowResume {
     fn provision<'a>(

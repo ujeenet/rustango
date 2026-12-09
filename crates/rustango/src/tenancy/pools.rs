@@ -1365,7 +1365,9 @@ impl<DB: TenantDb> TenantPools<DB> {
 /// Used by the operator console (and any other surface that needs
 /// to evict a tenant pool after a configuration change) to avoid
 /// being generic over `DB`. Implemented by every `TenantPools<DB>`.
-pub trait TenantPoolInvalidator: Send + Sync {
+///
+/// Sealed: only `TenantPools` implements it, so it can grow without a break.
+pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     /// Drop the cached pool for the given tenant slug. Idempotent.
     fn invalidate<'a>(
         &'a self,
@@ -1403,6 +1405,7 @@ pub trait TenantPoolInvalidator: Send + Sync {
     /// # use rustango::tenancy::decommission::{Action, Report};
     /// # use std::{future::Future, pin::Pin};
     /// struct NoSecrets;
+    /// impl rustango::tenancy::__sealed::Sealed for NoSecrets {}
     /// impl TenantPoolInvalidator for NoSecrets {
     ///     fn invalidate<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
     ///         Box::pin(async {})
@@ -1458,6 +1461,8 @@ pub trait TenantPoolInvalidator: Send + Sync {
         >,
     >;
 }
+
+impl<DB: TenantDb> super::__sealed::Sealed for TenantPools<DB> {}
 
 impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
     fn tenants_in_maintenance(&self) -> Vec<String> {
