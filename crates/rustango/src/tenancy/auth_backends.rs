@@ -1767,6 +1767,32 @@ mod tests {
         }
     }
 
+    /// A refreshed lifecycle pair keeps its login's `iat`, so logout-all ends the chain.
+    #[tokio::test]
+    async fn a_refreshed_lifecycle_pair_ends_with_the_session() {
+        let (pool, mut user) = jwt_user("jwt_lifecycle_refresh_ends").await;
+        let key = || crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+        let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let backend = JwtBackend::new(key()).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key()).with_jti_store(store);
+        let uid = *user.id.get().unwrap();
+        let (first, second) = (lifecycle.issue_pair(uid), lifecycle.issue_pair(uid));
+        user.sessions_revoked_at = Some(chrono::Utc::now());
+        user.save(&pool).await.unwrap();
+        // Refreshed in a later second than the logout-all stamp.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let refreshed = lifecycle.refresh(&first.refresh).await.expect("refresh");
+        let replaced = lifecycle
+            .refresh_with(&second.refresh, serde_json::Map::new())
+            .await
+            .unwrap()
+            .expect("refresh_with");
+        for (name, pair) in [("refresh", refreshed), ("refresh_with", replaced)] {
+            let r = bearer(&backend, &pair.access, None, &pool).await;
+            assert!(matches!(r, Err(AuthError::InvalidToken)), "{name}: {r:?}");
+        }
+    }
+
     /// A lifecycle pair for `user` minted in the second a logout-all stamped is accepted.
     #[tokio::test]
     async fn a_lifecycle_pair_right_after_logout_all_is_accepted() {
