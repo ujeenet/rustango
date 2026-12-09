@@ -43,6 +43,8 @@
 pub mod ceremony;
 pub mod error;
 pub mod session;
+// WebAuthn parsing building blocks; the ceremony functions are the API.
+#[doc(hidden)]
 pub mod verify;
 
 pub use ceremony::{
