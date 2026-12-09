@@ -937,7 +937,7 @@ async fn logout_in(
     // any token signed for this tenant, expired or already rotated, so a
     // thief's rotated refresh dies with it (#2419).
     // A revocation the store did not record leaves the session live: say so.
-    let not_recorded = |_| not_recorded("logout was not recorded; try again");
+    let refuse = |_| not_recorded("logout was not recorded; try again");
     for token in std::iter::once(bearer.0.as_str()).chain(refresh.as_deref()) {
         let Some(c) = jwt.decode_signed(token) else {
             continue;
@@ -948,11 +948,11 @@ async fn logout_in(
         if let Some(session) = RefreshSession::read(&c.custom) {
             jwt.revoke_family(&session.fam, session.ends_at(&auth))
                 .await
-                .map_err(not_recorded)?;
+                .map_err(refuse)?;
         }
     }
 
-    jwt.try_revoke(&bearer.0).await.map_err(not_recorded)?;
+    jwt.try_revoke(&bearer.0).await.map_err(refuse)?;
 
     // The refresh token too, when we were given one. Revoking it is what
     // actually ends the session: the access token expires on its own in
@@ -970,7 +970,7 @@ async fn logout_in(
             None => true,
         };
         if ok {
-            jwt.try_revoke(refresh).await.map_err(not_recorded)?;
+            jwt.try_revoke(refresh).await.map_err(refuse)?;
         }
     }
 

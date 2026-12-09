@@ -958,7 +958,6 @@ pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Opt
     !keys.is_empty() && or_closed(store.any_used(&keys).await, true)
 }
 
-/// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
 /// The public refresh API refuses on a store error, logged.
 fn refused_on_store_error(r: Result<Option<JwtClaims>, JtiStoreError>) -> Option<JwtClaims> {
     r.unwrap_or_else(|e| {
@@ -967,6 +966,7 @@ fn refused_on_store_error(r: Result<Option<JwtClaims>, JtiStoreError>) -> Option
     })
 }
 
+/// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
 fn family_key(fam: &str) -> String {
     format!("fam:{fam}")
 }
