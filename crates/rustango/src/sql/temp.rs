@@ -155,7 +155,8 @@ mod host {
     pub trait Sealed {}
 }
 
-/// A connection a [`TempConn`] can own: a [`PoolConn`]. Sealed.
+/// A connection a [`TempConn`] can own: a [`PoolConn`], or a MySQL / SQLite
+/// tenant's held `TenantConn`. Sealed.
 pub trait TempHost: host::Sealed + Send + Sized {
     #[doc(hidden)]
     fn into_pool_conn(self) -> PoolConn;
@@ -172,6 +173,31 @@ impl TempHost for PoolConn {
         conn
     }
 }
+
+// A held MySQL / SQLite tenant connection carries no session state, so it
+// can host temp tables; a Postgres schema connection must keep its reset.
+macro_rules! tenant_conn_host {
+    ($feature:literal, $db:ty, $variant:ident) => {
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl host::Sealed for crate::sql::tenant_conn::TenantConn<$db> {}
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl TempHost for crate::sql::tenant_conn::TenantConn<$db> {
+            fn into_pool_conn(self) -> PoolConn {
+                let (inner, pool) = self.into_parts();
+                PoolConn::from_parts(crate::sql::PooledConn::$variant(inner), pool)
+            }
+            fn from_pool_conn(conn: PoolConn) -> Self {
+                match conn.into_parts() {
+                    (crate::sql::PooledConn::$variant(inner), pool) => Self::database(inner, pool),
+                    #[allow(unreachable_patterns)]
+                    _ => unreachable!("a TempConn gives back the connection it was opened on"),
+                }
+            }
+        }
+    };
+}
+tenant_conn_host!("mysql", sqlx::MySql, Mysql);
+tenant_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 
 /// One connection that owns temporary tables for its lifetime.
 ///

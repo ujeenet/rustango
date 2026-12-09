@@ -229,9 +229,10 @@ impl<DB: TenantDb> Tenant<DB> {
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
     fn deferred(org: Org, pool: sqlx::Pool<DB>, registry: crate::sql::Pool) -> Self {
         let erased = DB::into_pool(pool.clone());
+        let id = crate::sql::PoolId::of(&erased);
         let source: ConnSource<DB> = Arc::new(move || {
-            let pool = pool.clone();
-            Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?)) })
+            let (pool, id) = (pool.clone(), id.clone());
+            Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?, id)) })
         });
         Self {
             org,
@@ -584,6 +585,33 @@ mod one_context_tests {
             .await
             .map(|t| t.org.slug);
         assert_eq!(got.ok().as_deref(), Some("dispatched"));
+    }
+
+    /// A second, non-default context (MySQL tenants beside SQLite ones)
+    /// never serves a request auth resolved through the first.
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn mysql_tenant_serves_the_tenant_auth_resolved() {
+        let reg = sqlx::mysql::MySqlPoolOptions::new()
+            .connect_lazy("mysql://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let mut p = parts();
+        p.extensions.insert(sqlite_ctx("full").await);
+        p.extensions
+            .insert(Arc::new(TenantContext::<sqlx::MySql>::new(
+                Arc::new(TenantPools::new(reg)),
+                ChainResolver::new().push(Fixed(org("other"))),
+                secret(),
+                secret(),
+            )));
+        assert_eq!(auth_slug(&p).await, "full");
+        let got = Tenant::<sqlx::MySql>::from_request_parts(&mut p, &())
+            .await
+            .map(|t| t.org.slug);
+        assert!(
+            matches!(got, Err(TenantRejection::MissingContext)),
+            "auth resolved `full`, the handler got {got:?}"
+        );
     }
 
     #[cfg(feature = "postgres")]

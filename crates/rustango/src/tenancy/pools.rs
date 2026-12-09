@@ -255,14 +255,7 @@ pub struct PrewarmReport {
     pub skipped_cap: usize,
 }
 
-/// Default backend for `TenantPools<DB>` / `TenantConn<DB>`: Postgres when
-/// built, else the first available in priority order, SQLite then MySQL.
-#[cfg(feature = "postgres")]
-pub type DefaultTenantDb = sqlx::Postgres;
-#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-pub type DefaultTenantDb = sqlx::Sqlite;
-#[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
-pub type DefaultTenantDb = sqlx::MySql;
+pub use crate::sql::tenant_conn::{DefaultTenantDb, TenantConn};
 
 mod sealed {
     pub trait Sealed {}
@@ -611,10 +604,12 @@ pub(super) fn evict_to_fit<DB: Database>(
 pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Lazy connection registry for multi-tenant rustango, built once at boot
-/// from the registry pool. Database-mode methods work on every backend;
-/// schema mode needs Postgres and is refused elsewhere.
+/// from the registry pool. `DB` is the tenants' backend; the registry may be
+/// on another ([`Self::with_registry`]). Database-mode methods work on every
+/// backend; schema mode needs Postgres for both and is refused elsewhere.
 pub struct TenantPools<DB: TenantDb = DefaultTenantDb> {
-    registry: sqlx::Pool<DB>,
+    /// On any backend: a SQLite or MySQL fleet may keep a Postgres registry.
+    registry: crate::sql::Pool,
     config: TenantPoolsConfig,
     /// URL for a database tenant with no `database_url`, `{slug}` replaced.
     url_template: Option<String>,
@@ -752,11 +747,32 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// integration.
     #[must_use]
     pub fn with_secrets<R: SecretsResolver>(registry: sqlx::Pool<DB>, secrets: R) -> Self {
+        Self::with_registry(DB::into_pool(registry)).secrets_resolver(secrets)
+    }
+
+    /// Tenants on `DB` with the registry on any backend, such as SQLite
+    /// tenants listed in a Postgres registry. Secrets resolve as in [`Self::new`].
+    #[must_use]
+    pub fn with_registry(registry: impl Into<crate::sql::Pool>) -> Self {
+        Self::from_registry(
+            registry.into(),
+            TenantSecrets::new(ChainSecretsResolver::standard()),
+        )
+    }
+
+    /// Resolve `database_url` references with `secrets` instead.
+    #[must_use]
+    pub fn secrets_resolver<R: SecretsResolver>(mut self, secrets: R) -> Self {
+        self.secrets = TenantSecrets::new(secrets);
+        self
+    }
+
+    fn from_registry(registry: crate::sql::Pool, secrets: TenantSecrets) -> Self {
         Self {
             registry,
             config: TenantPoolsConfig::default(),
             url_template: None,
-            secrets: TenantSecrets::new(secrets),
+            secrets,
             lru_tick: AtomicU64::new(0),
             database_near_cap: NearCapLatch::new("database"),
             schema_near_cap: NearCapLatch::new("schema"),
@@ -837,10 +853,10 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.config
     }
 
-    /// The registry's own `sqlx` pool, for raw `sqlx` calls; the ORM takes
-    /// [`Self::registry_pool`].
+    /// The registry pool, on whichever backend it is; [`Self::registry_pool`]
+    /// is an owned clone.
     #[must_use]
-    pub fn registry(&self) -> &sqlx::Pool<DB> {
+    pub fn registry(&self) -> &crate::sql::Pool {
         &self.registry
     }
 
@@ -858,8 +874,8 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     /// Same registry, config and secrets resolver; empty caches.
     pub(crate) fn fresh(&self) -> Self {
-        let mut pools = Self::new(self.registry.clone()).config(self.config.clone());
-        pools.secrets = self.secrets.clone();
+        let mut pools = Self::from_registry(self.registry.clone(), self.secrets.clone())
+            .config(self.config.clone());
         pools.url_template = self.url_template.clone();
         #[cfg(feature = "postgres")]
         {
@@ -909,23 +925,27 @@ pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result
     else {
         return Ok(());
     };
-    if let Some((schema, table)) = registry_shadow(pg.registry()).await? {
+    // Postgres tenants on another registry backend have no schema mode to check.
+    let Some(registry) = pg.registry.as_postgres() else {
+        return Ok(());
+    };
+    if let Some((schema, table)) = registry_shadow(registry).await? {
         return Err(TenancyError::Validation(format!(
             "schema `{schema}` is named after the database role and holds `{table}`, so \
              search_path reads it instead of the copy later in the path; rename or drop one \
              of them, or set search_path on the registry URL"
         )));
     }
-    let schema_tenants = any_org(pg.registry(), Some(StorageMode::Schema)).await?;
+    let schema_tenants = any_org(registry, Some(StorageMode::Schema)).await?;
     // A fresh registry may get schema tenants without a restart: warn there too.
-    if schema_tenants || !any_org(pg.registry(), None).await? {
-        warn_over_connection_budget(pg).await;
+    if schema_tenants || !any_org(registry, None).await? {
+        warn_over_connection_budget(pg, registry).await;
     }
     if !schema_tenants {
         return Ok(());
     }
     if pg.config.schema_tenant_roles {
-        super::schema_role::check_can_create_roles(pg.registry()).await?;
+        super::schema_role::check_can_create_roles(registry).await?;
         pg.role_secrets()?;
         if pg.config.max_cached_scoped_pools == 0 {
             return Err(TenancyError::Validation(
@@ -934,7 +954,7 @@ pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result
                     .into(),
             ));
         }
-        let mut conn = pg.registry().acquire().await?;
+        let mut conn = registry.acquire().await?;
         super::schema_role::revoke_public_writes_beside_others(&mut conn).await?;
         super::schema_role::refuse_writable(&mut conn, "public", "then `ensure-tenant-roles`")
             .await?;
@@ -945,7 +965,7 @@ pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result
 /// Warn when the schema pools and the registry pool can open more
 /// connections than the registry server allows.
 #[cfg(feature = "postgres")]
-async fn warn_over_connection_budget(pg: &TenantPools<sqlx::Postgres>) {
+async fn warn_over_connection_budget(pg: &TenantPools<sqlx::Postgres>, registry: &PgPool) {
     // PG-only server settings; schema mode is Postgres-only. Reserved slots
     // are not for this login (`reserved_connections` is PG 16+, NULL before).
     let server: Result<i32, _> = sqlx::query_scalar(
@@ -953,10 +973,10 @@ async fn warn_over_connection_budget(pg: &TenantPools<sqlx::Postgres>) {
          - current_setting('superuser_reserved_connections')::int \
          - COALESCE(current_setting('reserved_connections', true)::int, 0)",
     )
-    .fetch_one(pg.registry())
+    .fetch_one(registry)
     .await;
     let Ok(server) = server else { return };
-    let registry = pg.registry().options().get_max_connections();
+    let registry = registry.options().get_max_connections();
     if let Some(msg) = over_budget(&pg.config, registry, server) {
         tracing::warn!(target: "rustango::tenancy::pools", "{msg}");
     }
@@ -1023,7 +1043,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// The registry pool for the ORM, backend-erased. Cheap: a reference bump.
     #[must_use]
     pub fn registry_pool(&self) -> crate::sql::Pool {
-        DB::into_pool(self.registry.clone())
+        self.registry.clone()
     }
 
     /// Match maintenance to the registry cache, whichever process ran the
@@ -1165,7 +1185,8 @@ impl<DB: TenantDb> TenantPools<DB> {
                 .expect("TenantPools<Postgres> holds TenantConn<Postgres>"));
         }
         let pool = self.database_pool_for_org(org).await?;
-        Ok(TenantConn::database(pool.acquire().await?))
+        let id = crate::sql::PoolId::of(&DB::into_pool((*pool).clone()));
+        Ok(TenantConn::database(pool.acquire().await?, id))
     }
 
     /// Drop a tenant's cached pools. Useful when the operator updates
@@ -1255,10 +1276,6 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     fn tenants_in_maintenance(&self) -> Vec<String> {
         Vec::new()
     }
-
-    /// The registry these pools were built on, backend-erased.
-    fn registry_pool(&self) -> crate::sql::Pool;
-
     /// How tenant URLs are opened and stored, so an edit can check a new
     /// reference before it is written. No default: a fallback would drop
     /// the deployment's `require_sealed_secrets()`.
@@ -1332,11 +1349,6 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
     fn tenants_in_maintenance(&self) -> Vec<String> {
         TenantPools::<DB>::tenants_in_maintenance(self)
     }
-
-    fn registry_pool(&self) -> crate::sql::Pool {
-        TenantPools::<DB>::registry_pool(self)
-    }
-
     fn invalidate<'a>(
         &'a self,
         slug: &'a str,
@@ -1773,6 +1785,15 @@ const ROTATION_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "postgres")]
 impl TenantPools<sqlx::Postgres> {
+    /// The registry as Postgres, which schema mode needs; `slug` names the refused tenant.
+    pub(crate) fn pg_registry(&self, slug: &str) -> Result<&PgPool, TenancyError> {
+        self.registry
+            .as_postgres()
+            .ok_or_else(|| TenancyError::SchemaModeUnsupported {
+                slug: slug.to_owned(),
+            })
+    }
+
     /// Where `org`'s rows live, maintenance not checked.
     pub(crate) async fn pool_for_org(&self, org: &Org) -> Result<TenantPool, TenancyError> {
         let mode = org.storage_mode;
@@ -1781,7 +1802,7 @@ impl TenantPools<sqlx::Postgres> {
                 let schema = org.effective_schema().to_owned();
                 Ok(TenantPool::Schema {
                     schema,
-                    registry: self.registry.clone(),
+                    registry: self.pg_registry(&org.slug)?.clone(),
                 })
             }
             StorageMode::Database => {
@@ -1821,6 +1842,7 @@ impl TenantPools<sqlx::Postgres> {
                     inner: Some(conn),
                     schema: Some(schema.clone()),
                     reset: Some(reset_pg_registry_conn),
+                    pool: crate::sql::PoolId::of(&registry.clone().into()),
                 };
                 // Statements prepared under another `search_path` keep its
                 // result type: reused here they fail with 0A000.
@@ -1848,15 +1870,18 @@ impl TenantPools<sqlx::Postgres> {
                     inner: Some(conn),
                     schema: Some(schema),
                     reset: Some(reset_pg_search_path),
+                    pool: crate::sql::PoolId::of(&pool.into()),
                 })
             }
             // Uncached, each call builds its own pool, so none is shared.
             TenantPool::Database { pool } if self.config.max_cached_database_pools == 0 => {
-                Ok(TenantConn::database(pool.acquire().await?))
+                let id = crate::sql::PoolId::of(&(*pool).clone().into());
+                Ok(TenantConn::database(pool.acquire().await?, id))
             }
             TenantPool::Database { .. } => {
                 let held = self.database_mode_pool(org, PoolUse::Held).await?;
-                Ok(TenantConn::database(held.acquire().await?))
+                let id = crate::sql::PoolId::of(&(*held).clone().into());
+                Ok(TenantConn::database(held.acquire().await?, id))
             }
         }
     }
@@ -2042,9 +2067,9 @@ impl TenantPools<sqlx::Postgres> {
     async fn registry_scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
         let timeout = self.config.database_pool_acquire_timeout;
         let schema = org.effective_schema();
-        let path =
-            TenantSearchPath::open(&self.registry, schema, FallThrough::OpenPool, timeout).await?;
-        let opts = (*self.registry.connect_options())
+        let registry = self.pg_registry(&org.slug)?;
+        let path = TenantSearchPath::open(registry, schema, FallThrough::OpenPool, timeout).await?;
+        let opts = (*registry.connect_options())
             .clone()
             .options([("search_path", path.startup_option()?)]);
         Ok(PgPoolOptions::new()
@@ -2088,9 +2113,11 @@ impl TenantPools<sqlx::Postgres> {
         let name = self
             .database_name
             .get_or_try_init(|| async {
+                let registry = self.pg_registry("registry")?;
                 sqlx::query_scalar::<_, String>("SELECT current_database()::text")
-                    .fetch_one(&self.registry)
+                    .fetch_one(registry)
                     .await
+                    .map_err(TenancyError::from)
             })
             .await?;
         Ok(name.as_str())
@@ -2134,16 +2161,17 @@ impl TenantPools<sqlx::Postgres> {
         let Some(role) = self.tenant_role(schema).await? else {
             return Ok(None);
         };
-        let unchecked = TenantSearchPath::resolve(&self.registry, schema).await?;
+        let registry = self.pg_registry(schema)?;
+        let unchecked = TenantSearchPath::resolve(registry, schema).await?;
         let extensions = &unchecked.path.schemas[1..];
-        super::schema_role::ensure(&self.registry, &role, schema, extensions).await?;
+        super::schema_role::ensure(registry, &role, schema, extensions).await?;
         Ok(Some(role.name))
     }
 
     /// Drop `schema`'s role, if one exists; for a schema that is gone.
     pub(crate) async fn drop_tenant_role(&self, schema: &str) -> Result<(), TenancyError> {
         let name = super::schema_role::role_name(self.database_name().await?, schema);
-        super::schema_role::drop_role(&self.registry, &name).await
+        super::schema_role::drop_role(self.pg_registry(schema)?, &name).await
     }
 }
 
@@ -2701,98 +2729,6 @@ mod ensure_sqlite_creates_tests {
         assert_eq!(&*out, "postgres://u@h/db");
         let out = ensure_sqlite_creates("mysql://u@h/db");
         assert_eq!(&*out, "mysql://u@h/db");
-    }
-}
-
-/// A connection scoped to a tenant. Generic over the backend
-/// (`DB = sqlx::Postgres` default — keeps existing call sites
-/// compiling). For schema mode the connection comes from a per-tenant
-/// pool with `search_path` set, and reset on drop (PG-only);
-/// for database mode it comes from the tenant's dedicated pool.
-///
-/// Implements `Deref` to the inner [`sqlx::pool::PoolConnection`] for
-/// use as a sqlx executor.
-pub struct TenantConn<DB: Database = DefaultTenantDb> {
-    /// `Option` only so [`Drop`] can move the connection into the
-    /// reset task. It is `Some` for the whole observable lifetime.
-    inner: Option<sqlx::pool::PoolConnection<DB>>,
-    schema: Option<String>,
-    /// Session-state teardown, installed only by the schema-mode
-    /// branch of [`TenantPools::acquire`]. `None` means "this
-    /// connection carries no per-tenant session state" — the
-    /// database-mode and non-PG paths, which need no reset.
-    reset: Option<ResetFn<DB>>,
-}
-
-/// Undo whatever session state the acquire path installed, then let the
-/// connection fall back to its pool. Takes ownership so the pool cannot
-/// hand the connection to anyone else until the reset has landed.
-type ResetFn<DB> = fn(
-    sqlx::pool::PoolConnection<DB>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-
-impl<DB: Database> TenantConn<DB> {
-    /// A database-mode connection. Per-tenant pools carry no session
-    /// state, so there is nothing to reset on drop.
-    pub(crate) fn database(conn: sqlx::pool::PoolConnection<DB>) -> Self {
-        Self {
-            inner: Some(conn),
-            schema: None,
-            reset: None,
-        }
-    }
-
-    /// `Some(schema)` for schema-mode connections, `None` for
-    /// database-mode. Useful for diagnostics / logging.
-    #[must_use]
-    pub fn schema(&self) -> Option<&str> {
-        self.schema.as_deref()
-    }
-}
-
-impl<DB: Database> std::ops::Deref for TenantConn<DB> {
-    type Target = sqlx::pool::PoolConnection<DB>;
-    fn deref(&self) -> &Self::Target {
-        self.inner.as_ref().expect("connection taken only on drop")
-    }
-}
-
-impl<DB: Database> std::ops::DerefMut for TenantConn<DB> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.inner.as_mut().expect("connection taken only on drop")
-    }
-}
-
-/// A handler may run its own session-level `SET search_path` on a
-/// schema-mode connection. sqlx does not reset session state on
-/// release — it only pings — so without this the connection goes back
-/// to the pool still pointing where the handler left it, and the next
-/// request silently inherits it.
-///
-/// The reset runs in a spawned task because `Drop` cannot be async, but
-/// it is not racy: the task owns the `PoolConnection`, so the pool
-/// cannot hand it out again until the reset has completed and the task
-/// drops it.
-///
-/// The one residual case is a reset task cancelled by a runtime that is
-/// shutting down. That is benign in practice — the pool is being torn
-/// down with the runtime, so there is no later borrower to leak to.
-impl<DB: Database> Drop for TenantConn<DB> {
-    fn drop(&mut self) {
-        let (Some(reset), Some(mut conn)) = (self.reset, self.inner.take()) else {
-            return;
-        };
-        // No runtime (a sync teardown, or the runtime is already gone)
-        // means nothing can run the reset. Fail **closed**: mark the
-        // connection to be closed on drop rather than returned, so a
-        // connection with a handler's `search_path` can never rejoin
-        // its pool. Losing one connection is cheap; handing the next
-        // borrower another tenant's `search_path` is a cross-tenant read.
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            conn.close_on_drop();
-            return;
-        };
-        handle.spawn(reset(conn));
     }
 }
 

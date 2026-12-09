@@ -236,7 +236,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     .unwrap();
 
     // Authenticate on the tenant's schema-scoped pool.
-    let org = lookup_org(pools.registry(), &slug).await;
+    let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let auth = authenticate_user_pool(&scoped, &user, "hunter2")
         .await
@@ -326,7 +326,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     // After: create-tenant refuses a schema that exists (#2394).
     create_users_in_schema(&pool, &slug).await;
 
-    let org = lookup_org(pools.registry(), &slug).await;
+    let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
     let scoped = pools.scoped_pool(&org).await.unwrap();
     // Operator's exact username + password — should NOT authenticate
     // as a tenant user (the hard wall).

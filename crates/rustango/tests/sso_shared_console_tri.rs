@@ -2,14 +2,14 @@
 
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
-use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
-use rustango::tenancy::{Operator, TenantPoolInvalidator, TenantPools};
+use rustango::tenancy::{Operator, TenantPools};
 use rustango::testkit::sso_check::SharedSsoProvider;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
@@ -48,25 +48,30 @@ struct Console {
     cookie: String,
 }
 
-fn invalidator(pool: &Pool) -> Arc<dyn TenantPoolInvalidator> {
+/// A console on `pool`'s backend.
+fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+        Pool::Postgres(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+            secret,
+        ),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
+        Pool::Mysql(p) => {
+            OperatorConsole::new(Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())), secret)
+        }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+        Pool::Sqlite(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+            secret,
+        ),
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     }
 }
 
 async fn console(pool: &Pool) -> Console {
-    let app = OperatorConsole::new(
-        invalidator(pool),
-        rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![5u8; 32]),
-    )
-    .router();
+    let app = console_on(pool, SessionSecret::from_bytes(vec![5u8; 32])).router();
     let mut op = Operator::new(
         unique("op"),
         rustango::tenancy::password::hash(PASSWORD).unwrap(),

@@ -827,7 +827,7 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
                 .into(),
         ));
     }
-    crate::tenancy::schema_role::check_can_create_roles(pools.registry()).await?;
+    crate::tenancy::schema_role::check_can_create_roles(pools.pg_registry("registry")?).await?;
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Schema))
         .fetch_on(pools.registry())

@@ -1141,7 +1141,10 @@ fn refuse_registry_database<DB: TenantDb>(
     else {
         return Ok(());
     };
-    if same_pg_database(tenant, &pg.registry().connect_options()) {
+    let Some(registry) = pg.registry().as_postgres() else {
+        return Ok(());
+    };
+    if same_pg_database(tenant, &registry.connect_options()) {
         return Err(TenancyError::Validation(
             "refusing to drop this tenant's database — it is the registry's own".into(),
         ));

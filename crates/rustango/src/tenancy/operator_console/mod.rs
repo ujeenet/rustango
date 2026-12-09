@@ -481,8 +481,8 @@ impl OperatorConsole {
     /// `secret`. It edits org config (display name, host pattern, port,
     /// path prefix, active flag, `database_url`); `pools` evicts a cached
     /// pool when `database_url` changes, so a fixed URL needs no redeploy.
-    pub fn new(
-        pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
+    pub fn new<DB: crate::tenancy::TenantDb>(
+        pools: Arc<TenantPools<DB>>,
         secret: SessionSecret,
     ) -> Self {
         Self {

@@ -23,6 +23,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The operator console is built with one builder, `OperatorConsole::new(pools, secret)` plus `.read_only()`, `.provisioner(p)`, `.impersonation(..)` and `.brand_storage(s)`; the registry comes from the pools.
 - `TenantPools` has one accessor per need, each refusing a tenant in maintenance: `registry()`, `scoped_pool(org)` (now a `sql::Pool` on every backend), `acquire(org)` and `ddl_pool(org)`. `acquire` used to skip the maintenance check.
 - `TenantPools::url_template` and a backend check on database-mode tenants: an org whose `backend_kind` is not the pools' backend is refused with `BackendMismatch`.
+- `TenantPools::with_registry` keeps the registry on any backend (a Postgres registry with SQLite tenants), and `&mut TenantConn` runs the ORM's `_on` calls on MySQL and SQLite.
 - The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
 - Before the 1.0 freeze, more public structs and every struct variant of the error and migration-event enums are `#[non_exhaustive]`; the M2M managers' fields are private. UPGRADING lists each type and its constructor.
 - Engine v1 internals, the per-ledger migrate functions, the internal `Dialect` methods and the derive plumbing in `rustango::sql` are `#[doc(hidden)]`, outside the semver promise. `auth::passkey::verify` is hidden too. `TenantPoolInvalidator` and `TenantProvisioner` are sealed; `OrgGeneration` is crate-private.

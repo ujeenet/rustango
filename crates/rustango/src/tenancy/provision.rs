@@ -2210,7 +2210,12 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
             })?;
         // Name checks and the clash test live with the other schema checks.
         let timeout = pg_pools.pool_config().database_pool_acquire_timeout;
-        if crate::tenancy::pools::create_tenant_schema(pg_pools.registry(), schema, timeout).await?
+        if crate::tenancy::pools::create_tenant_schema(
+            pg_pools.pg_registry(schema.as_str())?,
+            schema,
+            timeout,
+        )
+        .await?
         {
             // Before migrate creates tables, so default privileges cover them.
             if let Err(e) = pg_pools.ensure_tenant_role(schema.as_str()).await {
@@ -2243,10 +2248,10 @@ pub(crate) async fn release_schema<DB: TenantDb>(pools: &TenantPools<DB>, schema
     {
         let sql = schema.drop_sql(super::SchemaDrop::Restrict);
         let schema = schema.as_str();
-        if let Err(e) = crate::sql::audited::query(sql)
-            .execute(pg_pools.registry())
-            .await
-        {
+        let Ok(registry) = pg_pools.pg_registry(schema) else {
+            return;
+        };
+        if let Err(e) = crate::sql::audited::query(sql).execute(registry).await {
             tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema");
         } else if let Err(e) = pg_pools.drop_tenant_role(schema).await {
             tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema's role");

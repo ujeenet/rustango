@@ -291,7 +291,8 @@ MySQL et SQLite (comme le fait `sized` plus haut). `DB::into_pool(p)` transforme
 pool d'un tenant, `pools.acquire(&org)` tient une de ses connexions et
 `pools.ddl_pool(&org)` peut modifier ses tables ; les trois refusent un tenant en
 maintenance. Un tenant en mode base sans `database_url` ouvre l'URL de
-`TenantPools::url_template`, `{slug}` remplacé par son slug.
+`TenantPools::url_template`, `{slug}` remplacé par son slug. `TenantPools::<DB>::with_registry(pool)`
+prend un registre sur un autre backend que les tenants, comme des tenants SQLite listés dans Postgres.
 
 ## Migrations
 

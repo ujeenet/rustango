@@ -2,7 +2,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
-use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::Router;
 use rustango::auth::totp::{self, TotpSecret};
 use rustango::sql::{sqlx, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::tenancy::{Operator, OperatorTotp, TenantPoolInvalidator, TenantPools};
+use rustango::tenancy::{Operator, OperatorTotp, TenantPools};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -42,14 +42,23 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}{n}")
 }
 
-fn invalidator(pool: &Pool) -> Arc<dyn TenantPoolInvalidator> {
+/// A console on `pool`'s backend.
+fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+        Pool::Postgres(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+            secret,
+        ),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
+        Pool::Mysql(p) => {
+            OperatorConsole::new(Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())), secret)
+        }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+        Pool::Sqlite(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+            secret,
+        ),
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     }
@@ -60,11 +69,7 @@ fn app(pool: &Pool, require: bool) -> Router {
     if require {
         std::env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
     }
-    let app = OperatorConsole::new(
-        invalidator(pool),
-        rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![6u8; 32]),
-    )
-    .router();
+    let app = console_on(pool, SessionSecret::from_bytes(vec![6u8; 32])).router();
     std::env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
     app
 }

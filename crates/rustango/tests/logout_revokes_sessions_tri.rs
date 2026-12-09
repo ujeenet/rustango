@@ -18,7 +18,7 @@ use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator,
-    SubdomainResolver, TenantPoolInvalidator, TenantPools,
+    SubdomainResolver, TenantPools,
 };
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
@@ -500,16 +500,10 @@ async fn tenancy(pool: &Pool) -> Tenancy {
     };
     // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
-    let console_pools: Arc<dyn TenantPoolInvalidator> = match &console_pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
+    // Any backend's registry, as `with_registry` allows; the tenants are SQLite's.
+    let console_pools = Arc::new(TenantPools::<sqlx::Sqlite>::with_registry(
+        console_pool.clone(),
+    ));
     let console = OperatorConsole::new(console_pools, op_secret.clone())
         .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
             dir.path().join("brand"),

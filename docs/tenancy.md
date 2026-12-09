@@ -317,7 +317,8 @@ into a `rustango::sql::Pool`. `pools.scoped_pool(&org)` returns a tenant's
 pool, `pools.acquire(&org)` holds one of its connections and `pools.ddl_pool(&org)`
 can change its tables; all three refuse a tenant in maintenance. A database
 tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
-replaced by its slug.
+replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
+another backend than the tenants, such as SQLite tenants listed in Postgres.
 
 ## Migrations
 

@@ -147,6 +147,22 @@ impl PoolConn {
         }
     }
 
+    /// `conn`, checked out of the pool `pool` names.
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
+    pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
+        Self {
+            conn,
+            pool,
+            temps: Held::default(),
+        }
+    }
+
+    /// The driver connection and its pool.
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
+    pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
+        (self.conn, self.pool)
+    }
+
     /// The pool this connection was checked out of.
     pub(crate) fn pool_id(&self) -> &crate::sql::PoolId {
         &self.pool
@@ -1246,3 +1262,145 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
         })
     }
 }
+
+// A held tenant connection, so `fetch_on(&mut conn)` works on MySQL and SQLite too.
+macro_rules! tenant_conn_executor {
+    ($feature:literal, $db:ty, $rows:ident, $exec:ident, $variant:ident, $dialect:path) => {
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl sealed::Reusable for &mut crate::sql::tenant_conn::TenantConn<$db> {}
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl ReusableExecutor for &mut crate::sql::tenant_conn::TenantConn<$db> {
+            type Exec<'a>
+                = &'a mut crate::sql::tenant_conn::TenantConn<$db>
+            where
+                Self: 'a;
+
+            fn again(&mut self) -> &mut crate::sql::tenant_conn::TenantConn<$db> {
+                self
+            }
+        }
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {}
+        #[cfg(all(feature = "tenancy", feature = $feature))]
+        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {
+            fn dialect(&self) -> &'static dyn Dialect {
+                $dialect
+            }
+
+            fetch_rows_or_count!(me => &mut *me);
+
+            fn fetch_rows<'e, 'q: 'e, U, F>(
+                self,
+                sql: &'q str,
+                params: crate::sql::BindParams,
+                decode: F,
+            ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
+            where
+                'c: 'e,
+                U: Send + 'e,
+                F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
+            {
+                $rows(&mut ***self, &NO_TEMPS, sql, params, decode)
+            }
+
+            fn execute_rows<'e, 'q: 'e>(
+                self,
+                sql: &'q str,
+                params: crate::sql::BindParams,
+            ) -> BoxFuture<'e, Result<u64, ExecError>>
+            where
+                'c: 'e,
+            {
+                $exec(&mut ***self, &NO_TEMPS, sql, params)
+            }
+
+            fn runs_plans(&self) -> bool {
+                true
+            }
+
+            fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+            where
+                'c: 'e,
+            {
+                Box::pin(async move {
+                    let pool = self.pool_id().clone();
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let n = super::run_delete_plan_tx(&mut tx, plan).await?;
+                    tx.commit().await?;
+                    Ok(n)
+                })
+            }
+
+            fn run_batches<'e>(
+                self,
+                stmts: Vec<crate::sql::CompiledStatement>,
+            ) -> BoxFuture<'e, Result<u64, ExecError>>
+            where
+                'c: 'e,
+                Self: 'e,
+            {
+                Box::pin(async move {
+                    if let [stmt] = stmts.as_slice() {
+                        return super::write_on(self, &stmt.sql, stmt.params.clone()).await;
+                    }
+                    let pool = self.pool_id().clone();
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let n = super::execute_batches_tx(&mut tx, stmts).await?;
+                    tx.commit().await?;
+                    Ok(n)
+                })
+            }
+
+            fn insert_returning<'e>(
+                self,
+                query: InsertQuery,
+            ) -> BoxFuture<'e, Result<InsertReturningPool, ExecError>>
+            where
+                'c: 'e,
+                Self: 'e,
+            {
+                Box::pin(async move {
+                    let pool = self.pool_id().clone();
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let row = super::insert_returning_cow_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
+                    tx.commit().await?;
+                    Ok(row)
+                })
+            }
+
+            fn bulk_insert<'e>(
+                self,
+                query: BulkInsertQuery,
+            ) -> BoxFuture<'e, Result<Vec<InsertReturningPool>, ExecError>>
+            where
+                'c: 'e,
+                Self: 'e,
+            {
+                Box::pin(async move {
+                    let pool = self.pool_id().clone();
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let rows = super::bulk_insert_rows_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
+                    tx.commit().await?;
+                    Ok(rows)
+                })
+            }
+        }
+    };
+}
+
+tenant_conn_executor!(
+    "mysql",
+    sqlx::MySql,
+    my_rows,
+    my_exec,
+    Mysql,
+    crate::sql::mysql::DIALECT
+);
+tenant_conn_executor!(
+    "sqlite",
+    sqlx::Sqlite,
+    sq_rows,
+    sq_exec,
+    Sqlite,
+    crate::sql::sqlite::DIALECT
+);

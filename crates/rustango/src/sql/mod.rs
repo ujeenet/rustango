@@ -43,6 +43,8 @@ mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
+#[cfg(feature = "tenancy")]
+pub(crate) mod tenant_conn;
 // The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
 mod macros;
 #[doc(hidden)]

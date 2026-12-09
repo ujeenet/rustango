@@ -289,7 +289,8 @@ ein `rustango::sql::Pool`. `pools.scoped_pool(&org)` gibt den Pool eines Tenants
 zurück, `pools.acquire(&org)` hält eine seiner Verbindungen und `pools.ddl_pool(&org)`
 darf seine Tabellen ändern; alle drei verweigern einen Tenant in Wartung. Ein
 Datenbank-Tenant ohne `database_url` öffnet die URL aus `TenantPools::url_template`,
-`{slug}` durch seinen Slug ersetzt.
+`{slug}` durch seinen Slug ersetzt. `TenantPools::<DB>::with_registry(pool)` nimmt eine
+Registry auf einem anderen Backend als die Tenants, etwa SQLite-Tenants in Postgres.
 
 ## Migrationen
 
