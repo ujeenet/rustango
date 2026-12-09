@@ -4,10 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Fixed
-
-- `#[derive(ViewSet)]` with `permissions(...)` compiles in the app's crate again; it built `ViewSetPerms` with a struct literal, which its `#[non_exhaustive]` forbids outside rustango.
-
 ### Added
 
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
@@ -18,7 +14,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `#[derive(ViewSet)]` with `permissions(...)` compiles in the app's crate again; it built `ViewSetPerms` with a struct literal, which its `#[non_exhaustive]` forbids outside rustango.
 - `admin_demo`'s committed system chain matches the framework models again; CI now fails when a fresh-DB migrate writes into the `admin_demo` or `showcase` tree.
+- `check --deploy` collation advice says the pool's `utf8mb4_unicode_ci` connection collation only types literals and the database default decides `=` and `unique`; the MySQL docs say so too.
+- A SQLite pool that times out opening its file is diagnosed as a busy or locked file (naming `database.pool_acquire_timeout_secs`), not "nothing is listening".
 
 ## [0.90.0] — 2026-12-05
 

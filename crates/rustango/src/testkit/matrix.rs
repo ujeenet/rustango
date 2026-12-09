@@ -624,7 +624,9 @@ pub async fn sqlite_file_pool() -> Pool {
     }
 
     let url = format!("sqlite://{}?mode=rwc", path.display());
-    Pool::connect(&url)
+    // A loaded CI disk can stall the first open past the 5 s default; the
+    // pool's `busy_timeout` is 5 s too, so a lock stall would read as a pool timeout.
+    Pool::connect_diagnosed(&url, std::time::Duration::from_secs(30))
         .await
         .unwrap_or_else(|e| panic!("file-backed SQLite at {url}: {e}"))
 }

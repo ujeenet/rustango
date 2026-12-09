@@ -2239,6 +2239,14 @@ fn ci_and_bin_collations_warn() {
     assert!(collation_warning("utf8mb4_bin").is_some());
 }
 
+/// The advice must say why it differs from the pool's `utf8mb4_unicode_ci`.
+#[test]
+fn collation_advice_names_the_connection_collation() {
+    let w = collation_warning("utf8mb4_0900_ai_ci").unwrap();
+    assert!(w.contains("connection collation"), "{w}");
+    assert!(w.contains("utf8mb4_0900_as_cs"), "{w}");
+}
+
 /// SQLite compares byte-wise, so there is nothing to read or warn about.
 #[cfg(feature = "sqlite")]
 #[tokio::test]

@@ -44,8 +44,11 @@ pub(super) fn time_zone_warning(converted: Option<&str>) -> Option<String> {
 }
 
 pub(super) fn collation_warning(collation: &str) -> Option<String> {
+    // The pool's connection collation (`utf8mb4_unicode_ci`) only types literals; a column's
+    // own collation, inherited from the database, decides `=` and `unique`.
     const FIX: &str = "create the database with `COLLATE utf8mb4_0900_as_cs` \
-                       (see the MySQL section of docs/getting-started.md)";
+                       (columns inherit it; the pool's connection collation does not change \
+                       that; see the MySQL section of docs/getting-started.md)";
     if collation.ends_with("_ci") {
         Some(format!(
             "database default collation `{collation}` ignores case: `=` and `unique` on \
