@@ -737,11 +737,10 @@ required-features = ["sqlite", "admin", "runserver"]
 # Multi-tenant SQLite demo — wires `TenantContext<Sqlite>` with a URL
 # template for per-tenant SQLite databases. Pairs with the
 # `database_pools_sqlite_*_live.rs` tests.
-# Also requires postgres for the operator_console types it imports.
 [[example]]
 name              = "sqlite_tenant_demo"
 path              = "examples/sqlite_tenant_demo.rs"
-required-features = ["sqlite", "tenancy", "runtime", "postgres"]
+required-features = ["sqlite", "tenancy", "runtime"]
 
 # Row copies on read paths; in-memory SQLite.
 [[bench]]

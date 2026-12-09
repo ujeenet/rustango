@@ -11,7 +11,7 @@
 //!
 //! ```bash
 //! cargo run --example sqlite_tenant_demo \
-//!     --features=admin,postgres,runserver,tenancy,sqlite,template_views
+//!     --features=runtime,tenancy,sqlite
 //! curl -H "Host: acme.localhost" http://localhost:8090/whoami
 //! # → acme: 1 post(s)
 //! curl -H "Host: beta.localhost" http://localhost:8090/whoami
