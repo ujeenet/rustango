@@ -4,6 +4,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import cfg from '../scripts/config.cjs';
 import * as db from './db';
+import { passwordLeaks } from './leak';
 import { journey, save, startJourney } from './journey';
 
 const sqlite = cfg.backend === 'sqlite';
@@ -28,7 +29,10 @@ async function signIn(page: Page) {
 }
 
 async function expectNoServerPassword(page: Page) {
-  if (!sqlite) expect(await page.content()).not.toContain(cfg.server.password);
+  if (sqlite) return;
+  // The signed-out login page cannot hold the password: it shows which words are common.
+  const baseline = await (await page.request.get('/login')).text();
+  expect(passwordLeaks(await page.content(), cfg.server.password, baseline)).toEqual([]);
 }
 
 function serverRow(page: Page, name: string) {

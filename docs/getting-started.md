@@ -156,7 +156,8 @@ The collation matters too. Columns inherit the database default, and MySQL's own
 `/about` and a `unique` column refuses `Hero` next to `hero`, unlike PostgreSQL
 and SQLite. `utf8mb4_0900_as_cs` compares like they do. Avoid a `_bin` collation:
 the driver cannot read its text columns as `String`. `manage check --deploy` warns
-about both.
+about both. The pool's own connection collation (`utf8mb4_unicode_ci`) only
+applies to literals: a column's collation decides `=` and `unique`.
 
 ---
 
