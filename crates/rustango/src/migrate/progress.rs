@@ -41,12 +41,14 @@ pub enum MigrationEvent {
     /// The pending set is known. Emitted once, before any migration
     /// runs, so a watcher can size a progress bar. Also emitted when
     /// `total` is 0 and nothing else will follow.
+    #[non_exhaustive]
     Planned {
         /// How many migrations will be attempted.
         total: usize,
     },
 
     /// About to apply this migration.
+    #[non_exhaustive]
     Started {
         /// File stem, e.g. `0002_add_bio_to_author`.
         name: String,
@@ -56,6 +58,7 @@ pub enum MigrationEvent {
     },
 
     /// This migration is done, and the run continues.
+    #[non_exhaustive]
     Finished {
         name: String,
         index: usize,
@@ -70,6 +73,7 @@ pub enum MigrationEvent {
 
     /// This migration failed. A chain is ordered, so the runner stops
     /// here and no further events follow.
+    #[non_exhaustive]
     Failed {
         name: String,
         index: usize,
@@ -92,6 +96,7 @@ pub enum Outcome {
 
     /// Ran, but skipped the operations for tables that already
     /// existed. The listed tables were left exactly as they were.
+    #[non_exhaustive]
     RanPartial {
         /// Tables whose operations were skipped because they were
         /// already present.

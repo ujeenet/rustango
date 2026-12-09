@@ -50,10 +50,7 @@ fn table_snap(table: &str) -> TableSnapshot {
 }
 
 fn snapshot_of(tables: &[&str]) -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: tables.iter().map(|t| table_snap(t)).collect(),
-        ..Default::default()
-    }
+    SchemaSnapshot::new(tables.iter().map(|t| table_snap(t)).collect())
 }
 
 /// A migration creating `tables`, optionally declaring a `replaces` list.

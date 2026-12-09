@@ -46,10 +46,7 @@ fn post_table() -> TableSnapshot {
 }
 
 fn snapshot_with(tables: Vec<TableSnapshot>) -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables,
-        ..Default::default()
-    }
+    SchemaSnapshot::new(tables)
 }
 
 // ---------- empty dir → 0001_initial ----------

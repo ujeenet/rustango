@@ -40,6 +40,7 @@ pub(crate) fn in_system_chain(schema: &ModelSchema, scope: crate::core::ModelSco
 /// A snapshot of every registered model, ordered by table name.
 /// Stored format: frozen engine v1, with every `*Snapshot` type it holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SchemaSnapshot {
     pub tables: Vec<TableSnapshot>,
     /// Junction tables from `ModelSchema::m2m`, sorted by `through`.
@@ -64,6 +65,7 @@ pub struct SchemaSnapshot {
 
 /// Snapshot of one Postgres `EXCLUDE` constraint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct ExclusionSnapshot {
     pub name: String,
     pub table: String,
@@ -76,6 +78,7 @@ pub struct ExclusionSnapshot {
 
 /// Snapshot of one table-level CHECK constraint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct CheckSnapshot {
     pub name: String,
     pub table: String,
@@ -84,6 +87,7 @@ pub struct CheckSnapshot {
 
 /// Snapshot of one `CREATE INDEX` declaration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct IndexSnapshot {
     pub name: String,
     pub table: String,
@@ -104,6 +108,22 @@ pub struct IndexSnapshot {
     pub include: Vec<String>,
 }
 
+impl IndexSnapshot {
+    /// A plain (non-unique, btree) index `name` on `table(columns)`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, table: impl Into<String>, columns: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            table: table.into(),
+            columns,
+            unique: false,
+            method: default_index_method(),
+            where_clause: None,
+            include: Vec::new(),
+        }
+    }
+}
+
 fn default_index_method() -> String {
     "btree".to_owned()
 }
@@ -113,6 +133,7 @@ fn default_index_method() -> String {
 /// Equality and order ignore which end is the source: a mirrored
 /// declaration is the same table, and a flip must not rebuild it (#2000).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct M2MTableSnapshot {
     /// Junction table name, such as `"post_tags"`.
     pub through: String,
@@ -178,6 +199,7 @@ pub struct TableSnapshot {
 /// Serialized [`crate::core::CompositeFkRelation`], stored per table
 /// in [`TableSnapshot`] in declaration order.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct CompositeFkSnapshot {
     /// Relation name, a free-form Rust identifier.
     pub name: String,
@@ -190,6 +212,7 @@ pub struct CompositeFkSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct FieldSnapshot {
     pub name: String,
     pub column: String,
@@ -234,6 +257,7 @@ fn is_false(v: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RelationSnapshot {
     /// `"fk"` or `"o2o"`.
     pub kind: String,
@@ -306,6 +330,15 @@ pub(crate) fn one_owner_per_table<'a>(
 }
 
 impl SchemaSnapshot {
+    /// A snapshot of `tables` with no junction tables, indexes or constraints.
+    #[must_use]
+    pub fn new(tables: Vec<TableSnapshot>) -> Self {
+        Self {
+            tables,
+            ..Self::default()
+        }
+    }
+
     /// Capture every model registered in the binary's `inventory`.
     ///
     /// `#[rustango(view)]` models are left out. The operator owns

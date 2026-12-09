@@ -487,10 +487,7 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
             forward: vec![Operation::Schema(SchemaChange::CreateTable(
                 table.name.clone(),
             ))],
-            snapshot: SchemaSnapshot {
-                tables: vec![table],
-                ..Default::default()
-            },
+            snapshot: SchemaSnapshot::new(vec![table]),
         };
         rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
     }

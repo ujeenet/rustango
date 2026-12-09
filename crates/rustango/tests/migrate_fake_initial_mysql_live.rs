@@ -43,10 +43,7 @@ fn snapshot_with_table(table: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![t],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![t])
 }
 
 fn write_dir(m: &Migration) -> PathBuf {
@@ -202,10 +199,7 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
         scope: migrate::MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: SchemaSnapshot {
-            tables: vec![table_snap(&t_have), table_snap(&t_missing)],
-            ..Default::default()
-        },
+        snapshot: SchemaSnapshot::new(vec![table_snap(&t_have), table_snap(&t_missing)]),
         forward: vec![
             Operation::Schema(SchemaChange::CreateTable(t_have.clone())),
             Operation::Schema(SchemaChange::CreateTable(t_missing.clone())),

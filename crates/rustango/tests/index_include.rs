@@ -96,13 +96,7 @@ fn diff_emits_create_index_with_include() {
     use rustango::migrate::snapshot::SchemaSnapshot;
 
     let schema = <Post as rustango::core::Model>::SCHEMA;
-    let prev = SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    };
+    let prev = SchemaSnapshot::new(vec![]);
     let current = SchemaSnapshot::from_models(&[schema]);
     let changes = detect_changes(&prev, &current);
 

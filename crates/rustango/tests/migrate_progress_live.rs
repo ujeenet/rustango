@@ -52,10 +52,7 @@ mod scenarios {
                 .unwrap()
             })
             .collect();
-        SchemaSnapshot {
-            tables: ts,
-            ..Default::default()
-        }
+        SchemaSnapshot::new(ts)
     }
 
     /// A migration that creates `table`, carrying the cumulative
@@ -105,8 +102,10 @@ mod scenarios {
             self.events()
                 .iter()
                 .map(|e| match e {
-                    MigrationEvent::Planned { total } => format!("planned:{total}"),
-                    MigrationEvent::Started { name, index, total } => {
+                    MigrationEvent::Planned { total, .. } => format!("planned:{total}"),
+                    MigrationEvent::Started {
+                        name, index, total, ..
+                    } => {
                         format!("start:{name}:{index}/{total}")
                     }
                     MigrationEvent::Finished {

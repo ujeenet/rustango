@@ -41,10 +41,7 @@ fn mig(name: &str, tables: &[String], replaces: &[String]) -> Migration {
         scope: migrate::MigrationScope::default(),
         replaces: replaces.to_vec(),
         merges: Vec::new(),
-        snapshot: SchemaSnapshot {
-            tables: tables.iter().map(|t| table_snap(t)).collect(),
-            ..Default::default()
-        },
+        snapshot: SchemaSnapshot::new(tables.iter().map(|t| table_snap(t)).collect()),
         forward: tables
             .iter()
             .map(|t| Operation::Schema(SchemaChange::CreateTable(t.clone())))

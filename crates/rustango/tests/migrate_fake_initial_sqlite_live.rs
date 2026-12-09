@@ -43,10 +43,7 @@ fn snapshot_with_table(table: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![t],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![t])
 }
 
 fn snapshot_with_tables(tables: &[&str]) -> SchemaSnapshot {
@@ -63,10 +60,7 @@ fn snapshot_with_tables(tables: &[&str]) -> SchemaSnapshot {
             .unwrap()
         })
         .collect();
-    SchemaSnapshot {
-        tables: ts,
-        ..Default::default()
-    }
+    SchemaSnapshot::new(ts)
 }
 
 fn mig(name: &str, snapshot: SchemaSnapshot, forward: Vec<Operation>) -> Migration {

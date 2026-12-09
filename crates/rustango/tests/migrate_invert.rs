@@ -3,13 +3,7 @@
 use rustango::migrate::{invert, DataOp, Operation, SchemaChange, SchemaSnapshot, TableSnapshot};
 
 fn empty() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 fn user_table() -> TableSnapshot {
@@ -47,10 +41,7 @@ fn invert_create_table_yields_drop_table() {
 fn invert_drop_table_yields_create_table_when_in_prev() {
     // Inverting a DropTable requires the table to be in `prev`, since
     // the runner needs to render CREATE TABLE for the inverted op.
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let forward = vec![Operation::Schema(SchemaChange::DropTable("user".into()))];
     let out = invert(&forward, &prev).unwrap();
     assert_eq!(
@@ -90,10 +81,7 @@ fn invert_add_column_yields_drop_column() {
 fn invert_drop_column_yields_add_column_using_prev_metadata() {
     // To recreate a dropped column, the column must exist in `prev`
     // so the runner can pull its type/nullability when rendering.
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let forward = vec![Operation::Schema(SchemaChange::DropColumn {
         table: "user".into(),
         column: "name".into(),
@@ -120,10 +108,7 @@ fn invert_drop_column_missing_table_in_prev_is_error() {
 
 #[test]
 fn invert_drop_column_missing_column_in_prev_is_error() {
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     // user has `id` and `name`, NOT `phantom`.
     let forward = vec![Operation::Schema(SchemaChange::DropColumn {
         table: "user".into(),
@@ -185,10 +170,7 @@ fn invert_data_with_reversible_true_but_no_reverse_sql_is_error() {
 
 #[test]
 fn invert_walks_forward_in_reverse_order() {
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let forward = vec![
         Operation::Schema(SchemaChange::AddColumn {
             table: "user".into(),
@@ -409,10 +391,7 @@ fn invert_add_composite_fk_yields_drop_composite_fk() {
 
 #[test]
 fn invert_drop_composite_fk_recovers_metadata_from_prev() {
-    let prev = SchemaSnapshot {
-        tables: vec![pair_table_with_composite_fk()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![pair_table_with_composite_fk()]);
     let forward = vec![Operation::Schema(SchemaChange::DropCompositeFk {
         table: "pair".into(),
         name: "pair_left_right_fkey".into(),
