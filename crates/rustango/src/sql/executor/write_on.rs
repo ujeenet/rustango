@@ -31,7 +31,7 @@ async fn insert_cow_on<'c, E: SqlExecutor<'c>>(
     query: Cow<'_, InsertQuery>,
 ) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = executor.dialect().compile_insert_cow(query)?;
+    let stmt = executor.render(|d| d.compile_insert_cow(query))?;
     write_on(executor, &stmt.sql, stmt.params).await.map(drop)
 }
 
@@ -61,7 +61,7 @@ pub async fn update_on<'c, E: SqlExecutor<'c>>(
     query: &UpdateQuery,
 ) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = executor.dialect().compile_update(query)?;
+    let stmt = executor.render(|d| d.compile_update(query))?;
     write_on(executor, &stmt.sql, stmt.params).await
 }
 
@@ -75,7 +75,7 @@ pub async fn delete_on<'c, E: SqlExecutor<'c>>(
     executor: E,
     query: &DeleteQuery,
 ) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(executor.dialect(), query)?;
+    let plan = executor.render(|d| crate::sql::compile_delete_plan(d, query))?;
     if plan.is_one_statement() {
         return write_on(executor, &plan.owner.sql, plan.owner.params).await;
     }

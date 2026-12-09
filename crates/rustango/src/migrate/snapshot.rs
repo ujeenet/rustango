@@ -172,6 +172,10 @@ pub struct TableSnapshot {
     /// Table comment from `db_table_comment = "..."`; absent in older snapshots.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub db_table_comment: Option<String>,
+    /// The logical `schema = "…"` of a table in another database. The
+    /// runner resolves it per tenant; absent for every other table.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub schema: Option<String>,
 }
 
 /// Serialized [`crate::core::CompositeFkRelation`], stored per table
@@ -879,6 +883,7 @@ impl TableSnapshot {
             fields,
             composite_fks,
             db_table_comment: s.db_table_comment.map(str::to_owned),
+            schema: s.table_schema.map(str::to_owned),
         }
     }
 

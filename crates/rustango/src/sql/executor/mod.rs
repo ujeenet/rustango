@@ -391,8 +391,8 @@ where
         exec: E,
     ) -> Result<Page<T>, ExecError> {
         let select = self.compile()?;
-        let stmt = paginated_statement(exec.dialect(), &select)?;
-        let count = total_statement(exec.dialect(), &select)?;
+        let stmt = exec.render(|d| paginated_statement(d, &select))?;
+        let count = exec.render(|d| total_statement(d, &select))?;
         let (rows, total) = exec
             .fetch_rows_or_count(stmt, count, |row| match row {
                 #[cfg(feature = "postgres")]
@@ -503,7 +503,7 @@ where
     E: SqlExecutor<'c>,
 {
     let stmt =
-        annotate_count_statement(executor.dialect(), parent_qs, child_table, child_fk_column)?;
+        executor.render(|d| annotate_count_statement(d, parent_qs, child_table, child_fk_column))?;
     run_on(executor, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(r) => counted::<P, _>(r),
@@ -616,7 +616,7 @@ impl<T: Model + Send> UpdateBuilder<T> {
         refuse_audited::<T>("`execute_on` cannot audit; use `execute_pool`")?;
         let query = self.compile()?;
         query.validate()?;
-        let stmt = executor.dialect().compile_update(&query)?;
+        let stmt = executor.render(|d| d.compile_update(&query))?;
         write_on(executor, &stmt.sql, stmt.params).await
     }
 }
@@ -723,7 +723,7 @@ use super::{BindParams, CompiledStatement, Pool};
 /// [`ExecError`] if the query is invalid or the driver rejects it.
 pub async fn insert_pool(pool: &Pool, query: &InsertQuery) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_insert(query)?;
+    let stmt = pool.render(|d| d.compile_insert(query))?;
     write_on(pool, &stmt.sql, stmt.params).await?;
     Ok(())
 }
@@ -750,7 +750,7 @@ pub async fn insert_or_ignore(pool: &Pool, query: &InsertQuery) -> Result<bool, 
 /// [`insert_or_ignore`] outside an `atomic` block.
 async fn insert_or_ignore_alone(pool: &Pool, query: &InsertQuery) -> Result<bool, ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_insert(query)?;
+    let stmt = pool.render(|d| d.compile_insert(query))?;
     match pool {
         // A skip reports one affected row here too (CLIENT_FOUND_ROWS),
         // so read the insert id the conflict clause sets instead.
@@ -782,7 +782,7 @@ pub(crate) async fn insert_or_ignore_tx(
         ..query.clone()
     };
     query.validate()?;
-    let stmt = tx.dialect().compile_insert(&query)?;
+    let stmt = tx.render(|d| d.compile_insert(&query))?;
     #[cfg(feature = "mysql")]
     #[allow(irrefutable_let_patterns)]
     {
@@ -937,16 +937,19 @@ async fn insert_returning_alone(
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
-            let row = pg_insert_returning(pg, query).await?;
+            let names = crate::sql::schema_alias::for_pool(pool);
+            let row = pg_insert_returning(pg, query, Some(names)).await?;
             Ok(InsertReturningPool::PgRow(row))
         }
         #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => insert_mysql_auto_id(my, query).await,
+        Pool::Mysql(my) => {
+            insert_mysql_auto_id(my, query, Some(crate::sql::schema_alias::for_pool(pool))).await
+        }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             // SQLite 3.35+ has `INSERT … RETURNING`, so this mirrors
             // the Postgres path.
-            let stmt = pool.dialect().compile_insert_cow(query)?;
+            let stmt = pool.render(|d| d.compile_insert_cow(query))?;
             let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                 sqlx::query(&stmt.sql);
             let q = bind_sqlite(q, stmt.params)?;
@@ -988,6 +991,7 @@ impl ::core::fmt::Debug for InsertReturningPool {
 async fn insert_mysql_auto_id<'c, E>(
     exec: E,
     query: Cow<'_, InsertQuery>,
+    names: Option<crate::sql::SchemaNames>,
 ) -> Result<InsertReturningPool, ExecError>
 where
     E: sqlx::Executor<'c, Database = sqlx::MySql>,
@@ -1005,7 +1009,9 @@ where
             column: pk.column,
         });
     }
-    let stmt = super::mysql::DIALECT.compile_insert_auto_id(query)?;
+    let stmt = crate::sql::schema_alias::render_in(names, || {
+        super::mysql::DIALECT.compile_insert_auto_id(query)
+    })?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         sqlx::query(&stmt.sql);
     let q = bind_my(q, stmt.params)?;
@@ -1116,7 +1122,7 @@ async fn sqlite_stored_column(
     field: &'static crate::core::FieldSchema,
 ) -> Result<Vec<SqlValue>, ExecError> {
     let query = query.clone().projection(vec![field.column]);
-    let stmt = pool.dialect().compile_select(&query)?;
+    let stmt = pool.render(|d| d.compile_select(&query))?;
     run_on(pool, &stmt.sql, stmt.params, |row| match row {
         RowRef::Sqlite(r) => sqlite_uuid_key(r, field.column),
         #[allow(unreachable_patterns)]
@@ -1216,7 +1222,7 @@ pub(crate) async fn stored_keys(
 /// [`ExecError`] if the query is invalid or the driver rejects it.
 pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_update(query)?;
+    let stmt = pool.render(|d| d.compile_update(query))?;
     write_on(pool, &stmt.sql, stmt.params).await
 }
 
@@ -1225,7 +1231,7 @@ pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecEr
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
 pub async fn delete_pool(pool: &Pool, query: &DeleteQuery) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(pool.dialect(), query)?;
+    let plan = pool.render(|d| crate::sql::compile_delete_plan(d, query))?;
     delete_plan_pool(pool, plan).await
 }
 
@@ -1244,7 +1250,7 @@ pub async fn __rustango_delete_all_or_none(
     }
     let plans = queries
         .iter()
-        .map(|q| crate::sql::compile_delete_plan(pool.dialect(), q))
+        .map(|q| pool.render(|d| crate::sql::compile_delete_plan(d, q)))
         .collect::<Result<Vec<_>, _>>()?;
     atomic(pool, move |tx| {
         Box::pin(async move {
@@ -1326,7 +1332,7 @@ pub async fn bulk_insert_pool(pool: &Pool, query: &BulkInsertQuery) -> Result<()
     // Keep every `pool.dialect()` a temporary: it yields `&dyn Dialect`,
     // which is not `Sync`, so holding one across an `.await` would make
     // this future non-Send.
-    let stmts = compile_bulk_insert_batches(pool.dialect(), Cow::Borrowed(query))?;
+    let stmts = pool.render(|d| compile_bulk_insert_batches(d, Cow::Borrowed(query)))?;
     execute_all_or_none(pool, stmts).await.map(drop)
 }
 
@@ -1444,7 +1450,7 @@ pub async fn bulk_update_on<'c, E: SqlExecutor<'c>>(
     if query.rows.is_empty() {
         return Ok(0);
     }
-    let stmts = compile_bulk_update_batches(exec.dialect(), Cow::Borrowed(query), usize::MAX)?;
+    let stmts = exec.render(|d| compile_bulk_update_batches(d, Cow::Borrowed(query), usize::MAX))?;
     exec.run_batches(stmts).await
 }
 
@@ -1701,7 +1707,7 @@ async fn execute_tx(tx: &mut PoolTx<'_>, sql: &str, binds: BindParams) -> Result
 /// As [`insert_pool`].
 pub async fn insert_tx(tx: &mut PoolTx<'_>, query: &InsertQuery) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = tx.dialect().compile_insert(query)?;
+    let stmt = tx.render(|d| d.compile_insert(query))?;
     execute_tx(tx, &stmt.sql, stmt.params).await?;
     Ok(())
 }
@@ -1730,17 +1736,20 @@ pub(crate) async fn insert_returning_cow_tx(
             if query.returning.is_empty() {
                 return Err(ExecError::EmptyReturning);
             }
+            let names = Some(PoolTx::schema_names(tx));
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
-                    let row = pg_insert_returning(&mut **t, query).await?;
+                    let row = pg_insert_returning(&mut **t, query, names).await?;
                     Ok(InsertReturningPool::PgRow(row))
                 }
                 #[cfg(feature = "mysql")]
-                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, query).await,
+                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, query, names).await,
                 #[cfg(feature = "sqlite")]
                 TxConn::Sqlite(t) => {
-                    let stmt = super::sqlite::DIALECT.compile_insert_cow(query)?;
+                    let stmt = crate::sql::schema_alias::render_in(names, || {
+                        super::sqlite::DIALECT.compile_insert_cow(query)
+                    })?;
                     let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> =
                         sqlx::query(&stmt.sql);
                     let q = bind_sqlite(q, stmt.params)?;
@@ -1792,7 +1801,7 @@ pub(crate) async fn bulk_insert_rows_tx(
     query: Cow<'_, BulkInsertQuery>,
 ) -> Result<Vec<InsertReturningPool>, ExecError> {
     if query.returning.is_empty() {
-        let stmts = compile_bulk_insert_batches(tx.dialect(), query)?;
+        let stmts = tx.render(|d| compile_bulk_insert_batches(d, query))?;
         execute_batches_tx(tx, stmts).await?;
         return Ok(Vec::new());
     }
@@ -1805,7 +1814,7 @@ pub(crate) async fn bulk_insert_rows_tx(
         });
     }
     let mut out = Vec::with_capacity(query.rows.len());
-    let stmts = compile_bulk_insert_batches(tx.dialect(), query)?;
+    let stmts = tx.render(|d| compile_bulk_insert_batches(d, query))?;
     for stmt in stmts {
         crate::test_assertions::query_counter::bump();
         match &mut tx.conn {
@@ -1838,7 +1847,7 @@ pub(crate) async fn bulk_insert_rows_tx(
 /// As [`update_pool`].
 pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = tx.dialect().compile_update(query)?;
+    let stmt = tx.render(|d| d.compile_update(query))?;
     execute_tx(tx, &stmt.sql, stmt.params).await
 }
 
@@ -1847,7 +1856,7 @@ pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, 
 /// # Errors
 /// As [`delete_pool`].
 pub async fn delete_tx(tx: &mut PoolTx<'_>, query: &DeleteQuery) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(tx.dialect(), query)?;
+    let plan = tx.render(|d| crate::sql::compile_delete_plan(d, query))?;
     run_delete_plan_tx(tx, plan).await
 }
 
@@ -1913,7 +1922,7 @@ pub(crate) async fn truncate_tx(
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
     for link in crate::sql::m2m::generic_m2m_truncate_links(table) {
-        let stmt = tx.dialect().compile_delete(&link)?;
+        let stmt = tx.render(|d| d.compile_delete(&link))?;
         execute_tx(tx, &stmt.sql, stmt.params).await?;
     }
     let referencing = match mode {
@@ -2004,7 +2013,7 @@ async fn run_truncate(
 /// # Errors
 /// As [`bulk_insert_pool`].
 pub async fn bulk_insert_tx(tx: &mut PoolTx<'_>, query: &BulkInsertQuery) -> Result<(), ExecError> {
-    let stmts = compile_bulk_insert_batches(tx.dialect(), Cow::Borrowed(query))?;
+    let stmts = tx.render(|d| compile_bulk_insert_batches(d, Cow::Borrowed(query)))?;
     execute_batches_tx(tx, stmts).await.map(drop)
 }
 
@@ -2037,7 +2046,7 @@ pub(crate) async fn count_rows_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &CountQuery,
 ) -> Result<i64, ExecError> {
-    let stmt = exec.dialect().compile_count(query)?;
+    let stmt = exec.render(|d| d.compile_count(query))?;
     count_stmt_on(exec, stmt).await
 }
 
@@ -2064,6 +2073,26 @@ pub(crate) async fn count_stmt_on<'c, E: SqlExecutor<'c>>(
     })
     .await?;
     Ok(counts.first().copied().ok_or(sqlx::Error::RowNotFound)?)
+}
+
+/// The first column of `row` as an optional string.
+pub(crate) fn first_opt_string(row: RowRef<'_>) -> Result<Option<String>, sqlx::Error> {
+    fn cell<R>(row: &R) -> Result<Option<String>, sqlx::Error>
+    where
+        R: sqlx::Row,
+        usize: sqlx::ColumnIndex<R>,
+        Option<String>: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    {
+        row.try_get(0)
+    }
+    match row {
+        #[cfg(feature = "postgres")]
+        RowRef::Postgres(r) => cell(r),
+        #[cfg(feature = "mysql")]
+        RowRef::Mysql(r) => cell(r),
+        #[cfg(feature = "sqlite")]
+        RowRef::Sqlite(r) => cell(r),
+    }
 }
 
 /// Run one statement on `exec`, decoding row by row, refused on an
@@ -2117,7 +2146,7 @@ pub async fn select_rows_pool<T>(pool: &Pool, query: &SelectQuery) -> Result<Vec
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.dialect().compile_select(query)?;
+    let stmt = pool.render(|d| d.compile_select(query))?;
     run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
@@ -2166,7 +2195,7 @@ pub async fn fetch_aggregate_pool<T>(
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.dialect().compile_aggregate(query)?;
+    let stmt = pool.render(|d| d.compile_aggregate(query))?;
     run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
@@ -2355,7 +2384,7 @@ where
     R: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send,
 {
     // The inner SELECT keeps WHERE / JOINs / LIMIT; the outer orders by bucket.
-    let stmt = crate::sql::compile_date_buckets(exec.dialect(), inner, column, bucket, descending)?;
+    let stmt = exec.render(|d| crate::sql::compile_date_buckets(d, inner, column, bucket, descending))?;
     run_on(exec, &stmt.sql, stmt.params, from_row).await
 }
 
@@ -2546,7 +2575,7 @@ where
     U: Send,
     T: DecodeModel,
 {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     // Each JOIN target is stitched from the same row, once per FK chain
     // (from its leaf alias). No joins: plain decode.
     let leaves = select_related_leaves(&query.select_related);

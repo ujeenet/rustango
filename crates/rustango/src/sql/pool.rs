@@ -130,6 +130,11 @@ impl PoolId {
         self.key() == other.key()
     }
 
+    /// The pool itself.
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.0
+    }
+
     /// `true` when `pool` is a clone of this one.
     pub(crate) fn is(&self, pool: &Pool) -> bool {
         self.key() == key_of(pool)
@@ -472,6 +477,12 @@ impl Pool {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(p) => p.close().await,
         }
+    }
+
+    /// Compile with this pool's schema names (`schema = "…"`).
+    pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        super::schema_alias::render_on(self, || f(d))
     }
 
     /// The [`Dialect`] for this pool's backend. Use it to ask about
@@ -1459,6 +1470,12 @@ pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     scopes.retain(|(w, _)| w.strong_count() > 0);
     scopes.push((std::sync::Arc::downgrade(&opts), schema.to_owned()));
+}
+
+/// The schema `pool` was tagged with (a schema-mode tenant), if any.
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_schema_tag(pool: &sqlx::PgPool) -> Option<String> {
+    schema_scope(&pool.connect_options())
 }
 
 /// The schema `opts`' pool was tagged with, if any.

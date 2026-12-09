@@ -1551,7 +1551,7 @@ impl MediaManager {
         use crate::core::{DeleteQuery, Filter, Model as _, Op, SqlValue, WhereExpr};
         // Without the media row lock two PG sets under READ COMMITTED keep both inserts.
         let lock = crate::sql::m2m::source_lock(Media::SCHEMA, &SqlValue::I64(media_id))
-            .map(|q| self.pool.dialect().compile_select(&q))
+            .map(|q| self.pool.render(|d| d.compile_select(&q)))
             .transpose()
             .map_err(|e| media_err_from_exec(e.into()))?;
         let delete = DeleteQuery::new(

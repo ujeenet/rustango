@@ -58,6 +58,11 @@ pub enum SqlError {
     #[error("INSERT requires at least one column")]
     EmptyInsert,
 
+    /// A model's `schema` has no physical name here: see
+    /// [`crate::sql::SchemaNames::physical`].
+    #[error(transparent)]
+    SchemaAlias(#[from] super::schema_alias::SchemaAliasError),
+
     /// `InsertQuery.columns.len() != InsertQuery.values.len()`.
     #[error("INSERT columns ({columns}) and values ({values}) length mismatch")]
     InsertShapeMismatch { columns: usize, values: usize },
@@ -807,5 +812,11 @@ mod refusal_tests {
             .await
             .unwrap_err();
         assert_eq!(ExecError::Driver(err).refusal(), Some(Refusal::ForeignKey));
+    }
+}
+
+impl From<super::schema_alias::SchemaAliasError> for ExecError {
+    fn from(e: super::schema_alias::SchemaAliasError) -> Self {
+        Self::Sql(SqlError::SchemaAlias(e))
     }
 }

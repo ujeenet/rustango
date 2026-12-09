@@ -67,6 +67,10 @@ pub(super) struct Sql<'d> {
     pub outer_reach: Option<usize>,
     /// Reused for labels built from parts, so each skips an allocation.
     scratch: String,
+    /// Physical names for `schema = "…"`, read on the first one written.
+    names: Option<super::SchemaNames>,
+    /// The first schema name that had no physical name; `finish` fails on it.
+    alias_error: Option<super::SchemaAliasError>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -151,6 +155,8 @@ impl<'d> Sql<'d> {
             derive_dml_target: None,
             outer_reach: None,
             scratch: String::new(),
+            names: None,
+            alias_error: None,
         }
     }
 
@@ -173,6 +179,8 @@ impl<'d> Sql<'d> {
             derive_dml_target: None,
             outer_reach: None,
             scratch: String::new(),
+            names: None,
+            alias_error: None,
         }
     }
 
@@ -265,7 +273,19 @@ impl<'d> Sql<'d> {
     /// its bare name, so `<table>.<column>` references stay as they are.
     pub(super) fn write_table_name(&mut self, schema: Option<&str>, name: &str) {
         if let Some(schema) = schema {
-            self.write_ident(schema);
+            let names = self
+                .names
+                .get_or_insert_with(super::schema_alias::current_names);
+            match names.physical(schema) {
+                Ok(physical) => {
+                    let physical = physical.to_owned();
+                    self.write_ident(&physical);
+                }
+                Err(e) => {
+                    self.alias_error.get_or_insert(e);
+                    self.write_ident(schema);
+                }
+            }
             self.sql.push('.');
         }
         self.write_ident(name);
@@ -381,6 +401,9 @@ impl<'d> Sql<'d> {
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
     pub(super) fn finish(mut self) -> Result<CompiledStatement, SqlError> {
+        if let Some(e) = self.alias_error.take() {
+            return Err(e.into());
+        }
         let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?;
         if self.group_concat {
             // A statement-level hint: it covers the GROUP_CONCAT in any block.

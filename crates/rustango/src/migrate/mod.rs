@@ -28,6 +28,7 @@ pub mod make;
 pub mod manage;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
+mod places;
 pub mod progress;
 mod rebuild;
 mod runner;

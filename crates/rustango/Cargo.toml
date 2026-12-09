@@ -507,6 +507,8 @@ tenancy = [
     "_tower",
     # `migrate-tenant-storage` kills pg_dump when interrupted.
     "tokio/process",
+    # Per-tenant names for `schema = "…"`.
+    "dep:regex",
 ]
 
 # `#[rustango::main]` runserver shim (slice 9.0 / 0.8.2). Pulls in
@@ -550,6 +552,8 @@ uuid         = { workspace = true }
 
 # `config` feature dep — optional.
 toml = { workspace = true, optional = true }
+# `[tenancy.schema_aliases] pattern`.
+regex = { version = "1.10", optional = true, default-features = false, features = ["std", "unicode-perl"] }
 serde_path_to_error = { workspace = true, optional = true }
 serde_ignored = { workspace = true, optional = true }
 

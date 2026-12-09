@@ -108,7 +108,7 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
     run_on(
         exec,
@@ -140,7 +140,7 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &AggregateQuery,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_aggregate(query)?;
+    let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
     run_on(
         exec,
@@ -168,7 +168,7 @@ pub(crate) async fn fetch_values_list_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
     run_on(
         exec,
@@ -667,7 +667,7 @@ pub(crate) async fn fetch_values_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<U>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     run_on(exec, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(r) => decode_flat(r),
@@ -693,7 +693,7 @@ where
     K: FlatScalar,
     V: FlatScalar,
 {
-    let stmt = pool.dialect().compile_select(query)?;
+    let stmt = pool.render(|d| d.compile_select(query))?;
     run_on(pool, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(r) => decode_pair(r),
@@ -921,7 +921,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// [`ExecError::Sql`] from the dialect's writer.
     pub fn to_sql(self, pool: &Pool) -> Result<String, ExecError> {
         let q = self.compile()?;
-        let stmt = pool.dialect().compile_select(&q)?;
+        let stmt = pool.render(|d| d.compile_select(&q))?;
         Ok(stmt.sql)
     }
 
@@ -1065,7 +1065,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::to_sql`].
     pub fn to_compiled(self, pool: &Pool) -> Result<crate::sql::CompiledStatement, ExecError> {
         let q = self.compile()?;
-        let stmt = pool.dialect().compile_select(&q)?;
+        let stmt = pool.render(|d| d.compile_select(&q))?;
         Ok(stmt)
     }
 }

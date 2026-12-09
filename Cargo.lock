@@ -2291,6 +2291,7 @@ dependencies = [
  "password-hash",
  "rand 0.8.8",
  "redis",
+ "regex",
  "reqwest",
  "ring",
  "rpassword",
