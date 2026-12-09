@@ -8,9 +8,10 @@
 mod scratch_db;
 
 use rustango::auth::signed_cookie::SessionSecret;
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::sqlx::{self, PgPool};
-use rustango::tenancy::{Org, TenantPools, TenantPoolsConfig};
+use rustango::tenancy::{TenantPools, TenantPoolsConfig};
 use scratch_db::ScratchDb;
 
 struct Env {

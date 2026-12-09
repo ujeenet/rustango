@@ -14,9 +14,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustango::cache::{BoxedCache, CacheScope, DatabaseCache};
+use rustango::core::tenant::{BackendKind, Org, StorageMode, TenantSlug};
 use rustango::sql::Pool;
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-use rustango::tenancy::{BackendKind, Org, StorageMode, TenantPools, TenantSlug};
+use rustango::tenancy::TenantPools;
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

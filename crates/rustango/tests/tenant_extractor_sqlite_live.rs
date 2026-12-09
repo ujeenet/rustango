@@ -17,10 +17,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::extractors::{Tenant, TenantContext};
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt;
 

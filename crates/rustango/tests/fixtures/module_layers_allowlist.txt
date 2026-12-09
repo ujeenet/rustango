@@ -27,4 +27,3 @@ auth::principal -> mcp: an agent principal reads McpAgent
 auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer
 auth::flows -> tenancy: the Tenant extractor's backend bound is tenancy's TenantDb
-migrate -> manage::migrate: hidden alias for the old migrate::manage path, removed at 1.0.0

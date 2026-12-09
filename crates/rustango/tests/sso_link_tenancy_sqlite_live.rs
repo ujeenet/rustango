@@ -11,13 +11,15 @@ use axum::http::{header, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rustango::auth::sso::{LinkSource, SsoProvider};
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::tenant_console::{
     decode, encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, Org,
-    PathPrefixResolver, SubdomainResolver, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, PathPrefixResolver,
+    SubdomainResolver, TenantPools,
 };
 use tower::ServiceExt as _;
 

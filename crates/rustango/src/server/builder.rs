@@ -1825,7 +1825,8 @@ fn resolve_span_redact(
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod resolver_tests {
     use super::*;
-    use crate::tenancy::{Org, OrgResolver as _};
+    use crate::core::tenant::Org;
+    use crate::tenancy::OrgResolver as _;
 
     /// A SQLite registry holding org `acme`, and its URL.
     pub(crate) async fn registry() -> (tempfile::TempDir, sqlx::SqlitePool, String) {

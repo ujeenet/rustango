@@ -1,7 +1,7 @@
 //! Which database a URL or pool lands on, read from the server or the
 //! file itself, so a host alias, a link or a mount cannot hide a twin.
 
-use super::BackendKind;
+use crate::core::tenant::BackendKind;
 
 /// An existing file: `(dev, ino)` on unix; elsewhere its canonical path,
 /// case-folded (see [`folded_canonical`]).

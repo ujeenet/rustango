@@ -5,13 +5,12 @@
 
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
-use rustango::tenancy::{
-    add_host, BackendKind, HostError, Org, OrgHost, StorageMode, TenancyError, TenantPools,
-};
+use rustango::tenancy::{add_host, HostError, OrgHost, TenancyError, TenantPools};
 use rustango::tri_dialect_test;
 
 async fn setup(pool: &Pool) {

@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, UpdaterPool as _};
 use rustango::tenancy::operator_console::router_with_provisioning;
@@ -15,8 +17,7 @@ use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
 use rustango::tenancy::tenant_console::{SessionSecret, COOKIE_NAME};
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, ChainResolver, FirstAdminHandover, Org, SubdomainResolver,
-    TenantPools, User,
+    admin::TenantAdminBuilder, ChainResolver, FirstAdminHandover, SubdomainResolver, TenantPools,
 };
 use tower::ServiceExt;
 

@@ -12,10 +12,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
 use rustango::auth::login_field::LoginField;
+use rustango::auth::user::User;
+use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tenancy::{find_login_user, login_key, TenantSlug, User};
+use rustango::tenancy::{find_login_user, login_key};
 use rustango::tri_dialect_test;
 
 /// The sign-in field, the throttle and the hash queue are process-global.

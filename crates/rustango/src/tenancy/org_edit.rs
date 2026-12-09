@@ -21,11 +21,12 @@
 //! in testing, because the stale read only shows up on another request.
 //! So both surfaces call [`apply`] rather than each remembering.
 
+use crate::core::tenant::Org;
 use crate::core::{Column as _, Model as _};
 use crate::sql::{FetcherPool as _, Pool};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_host::{claim_routing, ClaimError, ClaimKey, Claimant};
-use crate::tenancy::{Org, SecretsResolver as _, TenantSecrets};
+use crate::tenancy::{SecretsResolver as _, TenantSecrets};
 
 /// Which fields an edit touches. `None` means "leave alone" — distinct
 /// from `Some("")`, which clears an optional column.

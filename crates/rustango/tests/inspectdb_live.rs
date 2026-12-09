@@ -71,7 +71,7 @@ async fn fresh_fixture(pool: &sqlx::PgPool) {
 
 /// Run `inspectdb` end-to-end and assert the emitted code carries
 /// every attribute we expect for the fixture's columns. Goes
-/// through `migrate::manage::run` (the same dispatcher the CLI
+/// through `manage::migrate::run` (the same dispatcher the CLI
 /// uses) rather than calling the inspectdb function directly, so
 /// the verb wiring is validated too.
 #[tokio::test]

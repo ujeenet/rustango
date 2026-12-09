@@ -1137,7 +1137,7 @@ mod tests {
         let bin = SINGLE_TENANT_MANAGE_BIN;
         assert!(bin.contains("rustango::manage::Cli::new()"), "{bin}");
         assert!(!bin.contains("env::var("), "{bin}");
-        assert!(!bin.contains("migrate::manage::run"), "{bin}");
+        assert!(!bin.contains("manage::migrate::run"), "{bin}");
     }
 
     #[test]

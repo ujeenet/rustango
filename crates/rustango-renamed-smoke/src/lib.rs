@@ -144,7 +144,7 @@ mod gated {
         #[cfg(feature = "serializer")]
         #[test]
         fn serializer_resolves_through_renamed_dep() {
-            use orm::serializer::ModelSerializer;
+            use orm::api::serializer::ModelSerializer;
             let demo = RenamedDemo {
                 id: Auto::Set(7),
                 name: "ada".into(),

@@ -27,13 +27,14 @@ use axum::Router;
 use rustango::auth::session_store::Session;
 use rustango::cache::page::CachePageLayer;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
+use rustango::core::tenant::{Org, RequestTenant, TenantPathPrefix, TenantSlug};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::rate_limit::KeyBy;
 use rustango::middleware::rate_limit_cache::{CacheRateLimitLayer, CacheRateLimitRouterExt as _};
 use rustango::sql::sqlx;
 use rustango::tenancy::extractors::TenantScope;
 use rustango::tenancy::TenantDb;
-use rustango::tenancy::{Org, RequestTenant, TenantPathPrefix, TenantPools, TenantSlug};
+use rustango::tenancy::TenantPools;
 use tower::ServiceExt as _;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

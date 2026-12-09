@@ -43,8 +43,9 @@ use crate::tenancy::extractors::MountedTenantContext;
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
 use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
-use super::{Org, TenancyError};
+use super::TenancyError;
 use crate::auth::permissions;
+use crate::core::tenant::Org;
 
 // ------------------------------------------------------------------ AuthenticatedUser
 
@@ -172,14 +173,14 @@ async fn auth_middleware(
         Err(resp) => return resp,
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
-    let Some(tenant) = super::TenantSlug::of(&org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
         tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
     // An outer layer already bound another tenant: never mix the two.
     if parts
         .extensions
-        .get::<super::TenantSlug>()
+        .get::<crate::core::tenant::TenantSlug>()
         .is_some_and(|t| *t != tenant)
     {
         return ApiError::forbidden("tenant mismatch").into_response();

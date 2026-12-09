@@ -123,7 +123,7 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
     // database-mode tenant may not use the registry's own database (#2320).
     let opts = tenancy::manage::api::CreateTenantOpts::default()
         .with_host_pattern(Some(format!("{slug}.app.test")))
-        .with_mode(tenancy::StorageMode::Schema);
+        .with_mode(rustango::core::tenant::StorageMode::Schema);
     let org = tenancy::manage::api::create_tenant_if_missing(
         &pools_for_init,
         &registry_url,

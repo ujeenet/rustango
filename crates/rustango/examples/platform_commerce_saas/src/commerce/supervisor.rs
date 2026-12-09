@@ -27,9 +27,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use rustango::core::tenant::Org;
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::{DefaultTenantDb, Org, TenantPools};
+use rustango::tenancy::{DefaultTenantDb, TenantPools};
 
 use super::jobs;
 

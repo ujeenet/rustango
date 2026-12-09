@@ -1,6 +1,6 @@
 //! Additional hostnames a tenant answers on.
 //!
-//! [`Org::host_pattern`](super::Org) holds the tenant's base host, the
+//! [`Org::host_pattern`](crate::core::tenant::Org) holds the tenant's base host, the
 //! one `create-tenant` writes. This table holds the extra hosts added
 //! later, so one tenant can serve several domains.
 //!
@@ -153,8 +153,8 @@ use crate::sql::{FetcherPool as _, Pool};
 /// # Errors
 /// Driver / query failures.
 pub async fn list_for_org(registry: &Pool, org_slug: &str) -> Result<Vec<TenantHost>, HostError> {
-    let Some(org) = super::Org::objects()
-        .where_(super::Org::slug.eq(org_slug.to_owned()))
+    let Some(org) = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
         .first(registry)
         .await?
     else {
@@ -200,8 +200,8 @@ pub async fn add_host(
     if host.eq_ignore_ascii_case(apex.strip_suffix('.').unwrap_or(apex)) {
         return Err(HostError::IsApex(host));
     }
-    let Some(org) = super::Org::objects()
-        .where_(super::Org::slug.eq(org_slug.to_owned()))
+    let Some(org) = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
         .first(registry)
         .await?
     else {
@@ -229,8 +229,8 @@ pub(crate) async fn host_claimed(
     // `rustango_orgs.host_pattern`, so both tables are checked.
     // `iexact`: a row stored before hosts were lowercased still clashes,
     // and only MySQL's collation would catch it with `=`.
-    let base: Vec<super::Org> = super::Org::objects()
-        .where_(super::Org::host_pattern.iexact(host))
+    let base: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::host_pattern.iexact(host))
         .fetch(registry)
         .await?;
     if other_org(&base, except_org) {
@@ -251,7 +251,7 @@ pub(crate) enum Claimant<'a> {
     /// An existing tenant.
     Base(i64),
     /// A tenant inserted in the claim's transaction.
-    NewOrg(&'a mut super::Org),
+    NewOrg(&'a mut crate::core::tenant::Org),
 }
 
 /// A held extra-host claim: commit `tx`; `row` is the new host.
@@ -565,11 +565,14 @@ async fn held_elsewhere(
 ) -> Result<bool, crate::sql::ExecError> {
     use crate::sql::FetcherTx as _;
     let filter = match key {
-        ClaimKey::Host(h) => super::Org::host_pattern.iexact(h.clone()),
-        ClaimKey::PathPrefix(p) => super::Org::path_prefix.iexact(p.clone()),
-        ClaimKey::Port(n) => super::Org::port.eq(Some(*n)),
+        ClaimKey::Host(h) => crate::core::tenant::Org::host_pattern.iexact(h.clone()),
+        ClaimKey::PathPrefix(p) => crate::core::tenant::Org::path_prefix.iexact(p.clone()),
+        ClaimKey::Port(n) => crate::core::tenant::Org::port.eq(Some(*n)),
     };
-    let orgs: Vec<super::Org> = super::Org::objects().where_(filter).fetch_tx(tx).await?;
+    let orgs: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(filter)
+        .fetch_tx(tx)
+        .await?;
     if other_org(&orgs, except) {
         return Ok(true);
     }
@@ -593,7 +596,7 @@ async fn held_elsewhere(
 /// Returns the new row's id.
 pub(crate) async fn insert_org(
     registry: &Pool,
-    org: &mut super::Org,
+    org: &mut crate::core::tenant::Org,
 ) -> Result<i64, super::TenancyError> {
     let keys = routing_keys(org);
     if keys.is_empty() {
@@ -608,7 +611,7 @@ pub(crate) async fn insert_org(
 }
 
 /// The routing values `org` holds alone.
-pub(crate) fn routing_keys(org: &super::Org) -> Vec<ClaimKey> {
+pub(crate) fn routing_keys(org: &crate::core::tenant::Org) -> Vec<ClaimKey> {
     let host = org.host_pattern.clone().map(ClaimKey::Host);
     let prefix = org.path_prefix.clone().map(ClaimKey::PathPrefix);
     let port = org.port.map(ClaimKey::Port);
@@ -624,8 +627,8 @@ pub(crate) async fn prefix_claimed(
     prefix: &str,
     except_org: Option<i64>,
 ) -> Result<bool, crate::sql::ExecError> {
-    let rows: Vec<super::Org> = super::Org::objects()
-        .where_(super::Org::path_prefix.iexact(prefix))
+    let rows: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::path_prefix.iexact(prefix))
         .fetch(registry)
         .await?;
     Ok(other_org(&rows, except_org))
@@ -640,8 +643,8 @@ pub(crate) async fn port_claimed(
     port: i32,
     except_org: Option<i64>,
 ) -> Result<bool, crate::sql::ExecError> {
-    let rows: Vec<super::Org> = super::Org::objects()
-        .where_(super::Org::port.eq(Some(port)))
+    let rows: Vec<crate::core::tenant::Org> = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::port.eq(Some(port)))
         .fetch(registry)
         .await?;
     Ok(other_org(&rows, except_org))
@@ -657,22 +660,24 @@ pub(crate) async fn schema_claimed(
     schema: &str,
     except_org: Option<i64>,
 ) -> Result<bool, crate::sql::ExecError> {
-    let matching = super::Org::objects().where_(
-        super::Org::schema_name
+    let matching = crate::core::tenant::Org::objects().where_(
+        crate::core::tenant::Org::schema_name
             .eq(Some(schema.to_owned()))
-            .or(super::Org::slug.eq(schema.to_owned())),
+            .or(crate::core::tenant::Org::slug.eq(schema.to_owned())),
     );
-    let (mut rows, bad) = super::Org::fetch_reporting(matching, registry).await?;
+    let (mut rows, bad) = crate::core::tenant::Org::fetch_reporting(matching, registry).await?;
     // Its mode is unknown, so it may own the schema: refuse rather than share.
     if bad.iter().any(|b| except_org != Some(b.id)) {
         return Ok(true);
     }
     // Exact, and through the one rule: MySQL's `=` ignores case.
-    rows.retain(|o| o.storage_mode == super::StorageMode::Schema && o.effective_schema() == schema);
+    rows.retain(|o| {
+        o.storage_mode == crate::core::tenant::StorageMode::Schema && o.effective_schema() == schema
+    });
     Ok(other_org(&rows, except_org))
 }
 
-fn other_org(rows: &[super::Org], except_org: Option<i64>) -> bool {
+fn other_org(rows: &[crate::core::tenant::Org], except_org: Option<i64>) -> bool {
     rows.iter()
         .any(|o| except_org.is_none() || o.id.get().copied() != except_org)
 }
@@ -687,8 +692,8 @@ fn other_org(rows: &[super::Org], except_org: Option<i64>) -> bool {
 /// when no extra row matches.
 pub async fn remove_host(registry: &Pool, org_slug: &str, hostname: &str) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = super::Org::objects()
-        .where_(super::Org::slug.eq(org_slug.to_owned()))
+    let Some(org) = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
         .first(registry)
         .await?
     else {
@@ -724,8 +729,8 @@ pub async fn set_host_enabled(
     enabled: bool,
 ) -> Result<(), HostError> {
     let host = normalize_hostname(hostname)?;
-    let Some(org) = super::Org::objects()
-        .where_(super::Org::slug.eq(org_slug.to_owned()))
+    let Some(org) = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(org_slug.to_owned()))
         .first(registry)
         .await?
     else {
@@ -932,7 +937,7 @@ mod tests {
 /// `table`, so the next request sees the row the write committed.
 pub(crate) fn routing_written(table: &str) {
     use crate::core::Model as _;
-    if table == super::Org::SCHEMA.table {
+    if table == crate::core::tenant::Org::SCHEMA.table {
         super::invalidate_org_cache();
     } else if table == OrgHost::SCHEMA.table {
         super::invalidate_host_cache();
@@ -979,7 +984,7 @@ impl AdminClaims {
             SqlValue::String(s) if !s.trim().is_empty() => Some(s.clone()),
             _ => None,
         };
-        if table == <super::Org as crate::core::Model>::SCHEMA.table {
+        if table == <crate::core::tenant::Org as crate::core::Model>::SCHEMA.table {
             let mut keys = Vec::new();
             for (column, value) in values.iter_mut() {
                 let key = match *column {

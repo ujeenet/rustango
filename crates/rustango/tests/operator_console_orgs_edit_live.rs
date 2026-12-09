@@ -24,12 +24,13 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
     operator_console::{router_with_pools, SessionSecret},
-    Org, StorageMode, TenantPools,
+    TenantPools,
 };
 use tower::ServiceExt;
 

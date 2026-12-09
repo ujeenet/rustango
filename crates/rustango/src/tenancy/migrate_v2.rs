@@ -246,15 +246,15 @@ async fn target_with<DB: TenantDb>(
 /// The tenant's own login at `url` when `m` is another one; `None` when
 /// they are the same login (the documented gap) or the backend has no logins.
 fn other_login(url: &str, m: &MigratorLogin) -> Result<Option<String>, TenancyError> {
-    let tenant: Option<String> = match super::BackendKind::of_url(url) {
+    let tenant: Option<String> = match crate::core::tenant::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
-        Some(super::BackendKind::MySql) => Some(
+        Some(crate::core::tenant::BackendKind::MySql) => Some(
             url.parse::<sqlx::mysql::MySqlConnectOptions>()?
                 .get_username()
                 .to_owned(),
         ),
         #[cfg(feature = "postgres")]
-        Some(super::BackendKind::Postgres) => Some(
+        Some(crate::core::tenant::BackendKind::Postgres) => Some(
             url.parse::<sqlx::postgres::PgConnectOptions>()?
                 .get_username()
                 .to_owned(),
@@ -274,9 +274,9 @@ async fn connect_step(
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
     let _ = (login, timeout);
-    match super::BackendKind::of_url(url) {
+    match crate::core::tenant::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
-        Some(super::BackendKind::MySql) => {
+        Some(crate::core::tenant::BackendKind::MySql) => {
             let mut opts = crate::sql::mysql_connect_options(url)?;
             if let Some(m) = login {
                 opts = opts.username(&m.user).password(&m.password);
@@ -289,7 +289,7 @@ async fn connect_step(
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "postgres")]
-        Some(super::BackendKind::Postgres) => {
+        Some(crate::core::tenant::BackendKind::Postgres) => {
             let mut opts: sqlx::postgres::PgConnectOptions = url.parse()?;
             let mut po = sqlx::postgres::PgPoolOptions::new().max_connections(2);
             if let Some(m) = login {
@@ -308,7 +308,7 @@ async fn connect_step(
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "sqlite")]
-        Some(super::BackendKind::Sqlite) if login.is_none() => {
+        Some(crate::core::tenant::BackendKind::Sqlite) if login.is_none() => {
             let url = super::pools::ensure_sqlite_creates(url);
             let mut po = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2);
             if let Some(t) = timeout {
@@ -1708,9 +1708,9 @@ pub(crate) async fn backends(
     let mut out = vec![run::backend_of(registry)];
     for org in fleet_orgs(registry, &FleetOptions::default()).await?.0 {
         let b = match org.backend_kind {
-            super::BackendKind::Postgres => Backend::Postgres,
-            super::BackendKind::MySql => Backend::Mysql,
-            super::BackendKind::Sqlite => Backend::Sqlite,
+            crate::core::tenant::BackendKind::Postgres => Backend::Postgres,
+            crate::core::tenant::BackendKind::MySql => Backend::Mysql,
+            crate::core::tenant::BackendKind::Sqlite => Backend::Sqlite,
         };
         if !out.contains(&b) {
             out.push(b);

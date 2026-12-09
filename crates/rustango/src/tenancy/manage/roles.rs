@@ -8,10 +8,11 @@
 use std::io::Write;
 
 use crate::auth::{permissions, User};
+use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
+use crate::tenancy::auth_backends;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{auth_backends, Org};
 
 use super::super::error::TenancyError;
 use super::super::pools::TenantPools;

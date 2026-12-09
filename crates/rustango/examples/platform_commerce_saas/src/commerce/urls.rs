@@ -30,17 +30,19 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
+use rustango::api::viewset::ViewSet;
+use rustango::auth::principal::AuthenticatedUser;
+use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::tenancy::extractors::{SessionUser, Tenant};
+use rustango::jobs::JobQueue as _;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::jobs::JobQueue as _;
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
-use rustango::tenancy::{AuthenticatedUser, DefaultTenantDb, Org};
-use rustango::api::viewset::ViewSet;
+use rustango::tenancy::extractors::{SessionUser, Tenant};
+use rustango::tenancy::DefaultTenantDb;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -119,7 +121,10 @@ pub fn rest_api(auth: &JwtAuth) -> Router<()> {
         .merge(inventory())
         .merge(promotions())
         .merge(gift_cards())
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 /// Hand-written order writes: a Bearer token, as the ViewSets, and the
@@ -128,18 +133,31 @@ pub fn rest_api(auth: &JwtAuth) -> Router<()> {
 pub fn order_actions(auth: &JwtAuth) -> Router<AppState> {
     Router::new()
         .route("/api/v1/orders/{id}/confirm", post(confirm_order))
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 /// Promotions over the API. The global scope hides `visible = false`
 /// rows from list, detail, update and delete (#1746).
 fn promotions() -> Router {
-    ViewSet::for_model(Promotion::SCHEMA, &["id", "code", "label", "amount_cents", "visible", "deleted_at"])
-        .permissions_for_model::<Promotion>()
-        .filter_fields(&["code", "visible"])
-        .search_fields(&["code"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/promotions")
+    ViewSet::for_model(
+        Promotion::SCHEMA,
+        &[
+            "id",
+            "code",
+            "label",
+            "amount_cents",
+            "visible",
+            "deleted_at",
+        ],
+    )
+    .permissions_for_model::<Promotion>()
+    .filter_fields(&["code", "visible"])
+    .search_fields(&["code"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/promotions")
 }
 
 /// The card code is the primary key, and a create keeps it (#1671).
@@ -160,23 +178,31 @@ fn promotion_pages() -> Router<AppState> {
     let s = Promotion::SCHEMA;
     Router::new()
         .merge(
-            ListView::for_model(s).permissions_for_model()
+            ListView::for_model(s)
+                .permissions_for_model()
                 .order_by("id", true)
                 .tenant_router("/promos", tera.clone()),
         )
         .merge(
-            CreateView::for_model(s, PROMO_FIELDS).permissions_for_model()
-                .success_url("/promos")
-                .tenant_router("/promos", tera.clone()),
-        )
-        .merge(DetailView::for_model(s).permissions_for_model().tenant_router("/promos", tera.clone()))
-        .merge(
-            UpdateView::for_model(s, PROMO_FIELDS).permissions_for_model()
+            CreateView::for_model(s, PROMO_FIELDS)
+                .permissions_for_model()
                 .success_url("/promos")
                 .tenant_router("/promos", tera.clone()),
         )
         .merge(
-            DeleteView::for_model(s).permissions_for_model()
+            DetailView::for_model(s)
+                .permissions_for_model()
+                .tenant_router("/promos", tera.clone()),
+        )
+        .merge(
+            UpdateView::for_model(s, PROMO_FIELDS)
+                .permissions_for_model()
+                .success_url("/promos")
+                .tenant_router("/promos", tera.clone()),
+        )
+        .merge(
+            DeleteView::for_model(s)
+                .permissions_for_model()
                 .success_url("/promos")
                 .tenant_router("/promos", tera),
         )
@@ -208,7 +234,10 @@ pub fn payments(auth: &JwtAuth, cache: rustango::cache::BoxedCache) -> Router<Ap
         .route("/api/v1/payments", post(payment))
         .route("/api/v1/refunds", post(payment))
         .idempotency(IdempotencyLayer::new(cache).scope(format!("{}.payments", cache_namespace())))
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 async fn payment(
@@ -287,9 +316,9 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 /// SSO providers against the soak's fake IdP, and emails on the three
 /// SSO users `bootstrap.sh` created. Idempotent.
 async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
-    use rustango::sql::{Auto, FetcherPool as _};
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
+    use rustango::sql::{Auto, FetcherPool as _};
     probes::gate()?;
     let pool = t.pool();
     let err = |e: &dyn std::fmt::Display| rustango::server_error(e);
@@ -441,16 +470,27 @@ fn cache_namespace() -> String {
 }
 
 fn products() -> Router {
-    ViewSet::for_model(Product::SCHEMA, &["id", "sku", "name", "description", "price_cents", "active", "created_at"])
-        .permissions_for_model::<Product>()
-        .serializer::<ProductSerializer>()
-        .filter_fields(&["active", "sku"])
-        .search_fields(&["sku", "name"])
-        .ordering_fields(&["created_at", "price_cents", "sku"])
-        .limit_offset_pagination()
-        .page_size(25)
-        .max_page_size(200)
-        .tenant_router("/api/v1/products")
+    ViewSet::for_model(
+        Product::SCHEMA,
+        &[
+            "id",
+            "sku",
+            "name",
+            "description",
+            "price_cents",
+            "active",
+            "created_at",
+        ],
+    )
+    .permissions_for_model::<Product>()
+    .serializer::<ProductSerializer>()
+    .filter_fields(&["active", "sku"])
+    .search_fields(&["sku", "name"])
+    .ordering_fields(&["created_at", "price_cents", "sku"])
+    .limit_offset_pagination()
+    .page_size(25)
+    .max_page_size(200)
+    .tenant_router("/api/v1/products")
 }
 
 /// What the two order APIs render and write.
@@ -495,29 +535,44 @@ fn orders_raw() -> Router {
 
 /// The bulk-create endpoint (#1403).
 fn order_lines() -> Router {
-    ViewSet::for_model(OrderLine::SCHEMA, &["id", "order_id", "product_id", "quantity", "unit_price_cents"])
-        .permissions_for_model::<OrderLine>()
-        .filter_fields(&["order_id", "product_id"])
-        .page_size(50)
-        .tenant_router("/api/v1/order-lines")
+    ViewSet::for_model(
+        OrderLine::SCHEMA,
+        &[
+            "id",
+            "order_id",
+            "product_id",
+            "quantity",
+            "unit_price_cents",
+        ],
+    )
+    .permissions_for_model::<OrderLine>()
+    .filter_fields(&["order_id", "product_id"])
+    .page_size(50)
+    .tenant_router("/api/v1/order-lines")
 }
 
 fn customers() -> Router {
-    ViewSet::for_model(Customer::SCHEMA, &["id", "email", "full_name", "loyalty_tier", "created_at"])
-        .permissions_for_model::<Customer>()
-        .serializer::<CustomerSerializer>()
-        .filter_fields(&["loyalty_tier"])
-        .search_fields(&["email", "full_name"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/customers")
+    ViewSet::for_model(
+        Customer::SCHEMA,
+        &["id", "email", "full_name", "loyalty_tier", "created_at"],
+    )
+    .permissions_for_model::<Customer>()
+    .serializer::<CustomerSerializer>()
+    .filter_fields(&["loyalty_tier"])
+    .search_fields(&["email", "full_name"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/customers")
 }
 
 fn inventory() -> Router {
-    ViewSet::for_model(InventoryItem::SCHEMA, &["id", "product_id", "location", "on_hand", "updated_at"])
-        .permissions_for_model::<InventoryItem>()
-        .filter_fields(&["product_id", "location"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/inventory")
+    ViewSet::for_model(
+        InventoryItem::SCHEMA,
+        &["id", "product_id", "location", "on_hand", "updated_at"],
+    )
+    .permissions_for_model::<InventoryItem>()
+    .filter_fields(&["product_id", "location"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/inventory")
 }
 
 /// Dispatch onto **this tenant's** queue.

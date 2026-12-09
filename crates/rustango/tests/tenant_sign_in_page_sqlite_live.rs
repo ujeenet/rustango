@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 use tower::ServiceExt as _;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);

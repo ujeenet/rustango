@@ -55,12 +55,6 @@ pub mod inlines;
 pub mod list_filters;
 mod login_view;
 mod manage_admin;
-#[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::auth::object_permissions; the old path is removed in 1.0.0"
-)]
-pub mod object_permissions;
 pub mod queryset_hooks;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is

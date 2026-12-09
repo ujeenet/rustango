@@ -20,10 +20,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
-#[path = "support/module_moves.rs"]
-mod module_moves;
-
 /// Pages carrying the inventory — the English one and its translations.
 const TESTING_PAGES: &[&str] = &[
     "docs/testing.md",
@@ -141,11 +137,56 @@ const LOGGING_PAGES: &[&str] = &[
     "docs/fr/logging.md",
 ];
 
-/// Moves below the crate root (`new` -> `old`), which the root alias
-/// table does not list.
+/// Modules whose tracing targets keep the module's old path (`new` -> `old`).
 const NESTED_MOVES: &[(&str, &str)] = &[
     ("manage::migrate", "migrate::manage"),
     ("manage::cli", "manage"),
+    ("testkit::client", "test_client"),
+    ("testkit::server", "test_server"),
+    ("testkit::assertions", "test_assertions"),
+    ("testkit::filter", "test_filter"),
+    ("testkit::data", "test_data"),
+    ("testkit::factory", "test_factory"),
+    ("testkit::settings", "test_settings"),
+    ("testkit::db", "test_db"),
+    ("http::error_pages", "errors"),
+    ("http::methods", "http_methods"),
+    ("http::query_string", "http_query"),
+    ("templates::views", "template_views"),
+    ("templates::debug", "template_debug"),
+    (
+        "templates::context_processors",
+        "template_context_processors",
+    ),
+    ("templates::extensions", "template_extensions"),
+    ("auth::decorators", "auth_decorators"),
+    ("auth::flows", "auth_flows"),
+    ("auth::signed_cookie", "session"),
+    ("auth::session_store", "sessions"),
+    ("cache::fragment", "cache_fragment"),
+    ("cache::page", "cache_page"),
+    ("email::jobs", "email_jobs"),
+    ("email::templates", "email_templates"),
+];
+
+/// Groups a module moved into in 0.80.0; its target is the path without the group.
+const MOVED_INTO: &[&str] = &[
+    "testkit",
+    "text",
+    "crypto",
+    "middleware",
+    "http",
+    "templates",
+    "api",
+    "orm",
+    "auth",
+    "query",
+    "core",
+    "cache",
+    "email",
+    "jobs",
+    "storage",
+    "server",
 ];
 
 /// Every `target: "rustango::…"` in the source: `(all, named)`, where
@@ -154,7 +195,6 @@ const NESTED_MOVES: &[(&str, &str)] = &[
 /// module moved into a group keeps its old path as its target.
 fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let src = root.join("crates/rustango/src");
-    let moves = module_moves::moves(&src);
     let mut all = BTreeSet::new();
     let mut named = BTreeSet::new();
     let mut stack = vec![src.clone()];
@@ -171,18 +211,19 @@ fn explicit_targets(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
                     continue;
                 };
                 let module = module_path_of(&src, &path);
-                let old = moves
+                let old = NESTED_MOVES
                     .iter()
-                    .map(|m| (m.target(), m.old.clone()))
-                    .chain(
-                        NESTED_MOVES
-                            .iter()
-                            .map(|(new, old)| ((*new).to_owned(), (*old).to_owned())),
-                    )
                     .find_map(|(new, old)| {
                         let rest = module.strip_prefix(&format!("rustango::{new}"))?;
                         (rest.is_empty() || rest.starts_with("::"))
                             .then(|| format!("rustango::{old}{rest}"))
+                    })
+                    .or_else(|| {
+                        let rest = module.strip_prefix("rustango::")?;
+                        let (group, tail) = rest.split_once("::")?;
+                        MOVED_INTO
+                            .contains(&group)
+                            .then(|| format!("rustango::{tail}"))
                     });
                 let pinned_to = |t: &str, module: &str| {
                     t == module

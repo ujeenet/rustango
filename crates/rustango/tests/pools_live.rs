@@ -6,9 +6,10 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::migrate;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{Org, StorageMode, TenantPool, TenantPools};
+use rustango::tenancy::{TenantPool, TenantPools};
 
 use tokio::sync::Mutex;
 

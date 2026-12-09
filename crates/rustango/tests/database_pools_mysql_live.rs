@@ -18,8 +18,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "mysql"))]
 
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::{BackendKind, DatabasePools, Org};
+use rustango::tenancy::DatabasePools;
 
 fn fake_mysql_org(slug: &str, url: &str) -> Org {
     rustango::testkit::org_with(|o| {

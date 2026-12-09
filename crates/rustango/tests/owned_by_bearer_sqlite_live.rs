@@ -25,13 +25,14 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
+use rustango::core::tenant::Org;
 use rustango::core::Model as _;
 use rustango::sql::sqlx;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use rustango::Model;
 use serde_json::Value;

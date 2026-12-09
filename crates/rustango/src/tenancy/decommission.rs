@@ -55,7 +55,7 @@ pub fn clear_on_purge(cache: crate::cache::BoxedCache) {
 /// in the report.
 async fn forget_slug(org: &Org, report: &mut Report) {
     crate::orm::contenttypes::clear_cache();
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return;
     };
     if let Err(e) = crate::auth::login_throttle::forget_tenant(&tenant).await {
@@ -79,7 +79,7 @@ async fn forget_slug(org: &Org, report: &mut Report) {
 /// Delete every key of `tenant` from `cache`.
 async fn forget_in(
     cache: &crate::cache::BoxedCache,
-    tenant: &super::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
 ) -> Result<(), crate::cache::CacheError> {
     crate::cache::CacheScope::for_tenant(cache.clone(), tenant)
         .purge()

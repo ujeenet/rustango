@@ -8,10 +8,11 @@ use std::sync::Arc;
 use axum::http::request::Parts;
 use axum::http::Extensions;
 
+use crate::core::tenant::Org;
 use crate::sql::{sqlx, Pool};
 use crate::tenancy::middleware::SessionKeys;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{Org, OrgResolver as _, TenancyError, TenantRegistry};
+use crate::tenancy::{OrgResolver as _, TenancyError, TenantRegistry};
 
 use super::{DatabaseTenantContext, TenantContext};
 

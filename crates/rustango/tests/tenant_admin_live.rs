@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::StorageMode;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, ChainResolver, HeaderResolver, StorageMode, SubdomainResolver,
-    TenantPools,
+    admin::TenantAdminBuilder, ChainResolver, HeaderResolver, SubdomainResolver, TenantPools,
 };
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;

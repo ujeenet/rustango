@@ -37,8 +37,9 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use crate::core::tenant::Org;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{session::SessionSecret, ChainResolver, DatabaseConn, DatabasePools, Org};
+use crate::tenancy::{session::SessionSecret, ChainResolver, DatabaseConn, DatabasePools};
 
 /// What the [`DatabaseTenant`] extractor reads from request
 /// extensions. `DB` is the tenant-data backend, `sqlx::Sqlite` or

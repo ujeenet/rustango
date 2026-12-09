@@ -22,11 +22,11 @@ use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
 use rustango::tenancy::{
-    session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
-    TenancyError,
+    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, TenancyError,
 };
 use tower::ServiceExt;
 

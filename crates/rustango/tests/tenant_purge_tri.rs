@@ -2,10 +2,11 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::decommission::{decommission, Action, Report};
-use rustango::tenancy::{Org, OrgHost, TenancyError, TenantPools};
+use rustango::tenancy::{OrgHost, TenancyError, TenantPools};
 use rustango::tri_dialect_test;
 
 async fn setup(pool: &Pool) {

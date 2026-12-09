@@ -43,7 +43,7 @@ fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
 async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
         .await
         .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out)));
     print!("{}", String::from_utf8_lossy(&out));
@@ -68,7 +68,7 @@ async fn migrations(out: &Path) {
     let v1 = out.join("v1");
     std::fs::create_dir_all(&v1).unwrap();
     manage(&pool, &v1, &["makemigrations"]).await;
-    let data = rustango::migrate::manage::make_data_migration(
+    let data = rustango::manage::migrate::make_data_migration(
         &v1,
         "backfill_views",
         "UPDATE fmt_post SET views = 1 WHERE views = 0",
@@ -101,8 +101,8 @@ fn payloads(out: &Path) {
     // Cookie, session and token payloads.
     let p = out.join("payloads");
     std::fs::create_dir_all(&p).unwrap();
-    let secret = rustango::session::SessionSecret::from_bytes(vec![7u8; 32]);
-    let pwf = rustango::session::PasswordFingerprint::of(&secret, "argon2$hash");
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+    let pwf = rustango::auth::signed_cookie::PasswordFingerprint::of(&secret, "argon2$hash");
     put(
         &p,
         "tenancy_session.json",
@@ -113,7 +113,7 @@ fn payloads(out: &Path) {
         "member_session.json",
         &rustango::tenancy::member_auth::MemberSessionPayload::new(
             7,
-            &rustango::tenancy::TenantSlug::new(3, "acme"),
+            &rustango::core::tenant::TenantSlug::new(3, "acme"),
             3600,
             pwf.clone(),
         ),
@@ -136,15 +136,15 @@ fn payloads(out: &Path) {
         "admin_session.json",
         &rustango::admin::session::AdminSession::new(5, "alice", true),
     );
-    let mut bag = rustango::sessions::Session::new();
+    let mut bag = rustango::auth::session_store::Session::new();
     bag.set("cart", vec![1, 2, 3]);
     bag.set("theme", "dark");
     put(&p, "session_store.json", &bag);
     put(
         &p,
         "messages.json",
-        &vec![rustango::messages::Message {
-            level: rustango::messages::Level::Success,
+        &vec![rustango::http::messages::Message {
+            level: rustango::http::messages::Level::Success,
             body: "Saved".into(),
             tags: "flash".into(),
         }],
@@ -152,7 +152,7 @@ fn payloads(out: &Path) {
     put(
         &p,
         "oauth2_flow.json",
-        &rustango::oauth2::OAuth2Flow {
+        &rustango::auth::oauth2::OAuth2Flow {
             state: "st".into(),
             pkce_verifier: "pv".into(),
             created_at: 1_800_000_000,
@@ -160,7 +160,7 @@ fn payloads(out: &Path) {
             next: Some("/after".into()),
         },
     );
-    let token = rustango::signing::dumps(&serde_json::json!({"user": 9}), "fmt.salt", b"k3y").unwrap();
+    let token = rustango::crypto::signing::dumps(&serde_json::json!({"user": 9}), "fmt.salt", b"k3y").unwrap();
     std::fs::write(p.join("signing_dumps.txt"), token + "\n").unwrap();
 
     // Job payloads.
@@ -175,11 +175,11 @@ fn payloads(out: &Path) {
         .html_body("<p>Html</p>")
         .header("X-Tag", "fmt")
         .attach_text("note.txt", "hello");
-    put(&j, "email_job.json", &rustango::email_jobs::EmailJob { email });
+    put(&j, "email_job.json", &rustango::email::jobs::EmailJob { email });
     put(
         &j,
         "webhook_event.json",
-        &rustango::webhook_delivery::WebhookEvent {
+        &rustango::jobs::webhook_delivery::WebhookEvent {
             id: "evt_1".into(),
             event: "order.created".into(),
             target_url: "https://hooks.example.com/in".into(),

@@ -4076,7 +4076,7 @@ mod apex_tests {
             p.provision(&req, None, None).await.unwrap();
         }
         env.remove("RUSTANGO_APEX_DOMAIN");
-        let hosts: Vec<Option<String>> = crate::query::QuerySet::<super::super::Org>::new()
+        let hosts: Vec<Option<String>> = crate::query::QuerySet::<crate::core::tenant::Org>::new()
             .order_by(&[("slug", false)])
             .values_list_flat("host_pattern")
             .fetch(&pools.registry_pool())

@@ -128,7 +128,7 @@ pub enum KeyBy {
     /// One bucket for everything, across every tenant. Coarse, but fine
     /// for "max N requests/sec on this endpoint".
     Global,
-    /// One bucket per tenant, from `tenancy::RequestTenant`. Global requests,
+    /// One bucket per tenant, from `core::tenant::RequestTenant`. Global requests,
     /// requests no tenant matched and requests whose resolution failed each
     /// share one fixed bucket. With no tenant context mounted it warns once
     /// and counts every request in the failed-resolution bucket. Without

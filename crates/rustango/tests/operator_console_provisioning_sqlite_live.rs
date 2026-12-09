@@ -12,10 +12,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, FetcherPool as _};
 use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
 use rustango::tenancy::provision::{Provisioner, TenantProvisioner};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);

@@ -10,11 +10,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::header;
 use axum::http::Request;
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::admin::TenantAdminBuilder;
 use rustango::tenancy::operator_console::{router_with_pools, SessionSecret};
-use rustango::tenancy::{branding, HeaderResolver, Org, StorageMode, TenantPools};
+use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 

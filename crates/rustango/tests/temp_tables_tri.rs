@@ -831,9 +831,10 @@ async fn pg_database_tenant_holds_temp_tables() {
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[tokio::test]
 async fn pg_schema_tenants_with_and_without_roles() {
+    use rustango::core::tenant::Org;
     use rustango::core::Column as _;
     use rustango::sql::sqlx::{self, PgPool};
-    use rustango::tenancy::{Org, TenantPools, TenantPoolsConfig};
+    use rustango::tenancy::{TenantPools, TenantPoolsConfig};
     use rustango::testkit::matrix::Backend;
 
     let Some(admin) = Backend::Postgres.admin_url("pg_schema_tenants_with_and_without_roles")

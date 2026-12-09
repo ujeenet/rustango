@@ -177,7 +177,7 @@ pub(crate) fn tenant_origin(host: &str, port_suffix: &str) -> String {
 /// [`super::TenancyError::Validation`] for an org no resolver routes: no
 /// host or path prefix (a port alone counts only with port routing on).
 pub(crate) fn tenant_link(
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     path: &str,
     request_host: Option<&str>,
     apex: &LinkApex,

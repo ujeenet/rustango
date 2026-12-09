@@ -7,7 +7,7 @@
 //! treat every model as table-owning. The metadata is the
 //! foundation for skipping `CreateTable` emission on proxies (parent
 //! owns the table) and for routing per-instance method resolution to
-//! the proxy class. rustango's `crate::inheritance` extension-trait
+//! the proxy class. rustango's `crate::orm::inheritance` extension-trait
 //! pattern is the working idiom for the same shape today.
 
 use rustango::Model;

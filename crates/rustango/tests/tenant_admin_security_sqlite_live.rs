@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
+use rustango::auth::user::User;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
@@ -18,7 +19,6 @@ use rustango::tenancy::tenant_console::{
 };
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantPools,
-    User,
 };
 use rustango::Model;
 use tower::ServiceExt;

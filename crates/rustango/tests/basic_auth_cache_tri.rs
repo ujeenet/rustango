@@ -6,10 +6,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
+use rustango::auth::user::User;
+use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tenancy::{TenantSlug, User};
 use rustango::tri_dialect_test;
 
 /// The cache, the throttle and the hash queue are process-global.

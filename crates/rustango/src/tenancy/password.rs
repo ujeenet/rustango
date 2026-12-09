@@ -1,5 +1,5 @@
 //! Argon2id password hashing — used by the registry-scoped
-//! [`super::Operator`] and the per-tenant [`super::User`] models.
+//! [`super::Operator`] and the per-tenant [`crate::auth::user::User`] models.
 //!
 //! Both identity domains share [`crate::auth::passwords`]: hashes are stored as
 //! the standard PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`)
@@ -211,8 +211,8 @@ mod tests {
     /// A user row on a fresh SQLite pool, read once: the copy a password
     /// change holds while Argon2 runs.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
-    async fn user_row() -> (crate::sql::Pool, super::super::User) {
-        use super::super::User;
+    async fn user_row() -> (crate::sql::Pool, crate::auth::user::User) {
+        use crate::auth::user::User;
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<User>(&pool)
             .await
@@ -227,8 +227,8 @@ mod tests {
     }
 
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
-    async fn reread(pool: &crate::sql::Pool, id: i64) -> super::super::User {
-        use super::super::User;
+    async fn reread(pool: &crate::sql::Pool, id: i64) -> crate::auth::user::User {
+        use crate::auth::user::User;
         User::objects()
             .where_(User::id.eq(id))
             .fetch(pool)
@@ -241,12 +241,12 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     async fn change(
         pool: &crate::sql::Pool,
-        row: &super::super::User,
+        row: &crate::auth::user::User,
     ) -> Result<bool, crate::sql::ExecError> {
         use crate::core::Model as _;
         crate::auth::passwords::store_password_change(
             pool,
-            super::super::User::SCHEMA,
+            crate::auth::user::User::SCHEMA,
             &row.id,
             &row.password_hash,
             "NEW",
@@ -259,7 +259,7 @@ mod tests {
     #[tokio::test]
     async fn a_password_change_on_an_unsaved_row_errors() {
         let (pool, _) = user_row().await;
-        let unsaved = super::super::User {
+        let unsaved = crate::auth::user::User {
             password_hash: "OLD".into(),
             ..crate::testkit::user()
         };
@@ -273,7 +273,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_keeps_a_concurrent_deactivate() {
-        use super::super::User;
+        use crate::auth::user::User;
         let (pool, stale) = user_row().await;
         let id = *stale.id.get().unwrap();
         User::objects()
@@ -294,7 +294,7 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_loses_to_a_concurrent_change() {
-        use super::super::User;
+        use crate::auth::user::User;
         let (pool, stale) = user_row().await;
         let id = *stale.id.get().unwrap();
         User::objects()

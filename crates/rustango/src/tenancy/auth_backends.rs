@@ -109,8 +109,8 @@ fn client_ip(parts: &Parts) -> ClientIp {
         .unwrap_or_else(|| ClientIp::from_parts(&parts.extensions, &parts.headers))
 }
 
-fn request_tenant(parts: &Parts) -> Result<&super::TenantSlug, AuthError> {
-    match parts.extensions.get::<super::TenantSlug>() {
+fn request_tenant(parts: &Parts) -> Result<&crate::core::tenant::TenantSlug, AuthError> {
+    match parts.extensions.get::<crate::core::tenant::TenantSlug>() {
         Some(t) => Ok(t),
         None => {
             tracing::error!(
@@ -840,7 +840,11 @@ impl JwtBackend {
     /// [`Self::issue`] bound to `tenant`'s slug and org id, for `require_auth` routes.
     /// Right after a logout-all, use [`Self::issue_for_tenant_user`].
     #[must_use]
-    pub fn issue_for_tenant(&self, user_id: i64, tenant: &super::TenantSlug) -> String {
+    pub fn issue_for_tenant(
+        &self,
+        user_id: i64,
+        tenant: &crate::core::tenant::TenantSlug,
+    ) -> String {
         self.sign_payload(&self.claims(user_id, Some(tenant)))
     }
 
@@ -861,12 +865,16 @@ impl JwtBackend {
     pub fn issue_for_tenant_user(
         &self,
         user: &super::auth::User,
-        tenant: &super::TenantSlug,
+        tenant: &crate::core::tenant::TenantSlug,
     ) -> Result<String, crate::sql::UnsavedRow> {
         Ok(self.sign_payload(&self.user_claims(user, Some(tenant))?))
     }
 
-    fn claims(&self, user_id: i64, tenant: Option<&super::TenantSlug>) -> serde_json::Value {
+    fn claims(
+        &self,
+        user_id: i64,
+        tenant: Option<&crate::core::tenant::TenantSlug>,
+    ) -> serde_json::Value {
         let now = chrono::Utc::now().timestamp();
         let mut payload = serde_json::json!({"sub": user_id, "exp": self.exp(), "iat": now});
         payload["jti"] = super::jwt_lifecycle::random_jti().into();
@@ -879,7 +887,7 @@ impl JwtBackend {
     fn user_claims(
         &self,
         user: &super::auth::User,
-        tenant: Option<&super::TenantSlug>,
+        tenant: Option<&crate::core::tenant::TenantSlug>,
     ) -> Result<serde_json::Value, crate::sql::UnsavedRow> {
         let mut payload = self.claims(user.id.require()?, tenant);
         // Past the logout stamp, like the session claims below.
@@ -987,7 +995,7 @@ impl AuthBackend for JwtBackend {
 
         // All tenants share one key, so a resolved tenant must match the
         // token's `tenant` and `org_id` claims.
-        let scope = match parts.extensions.get::<super::TenantSlug>() {
+        let scope = match parts.extensions.get::<crate::core::tenant::TenantSlug>() {
             Some(t) => super::jwt_lifecycle::UserTokenScope::Tenant(t),
             None => super::jwt_lifecycle::UserTokenScope::Unscoped,
         };
@@ -1102,8 +1110,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_default_backend_sees_revocations_in_the_registry() {
+        use crate::core::tenant::BackendKind;
         use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
         let key = vec![7u8; 32];
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<crate::auth::User>(&pool)
@@ -1276,7 +1285,7 @@ mod tests {
         let creds = base64::engine::general_purpose::STANDARD.encode("locked-user:pw");
         let (parts, ()) = axum::http::Request::builder()
             .header("authorization", format!("Basic {creds}"))
-            .extension(super::super::TenantSlug::new(1, "t-prelock"))
+            .extension(crate::core::tenant::TenantSlug::new(1, "t-prelock"))
             .body(())
             .unwrap()
             .into_parts();
@@ -1330,7 +1339,7 @@ mod tests {
                         [10, 64, 0, 2],
                         1,
                     ))))
-                    .extension(super::super::TenantSlug::new(1, "t-burst-key"))
+                    .extension(crate::core::tenant::TenantSlug::new(1, "t-burst-key"))
                     .body(())
                     .unwrap()
                     .into_parts();
@@ -1407,7 +1416,7 @@ mod tests {
                         [10, 66, 0, 1],
                         1,
                     ))))
-                    .extension(super::super::TenantSlug::new(1, "t-burst-basic"))
+                    .extension(crate::core::tenant::TenantSlug::new(1, "t-burst-basic"))
                     .body(())
                     .unwrap()
                     .into_parts();
@@ -1491,7 +1500,7 @@ mod tests {
                         [10, 64, 0, 1],
                         1,
                     ))))
-                    .extension(super::super::TenantSlug::new(1, "t-quiet-key"))
+                    .extension(crate::core::tenant::TenantSlug::new(1, "t-quiet-key"))
                     .body(())
                     .unwrap()
                     .into_parts();
@@ -1533,7 +1542,7 @@ mod tests {
         let mut req =
             axum::http::Request::builder().header("authorization", format!("Bearer {token}"));
         if let Some(slug) = tenant {
-            req = req.extension(super::super::TenantSlug::new(1, slug));
+            req = req.extension(crate::core::tenant::TenantSlug::new(1, slug));
         }
         let (parts, ()) = req.body(()).unwrap().into_parts();
         backend.authenticate(&parts, pool).await
@@ -1609,8 +1618,8 @@ mod tests {
     }
 
     /// The tenant `bearer` binds a slug to: org 1.
-    fn acme() -> super::super::TenantSlug {
-        super::super::TenantSlug::new(1, "acme")
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     /// An unsaved user gets no token: its `sub` would be 0, and a
@@ -1631,7 +1640,7 @@ mod tests {
         let (pool, user) = jwt_user("jwt_slug_heir").await;
         let id = *user.id.get().unwrap();
         let backend = test_backend();
-        let heir = super::super::TenantSlug::new(2, "acme");
+        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
         let auth = |token: String| {
             let (backend, pool, heir) = (&backend, &pool, heir.clone());
             async move {

@@ -523,7 +523,7 @@ pub async fn list_skills_pool(pool: &Pool) -> Result<Vec<AgentSkill>, AgentError
 /// [`AgentError::NotFound`] if the agent or skill doesn't exist.
 pub async fn grant_skill_pool(
     pool: &Pool,
-    tenant: &super::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     agent_name: &str,
     skill_codename: &str,
 ) -> Result<(), AgentError> {
@@ -592,7 +592,7 @@ async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), AgentError> {
 /// [`AgentError::NotFound`] if the agent or skill doesn't exist.
 pub async fn revoke_skill_pool(
     pool: &Pool,
-    tenant: &super::TenantSlug,
+    tenant: &crate::core::tenant::TenantSlug,
     agent_name: &str,
     skill_codename: &str,
 ) -> Result<(), AgentError> {
@@ -623,7 +623,7 @@ pub async fn revoke_skill_pool(
 /// a no-op in a separate process (e.g. the `manage` CLI) — see the
 /// notifications module's cross-process caveat.
 #[allow(unused_variables)]
-fn notify_grants_changed(tenant: &super::TenantSlug, agent_id: i64) {
+fn notify_grants_changed(tenant: &crate::core::tenant::TenantSlug, agent_id: i64) {
     #[cfg(feature = "mcp")]
     {
         crate::mcp::notify_tools_list_changed(tenant, Some(agent_id));

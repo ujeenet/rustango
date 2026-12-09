@@ -19,6 +19,9 @@ use axum::response::IntoResponse as _;
 use axum::routing::get;
 use axum::Router;
 use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
+use rustango::auth::principal::CurrentUser;
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
@@ -29,8 +32,8 @@ use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, CurrentUser, Operator, Org,
-    OrgResolver, RouterAuthExt, SubdomainResolver, TenancyError, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, OrgResolver,
+    RouterAuthExt, SubdomainResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 

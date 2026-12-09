@@ -34,9 +34,10 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use http_body_util::BodyExt as _;
+use rustango::auth::principal::CurrentUser;
 use rustango::sql::sqlx;
 use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend, ModelBackend};
-use rustango::tenancy::{CurrentUser, RouterAuthExt};
+use rustango::tenancy::RouterAuthExt;
 use tower::ServiceExt as _;
 
 const BIND: &str = "127.0.0.1:8870"; // chapter-unique port; 7c has 8868

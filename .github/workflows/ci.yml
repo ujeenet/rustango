@@ -400,10 +400,10 @@ jobs:
             --test every_module_respects_layers \
             --test every_router_builder_declares_access \
             --test every_structural_guard_runs_in_ci \
+            --test stability_promise \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
-            --test module_moves \
             --test macro_no_backend_cfg \
             --test no_aws_lc \
             --test no_orphaned_doc_comments \

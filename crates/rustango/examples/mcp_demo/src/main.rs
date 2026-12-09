@@ -31,14 +31,15 @@ use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::{middleware, Router};
-use rustango::tenancy::extractors::TenantContext;
+use rustango::core::tenant::Org;
 use rustango::mcp::{McpContext, McpError};
 use rustango::sql::sqlx::{self, SqlitePool};
 use rustango::sql::{Auto, Pool};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
-    create_agent_pool, create_skill_pool, grant_skill_pool, ChainResolver, Org, OrgResolver,
+    create_agent_pool, create_skill_pool, grant_skill_pool, ChainResolver, OrgResolver,
     TenancyError, TenantPools,
 };
 use serde_json::json;
