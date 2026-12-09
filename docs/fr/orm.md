@@ -1821,7 +1821,7 @@ Les tenants en mode schéma partagent la base du registre, donc passer le
 schéma du tenant en mode schéma, la base du tenant en mode base (SQLite, MySQL ou
 Postgres). Toutes les méthodes de pool marchent dessus, écritures comprises. Un
 handler qui n'utilise que le pool devrait prendre `TenantScope`, qui ne tient aucune
-connexion avant la première requête. Le `t.conn()` de l'extracteur `DatabaseTenant`
+connexion avant la première requête. Une connexion de `t.pool().acquire()`
 tient une connexion et accepte toute méthode `_on`.
 
 Par exemple `post.insert(t.pool())` et `Post::objects().count(t.pool())` ;

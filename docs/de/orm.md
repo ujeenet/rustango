@@ -1819,8 +1819,8 @@ Schema-Mode-Tenants teilen sich die Registry-Datenbank, sodass die Übergabe des
 Mandanten begrenzter Pool im Schema-Modus, die Datenbank des Mandanten im
 Datenbank-Modus (SQLite, MySQL oder Postgres). Jede Pool-Methode funktioniert darauf,
 auch Schreibzugriffe. Ein Handler, der nur den Pool nutzt, sollte `TenantScope`
-nehmen, das bis zur ersten Abfrage keine Verbindung hält. `t.conn()` des
-`DatabaseTenant`-Extraktors hält eine Verbindung und nimmt jede `_on`-Methode.
+nehmen, das bis zur ersten Abfrage keine Verbindung hält. Eine Verbindung aus
+`t.pool().acquire()` hält eine Verbindung und nimmt jede `_on`-Methode.
 
 Zum Beispiel `post.insert(t.pool())` und `Post::objects().count(t.pool())`;
 das Beispiel `sqlite_tenant_demo` macht genau das.

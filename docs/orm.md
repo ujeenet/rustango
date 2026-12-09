@@ -1824,8 +1824,8 @@ Schema-mode tenants share the registry database, so passing the registry's
 tenant's schema in schema mode, the tenant's database in database mode
 (SQLite, MySQL or Postgres). Every pool method works on it, writes included.
 A handler that only uses the pool should take `TenantScope`, which holds no
-connection until a query runs. The `DatabaseTenant` extractor's `t.conn()`
-holds one connection and takes any `_on` method.
+connection until a query runs. A connection from `t.pool().acquire()` holds
+one connection and takes any `_on` method.
 
 For example `post.insert(t.pool())` and `Post::objects().count(t.pool())`;
 the `sqlite_tenant_demo` example does exactly this.

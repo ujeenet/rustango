@@ -680,7 +680,7 @@ C'est cette seule décision qui rend chaque mode sûr :
 | Mode | Où vit `rustango_jobs` | Pourquoi un worker reste cadré |
 |---|---|---|
 | `database` | dans la base de données / le fichier SQLite propre au tenant | les lignes d'un autre tenant ne sont pas dans la table que le worker interroge — les lectures inter-tenants ne sont pas exprimables |
-| `schema` (PG) | dans le schéma du tenant | `scoped_pool_dyn` renvoie un pool dont les **connect options** embarquent `search_path`, et non un `SET` par requête — chaque checkout est donc cadré pour toute la durée de vie du pool, y compris pour un worker qui vit des jours |
+| `schema` (PG) | dans le schéma du tenant | `scoped_pool` renvoie un pool dont les **connect options** embarquent `search_path`, et non un `SET` par requête — chaque checkout est donc cadré pour toute la durée de vie du pool, y compris pour un worker qui vit des jours |
 
 Construisez les files au démarrage, une par tenant actif :
 
@@ -705,7 +705,7 @@ let orgs: Vec<Org> = Org::objects()
 
 let mut queues = Vec::new();
 for org in orgs {
-    let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
+    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
     DatabaseJobQueue::ensure_table_pool(&pool).await?;
 
     let queue = Arc::new(

@@ -287,10 +287,11 @@ au-delà une requête reçoit un 503 avec `Retry-After`. `0` lève une limite.
 
 Le code tenancy générique prend `DB: TenantDb`, un trait scellé pour Postgres,
 MySQL et SQLite (comme le fait `sized` plus haut). `DB::into_pool(p)` transforme un
-`sqlx::Pool<DB>` en `rustango::sql::Pool`. Pour un tenant en mode base,
-`pools.database_pool_for_org(&org)` renvoie son pool (`Arc<sqlx::Pool<DB>>`).
-`TenantPool::Schema` existe sur tous les backends, mais hors Postgres il ne peut
-contenir aucune valeur (son type de registre est le vide `NoSchemaPool`).
+`sqlx::Pool<DB>` en `rustango::sql::Pool`. `pools.scoped_pool(&org)` renvoie le
+pool d'un tenant, `pools.acquire(&org)` tient une de ses connexions et
+`pools.ddl_pool(&org)` peut modifier ses tables ; les trois refusent un tenant en
+maintenance. Un tenant en mode base sans `database_url` ouvre l'URL de
+`TenantPools::url_template`, `{slug}` remplacé par son slug.
 
 ## Migrations
 

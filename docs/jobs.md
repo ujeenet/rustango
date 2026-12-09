@@ -648,7 +648,7 @@ That single decision is what makes each mode safe:
 | Mode | Where `rustango_jobs` lives | Why a worker stays scoped |
 |---|---|---|
 | `database` | inside the tenant's own database / SQLite file | a different tenant's rows are not in the table the worker queries — cross-tenant reads aren't expressible |
-| `schema` (PG) | the tenant's schema | `scoped_pool_dyn` returns a pool with `search_path` baked into its **connect options**, not a per-request `SET` — so every checkout for the pool's whole lifetime is scoped, including a worker that lives for days |
+| `schema` (PG) | the tenant's schema | `scoped_pool` returns a pool with `search_path` baked into its **connect options**, not a per-request `SET` — so every checkout for the pool's whole lifetime is scoped, including a worker that lives for days |
 
 Build the queues at boot, one per active tenant:
 
@@ -675,7 +675,7 @@ let mut queues = Vec::new();
 for org in orgs {
     // DDL as the registry login: a schema tenant's own role cannot create tables.
     DatabaseJobQueue::ensure_table_pool(&pools.ddl_pool(&org).await?).await?;
-    let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
+    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
 
     let queue = Arc::new(
         DatabaseJobQueue::with_workers_pool(pool, 2)
