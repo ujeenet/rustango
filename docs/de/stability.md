@@ -1,0 +1,54 @@
+# Stabilitätsversprechen
+
+Ab 1.0.0 folgt Rustango der [semantischen Versionierung](https://semver.org). Diese Seite sagt, was das abdeckt und was nicht.
+
+## Was eine Versionsnummer bedeutet
+
+- **Patch** (1.0.x): nur Fehlerbehebungen. Keine neuen öffentlichen Elemente, keine Verhaltensänderungen, auf die du reagieren müsstest.
+- **Minor** (1.x.0): neue Funktionen, neue optionale Elemente, Deprecations. Code, der mit 1.0 baut, baut weiter und verhält sich gleich.
+- **Major** (x.0.0): Breaking Changes. Jede steht mit ihrer Lösung in [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md).
+
+Ein als deprecated markiertes Element bleibt bis zum nächsten Major-Release. In einem Minor wird es nie entfernt.
+
+## Was abgedeckt ist
+
+- Jedes öffentliche Element, das du über einen dokumentierten Pfad erreichst: Typen, Funktionen, Traits, Makros und ihre Signaturen.
+- Derive- und Attribut-Makros: die Attribute, die sie annehmen, und der Code, den sie dich schreiben lassen.
+- Feature-Namen. Ein Feature wird in einem Minor nie umbenannt oder entfernt. Sein Inhalt kann wachsen.
+- Formate, die du speicherst oder sendest: Session- und Signed-Cookie-Formate, das Passwort-Hash-Format, das Migrationsdatei-Format, die Ledger-Tabellen der Migrationen.
+- Das JSON eines ViewSets: die Listen-Hüllen (Seite, Cursor, limit/offset), die `error`-Codes und der HTTP-Status, auf den jeder abbildet. Ein Cursor-Token aus einem älteren 1.x-Release wird weiter angenommen. Eine Antwort kann neue Schlüssel bekommen.
+- CLI-Befehle und ihre Flags unter `manage` und `cargo rustango`.
+
+## Was nicht abgedeckt ist
+
+Diese Teile können sich in einem Minor-Release ändern:
+
+- **Alles mit `#[doc(hidden)]` oder einem Namen, der mit `__` beginnt**, etwa `rustango::__rt`: versteckte Module, Re-Exports, Funktionen und Trait-Methoden (die meisten `Dialect`-Methoden, die Interna von Engine v1 in `migrate`). Sie existieren für die Makros und das Framework; nutze sie nicht direkt.
+- **Treiber-Notausgänge**: jedes Element, dessen Signatur einen sqlx-Typ nennt — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, die `Pool`-Varianten, `Pool::connect_postgres` und Verwandte, `PoolConn::conn` / `PoolTx::conn`. Sie geben dir die Typen des Treibers und folgen deshalb seinen Versionen (siehe unten).
+- **Features, die mit `_` beginnen**, etwa `_axum` oder `_tera`. Das ist interne Verdrahtung; schalte stattdessen das öffentliche Feature ein.
+- **Der genaue Text** von Fehlermeldungen, Log-Zeilen, Admin-HTML und Standard-Templates. Prüfe Fehler-Varianten, nicht ihren Text.
+- **Welcher Treiberfehler ein „keine Zeile“ ist.** Prüfe `ExecError::is_not_found()`, den stabilen Test; das darin verpackte `sqlx::Error::RowNotFound` folgt dem Treiber.
+- **Das SQL, das Rustango erzeugt.** Die Ergebnisse bleiben gleich; die genauen Anweisungen können sich ändern.
+- **Standardwerte, die Sicherheitsgrenzen sind** (Timeouts, Größenlimits, Rate-Limits), können in einem Minor strenger werden, wenn ein Sicherheitsfix das braucht. Die Änderung steht im CHANGELOG.
+
+## Traits, die du implementierst
+
+Wenn wir einem öffentlichen Trait, den du implementierst (etwa ein Storage-, Cache- oder Auth-Backend), eine Methode hinzufügen, hat die neue Methode immer einen Standard-Body. Deine Implementierung baut weiter.
+
+Versiegelte Traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) lassen sich außerhalb von Rustango nicht implementieren und können daher in einem Minor-Release Methoden bekommen.
+
+## Abhängigkeiten in der öffentlichen API
+
+Die öffentliche API von Rustango zeigt Typen aus **axum**, **sqlx** und **Tera**, und `indexmap::IndexMap` im OpenAPI-Modell. Eine neue Major-Version einer dieser Bibliotheken ist für dich eine Breaking Change und kommt deshalb nur in einer neuen **Major**-Version von Rustango.
+
+Andere Abhängigkeiten sind privat. Wir aktualisieren sie in jedem Release.
+
+## Minimale Rust-Version (MSRV)
+
+- Rustango 1.0 braucht **Rust 1.94** oder neuer.
+- Die MSRV steigt nur in einem **Minor**-Release, nie in einem Patch, und die Release-Notes sagen es.
+- Wir bleiben mindestens zwei Rust-Versionen hinter dem aktuellen Stable.
+
+## Vor 1.0
+
+Releases vor 1.0.0 (0.x) folgen diesen Regeln nicht: ein 0.x-Minor kann Dinge brechen. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jeden Bruch und seine Lösung.

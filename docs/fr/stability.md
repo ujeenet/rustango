@@ -1,0 +1,54 @@
+# Promesse de stabilité
+
+À partir de 1.0.0, Rustango suit le [versionnage sémantique](https://semver.org). Cette page dit ce que cela couvre et ce que cela ne couvre pas.
+
+## Ce que veut dire un numéro de version
+
+- **Patch** (1.0.x) : corrections de bugs uniquement. Pas de nouvel élément public, pas de changement de comportement auquel vous devriez réagir.
+- **Mineure** (1.x.0) : nouvelles fonctionnalités, nouveaux éléments optionnels, dépréciations. Le code qui compile avec 1.0 compile toujours et se comporte de la même façon.
+- **Majeure** (x.0.0) : changements cassants. Chacun figure dans [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) avec sa correction.
+
+Un élément déprécié reste jusqu'à la prochaine version majeure. Il n'est jamais retiré dans une mineure.
+
+## Ce qui est couvert
+
+- Tout élément public accessible par un chemin documenté : types, fonctions, traits, macros et leurs signatures.
+- Les macros derive et d'attribut : les attributs qu'elles acceptent et le code qu'elles vous font écrire.
+- Les noms de features. Une feature n'est jamais renommée ni retirée dans une mineure. Son contenu peut grandir.
+- Les formats que vous stockez ou envoyez : formats de session et de cookie signé, format de hachage des mots de passe, format des fichiers de migration, tables du registre des migrations.
+- Le JSON envoyé par un ViewSet : les enveloppes de liste (page, curseur, limit/offset), les codes `error` et le statut HTTP associé à chacun. Un jeton de curseur d'une version 1.x antérieure reste accepté. Une réponse peut gagner de nouvelles clés.
+- Les commandes CLI et leurs options sous `manage` et `cargo rustango`.
+
+## Ce qui n'est pas couvert
+
+Ces parties peuvent changer dans une version mineure :
+
+- **Tout ce qui est `#[doc(hidden)]` ou commence par `__`**, comme `rustango::__rt` : modules cachés, réexportations, fonctions et méthodes de trait (la plupart des méthodes de `Dialect`, les internes du moteur v1 dans `migrate`). Ils existent pour les macros et le framework ; ne les utilisez pas directement.
+- **Les échappatoires vers le pilote** : tout élément dont la signature nomme un type sqlx — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, les variantes de `Pool`, `Pool::connect_postgres` et ses semblables, `PoolConn::conn` / `PoolTx::conn`. Ils vous donnent les types du pilote et suivent donc ses versions (voir plus bas).
+- **Les features qui commencent par `_`**, comme `_axum` ou `_tera`. C'est de la plomberie interne ; activez plutôt la feature publique.
+- **Le texte exact** des messages d'erreur, des lignes de log, du HTML de l'admin et des templates par défaut. Testez les variantes d'erreur, pas leur texte.
+- **Quelle erreur du pilote représente « aucune ligne ».** Utilisez `ExecError::is_not_found()`, le test stable ; le `sqlx::Error::RowNotFound` qu'elle enveloppe suit le pilote.
+- **Le SQL émis par Rustango.** Les résultats restent les mêmes ; les requêtes exactes peuvent changer.
+- **Les valeurs par défaut qui sont des limites de sécurité** (délais, tailles maximales, limites de débit) peuvent devenir plus strictes dans une mineure si un correctif de sécurité l'exige. Le changement figure dans le CHANGELOG.
+
+## Les traits que vous implémentez
+
+Quand nous ajoutons une méthode à un trait public que vous implémentez (par exemple un backend de stockage, de cache ou d'authentification), la nouvelle méthode a toujours un corps par défaut. Votre implémentation compile toujours.
+
+Les traits scellés (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) ne peuvent pas être implémentés hors de Rustango ; ils peuvent donc gagner des méthodes dans une version mineure.
+
+## Dépendances dans l'API publique
+
+L'API publique de Rustango expose des types d'**axum**, de **sqlx** et de **Tera**, ainsi que `indexmap::IndexMap` dans le modèle OpenAPI. Une nouvelle version majeure de l'une d'elles est un changement cassant pour vous ; elle n'arrive donc que dans une nouvelle version **majeure** de Rustango.
+
+Les autres dépendances sont privées. Nous les mettons à jour dans n'importe quelle version.
+
+## Version minimale de Rust (MSRV)
+
+- Rustango 1.0 demande **Rust 1.94** ou plus récent.
+- La MSRV ne monte que dans une version **mineure**, jamais dans un patch, et les notes de version le disent.
+- Nous restons au moins deux versions de Rust derrière la stable actuelle.
+
+## Avant 1.0
+
+Les versions antérieures à 1.0.0 (0.x) ne suivent pas ces règles : une mineure 0.x peut casser des choses. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) liste chaque rupture et sa correction.
