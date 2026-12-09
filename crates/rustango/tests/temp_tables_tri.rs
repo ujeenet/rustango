@@ -750,23 +750,22 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
     assert!(!temp_table_left(&pool).await);
 }
 
-/// One round trip through a database-mode tenant's `DatabaseConn`; the
-/// connection `finish` gives back is clean, so the table can be made again.
+/// One round trip through a connection from a database-mode tenant's pool;
+/// the connection `finish` gives back is clean, so the table can be made again.
 #[cfg(feature = "tenancy")]
 async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
-    pools: rustango::tenancy::DatabasePools<DB>,
+    pools: rustango::tenancy::TenantPools<DB>,
     kind: rustango::core::tenant::BackendKind,
     url: &str,
-) where
-    rustango::tenancy::DatabaseConn<DB>: rustango::sql::TempHost,
-{
+) {
     let org = rustango::testkit::org_with(|o| {
         o.slug = "ttri".to_owned();
         o.backend_kind = kind;
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.database_url = Some(url.to_owned());
     });
-    let mut conn = pools.acquire(&org).await.unwrap();
+    let pool = pools.scoped_pool(&org).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
     for _ in 0..2 {
         let mut t = TempConn::open(conn).await.unwrap();
         t.create::<TmpRow>().await.unwrap();
@@ -781,10 +780,11 @@ async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
 #[cfg(all(feature = "tenancy", feature = "sqlite"))]
 #[tokio::test]
 async fn sqlite_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Sqlite>::new(
-        rustango::core::tenant::BackendKind::Sqlite,
+    let pools = rustango::tenancy::TenantPools::new(
+        sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
     );
     database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::Sqlite, &url).await;
 }
@@ -792,28 +792,27 @@ async fn sqlite_database_tenant_holds_temp_tables() {
 #[cfg(all(feature = "tenancy", feature = "mysql"))]
 #[tokio::test]
 async fn mysql_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     use rustango::testkit::matrix::Backend;
     let Some(admin) = Backend::MySql.admin_url("mysql_database_tenant_holds_temp_tables") else {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::MySql>::new(
-        rustango::core::tenant::BackendKind::MySql,
-    );
+    let pools =
+        rustango::tenancy::TenantPools::new(sqlx::MySqlPool::connect_lazy(db.url()).unwrap());
     database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::MySql, db.url()).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[tokio::test]
 async fn pg_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     use rustango::testkit::matrix::Backend;
     let Some(admin) = Backend::Postgres.admin_url("pg_database_tenant_holds_temp_tables") else {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Postgres>::new(
-        rustango::core::tenant::BackendKind::Postgres,
-    );
+    let pools = rustango::tenancy::TenantPools::new(sqlx::PgPool::connect_lazy(db.url()).unwrap());
     database_tenant_round_trip(
         pools,
         rustango::core::tenant::BackendKind::Postgres,
@@ -888,7 +887,7 @@ async fn pg_schema_tenants_with_and_without_roles() {
         orgs.push(org);
     }
 
-    let with_roles = Pool::from(pools(true).scoped_pool(&orgs[0]).await.unwrap());
+    let with_roles = pools(true).scoped_pool(&orgs[0]).await.unwrap();
     let mut t = open(&with_roles).await;
     let e = temp_error(t.create::<TmpRow>().await);
     assert!(
@@ -903,7 +902,7 @@ async fn pg_schema_tenants_with_and_without_roles() {
     );
     drop(t);
 
-    let shared = Pool::from(pools(false).scoped_pool(&orgs[1]).await.unwrap());
+    let shared = pools(false).scoped_pool(&orgs[1]).await.unwrap();
     let mut t = open(&shared).await;
     t.create::<TmpRow>().await.unwrap();
     TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)

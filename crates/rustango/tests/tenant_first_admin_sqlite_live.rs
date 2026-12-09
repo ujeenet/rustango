@@ -12,7 +12,7 @@ use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _, UpdaterPool as _};
-use rustango::tenancy::operator_console::router_with_provisioning;
+use rustango::tenancy::operator_console::OperatorConsole;
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
 use rustango::tenancy::tenant_console::{SessionSecret, COOKIE_NAME};
@@ -111,7 +111,7 @@ impl Env {
 
     async fn user(&self, slug: &str, username: &str) -> Option<User> {
         let org = self.org(slug).await?;
-        let pool = self.pools.scoped_pool_dyn(&org).await.expect("tenant pool");
+        let pool = self.pools.scoped_pool(&org).await.expect("tenant pool");
         User::objects()
             .where_(User::username.eq(username.to_owned()))
             .fetch(&pool)
@@ -346,12 +346,9 @@ async fn the_console_creates_a_first_admin_who_signs_in_through_the_link() {
     let provisioner = Provisioner::new(env.pools.clone(), env.url.clone(), env.migrations.clone())
         .with_first_admin_handover(FirstAdminHandover::new(&secret))
         .erased();
-    let console = router_with_provisioning(
-        env.registry(),
-        env.pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let console = OperatorConsole::new(env.pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
     let cookie = operator_cookie(&console, &env.registry()).await;
 
     let form_page = console
@@ -788,7 +785,7 @@ async fn no_link_for_an_inactive_user() {
     let handover = FirstAdminHandover::new(&secret);
     let (slug, _) = tenant_with_admin(&env, &handover).await;
     let org = env.org(&slug).await.unwrap();
-    let pool = env.pools.scoped_pool_dyn(&org).await.unwrap();
+    let pool = env.pools.scoped_pool(&org).await.unwrap();
     User::objects()
         .where_(User::username.eq("ann".to_owned()))
         .update()
@@ -869,7 +866,7 @@ async fn a_resumed_run_never_adds_a_second_superuser() {
     );
     assert!(env.org(&slug).await.unwrap().active);
     let org = env.org(&slug).await.unwrap();
-    let pool = env.pools.scoped_pool_dyn(&org).await.unwrap();
+    let pool = env.pools.scoped_pool(&org).await.unwrap();
     let supers = User::objects()
         .where_(User::is_superuser.eq(true))
         .fetch(&pool)

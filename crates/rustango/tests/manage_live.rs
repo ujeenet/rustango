@@ -1463,7 +1463,7 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use rustango::sql::FetcherPool as _;
-    use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+    use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
     use rustango::tenancy::provision::Provisioner;
     use tower::ServiceExt;
 
@@ -1495,12 +1495,9 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     );
     op.insert(&registry).await.unwrap();
     let provisioner = Provisioner::new(pools.clone(), url.clone(), &dir).erased();
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
     let login = app
         .clone()
         .oneshot(
@@ -1715,7 +1712,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     rustango::testkit::migrate_schema_tenant(&pools, &org, &url)
         .await
         .unwrap();
-    let tenant = pools.scoped_pool_dyn(&org).await.unwrap();
+    let tenant = pools.scoped_pool(&org).await.unwrap();
     let ddl = pools.ddl_pool(&org).await.unwrap();
     rustango::testkit::create_tables_for::<rustango::auth::User>(&ddl)
         .await

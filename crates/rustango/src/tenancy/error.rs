@@ -71,7 +71,7 @@ pub enum TenancyError {
     Maintenance { slug: String },
 
     /// A schema-mode tenant where only database mode works: a non-Postgres
-    /// backend, or a database-mode-only API such as `DatabasePools`.
+    /// backend, or a database-mode-only path.
     #[error(
         "tenancy validation: org `{slug}` is schema-mode, which this path does not serve \
          (schema mode needs Postgres and the scoped pool); use `storage_mode = 'database'` \
@@ -83,7 +83,7 @@ pub enum TenancyError {
     /// A tenant whose pool needs a `database_url` and has none.
     #[error(
         "tenancy validation: org `{slug}` has no `database_url`; a database-mode tenant needs \
-         one (or `DatabasePools::with_url_template`)"
+         one (or `TenantPools::url_template`)"
     )]
     #[non_exhaustive]
     MissingDatabaseUrl { slug: String },
@@ -91,7 +91,7 @@ pub enum TenancyError {
     /// The tenant's `backend_kind` is not the backend this process serves.
     #[error(
         "tenancy validation: org `{slug}` is configured for backend `{org}` but this process \
-         serves `{serving}`; route it through the matching server instance"
+         serves `{serving}`; fix it with `repair-tenant --backend` or route it to the matching server"
     )]
     #[non_exhaustive]
     BackendMismatch {

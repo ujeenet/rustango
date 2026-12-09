@@ -2,6 +2,7 @@
 //! Tenant admin sessions end on a password change (#1338), for tenant
 //! users and for operator impersonation (#1735). SQLite, no service.
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -212,16 +213,18 @@ async fn console_session(env: &Env) -> (Operator, axum::Router, String) {
     );
     op.insert(&env.registry).await.expect("seed operator");
 
-    let console = rustango::tenancy::operator_console::router_with_impersonation(
-        env.registry.clone(),
+    let console = OperatorConsole::new(
         env.pools.clone(),
         SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec()),
-        Arc::new(rustango::storage::LocalStorage::new(
-            env._dir.path().join("brand"),
-        )),
+    )
+    .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
+        env._dir.path().join("brand"),
+    )))
+    .impersonation(
         env.secret.clone(),
         RouteConfig::legacy().impersonation_handoff_url,
-    );
+    )
+    .router();
     let post = |uri: String, body: String, cookie: String| {
         let console = console.clone();
         async move {

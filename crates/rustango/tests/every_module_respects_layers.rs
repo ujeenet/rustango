@@ -1092,7 +1092,7 @@ mod parser_tests {
 
     #[test]
     fn allowlist_needs_a_reason() {
-        assert!(allowlist("sql -> tenancy: impls for DatabaseConn\n").is_ok());
+        assert!(allowlist("sql -> tenancy: impls for a tenant connection\n").is_ok());
         assert!(allowlist("http::urls -> tenancy: a\n").is_ok());
         assert!(allowlist("sql -> tenancy:\n").is_err());
         assert!(allowlist("sql -> tenancy: a\nsql -> tenancy: b\n").is_err());

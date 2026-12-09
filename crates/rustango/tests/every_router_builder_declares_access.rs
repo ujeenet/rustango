@@ -226,38 +226,8 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "tenancy/operator_console/mod.rs",
-        "",
+        "OperatorConsole",
         "router",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_full",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_brand_storage",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_impersonation",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_pools",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_provisioning",
         "the operator console signs operators in on every route",
     ),
     (

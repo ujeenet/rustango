@@ -7,6 +7,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds.
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -186,10 +187,18 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     .into_router()
     .await
     .expect("assemble");
-    let console = rustango::tenancy::operator_console::router(
-        registry.clone(),
+    let console = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]),
-    );
+    )
+    .read_only()
+    .router();
 
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
         pools.clone(),

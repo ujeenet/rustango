@@ -46,10 +46,6 @@ const ALLOWED: &[(&str, &str)] = &[
          that stage 2 introduces",
     ),
     (
-        "src/tenancy/database_pools.rs",
-        "same generic constraint as tenancy/pools.rs",
-    ),
-    (
         "src/tenancy/migrate.rs",
         "schema-mode pools carry an `after_connect` hook that sets \
          `search_path`; folding that into the shared constructor is \

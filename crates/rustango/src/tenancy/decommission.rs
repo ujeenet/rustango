@@ -441,7 +441,7 @@ async fn refuse_twins<DB: TenantDb>(
     while let Some((other, id)) = checks.next().await {
         match id {
             Ok(id) if id.as_ref() == Some(me) => {
-                return Err(shared(format!("tenant `{}` uses it too", other.slug)))
+                return Err(shared(format!("tenant `{}` uses it too", other.slug)));
             }
             Ok(_) => {}
             Err(e) if lenient => unread(&format!("tenant `{}`", other.slug), e),
@@ -449,7 +449,7 @@ async fn refuse_twins<DB: TenantDb>(
                 return Err(shared(format!(
                     "tenant `{}` can't be checked: {e}",
                     other.slug
-                )))
+                )));
             }
         }
     }
@@ -684,13 +684,13 @@ async fn check_server_drop<DB: TenantDb>(
                 return Err(TenancyError::Validation(format!(
                     "refusing to drop this tenant's database — tenant `{}` uses it too",
                     other.slug
-                )))
+                )));
             }
             Err(why) => {
                 return Err(TenancyError::Validation(format!(
                     "refusing to drop this tenant's database — tenant `{}` may use it ({why})",
                     other.slug
-                )))
+                )));
             }
         }
     }
@@ -1141,7 +1141,7 @@ fn refuse_registry_database<DB: TenantDb>(
     else {
         return Ok(());
     };
-    if same_pg_database(tenant, &pg.registry_inner().connect_options()) {
+    if same_pg_database(tenant, &pg.registry().connect_options()) {
         return Err(TenancyError::Validation(
             "refusing to drop this tenant's database — it is the registry's own".into(),
         ));

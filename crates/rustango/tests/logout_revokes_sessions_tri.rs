@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "sso"))]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -411,8 +412,8 @@ async fn wire<DB: TenantDb>(
     url: &str,
     org: &Org,
     secret: &SessionSecret,
-) -> (Router, Arc<dyn TenantPoolInvalidator>, Pool) {
-    let tenant_pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+) -> (Router, Pool) {
+    let tenant_pool = pools.scoped_pool(org).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(
         pools.clone(),
         url,
@@ -421,7 +422,7 @@ async fn wire<DB: TenantDb>(
     .routes(RouteConfig::legacy())
     .with_session(secret.clone())
     .build();
-    (admin, pools, tenant_pool)
+    (admin, tenant_pool)
 }
 
 /// One database-mode tenant on `pool`'s backend, its admin and the console.
@@ -463,7 +464,7 @@ async fn tenancy(pool: &Pool) -> Tenancy {
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
     let op_secret = SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec());
-    let (admin, invalidator, tenant_pool) = match &db {
+    let (admin, tenant_pool) = match &db {
         #[cfg(feature = "postgres")]
         Pool::Postgres(p) => {
             wire(
@@ -497,17 +498,27 @@ async fn tenancy(pool: &Pool) -> Tenancy {
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     };
+    // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
-    let console = rustango::tenancy::operator_console::router_with_impersonation(
-        console_pool.clone(),
-        invalidator,
-        op_secret.clone(),
-        Arc::new(rustango::storage::LocalStorage::new(
+    let console_pools: Arc<dyn TenantPoolInvalidator> = match &console_pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("unknown backend"),
+    };
+    let console = OperatorConsole::new(console_pools, op_secret.clone())
+        .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
             dir.path().join("brand"),
-        )),
-        secret.clone(),
-        RouteConfig::legacy().impersonation_handoff_url,
-    );
+        )))
+        .impersonation(
+            secret.clone(),
+            RouteConfig::legacy().impersonation_handoff_url,
+        )
+        .router();
     Tenancy {
         admin,
         console,

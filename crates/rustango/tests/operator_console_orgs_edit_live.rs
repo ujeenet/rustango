@@ -29,7 +29,7 @@ use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
-    operator_console::{router_with_pools, SessionSecret},
+    operator_console::{OperatorConsole, SessionSecret},
     TenantPools,
 };
 use tower::ServiceExt;
@@ -87,7 +87,7 @@ async fn boot() -> Option<(axum::Router, String, sqlx::PgPool, String)> {
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let secret = SessionSecret::from_env_or_random();
-    let app = router_with_pools(pool.clone(), pools.clone(), secret);
+    let app = OperatorConsole::new(pools.clone(), secret).router();
 
     // POST /login → cookie.
     let login_resp = app

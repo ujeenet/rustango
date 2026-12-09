@@ -5,7 +5,7 @@
 //! behind `#[cfg(feature = "postgres")]` because its inner
 //! User-fetch ran through `pools.acquire(&org)` + `fetch_on(&mut **conn)`,
 //! a PG-specific path. The tri-dialect lift swapped that for
-//! `scoped_pool_dyn` + `fetch`, matching `SessionOperator`'s
+//! `scoped_pool` + `fetch`, matching `SessionOperator`'s
 //! shape and unblocking sqlite/mysql tenancy builds.
 //!
 //! This test proves the new path compiles + runs end-to-end on

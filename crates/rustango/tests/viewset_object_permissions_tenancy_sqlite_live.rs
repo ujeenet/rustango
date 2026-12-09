@@ -12,14 +12,14 @@ use axum::Router;
 use rustango::api::viewset::ViewSet;
 use rustango::auth::AuthenticatedUser;
 use rustango::auth::User;
-use rustango::core::tenant::{BackendKind, Org, TenantSlug};
+use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::Model as _;
 use rustango::sql::FetcherPool as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tenancy::extractors::DatabaseTenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, RouterAuthExt, TenancyError,
+    session::SessionSecret, ChainResolver, OrgResolver, RouterAuthExt, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -94,16 +94,14 @@ fn app(ns: &str, outer: Option<(AuthenticatedUser, &str)>) -> (Router, String) {
 fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Router, String) {
     let template = format!("sqlite:file:vopt_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HostOrPrefix),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
     let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]).allow_anonymous();
     let users =

@@ -129,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
 
     // ── Step 4: seed an agent + a skill that grants `add` ───────────────────
-    let tenant_pool: Pool = pools.scoped_pool_dyn(&org).await?;
+    let tenant_pool: Pool = pools.scoped_pool(&org).await?;
     // The fresh tenant DB has no tables yet; create the framework ones.
     rustango::migrate::apply_all_pool(&tenant_pool).await?;
     let issued = create_agent_pool(&tenant_pool, AGENT_NAME).await?;

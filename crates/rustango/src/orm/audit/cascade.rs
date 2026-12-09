@@ -662,7 +662,6 @@ mod tx_source_tests {
         DeleteOnTx,
         ConnBegin,
         DeleteOnConn,
-        DeleteOnTenantConn,
     }
 
     /// Deletes the shelf as tenant `a`'s user, scoped to `pool`.
@@ -698,7 +697,6 @@ mod tx_source_tests {
                         let qs = Shelf::objects().filter("id", 1_i64);
                         qs.delete_on(&mut conn).await.unwrap();
                     }
-                    Via::DeleteOnTenantConn => delete_on_tenant_conn(pool).await,
                 }
             })
             .await;
@@ -708,37 +706,6 @@ mod tx_source_tests {
             .await
             .unwrap();
         rows.first().map(|e| e.source.clone())
-    }
-
-    /// `delete_on` through a database-mode tenant connection out of `pool`.
-    async fn delete_on_tenant_conn(pool: &Pool) {
-        #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        use crate::tenancy::DatabaseConn;
-        #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        let qs = Shelf::objects().filter("id", 1_i64);
-        match pool {
-            #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
-                qs.delete_on(&mut conn).await.unwrap();
-            }
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
-                qs.delete_on(&mut conn).await.unwrap();
-            }
-            #[allow(unreachable_patterns)]
-            _ => unreachable!(),
-        }
-    }
-
-    async fn delete_on_tenant_conn_keeps_the_tenant_source(pool: &Pool) {
-        // Postgres tenants run `delete_on` on the raw sqlx connection.
-        if pool.dialect().kind() == crate::sql::DialectKind::Postgres {
-            return;
-        }
-        let source = cascade_source(pool, Via::DeleteOnTenantConn).await;
-        assert_eq!(source.as_deref(), Some("user:7"));
     }
 
     /// A raw sqlx executor cannot audit the cascade, so the delete refuses.
@@ -785,7 +752,6 @@ mod tx_source_tests {
             delete_on_tx_keeps_the_tenant_source,
             conn_begin_keeps_the_tenant_source,
             delete_on_conn_keeps_the_tenant_source,
-            delete_on_tenant_conn_keeps_the_tenant_source,
         ],
     );
 }

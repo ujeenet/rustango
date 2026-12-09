@@ -92,7 +92,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
 
     // Once the tenant has its own users table, the same path succeeds
     // and every FK stays inside the tenant.
-    let scoped = shared_login(&registry).scoped_pool_dyn(&org).await.unwrap();
+    let scoped = shared_login(&registry).scoped_pool(&org).await.unwrap();
     rustango::testkit::migrate_framework(&scoped).await.unwrap();
     run(&pools, &url, &["seed-permissions"]).await.unwrap();
     assert_eq!(
@@ -172,7 +172,7 @@ async fn seed_permissions_continues_past_a_failing_tenant() {
         .await
         .unwrap()
         .remove(0);
-    let scoped = shared_login(&registry).scoped_pool_dyn(&ok).await.unwrap();
+    let scoped = shared_login(&registry).scoped_pool(&ok).await.unwrap();
     rustango::testkit::migrate_framework(&scoped).await.unwrap();
 
     let perms = || async {
@@ -426,7 +426,7 @@ async fn an_odd_schema_name_reaches_the_search_path_as_written() {
         .await
         .unwrap();
     let scoped = TenantPools::new(registry.clone())
-        .scoped_pool_dyn(&org)
+        .scoped_pool(&org)
         .await
         .unwrap();
     assert_eq!(show_search_path(&scoped).await, format!(r#""{odd}""#));
@@ -446,7 +446,7 @@ async fn a_table_only_in_public_is_unreachable_through_a_tenant_pool() {
     else {
         return;
     };
-    let scoped = pools.scoped_pool_dyn(&org).await.unwrap();
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     let path = show_search_path(&scoped).await;
     assert!(
         !path.contains("public"),
@@ -484,7 +484,7 @@ async fn an_extension_in_public_refuses_a_tenant_missing_tables() {
     else {
         return;
     };
-    let err = pools.scoped_pool_dyn(&org).await.unwrap_err().to_string();
+    let err = pools.scoped_pool(&org).await.unwrap_err().to_string();
     assert!(err.contains("rustango_users"), "unexpected error: {err}");
     let err = pools.acquire(&org).await.err().expect("held pool refused");
     assert!(err.to_string().contains("rustango_users"), "{err}");
@@ -492,7 +492,7 @@ async fn an_extension_in_public_refuses_a_tenant_missing_tables() {
     // Migrate itself must not be refused: it creates those tables.
     run(&pools, db.url(), &["migrate-tenants"]).await.unwrap();
     let scoped = TenantPools::new(registry.clone())
-        .scoped_pool_dyn(&org)
+        .scoped_pool(&org)
         .await
         .unwrap();
     let path = show_search_path(&scoped).await;
@@ -523,7 +523,7 @@ async fn citext_in_public_compares_case_insensitively_for_a_tenant() {
         .execute(&registry)
         .await
         .unwrap();
-    let scoped = pools.scoped_pool_dyn(&org).await.unwrap();
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     rustango::sql::raw_execute_pool(
         &scoped,
         "INSERT INTO ci_probe VALUES ('A@x.io')",
@@ -567,7 +567,7 @@ async fn an_extension_in_another_tenants_schema_stays_off_the_path() {
     .await
     .unwrap();
     run(&pools, &url, &["migrate-tenants"]).await.unwrap();
-    let a_pool = pools.scoped_pool_dyn(&a).await.unwrap();
+    let a_pool = pools.scoped_pool(&a).await.unwrap();
     let a_name: String = sqlx::query_scalar("SELECT current_schema()::text")
         .fetch_one(a_pool.as_postgres().unwrap())
         .await
@@ -590,7 +590,7 @@ async fn an_extension_in_another_tenants_schema_stays_off_the_path() {
         .unwrap()
         .remove(0);
     let scoped = TenantPools::new(registry.clone())
-        .scoped_pool_dyn(&b)
+        .scoped_pool(&b)
         .await
         .unwrap();
     let path = show_search_path(&scoped).await;
@@ -635,7 +635,7 @@ async fn b_path_after(prefix: &str, ext_sql: &[&str]) -> Option<String> {
         .unwrap()
         .remove(0);
     let scoped = TenantPools::new(registry.clone())
-        .scoped_pool_dyn(&b)
+        .scoped_pool(&b)
         .await
         .unwrap();
     let path = show_search_path(&scoped).await;

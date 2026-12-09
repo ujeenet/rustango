@@ -1,7 +1,6 @@
 //! Tenant routers serve a `TenantContext<Sqlite>` through their `*_for::<DB>`
 //! entry and their defaults. With `postgres` also on, the default `Tenant` is Postgres and
-//! these got 500 (#1741, #1787). The pure `DatabaseTenantContext` stack got
-//! 500 too (#1802).
+//! these got 500 (#1741, #1787).
 
 #![cfg(all(
     feature = "sqlite",
@@ -16,11 +15,11 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request};
 use axum::Router;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::extractors::{DatabaseTenantContext, TenantContext};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::session::SessionSecret;
-use rustango::tenancy::{ChainResolver, DatabasePools, OrgResolver, TenancyError, TenantPools};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -41,8 +40,6 @@ impl OrgResolver for FixedResolver {
 
 struct Env {
     ctx: Arc<TenantContext<sqlx::Sqlite>>,
-    /// The same registry and tenant, as the pure SQLite stack mounts it.
-    db_ctx: Arc<DatabaseTenantContext<sqlx::Sqlite>>,
     tenant: Pool,
     _dir: tempfile::TempDir,
 }
@@ -80,13 +77,6 @@ async fn boot() -> Env {
         .await
         .expect("migrate framework");
     let secret = SessionSecret::from_bytes(b"non-default-backend-secret-32b!!".to_vec());
-    let db_ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite>::new(
-        Arc::new(DatabasePools::new(BackendKind::Sqlite)),
-        ChainResolver::new().push(FixedResolver(org.clone())),
-        secret.clone(),
-        secret.clone(),
-        pools.registry_pool(),
-    ));
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
         pools,
         ChainResolver::new().push(FixedResolver(org)),
@@ -95,7 +85,6 @@ async fn boot() -> Env {
     ));
     Env {
         ctx,
-        db_ctx,
         tenant,
         _dir: dir,
     }
@@ -105,11 +94,6 @@ impl Env {
     /// `router` with the SQLite context injected, as `server::Builder` does.
     fn mount(&self, router: Router) -> Router {
         inject(router, self.ctx.clone())
-    }
-
-    /// `router` with the pure-stack `DatabaseTenantContext` injected.
-    fn mount_db(&self, router: Router) -> Router {
-        inject(router, self.db_ctx.clone())
     }
 }
 
@@ -129,10 +113,10 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
-/// `Tenant<Sqlite>` resolves on the pure stack; `t.pool()` and the
-/// deferred `pool_conn()` both reach the tenant's database (#1802).
+/// `Tenant<Sqlite>` resolves; `t.pool()` and the deferred `pool_conn()`
+/// both reach the tenant's database (#1802).
 #[tokio::test]
-async fn tenant_extractor_reads_the_database_tenant_context() {
+async fn tenant_extractor_reads_the_sqlite_context() {
     use rustango::auth::User;
     use rustango::sql::CounterPool as _;
     use rustango::tenancy::extractors::Tenant;
@@ -144,7 +128,7 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
         .insert(&env.tenant)
         .await
         .expect("user");
-    let app = env.mount_db(Router::new().route(
+    let app = env.mount(Router::new().route(
         "/",
         axum::routing::get(|mut t: Tenant<sqlx::Sqlite>| async move {
             let via_pool = User::objects().count(t.pool()).await.expect("t.pool()");
@@ -177,14 +161,6 @@ async fn mcp_default_router_serves_a_non_default_backend() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     mcp_flow(&env, Env::mount, true).await;
-}
-
-#[cfg(feature = "mcp")]
-#[tokio::test]
-async fn mcp_tenant_router_serves_the_database_tenant_stack() {
-    let _g = SUITE.lock().await;
-    let env = boot().await;
-    mcp_flow(&env, Env::mount_db, false).await;
 }
 
 /// Token, OAuth, JSON-RPC and SSE all answer through `mount`'s context;

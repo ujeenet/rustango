@@ -715,22 +715,18 @@ mod tests {
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
-        use crate::core::tenant::BackendKind;
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let (pool, _, _, _) = world(jwt(), false).await;
         assert!(Liveness::of(&pool, &axum::http::Extensions::new())
             .registry
             .is_none());
         let mut ext = axum::http::Extensions::new();
-        ext.insert(std::sync::Arc::new(DatabaseTenantContext {
-            pools: std::sync::Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
-                BackendKind::Sqlite,
-            )),
+        ext.insert(std::sync::Arc::new(TenantContext {
+            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
             resolver: ChainResolver::new(),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: pool.clone(),
         }));
         assert!(Liveness::of(&pool, &ext).registry.is_some());
     }

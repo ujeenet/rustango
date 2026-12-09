@@ -1,16 +1,27 @@
-//! Live SQLite live tests for the database-mode tenant pool registry.
+//! Live SQLite tests for database-mode tenants on `TenantPools<Sqlite>`.
 //!
 //! In-memory only (`sqlite::memory:`) so the test runs unconditionally
-//! in CI without external setup. Validates the parallel
-//! [`DatabasePools<Sqlite>`] structure against a fake `Org` row that
-//! never touches the registry DB — `pool_for_org` only reads the org
-//! struct, not the registry table.
+//! in CI without external setup. The fake `Org` rows never touch the
+//! registry DB: the pool lookup only reads the org struct.
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::DatabasePools;
+use rustango::tenancy::{TenancyError, TenantPools};
+
+fn pools() -> TenantPools<sqlx::Sqlite> {
+    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
+}
+
+/// Whether `pool` is the one a table `marker` was made on (each
+/// `sqlite::memory:` pool is its own database).
+async fn has_marker(pool: &rustango::sql::Pool) -> bool {
+    sqlx::query("SELECT 1 FROM marker")
+        .fetch_optional(pool.as_sqlite().unwrap())
+        .await
+        .is_ok()
+}
 
 /// Build a synthetic Org row pointing at an in-memory SQLite DB. Each
 /// invocation gets its own database (the `:memory:` connection
@@ -28,7 +39,7 @@ fn fake_sqlite_org(slug: &str) -> Org {
 
 #[tokio::test]
 async fn acquire_returns_working_sqlite_connection() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let org = fake_sqlite_org("acme");
 
     let mut conn = pools
@@ -47,29 +58,25 @@ async fn acquire_returns_working_sqlite_connection() {
 
 #[tokio::test]
 async fn pool_cached_on_repeat_acquire() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let org = fake_sqlite_org("acme");
 
-    let first = pools.pool_for_org(&org).await.expect("first acquire");
-    let second = pools.pool_for_org(&org).await.expect("second acquire");
-
-    // Same pool — cache hit. We can't compare Arc pointers directly
-    // through DatabasePool's public API; instead verify that the
-    // underlying `Pool` is the same by checking the inner pointer
-    // via pool_arc() equality.
-    assert!(std::sync::Arc::ptr_eq(
-        &first.pool_arc(),
-        &second.pool_arc()
-    ));
+    let first = pools.scoped_pool(&org).await.expect("first acquire");
+    rustango::sql::raw_execute_pool(&first, "CREATE TABLE marker (id INTEGER)", Vec::new())
+        .await
+        .unwrap();
+    let second = pools.scoped_pool(&org).await.expect("second acquire");
+    assert!(has_marker(&second).await, "a cache hit is the same pool");
+    assert_eq!(pools.cached_database_pool_count().await, 1);
 }
 
 #[tokio::test]
 async fn rejects_postgres_org() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let mut org = fake_sqlite_org("acme");
     org.backend_kind = rustango::core::tenant::BackendKind::Postgres;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     let msg = err.to_string();
     // The wording is the meaningful contract; if we change the
     // message in the future, update this assertion too.
@@ -81,25 +88,24 @@ async fn rejects_postgres_org() {
 
 #[tokio::test]
 async fn rejects_schema_mode() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let mut org = fake_sqlite_org("acme");
     org.storage_mode = rustango::core::tenant::StorageMode::Schema;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
-    let msg = err.to_string();
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     assert!(
-        msg.contains("database-mode") || msg.contains("Schema-mode"),
-        "error should explain database-mode-only, got: {msg}"
+        matches!(err, TenancyError::SchemaModeUnsupported { .. }),
+        "error should explain database-mode-only, got: {err}"
     );
 }
 
 #[tokio::test]
 async fn rejects_missing_database_url() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let mut org = fake_sqlite_org("acme");
     org.database_url = None;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     assert!(
         err.to_string().contains("database_url"),
         "error should name database_url, got: {err}"
@@ -108,15 +114,17 @@ async fn rejects_missing_database_url() {
 
 #[tokio::test]
 async fn invalidate_drops_cached_pool() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let org = fake_sqlite_org("acme");
 
-    let first = pools.pool_for_org(&org).await.expect("first build");
+    let first = pools.scoped_pool(&org).await.expect("first build");
+    rustango::sql::raw_execute_pool(&first, "CREATE TABLE marker (id INTEGER)", Vec::new())
+        .await
+        .unwrap();
     pools.invalidate(&org.slug).await;
-    let second = pools.pool_for_org(&org).await.expect("rebuild");
-
+    let second = pools.scoped_pool(&org).await.expect("rebuild");
     assert!(
-        !std::sync::Arc::ptr_eq(&first.pool_arc(), &second.pool_arc()),
+        !has_marker(&second).await,
         "post-invalidate acquire should rebuild a fresh pool"
     );
 }
@@ -126,8 +134,7 @@ async fn url_template_substitutes_slug_for_orgs_without_explicit_url() {
     // Set a template; both orgs have no database_url. The pool
     // registry should expand `{slug}` for each one and end up with
     // two distinct pools.
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite)
-        .with_url_template("sqlite:file:tang_test_{slug}?mode=memory&cache=shared");
+    let pools = pools().url_template("sqlite:file:tang_test_{slug}?mode=memory&cache=shared");
 
     let mut acme = fake_sqlite_org("acme");
     acme.database_url = None;
@@ -135,23 +142,26 @@ async fn url_template_substitutes_slug_for_orgs_without_explicit_url() {
     beta.database_url = None;
 
     let acme_pool = pools
-        .pool_for_org(&acme)
+        .scoped_pool(&acme)
         .await
         .expect("acme acquire via template");
     let beta_pool = pools
-        .pool_for_org(&beta)
+        .scoped_pool(&beta)
         .await
         .expect("beta acquire via template");
 
     // Different orgs → different pools (cache is per slug).
+    rustango::sql::raw_execute_pool(&acme_pool, "CREATE TABLE marker (id INTEGER)", Vec::new())
+        .await
+        .unwrap();
     assert!(
-        !std::sync::Arc::ptr_eq(&acme_pool.pool_arc(), &beta_pool.pool_arc()),
+        !has_marker(&beta_pool).await,
         "two slugs should resolve to two distinct pools"
     );
 
     // Both connections actually work end-to-end.
     let row = sqlx::query("SELECT 1 as one")
-        .fetch_one(acme_pool.pool())
+        .fetch_one(acme_pool.as_sqlite().unwrap())
         .await
         .expect("acme query");
     let one: i32 = row.try_get("one").expect("read");
@@ -164,12 +174,11 @@ async fn explicit_database_url_wins_over_template() {
     // database_url should use it. Lets operators carve out a
     // special-case DB per tenant without giving up the convenience
     // of a default template for the rest.
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite)
-        .with_url_template("sqlite:file:tang_template_{slug}?mode=memory&cache=shared");
+    let pools = pools().url_template("sqlite:file:tang_template_{slug}?mode=memory&cache=shared");
 
     let org = fake_sqlite_org("acme"); // database_url = Some(":memory:")
     let _pool = pools
-        .pool_for_org(&org)
+        .scoped_pool(&org)
         .await
         .expect("acquire honors explicit url");
     // We don't have a way to assert *which* URL was used without
@@ -179,14 +188,14 @@ async fn explicit_database_url_wins_over_template() {
 
 #[tokio::test]
 async fn no_url_no_template_is_a_clear_error() {
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let mut org = fake_sqlite_org("acme");
     org.database_url = None;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     let msg = err.to_string();
     assert!(
-        msg.contains("url_template") && msg.contains("with_url_template"),
+        msg.contains("url_template"),
         "error should name the missing knob, got: {msg}"
     );
 }
@@ -200,23 +209,24 @@ pub struct FetchOnItem {
     pub n: i64,
 }
 
-/// A tenant connection runs the ORM's `_on` queries.
+/// A connection from the tenant's pool runs the ORM's `_on` queries.
 #[tokio::test]
 async fn orm_queries_run_on_a_tenant_connection() {
     use rustango::core::Column as _;
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
-    let mut conn = pools
-        .acquire(&fake_sqlite_org("acme"))
+    let pools = pools();
+    let pool = pools
+        .scoped_pool(&fake_sqlite_org("acme"))
         .await
-        .expect("acquire");
-    sqlx::query("CREATE TABLE dbt_fetch_on_item (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)")
-        .execute(&mut **conn)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)")
-        .execute(&mut **conn)
-        .await
-        .unwrap();
+        .expect("tenant pool");
+    let mut conn = pool.acquire().await.expect("acquire");
+    for sql in [
+        "CREATE TABLE dbt_fetch_on_item (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
+        "INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)",
+    ] {
+        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+            .await
+            .unwrap();
+    }
     let rows = FetchOnItem::objects()
         .fetch_on(&mut conn)
         .await

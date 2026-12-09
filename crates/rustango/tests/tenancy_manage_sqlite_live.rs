@@ -59,7 +59,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_sqlite() {
     .expect("migrate-registry");
 
     // Verify the registry tables exist by querying via the pool.
-    let pg_pool = pools.registry_inner();
+    let pg_pool = pools.registry();
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rustango_orgs'",
     )

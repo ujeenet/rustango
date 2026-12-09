@@ -635,7 +635,7 @@ pub fn settings_audit_check(
                 "[database] backend = `{backend}` with `tenancy` feature on — \
                  schema-mode multi-tenancy is Postgres-only by language semantics \
                  (it relies on `SET search_path`). Either switch to a Postgres URL \
-                 in prod, or use `crate::tenancy::DatabasePools<DB>` for the \
+                 in prod, or use database-mode tenants (`TenantPools<DB>`) for the \
                  one-database-per-tenant model that works on sqlite/mysql."
             ));
         }

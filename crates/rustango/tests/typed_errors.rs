@@ -112,7 +112,7 @@ async fn tenancy_conditions_are_typed() {
         .expect("registry");
     let pools: TenantPools<rustango::sql::sqlx::Sqlite> = TenantPools::new(registry);
     let err = pools
-        .database_pool_for_org(&org("schemy", StorageMode::Schema, None))
+        .scoped_pool(&org("schemy", StorageMode::Schema, None))
         .await
         .expect_err("schema mode on SQLite");
     assert!(err.to_string().contains("schema-mode"), "{err}");
@@ -121,7 +121,7 @@ async fn tenancy_conditions_are_typed() {
         "{err:?}"
     );
     let err = pools
-        .database_pool_for_org(&org("nourl", StorageMode::Database, None))
+        .scoped_pool(&org("nourl", StorageMode::Database, None))
         .await
         .expect_err("no database_url");
     assert!(

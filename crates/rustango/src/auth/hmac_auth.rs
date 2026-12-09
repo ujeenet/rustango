@@ -1031,19 +1031,15 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
-        use crate::core::tenant::BackendKind;
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
-        let ctx = Arc::new(DatabaseTenantContext {
-            pools: Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
-                BackendKind::Sqlite,
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        let ctx = Arc::new(TenantContext {
+            pools: Arc::new(TenantPools::new(
+                crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(FirstLabel),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         });
         let keys: KeyResolver = Arc::new(|k| matches!(k, "k1" | "k2").then(|| b"secret".to_vec()));
         let tenant_of: KeyTenantResolver =

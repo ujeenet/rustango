@@ -35,7 +35,7 @@
 //! - Runs one tenant at a time. Opening N tenant pools at once turns a
 //!   nightly prune into an incident. For concurrency, drive
 //!   [`active_tenants`] yourself.
-//! - Resolves each pool with [`TenantPools::scoped_pool_dyn`], so the
+//! - Resolves each pool with [`TenantPools::scoped_pool`], so the
 //!   closure never sees the registry pool.
 //!
 //! ## Watch the pool-cache cap
@@ -154,7 +154,7 @@ where
 /// `system`, and so does a write outside `with_tenant` (#2123).
 ///
 /// # Errors
-/// As [`TenantPools::scoped_pool_dyn`]; `f`'s own result is in the `Ok`.
+/// As [`TenantPools::scoped_pool`]; `f`'s own result is in the `Ok`.
 pub async fn with_tenant<DB, F, Fut, T>(
     pools: &TenantPools<DB>,
     org: &Org,
@@ -165,7 +165,7 @@ where
     F: FnOnce(crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let pool = pools.scoped_pool_dyn(org).await?;
+    let pool = pools.scoped_pool(org).await?;
     // Bound to this pool: a write through any other pool records `system`.
     let scope =
         crate::orm::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));

@@ -1,7 +1,7 @@
-//! End-to-end live test for the `DatabaseTenant<Sqlite>` extractor.
+//! End-to-end live test for the `Tenant<Sqlite>` extractor on database-mode tenants.
 //!
-//! Boots a minimal axum router with the
-//! [`DatabaseTenantContext<Sqlite>`] installed, fakes the resolver
+//! Boots a minimal axum router with a
+//! `TenantContext<Sqlite>` installed, fakes the resolver
 //! into returning a single in-memory SQLite org, and verifies that a
 //! handler can both read the org and run a query through the
 //! tenant's connection.
@@ -21,10 +21,15 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
-use rustango::tenancy::{ChainResolver, DatabasePools, OrgResolver};
+use rustango::tenancy::extractors::{Tenant, TenantContext};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenantPools};
+
+/// Pools on an in-memory registry the resolvers here never read.
+fn pools() -> TenantPools<sqlx::Sqlite> {
+    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"))
+}
 use tower::ServiceExt;
 
 /// Synthetic resolver that always returns the same baked-in Org.
@@ -58,13 +63,10 @@ fn fake_sqlite_org() -> Org {
 /// A handler that returns `{slug}:{count}` after running a real query
 /// on the tenant's SQLite connection. Proves both halves of the
 /// extractor wiring — org metadata and live connection.
-async fn handler(mut t: DatabaseTenant<sqlx::Sqlite>) -> impl IntoResponse {
-    // The conn deref chain is: DatabaseConn -> PoolConnection ->
-    // SqliteConnection. sqlx::Executor is implemented for
-    // `&mut SqliteConnection`, so we need three levels of deref.
-    let conn = t.conn();
+async fn handler(mut t: Tenant<sqlx::Sqlite>) -> impl IntoResponse {
+    let conn = t.conn().await.expect("tenant connection");
     let row = sqlx::query("SELECT 42 as answer")
-        .fetch_one(&mut ***conn)
+        .fetch_one(conn)
         .await
         .expect("query");
     let answer: i32 = row.try_get("answer").expect("read answer");
@@ -73,14 +75,14 @@ async fn handler(mut t: DatabaseTenant<sqlx::Sqlite>) -> impl IntoResponse {
 
 #[tokio::test]
 async fn full_request_path_through_extractor() {
-    let pools: Arc<DatabasePools<sqlx::Sqlite>> = Arc::new(DatabasePools::new(BackendKind::Sqlite));
+    let pools = Arc::new(pools());
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
     // Build a minimal context. The session secrets are unused in this
     // test (no auth on the route), but the type forces us to provide
     // them. Use throw-away dev bytes.
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
         rustango::tenancy::session::SessionSecret::from_bytes(
@@ -88,13 +90,6 @@ async fn full_request_path_through_extractor() {
         ),
         rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
-        ),
-        // The resolver above never touches the registry pool, but
-        // the type still requires us to pass one. Use a SQLite
-        // in-memory pool — proves the Pool enum accepts non-Postgres
-        // variants for the registry (v0.34 B.2).
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
         ),
     ));
 
@@ -182,18 +177,13 @@ async fn orm_handler(t: rustango::tenancy::extractors::TenantScope) -> String {
 /// Each tenant's ORM writes land in its own database only.
 #[tokio::test]
 async fn orm_writes_through_the_tenant_pool_stay_in_that_tenant() {
-    let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)
-            .with_url_template("sqlite:file:dts_orm_{slug}?mode=memory&cache=shared"),
-    );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let pools =
+        Arc::new(pools().url_template("sqlite:file:dts_orm_{slug}?mode=memory&cache=shared"));
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HeaderResolver),
         rustango::tenancy::session::SessionSecret::from_bytes(vec![7; 32]),
         rustango::tenancy::session::SessionSecret::from_bytes(vec![8; 32]),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
-        ),
     ));
     let app: Router =
         Router::new()

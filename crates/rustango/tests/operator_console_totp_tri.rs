@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -59,11 +60,11 @@ fn app(pool: &Pool, require: bool) -> Router {
     if require {
         std::env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
     }
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pool.clone(),
+    let app = OperatorConsole::new(
         invalidator(pool),
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![6u8; 32]),
-    );
+    )
+    .router();
     std::env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
     app
 }

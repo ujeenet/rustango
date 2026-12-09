@@ -9,9 +9,27 @@
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::migrate;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{TenantPool, TenantPools};
+use rustango::tenancy::TenantPools;
 
 use tokio::sync::Mutex;
+
+/// The tenant's scoped pool as a `PgPool`, for raw `sqlx` calls.
+trait ScopedPg {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError>;
+}
+
+impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError> {
+        let pool = self.scoped_pool(org).await?;
+        Ok(pool.as_postgres().expect("a Postgres tenant").clone())
+    }
+}
 
 /// Suite-wide lock. Every test in this file resets the shared PG
 /// schema; under cargo's default parallel harness two tests would race
@@ -100,13 +118,13 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     .await;
 
     let pools = TenantPools::new(pool.clone());
-    let tp = pools.pool_for_org(&acme).await.unwrap();
-    assert!(tp.is_schema(), "schema mode org → TenantPool::Schema");
-    match tp {
-        TenantPool::Schema { schema, .. } => assert_eq!(schema, "acme_tp_t1"),
-        TenantPool::Database { .. } => panic!("expected Schema variant"),
-        _ => unreachable!("unhandled variant"),
-    }
+    let conn = pools.acquire(&acme).await.unwrap();
+    assert_eq!(
+        conn.schema(),
+        Some("acme_tp_t1"),
+        "schema mode org → its schema"
+    );
+    drop(conn);
 
     drop_schema(&pool, "acme_tp_t1").await;
     migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
@@ -317,7 +335,7 @@ async fn database_mode_without_database_url_errors() {
 
     let bad = seed_org(&pool, "bad_tp_t4", StorageMode::Database, None, None).await;
     let pools = TenantPools::new(pool.clone());
-    let err = pools.pool_for_org(&bad).await.unwrap_err();
+    let err = pools.scoped_pool(&bad).await.unwrap_err();
     let msg = format!("{err}");
     assert!(msg.contains("database_url"), "got: {msg}");
 
@@ -344,11 +362,11 @@ async fn database_mode_pool_caches_per_slug() {
     assert_eq!(pools.cached_database_pool_count().await, 0);
 
     // First lookup builds the pool and caches it.
-    let _tp1 = pools.pool_for_org(&dbm).await.unwrap();
+    let _tp1 = pools.scoped_pool(&dbm).await.unwrap();
     assert_eq!(pools.cached_database_pool_count().await, 1);
 
     // Second lookup hits the cache; count stays at 1.
-    let _tp2 = pools.pool_for_org(&dbm).await.unwrap();
+    let _tp2 = pools.scoped_pool(&dbm).await.unwrap();
     assert_eq!(pools.cached_database_pool_count().await, 1);
 
     // Invalidate drops the cached pool.
@@ -389,8 +407,12 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
         pool.clone(),
         rustango::tenancy::ChainSecretsResolver::standard(),
     );
-    let tp = pools.pool_for_org(&dbm).await.unwrap();
-    assert!(!tp.is_schema(), "database-mode tenant");
+    pools.scoped_pool(&dbm).await.unwrap();
+    assert_eq!(
+        pools.cached_database_pool_count().await,
+        1,
+        "database-mode tenant"
+    );
 
     migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
 }
@@ -470,7 +492,7 @@ async fn scoped_pool_is_cached_per_tenant() {
 
     // Two checkouts (default `scoped_pool_max_connections` is 3)
     // put the first pool's size at 2.
-    let first = pools.scoped_pool(&acme).await.unwrap();
+    let first = pools.scoped_pg(&acme).await.unwrap();
     let _c1 = first.acquire().await.unwrap();
     let _c2 = first.acquire().await.unwrap();
     assert_eq!(first.size(), 2, "expected both connections established");
@@ -478,7 +500,7 @@ async fn scoped_pool_is_cached_per_tenant() {
     // A cached pool IS the first one, so it reports the same size.
     // Pre-#1235 this was a brand-new pool and reported 1 — the single
     // connection `connect_with` opens eagerly.
-    let second = pools.scoped_pool(&acme).await.unwrap();
+    let second = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         second.size(),
         2,
@@ -525,10 +547,10 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     // Caching must not collapse two tenants onto one pool — each keeps
     // its own baked-in search_path. Interleaved on purpose, so a
     // single shared entry would show up.
-    let a1 = pools.scoped_pool(&acme).await.unwrap();
-    let g1 = pools.scoped_pool(&globex).await.unwrap();
-    let a2 = pools.scoped_pool(&acme).await.unwrap();
-    let g2 = pools.scoped_pool(&globex).await.unwrap();
+    let a1 = pools.scoped_pg(&acme).await.unwrap();
+    let g1 = pools.scoped_pg(&globex).await.unwrap();
+    let a2 = pools.scoped_pg(&acme).await.unwrap();
+    let g2 = pools.scoped_pg(&globex).await.unwrap();
 
     for (p, want) in [
         (&a1, "acme_sp_key"),
@@ -564,7 +586,7 @@ async fn scoped_pool_quotes_the_schema_name() {
     let pools = TenantPools::new(pool.clone());
     for (slug, schema) in [("acme_q_upper", "Acme_sp_q"), ("acme_q_space", "acme sp q")] {
         let org = seed_org(&pool, slug, StorageMode::Schema, Some(schema), None).await;
-        let scoped = pools.scoped_pool(&org).await.expect("scoped pool");
+        let scoped = pools.scoped_pg(&org).await.expect("scoped pool");
         let mut conn = scoped.acquire().await.unwrap();
         assert_eq!(current_schema(&mut conn).await, schema);
         let mut conn = pools.acquire(&org).await.unwrap();
@@ -599,7 +621,7 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     )
     .await;
     let pools = TenantPools::new(pool.clone());
-    let old = pools.scoped_pool(&acme).await.unwrap();
+    let old = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         current_schema(&mut old.acquire().await.unwrap()).await,
         "acme_src_old"
@@ -607,7 +629,7 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
 
     // What `edit-tenant` in another process leaves: a new row, no evict here.
     acme.schema_name = Some("acme_src_new".into());
-    let new = pools.scoped_pool(&acme).await.unwrap();
+    let new = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         current_schema(&mut new.acquire().await.unwrap()).await,
         "acme_src_new",
@@ -642,7 +664,7 @@ async fn invalidate_drops_the_scoped_pool_too() {
     .await;
     let pools = TenantPools::new(pool.clone());
 
-    let first = pools.scoped_pool(&acme).await.unwrap();
+    let first = pools.scoped_pg(&acme).await.unwrap();
     let c1 = first.acquire().await.unwrap();
     let c2 = first.acquire().await.unwrap();
     assert_eq!(first.size(), 2);
@@ -654,7 +676,7 @@ async fn invalidate_drops_the_scoped_pool_too() {
     // connect options — a cross-tenant read.
     pools.invalidate(&acme.slug).await;
 
-    let rebuilt = pools.scoped_pool(&acme).await.unwrap();
+    let rebuilt = pools.scoped_pg(&acme).await.unwrap();
     assert!(
         rebuilt.size() < 2,
         "invalidate must drop the scoped pool; got a pool with {} connections \
@@ -702,8 +724,8 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
-    let a = pools.scoped_pool(&acme).await.unwrap();
-    let g = pools.scoped_pool(&globex).await.unwrap();
+    let a = pools.scoped_pg(&acme).await.unwrap();
+    let g = pools.scoped_pg(&globex).await.unwrap();
 
     // Both still work, and both are still correctly scoped — the
     // uncached one is just rebuilt each time.
@@ -712,7 +734,7 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     let mut cg = g.acquire().await.unwrap();
     assert_eq!(current_schema(&mut cg).await, "globex_sp_cap");
 
-    let g_again = pools.scoped_pool(&globex).await.unwrap();
+    let g_again = pools.scoped_pg(&globex).await.unwrap();
     let mut cg2 = g_again.acquire().await.unwrap();
     assert_eq!(current_schema(&mut cg2).await, "globex_sp_cap");
 
@@ -771,13 +793,13 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
 
     // Hold the handle so eviction does not close its connections
     // mid-measurement.
-    let _warm = pools.scoped_pool(&acme).await.unwrap();
+    let _warm = pools.scoped_pg(&acme).await.unwrap();
     let before = backend_count(&pool).await;
 
     const REQUESTS: usize = 12;
     let mut held = Vec::with_capacity(REQUESTS);
     for _ in 0..REQUESTS {
-        held.push(pools.scoped_pool(&globex).await.unwrap());
+        held.push(pools.scoped_pg(&globex).await.unwrap());
     }
     let after = backend_count(&pool).await;
     let opened = after - before;
@@ -1266,7 +1288,7 @@ async fn schema_tenant_migrate_lock_is_its_own() {
     // Migrations run as the registry login: tenant roles cannot change tables.
     let pools = TenantPools::new(admin.clone())
         .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false));
-    let tenant: rustango::sql::Pool = pools.scoped_pool(&schema_org(schema)).await.unwrap().into();
+    let tenant: rustango::sql::Pool = pools.scoped_pg(&schema_org(schema)).await.unwrap().into();
     let limit = Duration::from_secs(2);
     let ran = with_lock_timeout(
         limit,

@@ -1099,8 +1099,7 @@ impl<DB: TenantDb> Builder<DB> {
             r
         });
 
-        // `router_with_pools` (rather than `router`) so the operator
-        // console exposes /orgs/{slug}/edit. The pool handle is needed
+        // An editable console, so it exposes /orgs/{slug}/edit. The pool handle is needed
         // because rotating `database_url` must evict the cached
         // `TenantPool` for that org so the next request rebuilds with
         // new credentials — without eviction the operator could
@@ -1157,24 +1156,20 @@ impl<DB: TenantDb> Builder<DB> {
             .with_default_apex(self.apex_flag.clone())
             .erased()
         });
-        let operator_admin = operator_console::router_full_unlogged(
-            DB::into_pool(self.registry),
-            Some(self.pools.clone().into_invalidator()),
-            provisioner,
-            operator_secret,
-            brand_storage,
-            Some(session_secret_for_tenant.clone()),
-            // Handoff URL on the tenant admin where the token
-            // gets redeemed (#88). RouteConfig holds the canonical
-            // value; default `/_impersonation_handoff`. After
-            // redemption the tenant admin reads its own
-            // `routes.admin_url` to build the final redirect
-            // target — no need to thread it from the operator
-            // console.
-            self.routes.impersonation_handoff_url.clone(),
-            self.routes.login_url.clone(),
-            self.routes.operator_session_ttl,
-        );
+        // Handoff URL on the tenant admin where the token gets redeemed (#88);
+        // the tenant admin then reads its own `routes.admin_url` to redirect.
+        let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)
+            .brand_storage(brand_storage)
+            .impersonation(
+                session_secret_for_tenant.clone(),
+                self.routes.impersonation_handoff_url.clone(),
+            )
+            .routes(&self.routes);
+        let console = match provisioner {
+            Some(p) => console.provisioner(p),
+            None => console,
+        };
+        let operator_admin = console.router_unlogged();
         let operator_admin = match health {
             Some(health) => operator_admin.merge(health),
             None => operator_admin,

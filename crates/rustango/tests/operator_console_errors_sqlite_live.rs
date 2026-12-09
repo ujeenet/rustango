@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router_with_brand_storage, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
@@ -57,12 +57,9 @@ async fn boot() -> Booted {
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let app = router_with_brand_storage(
-        registry,
-        Some(pools.clone().into_invalidator()),
-        SessionSecret::from_env_or_random(),
-        storage,
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .brand_storage(storage)
+        .router();
     let login = app
         .clone()
         .oneshot(

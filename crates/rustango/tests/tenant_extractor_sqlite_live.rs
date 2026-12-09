@@ -1,7 +1,6 @@
 //! v0.38 — proof that `Tenant<sqlx::Sqlite>` extracts at runtime
-//! through `TenantPools<sqlx::Sqlite>::database_acquire`. Pairs with
-//! `tenant_pools_sqlite_live.rs` (unit-level pool test) +
-//! `database_tenant_sqlite_live.rs` (DatabaseTenant<Sqlite> path).
+//! through `TenantPools<sqlx::Sqlite>::acquire`. Pairs with
+//! `tenant_pools_sqlite_live.rs` (unit-level pool test).
 //!
 //! Confirms `fn handler(t: Tenant<sqlx::Sqlite>)` resolves the org,
 //! checks out a sqlite connection, and answers a real query, with or

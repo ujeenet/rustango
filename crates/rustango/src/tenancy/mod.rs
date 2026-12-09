@@ -44,7 +44,7 @@
 // schema-mode dispatch (where many tenants share one PG database
 // via `SET search_path`) is a Postgres-only optimization; on non-PG
 // backends, a schema-mode org returns `TenancyError::Validation`
-// from `TenantPools<DB>::scoped_pool_dyn` with a message pointing
+// from `TenantPools<DB>::scoped_pool` with a message pointing
 // the user at database-mode.
 #[cfg(feature = "admin")]
 /// Seals the erased tenant handles; not public API.
@@ -67,7 +67,6 @@ pub mod auth_backends;
 pub mod auth_routes;
 pub mod bootstrap;
 pub mod branding;
-pub mod database_pools;
 mod db_identity;
 /// Saved database servers that tenant databases are provisioned on.
 pub mod db_server;
@@ -178,7 +177,6 @@ pub use auth_backends::{
     AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
-pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
 };
@@ -211,8 +209,8 @@ pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use pools::scoped_pool_options;
 pub use pools::{
-    DefaultTenantDb, NoSchemaPool, PrewarmReport, TenantConn, TenantDb, TenantPool,
-    TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
+    DefaultTenantDb, PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools,
+    TenantPoolsConfig,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;

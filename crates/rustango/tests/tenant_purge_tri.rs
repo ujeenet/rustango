@@ -512,7 +512,7 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
         .expect("migrate tenant");
     // The tenant role cannot create the table; the registry login can.
     let ddl = pools.ddl_pool(&org).await.unwrap();
-    let scoped = Pool::Postgres(pools.scoped_pool(&org).await.unwrap());
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     let keys = upload_with(&ddl, &scoped, &storage).await;
     drop(scoped);
     let report = decommission(&pools, &org.slug, action)
@@ -682,7 +682,7 @@ async fn database_purge_ends_the_tenants_own_sessions_on_other_pods() {
     let (org, db) = org_with_database(&pool, "ownpod").await;
     let other_pod = TenantPools::new(pg.clone());
     let _held = other_pod
-        .database_acquire(&org)
+        .acquire(&org)
         .await
         .expect("other pod's connection");
 
@@ -1400,7 +1400,7 @@ async fn database_purge_does_not_end_another_tenants_tagged_session() {
         o
     };
     let other_pod = TenantPools::new(pg.clone());
-    let mut held = other_pod.database_acquire(&b).await.unwrap();
+    let mut held = other_pod.acquire(&b).await.unwrap();
 
     let err = purge_on(&pool, &a.slug)
         .await

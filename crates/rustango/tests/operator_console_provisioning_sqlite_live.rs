@@ -14,7 +14,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::{Provisioner, TenantProvisioner};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
@@ -92,12 +92,9 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
 
     let told = provisioner_url.map_or_else(|| url.clone(), ToOwned::to_owned);
     let provisioner = wrap(Provisioner::new(pools.clone(), told, migrations.path()).erased());
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()
@@ -245,11 +242,7 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
     );
     op.insert(&registry).await.expect("seed operator");
 
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
     let login = app
         .clone()
         .oneshot(
@@ -812,7 +805,9 @@ async fn the_run_index_shows_why_a_run_failed() {
     let slug = unique("doomed");
     // Schema mode on SQLite is refused — a real failure, recorded as a
     // run, with a message worth surfacing.
-    let form = format!("slug={slug}&host_pattern={slug}.localhost&host_pattern={slug}.localhost&storage_mode=schema&backend_kind=sqlite");
+    let form = format!(
+        "slug={slug}&host_pattern={slug}.localhost&host_pattern={slug}.localhost&storage_mode=schema&backend_kind=sqlite"
+    );
     b.app
         .clone()
         .oneshot(
@@ -983,11 +978,7 @@ async fn the_routes_do_not_exist_without_a_provisioner() {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pools.registry_pool(),
-        pools.clone(),
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
 
     let resp = app
         .oneshot(
@@ -1010,7 +1001,7 @@ async fn the_routes_do_not_exist_without_a_provisioner() {
 /// Everything above drives a router the *test* constructs. That proves
 /// the handlers work and proves nothing about whether the framework
 /// ever builds one — which is exactly how this shipped with
-/// `router_with_provisioning` written, exported, documented, and
+/// the provisioning router written, exported, documented, and
 /// called by nobody.
 ///
 /// So: go through `server::Builder`, the thing `Cli::tenancy()`

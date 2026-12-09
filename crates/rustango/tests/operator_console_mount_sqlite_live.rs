@@ -9,7 +9,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
 use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router_full, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
@@ -73,15 +73,14 @@ async fn boot() -> Booted {
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let console = router_full(
-        registry,
-        Some(pools.clone().into_invalidator()),
-        Some(provisioner),
-        SessionSecret::from_env_or_random(),
-        storage,
-        Some(SessionSecret::from_env_or_random()),
-        "/_impersonation_handoff".into(),
-    );
+    let console = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .brand_storage(storage)
+        .impersonation(
+            SessionSecret::from_env_or_random(),
+            "/_impersonation_handoff",
+        )
+        .router();
     Booted {
         app: axum::Router::new().nest(PREFIX, console),
         username,

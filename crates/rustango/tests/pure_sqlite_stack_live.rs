@@ -1,8 +1,7 @@
 //! Pure-SQLite stack regression test — zero Postgres in the binary.
 //!
-//! Locks in the v0.34 Phase B.1+B.2 achievement: a downstream app can
-//! wire `DatabaseTenantContext<Sqlite>` with `registry: Pool::Sqlite`,
-//! mount the `DatabaseTenant<Sqlite>` extractor, and serve real HTTP
+//! A downstream app can wire `TenantContext<Sqlite>` on a SQLite
+//! registry, mount the `Tenant<Sqlite>` extractor, and serve real HTTP
 //! requests against an in-memory SQLite registry and per-tenant
 //! SQLite databases — without depending on Postgres at runtime.
 //!
@@ -22,11 +21,11 @@ use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
+use rustango::tenancy::extractors::{Tenant, TenantContext};
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, TenancyError,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt;
 
@@ -67,17 +66,17 @@ impl OrgResolver for HostResolver {
     }
 }
 
-async fn handler(mut t: DatabaseTenant<sqlx::Sqlite>) -> impl IntoResponse {
+async fn handler(mut t: Tenant<sqlx::Sqlite>) -> impl IntoResponse {
     sqlx::query("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY)")
-        .execute(&mut ***t.conn())
+        .execute(t.conn().await.expect("conn"))
         .await
         .expect("create");
     sqlx::query("INSERT INTO posts DEFAULT VALUES")
-        .execute(&mut ***t.conn())
+        .execute(t.conn().await.expect("conn"))
         .await
         .expect("insert");
     let row = sqlx::query("SELECT COUNT(*) as n FROM posts")
-        .fetch_one(&mut ***t.conn())
+        .fetch_one(t.conn().await.expect("conn"))
         .await
         .expect("count");
     let n: i64 = row.try_get("n").expect("n");
@@ -91,21 +90,17 @@ async fn handler(mut t: DatabaseTenant<sqlx::Sqlite>) -> impl IntoResponse {
 /// independently).
 fn build_app(ns: &str) -> Router {
     let template = format!("sqlite:file:purestack_{ns}_{{slug}}?mode=memory&cache=shared");
-    let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
-    );
+    // Registry pool is itself SQLite — proves zero PG anywhere.
+    let registry = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool");
+    let pools = Arc::new(TenantPools::new(registry).url_template(&template));
 
     let resolver = ChainResolver::new().push(HostResolver);
 
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        // Registry pool is itself SQLite — proves zero PG anywhere.
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
-        ),
     ));
 
     Router::new()

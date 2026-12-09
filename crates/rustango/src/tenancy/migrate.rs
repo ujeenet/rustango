@@ -31,7 +31,7 @@
 //!   also reaches `public` (see `TenantSearchPath`).
 //!
 //! * **Database mode** — the runner uses the tenant's dedicated
-//!   pool (built lazily through [`TenantPools::pool_for_org`]). The
+//!   pool (built lazily, as [`TenantPools::scoped_pool`]'s). The
 //!   ledger lives at `public.__rustango_migrations__` in the tenant's
 //!   own database — single-schema, no `search_path` dance.
 //!
@@ -1058,18 +1058,9 @@ async fn run_for_one_tenant(
             Ok(applied)
         }
         StorageMode::Database => {
-            let tenant_pool = pools.pool_for_org(org).await?;
             // System-app migrations before user migrations (issue #1171).
-            let dbpool: crate::sql::Pool = tenant_pool
-                .database()
-                .ok_or_else(|| {
-                    TenancyError::Validation(format!(
-                        "org `{}` is database-mode but resolved to a schema pool",
-                        org.slug
-                    ))
-                })?
-                .clone()
-                .into();
+            let dbpool: crate::sql::Pool =
+                (*pools.database_pool_for_org(org).await?).clone().into();
             let applied = migrate_with_system(
                 &dbpool,
                 chain,

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
 
@@ -67,7 +67,18 @@ async fn boot() -> Booted {
     // there even on a console that cannot change anything, which is
     // exactly the deployment where "what happened?" still needs
     // answering.
-    let app = router(registry.clone(), SessionSecret::from_env_or_random());
+    let app = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
+        SessionSecret::from_env_or_random(),
+    )
+    .read_only()
+    .router();
 
     let login = app
         .clone()

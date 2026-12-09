@@ -2,7 +2,7 @@
 //! `grant-perm`, `revoke-perm`, `create-api-key` manage verbs.
 //!
 //! v0.38 — fully tri-dialect via `TenantPools<DB>` generics +
-//! `_pool` ORM helpers + `scoped_pool_dyn` for schema-mode-aware
+//! `_pool` ORM helpers + `scoped_pool` for schema-mode-aware
 //! pool resolution.
 
 use std::io::Write;

@@ -444,7 +444,7 @@ async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
     let org = env.org(&a).await.unwrap();
 
     typed!(env.registry, other_pod => {
-        let held = other_pod.database_acquire(&org).await.expect("tenant session");
+        let held = other_pod.acquire(&org).await.expect("tenant session");
         let out = env.purge(&a).await.expect("purge with a session open");
         assert!(out.contains("  drop_database ... ok"), "{out}");
         drop(held);
@@ -702,7 +702,7 @@ struct Console {
 
 impl Console {
     async fn boot(env: &Env) -> Self {
-        use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let mut op = rustango::tenancy::Operator::new(
             "op",
             rustango::tenancy::password::hash("letmein").unwrap(),
@@ -712,7 +712,7 @@ impl Console {
         let app = typed!(env.registry, p => {
             let pools = std::sync::Arc::new(p);
             let provisioner = provision::Provisioner::new(pools.clone(), env.url.clone(), dir).erased();
-            router_with_provisioning(env.registry.clone(), pools, provisioner, SessionSecret::from_env_or_random())
+            OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
         });
         let mut c = Self {
             app,

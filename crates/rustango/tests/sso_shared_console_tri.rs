@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -61,11 +62,11 @@ fn invalidator(pool: &Pool) -> Arc<dyn TenantPoolInvalidator> {
 }
 
 async fn console(pool: &Pool) -> Console {
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pool.clone(),
+    let app = OperatorConsole::new(
         invalidator(pool),
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![5u8; 32]),
-    );
+    )
+    .router();
     let mut op = Operator::new(
         unique("op"),
         rustango::tenancy::password::hash(PASSWORD).unwrap(),

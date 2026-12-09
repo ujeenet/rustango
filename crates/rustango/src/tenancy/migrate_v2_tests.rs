@@ -2022,7 +2022,7 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
         schema_tenant_roles: false,
         ..crate::tenancy::TenantPoolsConfig::default()
     });
-    let scoped: Pool = pools.scoped_pool(&f.org("t1").await).await.unwrap().into();
+    let scoped: Pool = pools.scoped_pool(&f.org("t1").await).await.unwrap();
     let path: Vec<(String,)> =
         raw_query_pool("SELECT current_setting('search_path')", Vec::new(), &scoped)
             .await
@@ -4850,7 +4850,7 @@ async fn an_operator_reaches_a_tenant_in_maintenance() {
     });
     let org = f.org("t1").await;
     pools.set_maintenance([("t1".to_owned(), None)]);
-    assert!(pools.scoped_pool_dyn(&org).await.is_err(), "request pool");
+    assert!(pools.scoped_pool(&org).await.is_err(), "request pool");
     assert!(pools.ddl_pool(&org).await.is_err(), "runtime DDL");
     let (pool, own) = pools
         .operator_pool_dyn(&org)

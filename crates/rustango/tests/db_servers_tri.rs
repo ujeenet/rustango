@@ -885,31 +885,29 @@ impl Console {
     }
 
     async fn boot_with(env: &Env, mode: Mode) -> Self {
-        use rustango::tenancy::operator_console::{
-            router, router_full, router_with_provisioning, SessionSecret,
-        };
+        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let dir = env.dir();
         let app = match mode {
             Mode::Full => typed!(env.registry, p => {
                 let pools = std::sync::Arc::new(p);
                 let provisioner = rustango::tenancy::provision::Provisioner::new(
                     pools.clone(), env.url.clone(), dir).erased();
-                router_with_provisioning(env.registry.clone(), pools, provisioner, SessionSecret::from_env_or_random())
+                OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
             }),
             Mode::NoPools => typed!(env.registry, p => {
+                let pools = std::sync::Arc::new(p);
                 let provisioner = rustango::tenancy::provision::Provisioner::new(
-                    std::sync::Arc::new(p), env.url.clone(), dir).erased();
-                router_full(
-                    env.registry.clone(),
-                    None,
-                    Some(provisioner),
-                    SessionSecret::from_env_or_random(),
-                    rustango::tenancy::branding::default_brand_storage(),
-                    None,
-                    "/_impersonation_handoff".into(),
-                )
+                    pools.clone(), env.url.clone(), dir).erased();
+                OperatorConsole::new(pools, SessionSecret::from_env_or_random())
+                    .read_only()
+                    .provisioner(provisioner)
+                    .router()
             }),
-            Mode::ReadOnly => router(env.registry.clone(), SessionSecret::from_env_or_random()),
+            Mode::ReadOnly => typed!(env.registry, p => {
+                OperatorConsole::new(std::sync::Arc::new(p), SessionSecret::from_env_or_random())
+                    .read_only()
+                    .router()
+            }),
         };
         let mut c = Self {
             app,

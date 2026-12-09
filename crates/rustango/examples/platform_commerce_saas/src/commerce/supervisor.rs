@@ -10,7 +10,7 @@
 //! the payload, so a job cannot scope itself — the pool the queue was
 //! built on is the only thing that does. In database mode
 //! `rustango_jobs` lives inside the tenant's own database; in Postgres
-//! schema mode `scoped_pool_dyn` bakes `search_path` into the pool's
+//! schema mode `scoped_pool` bakes `search_path` into the pool's
 //! *connect options*, so a worker that lives for days stays scoped
 //! without a per-query `SET`.
 //!
@@ -134,7 +134,7 @@ async fn ensure_queue(
         return Ok(false);
     }
     // Scoped for the pool's whole lifetime, not per request.
-    let pool: Pool = pools.scoped_pool_dyn(org).await?;
+    let pool: Pool = pools.scoped_pool(org).await?;
     DatabaseJobQueue::ensure_table_pool(&pool).await?;
 
     // The handlers receive no pool, so they look it up by slug.

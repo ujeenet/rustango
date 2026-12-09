@@ -47,8 +47,6 @@ pub enum TempTableError {
 use std::marker::PhantomData;
 
 use crate::core::Model;
-#[cfg(feature = "tenancy")]
-use crate::sql::PooledConn;
 use crate::sql::{Dialect, ExecError, PoolConn};
 
 /// A `#[rustango(temporary)]` model, which only a [`TempConn`] can create.
@@ -157,8 +155,7 @@ mod host {
     pub trait Sealed {}
 }
 
-/// A connection a [`TempConn`] can own: a [`PoolConn`], or a database-mode
-/// tenant's `DatabaseConn`. Sealed.
+/// A connection a [`TempConn`] can own: a [`PoolConn`]. Sealed.
 pub trait TempHost: host::Sealed + Send + Sized {
     #[doc(hidden)]
     fn into_pool_conn(self) -> PoolConn;
@@ -175,30 +172,6 @@ impl TempHost for PoolConn {
         conn
     }
 }
-
-macro_rules! database_conn_host {
-    ($feature:literal, $db:ty, $variant:ident) => {
-        #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl host::Sealed for crate::sql::database_conn::DatabaseConn<$db> {}
-        #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl TempHost for crate::sql::database_conn::DatabaseConn<$db> {
-            fn into_pool_conn(self) -> PoolConn {
-                let (inner, pool) = self.into_parts();
-                PoolConn::from_parts(PooledConn::$variant(inner), pool)
-            }
-            fn from_pool_conn(conn: PoolConn) -> Self {
-                match conn.into_parts() {
-                    (PooledConn::$variant(inner), pool) => Self::from_parts(inner, pool),
-                    #[allow(unreachable_patterns)]
-                    _ => unreachable!("a TempConn gives back the connection it was opened on"),
-                }
-            }
-        }
-    };
-}
-database_conn_host!("postgres", sqlx::Postgres, Postgres);
-database_conn_host!("mysql", sqlx::MySql, Mysql);
-database_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 
 /// One connection that owns temporary tables for its lifetime.
 ///

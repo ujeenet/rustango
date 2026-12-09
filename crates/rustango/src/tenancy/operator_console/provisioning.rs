@@ -20,7 +20,7 @@
 //! ## Who may do this
 //!
 //! Provisioning routes are mounted **only** when the deployment builds
-//! the console through [`super::router_with_provisioning`]. That is a
+//! the console through [`super::OperatorConsole::provisioner`]. That is a
 //! deployment-level gate, and it is the only one: operators are
 //! uniformly fully capable by design (#1342), so there is no
 //! per-operator permission to check here and none is coming. What a
@@ -723,7 +723,7 @@ pub(super) async fn test_tenant_connection(
                 &slug,
                 "Could not read the tenant",
                 &e,
-            ))
+            ));
         }
     };
     let Some(org) = rows.into_iter().next() else {
@@ -747,7 +747,7 @@ pub(super) async fn test_tenant_connection(
                 &slug,
                 "Could not resolve the tenant's database URL",
                 &e,
-            ))
+            ));
         }
     };
     match preflight::check(&url, &Preflight::default()).await {

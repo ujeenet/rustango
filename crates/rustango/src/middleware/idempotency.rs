@@ -242,7 +242,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
                 "bad_request",
                 "request body could not be read",
             )
-            .into_response()
+            .into_response();
         }
     };
     // Org id and slug, not the slug alone: a reused slug must not replay the old org's.
@@ -1766,17 +1766,15 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn two_tenants_by_header_on_one_host_do_not_share_replays() {
-        use crate::core::tenant::BackendKind;
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
-        let ctx = StdArc::new(DatabaseTenantContext {
-            pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        let ctx = StdArc::new(TenantContext {
+            pools: StdArc::new(TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+            )),
             resolver: ChainResolver::new().push(XOrgResolver),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         });
         let counter = StdArc::new(AtomicUsize::new(0));
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache()))
@@ -1890,17 +1888,15 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     fn with_failing_context(app: Router) -> Router {
-        use crate::core::tenant::BackendKind;
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
-        app.layer(axum::Extension(StdArc::new(DatabaseTenantContext {
-            pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        app.layer(axum::Extension(StdArc::new(TenantContext {
+            pools: StdArc::new(TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+            )),
             resolver: ChainResolver::new().push(FailOrX),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         })))
     }
 

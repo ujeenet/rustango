@@ -204,7 +204,7 @@ mod job_source {
         let registry = registry_with(&[a.clone(), b.clone()]).await;
         let pools = POOLS.get_or_init(|| TenantPools::new(registry));
         for org in [&a, &b] {
-            let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+            let pool = pools.scoped_pool(org).await.expect("tenant pool");
             rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
             audit::ensure_table_pool(&pool).await.expect("audit table");
         }
@@ -229,7 +229,7 @@ mod job_source {
 
         let mut sources = Vec::new();
         for org in [&a, &b] {
-            let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+            let pool = pools.scoped_pool(org).await.expect("tenant pool");
             let rows = audit::fetch_for_entity_pool(&pool, "sweep1229_note", "1")
                 .await
                 .expect("audit rows");
@@ -243,7 +243,7 @@ mod job_source {
     static DONE_2123: Mutex<bool> = Mutex::new(false);
 
     /// Writes to its own tenant through `with_tenant`, to the other one
-    /// the same way, to its own through a bare `scoped_pool_dyn`, then to
+    /// the same way, to its own through a bare `scoped_pool`, then to
     /// B's pool from inside A's scope.
     #[derive(serde::Serialize, serde::Deserialize)]
     struct WriteOwnTenant;
@@ -265,9 +265,9 @@ mod job_source {
             with_tenant(pools, b, insert("other"))
                 .await
                 .expect("pool b");
-            insert("bare")(pools.scoped_pool_dyn(a).await.expect("pool a")).await;
+            insert("bare")(pools.scoped_pool(a).await.expect("pool a")).await;
             // Tenant B's pool, captured inside A's scope.
-            let pool_b = pools.scoped_pool_dyn(b).await.expect("pool b");
+            let pool_b = pools.scoped_pool(b).await.expect("pool b");
             with_tenant(pools, a, |_| insert("cross")(pool_b))
                 .await
                 .expect("pool a");
@@ -286,7 +286,7 @@ mod job_source {
         let (pools, a, b) =
             POOLS_2123.get_or_init(|| (TenantPools::new(registry), a.clone(), b.clone()));
         for org in [a, b] {
-            let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+            let pool = pools.scoped_pool(org).await.expect("tenant pool");
             rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
             audit::ensure_table_pool(&pool).await.expect("audit table");
         }
@@ -307,7 +307,7 @@ mod job_source {
         assert!(*DONE_2123.lock().unwrap(), "the job did not finish");
 
         let source = |org: &'static Org, pk: &'static str| async move {
-            let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+            let pool = pools.scoped_pool(org).await.expect("tenant pool");
             let rows = audit::fetch_for_entity_pool(&pool, "sweep1229_note", pk)
                 .await
                 .expect("audit rows");

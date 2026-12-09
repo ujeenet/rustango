@@ -1,4 +1,4 @@
-//! Live MySQL tests for `DatabasePools<MySql>`.
+//! Live MySQL tests for database-mode tenants on `TenantPools<MySql>`.
 //!
 //! Env-gated on `MYSQL_TEST_URL`, the name every other MySQL suite
 //! reads and the one CI sets. Mirrors the in-memory SQLite live tests
@@ -18,9 +18,14 @@
 
 #![cfg(all(feature = "tenancy", feature = "mysql"))]
 
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::DatabasePools;
+use rustango::tenancy::TenantPools;
+
+/// Pools on a registry that is never connected to.
+fn pools() -> TenantPools<sqlx::MySql> {
+    TenantPools::new(sqlx::MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap())
+}
 
 fn fake_mysql_org(slug: &str, url: &str) -> Org {
     rustango::testkit::org_with(|o| {
@@ -37,11 +42,11 @@ async fn acquire_returns_working_mysql_connection() {
         eprintln!("MYSQL_TEST_URL not set — skipping");
         return;
     };
-    let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
+    let pools = pools();
     let org = fake_mysql_org("acme", &url);
 
     let mut conn = pools.acquire(&org).await.expect("acquire mysql connection");
-    // DatabaseConn → PoolConnection<MySql> → MySqlConnection; query
+    // TenantConn → PoolConnection<MySql> → MySqlConnection; query
     // wants `&mut MySqlConnection`.
     let row = sqlx::query("SELECT 1 as one")
         .fetch_one(&mut **conn)
@@ -57,18 +62,19 @@ async fn pool_cached_on_repeat_acquire() {
         eprintln!("MYSQL_TEST_URL not set — skipping");
         return;
     };
-    let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
+    let pools = pools();
     let org = fake_mysql_org("acme", &url);
 
-    let first = pools.pool_for_org(&org).await.expect("first acquire");
-    let second = pools.pool_for_org(&org).await.expect("second acquire");
-    assert!(std::sync::Arc::ptr_eq(
-        &first.pool_arc(),
-        &second.pool_arc()
-    ));
+    pools.scoped_pool(&org).await.expect("first acquire");
+    pools.scoped_pool(&org).await.expect("second acquire");
+    assert_eq!(
+        pools.cached_database_pool_count().await,
+        1,
+        "one pool, cached"
+    );
 }
 
-/// `Tenant<MySql>` resolves from a `DatabaseTenantContext`; `t.pool()` and
+/// `Tenant<MySql>` resolves from a `TenantContext<MySql>`; `t.pool()` and
 /// the deferred `pool_conn()` both reach the tenant's database (#1802).
 #[tokio::test]
 async fn tenant_extractor_reads_the_database_tenant_context() {
@@ -77,7 +83,7 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use rustango::sql::Pool;
-    use rustango::tenancy::extractors::{DatabaseTenantContext, Tenant};
+    use rustango::tenancy::extractors::{Tenant, TenantContext};
     use rustango::tenancy::session::SessionSecret;
     use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError};
     use tower::ServiceExt as _;
@@ -100,12 +106,13 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
         return;
     };
     let secret = SessionSecret::from_bytes(b"mysql-tenant-extractor-secret-32".to_vec());
-    let ctx = Arc::new(DatabaseTenantContext::<sqlx::MySql>::new(
-        Arc::new(DatabasePools::new(BackendKind::MySql)),
+    let ctx = Arc::new(TenantContext::<sqlx::MySql>::new(
+        Arc::new(TenantPools::new(
+            sqlx::MySqlPool::connect_lazy(&url).expect("registry"),
+        )),
         ChainResolver::new().push(FixedResolver(fake_mysql_org("acme", &url))),
         secret.clone(),
         secret,
-        Pool::Mysql(sqlx::MySqlPool::connect_lazy(&url).expect("registry")),
     ));
     let app = axum::Router::new()
         .route(
@@ -147,11 +154,11 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
 async fn rejects_postgres_org() {
     // No DB connection required for this validation path — runs even
     // without MYSQL_TEST_URL.
-    let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
+    let pools = pools();
     let mut org = fake_mysql_org("acme", "mysql://nobody:nothing@127.0.0.1:0/none");
     org.backend_kind = rustango::core::tenant::BackendKind::Postgres;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     assert!(
         err.to_string().contains("postgres") && err.to_string().contains("mysql"),
         "error should name both backends, got: {err}"
@@ -161,11 +168,11 @@ async fn rejects_postgres_org() {
 #[tokio::test]
 async fn rejects_schema_mode() {
     // Same — no DB needed.
-    let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
+    let pools = pools();
     let mut org = fake_mysql_org("acme", "mysql://nobody:nothing@127.0.0.1:0/none");
     org.storage_mode = rustango::core::tenant::StorageMode::Schema;
 
-    let err = pools.pool_for_org(&org).await.expect_err("should reject");
+    let err = pools.scoped_pool(&org).await.expect_err("should reject");
     assert!(err.to_string().contains("schema-mode"), "{err}");
     assert!(
         matches!(
@@ -185,7 +192,7 @@ pub struct FetchOnItem {
     pub n: i64,
 }
 
-/// A tenant connection runs the ORM's `_on` queries.
+/// A connection from the tenant's pool runs the ORM's `_on` queries.
 #[tokio::test]
 async fn orm_queries_run_on_a_tenant_connection() {
     use rustango::core::Column as _;
@@ -193,17 +200,20 @@ async fn orm_queries_run_on_a_tenant_connection() {
         eprintln!("MYSQL_TEST_URL not set — skipping");
         return;
     };
-    let pools: DatabasePools<sqlx::MySql> = DatabasePools::new(BackendKind::MySql);
-    let mut conn = pools
-        .acquire(&fake_mysql_org("acme", &url))
+    let pools = pools();
+    let pool = pools
+        .scoped_pool(&fake_mysql_org("acme", &url))
         .await
-        .expect("acquire");
+        .expect("tenant pool");
+    let mut conn = pool.acquire().await.expect("acquire");
     for sql in [
         "DROP TABLE IF EXISTS dbt_fetch_on_item",
         "CREATE TABLE dbt_fetch_on_item (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)",
         "INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)",
     ] {
-        sqlx::query(sql).execute(&mut **conn).await.unwrap();
+        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+            .await
+            .unwrap();
     }
     let rows = FetchOnItem::objects()
         .fetch_on(&mut conn)
@@ -223,8 +233,8 @@ async fn orm_queries_run_on_a_tenant_connection() {
             .expect("count_on"),
         1
     );
-    sqlx::query("DROP TABLE dbt_fetch_on_item")
-        .execute(&mut **conn)
+    drop(conn);
+    rustango::sql::raw_execute_pool(&pool, "DROP TABLE dbt_fetch_on_item", Vec::new())
         .await
         .unwrap();
 }
