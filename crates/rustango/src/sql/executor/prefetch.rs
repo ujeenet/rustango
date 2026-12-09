@@ -1,4 +1,4 @@
-//! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch_pool`
+//! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch`
 //! and `fetch_with_prefetch_filtered` (issue #298 / T2.1).
 //!
 //! Extracted from `executor/mod.rs` as part of #116 step 6. The PG-only
@@ -18,19 +18,13 @@ use crate::sql::Pool;
 // makes the caller's future not `Send` (a higher-ranked rustc limit).
 use futures_util::FutureExt as _;
 
-/// `fetch_with_prefetch` against either backend. Bi-dialect counterpart
-/// of `fetch_with_prefetch` — fetches parents + children in two
-/// round trips and stitches each child onto its parent via
-/// [`FkPkAccess`]. Every `#[derive(Model)]` type meets the
-/// [`DecodeModel`] bound automatically.
-///
-/// `FkPkAccess` doesn't need a MySQL counterpart — it reads i64
-/// values from struct fields after decoding, with no Row dependency,
-/// so the same trait works against either backend.
+/// Fetch parents and their children in two round trips, on any backend,
+/// and stitch each child onto its parent via [`FkPkAccess`]. Every
+/// `#[derive(Model)]` type meets the [`DecodeModel`] bound.
 ///
 /// # Errors
-/// As the PG `fetch_with_prefetch` family.
-pub async fn fetch_with_prefetch_pool<P, C>(
+/// [`ExecError`] for schema, SQL-writing, or driver failures.
+pub async fn fetch_with_prefetch<P, C>(
     parent_qs: crate::query::QuerySet<P>,
     child_fk_column: &'static str,
     pool: &Pool,
@@ -42,11 +36,11 @@ where
     fetch_with_prefetch_on(parent_qs, child_fk_column, pool).await
 }
 
-/// [`fetch_with_prefetch_pool`] on a [`ReusableExecutor`]: an open
+/// [`fetch_with_prefetch`] on a [`ReusableExecutor`]: an open
 /// `&mut PoolTx` or a held `&mut PoolConn` runs every statement.
 ///
 /// # Errors
-/// As [`fetch_with_prefetch_pool`].
+/// As [`fetch_with_prefetch`].
 pub async fn fetch_with_prefetch_on<P, C, E>(
     parent_qs: crate::query::QuerySet<P>,
     child_fk_column: &'static str,
@@ -66,10 +60,10 @@ where
     .await
 }
 
-/// `fetch_with_prefetch_pool` with a user-supplied **filtered** child
+/// `fetch_with_prefetch` with a user-supplied **filtered** child
 /// queryset. Issue #298 / T2.1.
 ///
-/// Drop-in replacement for [`fetch_with_prefetch_pool`] when the
+/// Drop-in replacement for [`fetch_with_prefetch`] when the
 /// caller wants to **filter / order / limit** the child fetch:
 ///
 /// ```ignore
@@ -97,7 +91,7 @@ where
 /// `ROW_NUMBER() OVER (PARTITION BY ...)` elsewhere) is a follow-up.
 ///
 /// # Errors
-/// As [`fetch_with_prefetch_pool`]; [`ExecError::InListUnsplittable`] when the
+/// As [`fetch_with_prefetch`]; [`ExecError::InListUnsplittable`] when the
 /// parents exceed one `IN` list and `child_qs` has a limit or offset.
 pub async fn fetch_with_prefetch_filtered<P, C>(
     parent_qs: crate::query::QuerySet<P>,

@@ -375,7 +375,7 @@ async fn on_forms(tx: &mut rustango::sql::PoolTx<'_>) -> Result<(), BoxError> {
             .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
             .collect(),
     );
-    bulk_update_on(&mut *tx, &set_100).await?;
+    bulk_update_on(&set_100, &mut *tx).await?;
     increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut *tx).await?;
     // Insert c@, skip a@ (already there).
     let more = [
@@ -423,7 +423,7 @@ async fn ddl_in_a_sqlite_block_rolls_back_with_it() {
     let p = pool.clone();
     let _ = atomic(&pool, move |_tx| {
         Box::pin(async move {
-            run_ddl_idempotent(&p, "CREATE TABLE notes (id INTEGER)").await?;
+            run_ddl_idempotent("CREATE TABLE notes (id INTEGER)", &p).await?;
             Err::<(), _>(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
         })
     })

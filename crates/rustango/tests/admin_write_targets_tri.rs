@@ -142,7 +142,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Shop>(pool).await;
     fresh_table::<Visit>(pool).await;
     fresh_table::<Note>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "wt_note", pool)
@@ -449,7 +449,7 @@ async fn fk_on_code_links_the_target_pk(pool: &Pool) {
 }
 
 async fn note_entries(pool: &Pool, pk: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity_pool(pool, "wt_note", pk)
+    rustango::orm::audit::fetch_for_entity(pool, "wt_note", pk)
         .await
         .expect("audit entries")
         .into_iter()

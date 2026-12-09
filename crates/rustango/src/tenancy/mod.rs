@@ -107,7 +107,7 @@ pub mod operator_totp;
 pub mod operators;
 pub mod org_edit;
 pub mod org_host;
-pub mod password;
+pub(crate) mod password;
 mod pools;
 #[cfg(feature = "postgres")]
 pub(crate) mod schema_role;

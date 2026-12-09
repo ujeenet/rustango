@@ -21,7 +21,7 @@ impl ScratchDb {
         let name = format!("{prefix}_{}_{nanos}", std::process::id());
         let admin = Pool::connect(admin_url).await.expect("connect admin");
         let sql = format!("CREATE DATABASE {}", admin.dialect().quote_ident(&name));
-        rustango::sql::raw_execute_pool(&admin, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
             .await
             .expect("create database");
         admin.close().await;
@@ -70,11 +70,11 @@ impl Drop for ScratchDb {
                     "DROP DATABASE IF EXISTS {}{force}",
                     dialect.quote_ident(&name)
                 );
-                let res = rustango::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                let res = rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 // Roles are server-wide; once the database is gone nothing holds them.
                 for role in roles {
                     let sql = format!("DROP ROLE IF EXISTS {}", dialect.quote_ident(&role));
-                    let _ = rustango::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                    let _ = rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 }
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())

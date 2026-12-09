@@ -125,9 +125,9 @@ async fn has_index(pool: &Pool, name: &str) -> bool {
 
 async fn has_table(pool: &Pool, table: &str) -> bool {
     rustango::sql::raw_execute_pool(
-        pool,
         &format!("SELECT 1 FROM {table} WHERE 1 = 0"),
         Vec::new(),
+        pool,
     )
     .await
     .is_ok()
@@ -325,9 +325,9 @@ async fn dry_run_shows_the_not_null_refusal(backend: Backend) {
     project_initial(&dir, only_pk);
     rustango::migrate::migrate_pool(&pool, &dir).await.unwrap();
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!("INSERT INTO {table} (id) VALUES (1)"),
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -367,12 +367,12 @@ async fn audit_log_missing_occurred_at(
     project_initial(&dir, current_table(table, Some(column)));
     rustango::migrate::migrate_pool(&pool, &dir).await.unwrap();
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!(
             "INSERT INTO {table} (entity_table, entity_pk, operation, source, changes) \
              VALUES ('t', '1', 'create', 's', '{{}}')"
         ),
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -567,7 +567,7 @@ async fn declared_index_already_made(backend: Backend) {
 /// after another connection's DDL, and then refuses `CREATE INDEX`.
 async fn ddl(url: &str, sql: &str) -> bool {
     let pool = Pool::connect(url).await.expect("connect");
-    let ok = rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+    let ok = rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
         .await
         .is_ok();
     pool.close().await;
@@ -585,7 +585,7 @@ async fn drop_a_system_index(
         .await
         .expect("first run");
     let sys = rustango::migrate::file::list_dir(&tmp.join("a/system/migrations")).unwrap();
-    // Not audit's: its `ensure_table_pool` recreates its own indexes. MySQL
+    // Not audit's: its `ensure_table` recreates its own indexes. MySQL
     // refuses to drop an index an FK needs, so take the first that drops.
     for idx in sys.iter().flat_map(|m| &m.snapshot.indexes) {
         if idx.table == "rustango_audit_log"
@@ -714,7 +714,7 @@ async fn fk_only_step_adds_only_targets(backend: Backend) {
         #[allow(unreachable_patterns)]
         _ => format!("INSERT INTO {table} DEFAULT VALUES"),
     };
-    rustango::sql::raw_execute_pool(&pool, &insert, Vec::new())
+    rustango::sql::raw_execute_pool(&insert, Vec::new(), &pool)
         .await
         .unwrap();
     let err = manage_migrate(&pool, &dir)
@@ -748,7 +748,7 @@ fn a_leaf_table(first: &Value, not: &str) -> (String, Value) {
     };
     let t = tables
         .iter()
-        // Not audit's: its `ensure_table_pool` creates it on its own.
+        // Not audit's: its `ensure_table` creates it on its own.
         .find(|t| {
             t["name"] != not
                 && t["name"] != "rustango_audit_log"

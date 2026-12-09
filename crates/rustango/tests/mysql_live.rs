@@ -82,7 +82,7 @@ async fn fresh_schema(pool: &Pool) {
     // FK checks off during cleanup so prior CI steps that left framework
     // tables with cross-references can't make a drop silently no-op and
     // trip `Table … already exists` on the subsequent `apply_all_pool`.
-    let _ = raw_execute_pool(pool, "SET FOREIGN_KEY_CHECKS = 0", vec![]).await;
+    let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
     // Drop every registered framework + test model in one pass — this
     // covers `rustango_content_types` and any other inventory-registered
     // table that the hand-rolled drop list used to miss.
@@ -96,13 +96,13 @@ async fn fresh_schema(pool: &Pool) {
     // `migrate_pool_ledger_round_trips`'s "empty ledger" assertion.
     for tbl in ["rustango_audit_log", "__rustango_migrations__"] {
         let sql = format!("DROP TABLE IF EXISTS `{tbl}`");
-        let _ = raw_execute_pool(pool, &sql, vec![]).await;
+        let _ = raw_execute_pool(&sql, vec![], pool).await;
     }
-    let _ = raw_execute_pool(pool, "SET FOREIGN_KEY_CHECKS = 1", vec![]).await;
+    let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
     rustango::migrate::apply_all_pool(pool)
         .await
         .expect("apply_all_pool");
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("ensure_table_pool");
 }
@@ -403,23 +403,23 @@ async fn binary_and_case_sensitive_text_decode_as_strings() {
     };
     let _g = live_lock().lock().await;
     use rustango::sql::raw_execute_pool;
-    raw_execute_pool(&pool, "DROP TABLE IF EXISTS live_collations", vec![])
+    raw_execute_pool("DROP TABLE IF EXISTS live_collations", vec![], &pool)
         .await
         .unwrap();
     raw_execute_pool(
-        &pool,
         "CREATE TABLE live_collations (\
          b VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \
          cs VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs, \
          raw VARBINARY(20))",
         vec![],
+        &pool,
     )
     .await
     .unwrap();
     raw_execute_pool(
-        &pool,
         "INSERT INTO live_collations VALUES ('Ab-é', 'Cd-ü', X'00ff')",
         vec![],
+        &pool,
     )
     .await
     .unwrap();
@@ -439,7 +439,7 @@ async fn binary_and_case_sensitive_text_decode_as_strings() {
     assert_eq!(row.try_get::<String, _>("b").unwrap(), "Ab-é");
     assert_eq!(row.try_get::<String, _>("cs").unwrap(), "Cd-ü");
     assert_eq!(row.try_get::<Vec<u8>, _>("raw").unwrap(), [0x00, 0xff]);
-    raw_execute_pool(&pool, "DROP TABLE live_collations", vec![])
+    raw_execute_pool("DROP TABLE live_collations", vec![], &pool)
         .await
         .unwrap();
 }

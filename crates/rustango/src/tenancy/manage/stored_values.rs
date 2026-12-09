@@ -98,7 +98,7 @@ pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
         .update()
         .set_typed(Org::storage_mode.set(mode.value))
         .set_typed(Org::backend_kind.set(backend.value))
-        .execute_pool(&registry)
+        .execute(&registry)
         .await?;
     crate::tenancy::invalidate_org_cache();
     writeln!(

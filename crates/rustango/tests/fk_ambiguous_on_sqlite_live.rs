@@ -83,16 +83,16 @@ async fn a_pk_fk_and_an_on_fk_to_one_model_both_load() {
         c.insert(&pool).await.unwrap();
     }
     let mut by_pk: ForeignKey<Currency> = ForeignKey::unloaded(2);
-    assert_eq!(by_pk.get_pool(&pool).await.unwrap().code, "USD");
+    assert_eq!(by_pk.get(&pool).await.unwrap().code, "USD");
     let mut by_code: ForeignKey<Currency, String> = ForeignKey::unloaded("2".into());
-    assert_eq!(*by_code.get_pool(&pool).await.unwrap().id.get().unwrap(), 1);
+    assert_eq!(*by_code.get(&pool).await.unwrap().id.get().unwrap(), 1);
 }
 
 #[tokio::test]
 async fn differing_on_columns_are_refused() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     let mut fk: ForeignKey<Target, String> = ForeignKey::unloaded("a".into());
-    let err = fk.get_pool(&pool).await.expect_err("ambiguous");
+    let err = fk.get(&pool).await.expect_err("ambiguous");
     match err {
         ExecError::AmbiguousForeignKeyTarget { table, columns, .. } => {
             assert_eq!(table, "amb_target");

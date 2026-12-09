@@ -70,14 +70,15 @@ API key's first dot-segment is exactly 8 chars). A `Bearer` value that has the
 JWT shape but fails verification is a hard `401`, not a pass to the next
 backend. `ModelBackend` counts failed passwords per tenant, IP and username,
 so repeated guesses get `429`. Construct `JwtBackend` with a
-secret of **at least 32 bytes** (`JwtBackend::new(secret)` panics otherwise):
+secret of **at least 32 bytes** (it takes a `SessionSecret`; `SessionSecret::try_from(bytes)` refuses a shorter key):
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 
@@ -92,7 +93,8 @@ also ends them when the password hash changes. Right after a logout-all, mint wi
 refresh tokens — the two are wire-identical apart from `typ`, so a refresh
 token presented as a bearer would otherwise be an access credential with days
 of life instead of minutes. Its tokens carry `iat`, so they end on logout-all and on a
-password change too; on a tenant route mint them with `issue_pair_for_tenant`. A token
+password change too; on a tenant route mint them with `issue_pair_for_tenant`. Right
+after a logout-all, mint with `issue_pair_for_user` / `issue_pair_for_tenant_user`. A token
 with no `iat` is refused.
 
 **Revocation is on by default.** Like a default `JwtLifecycle`, `JwtBackend` checks

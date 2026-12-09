@@ -85,7 +85,7 @@ async fn json_rows(pool: &Pool) -> Vec<Value> {
     let fields: Vec<_> = Order::SCHEMA.scalar_fields().collect();
     let mut q = SelectQuery::new(Order::SCHEMA);
     q.order_by = vec![rustango::core::OrderItem::column("id", false)];
-    select_rows_as_json(pool, &q, &fields)
+    select_rows_as_json(&q, &fields, pool)
         .await
         .expect("select_rows_as_json")
 }

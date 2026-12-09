@@ -41,7 +41,7 @@ pub(super) async fn about_cmd<W: Write>(pool: &Pool, w: &mut W) -> Result<(), Mi
 
     // DB connectivity — tri-dialect: SELECT 1 is universal across PG/MySQL/SQLite.
     write!(w, "  db_connect:     ")?;
-    let ok = crate::sql::raw_execute_pool(pool, "SELECT 1", Vec::new())
+    let ok = crate::sql::raw_execute_pool("SELECT 1", Vec::new(), pool)
         .await
         .is_ok();
     writeln!(w, "{}", if ok { "ok" } else { "FAILED" })?;

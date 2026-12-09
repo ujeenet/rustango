@@ -29,10 +29,10 @@ pub struct V045Post {
 async fn pool_with_rows() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE v045_post (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          title TEXT NOT NULL, view_count INTEGER NOT NULL)",
         vec![],
+        &pool,
     )
     .await
     .expect("create table");
@@ -44,12 +44,12 @@ async fn pool_with_rows() -> Pool {
         ("Beta", 20),
     ] {
         rustango::sql::raw_execute_pool(
-            &pool,
             "INSERT INTO v045_post(title, view_count) VALUES (?, ?)",
             vec![
                 rustango::core::SqlValue::String(title.to_owned()),
                 rustango::core::SqlValue::I64(views),
             ],
+            &pool,
         )
         .await
         .unwrap();
@@ -139,10 +139,10 @@ async fn earliest_pool_replaces_prior_ordering() {
 async fn first_pool_on_empty_table_returns_none() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE v045_post (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          title TEXT NOT NULL, view_count INTEGER NOT NULL)",
         vec![],
+        &pool,
     )
     .await
     .unwrap();

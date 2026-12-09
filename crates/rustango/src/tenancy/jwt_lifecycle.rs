@@ -16,7 +16,8 @@
 //! use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 //!
 //! // Outside `auth_routes` / the MCP router, give it a store.
-//! let jwt = JwtLifecycle::new(b"my-signing-key".to_vec())
+//! // `SessionSecret::try_from(bytes)?` refuses a key under 32 bytes.
+//! let jwt = JwtLifecycle::new(SessionSecret::from_b64(&key_b64)?)
 //!     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 //!
 //! // Login: issue both tokens
@@ -246,6 +247,19 @@ impl CustomClaims {
         self
     }
 
+    /// Carry `from`'s framework claims (tenant binding, session) onto these.
+    fn keeping_framework_claims(
+        mut self,
+        from: &serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        for name in RESERVED_CLAIM_NAMES {
+            if let (false, Some(value)) = (STANDARD_CLAIMS.contains(name), from.get(*name)) {
+                self.0.insert((*name).to_owned(), value.clone());
+            }
+        }
+        self
+    }
+
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn into_map(self) -> serde_json::Map<String, serde_json::Value> {
         self.0
@@ -264,6 +278,9 @@ pub struct RevokeFailed;
 pub enum JwtIssueError {
     #[error("reserved claim `{0}` cannot be set in custom payload")]
     ReservedClaim(String),
+    /// The user was never saved, so it has no id to put in `sub`.
+    #[error(transparent)]
+    Unsaved(#[from] crate::sql::UnsavedRow),
 }
 
 const ACCESS_TYP: &str = "access";
@@ -396,7 +413,7 @@ impl JtiStore for Unbound {
 /// The HMAC key: given, or resolved on the first token so building a
 /// router reads no secret (and warns about none) on a verb that never serves.
 enum SigningKey {
-    Ready(Vec<u8>),
+    Ready(crate::auth::signed_cookie::SessionSecret),
     #[cfg(feature = "mcp")]
     Lazy(std::sync::OnceLock<Vec<u8>>, fn() -> Vec<u8>),
 }
@@ -404,7 +421,7 @@ enum SigningKey {
 impl SigningKey {
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Ready(k) => k,
+            Self::Ready(k) => k.key(),
             #[cfg(feature = "mcp")]
             Self::Lazy(cell, load) => cell.get_or_init(|| {
                 let key = load();
@@ -430,31 +447,11 @@ impl JwtLifecycle {
         }
     }
 
-    /// Build a new lifecycle with default TTLs (15 min access / 7 day refresh).
-    ///
-    /// # Panics
-    /// If `secret` is shorter than 32 bytes. HMAC accepts any key length,
-    /// but a short key is guessable and would let anyone mint tokens —
-    /// fail closed rather than sign with one.
-    ///
-    /// This is the floor `JwtBackend::new` and `auth_routes::build_jwt`
-    /// already enforce. It was missing here, on the one path that
-    /// *issues* tokens rather than verifying them: a caller could sign
-    /// with a two-byte key and every verifier downstream would accept
-    /// the result, because the tokens are perfectly valid — just
-    /// forgeable by anyone. Audit A-06.
+    /// Build a new lifecycle with default TTLs (15 min access / 7 day
+    /// refresh) on a validated key: `SessionSecret::try_from(bytes)`
+    /// refuses one under 32 bytes, which would let anyone mint tokens.
     #[must_use]
-    pub fn new(secret: Vec<u8>) -> Self {
-        // The message deliberately does NOT carry `secret.len()`.
-        // CodeQL's `rust/cleartext-logging` flags the length as a value
-        // derived from a secret reaching a log sink, and it is right to:
-        // a panic message lands in logs and crash reports, and the exact
-        // length of a key is information about that key. `jwt.rs`'s
-        // equivalent check already words it this way.
-        assert!(
-            secret.len() >= 32,
-            "JwtLifecycle signing key is too short; need >= 32 bytes (a shorter key is forgeable)",
-        );
+    pub fn new(secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         Self {
             secret: SigningKey::Ready(secret),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
@@ -482,7 +479,10 @@ impl JwtLifecycle {
     /// [`Self::new`] with an in-memory store, for unit tests.
     #[cfg(test)]
     pub(crate) fn for_test(secret: Vec<u8>) -> Self {
-        Self::new(secret).with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
+        Self::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            secret,
+        ))
+        .with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
     }
 
     /// Bind the default store to `registry`. The first binding wins; a
@@ -558,11 +558,57 @@ impl JwtLifecycle {
         Ok(self.issue_pair_claims(user_id, &claims))
     }
 
+    /// [`Self::issue_pair_with`] for `user`. `iat` lands after its last
+    /// logout-all, so `JwtBackend` accepts a pair minted in that second.
+    ///
+    /// # Errors
+    /// [`JwtIssueError::ReservedClaim`] as [`Self::issue_pair_with`];
+    /// [`JwtIssueError::Unsaved`] for a user never saved.
+    pub fn issue_pair_for_user(
+        &self,
+        user: &crate::auth::User,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        self.issue_pair_user(user, &CustomClaims::checked(custom)?)
+    }
+
+    /// [`Self::issue_pair_for_tenant`] for `user`, as [`Self::issue_pair_for_user`].
+    ///
+    /// # Errors
+    /// As [`Self::issue_pair_for_user`].
+    pub fn issue_pair_for_tenant_user(
+        &self,
+        user: &crate::auth::User,
+        tenant: &crate::core::tenant::TenantSlug,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        self.issue_pair_user(user, &CustomClaims::checked(custom)?.for_tenant(tenant))
+    }
+
+    fn issue_pair_user(
+        &self,
+        user: &crate::auth::User,
+        custom: &CustomClaims,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        let iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
+        Ok(self.issue_pair_at(user.id.require()?, iat, custom))
+    }
+
     /// A pair carrying `custom` as given.
     pub(crate) fn issue_pair_claims(&self, user_id: i64, custom: &CustomClaims) -> JwtTokenPair {
+        self.issue_pair_at(user_id, chrono::Utc::now().timestamp(), custom)
+    }
+
+    fn issue_pair_at(&self, user_id: i64, iat: i64, custom: &CustomClaims) -> JwtTokenPair {
         JwtTokenPair {
-            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom),
-            refresh: self.issue_token_inner(user_id, REFRESH_TYP, self.refresh_ttl_secs, custom),
+            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, iat, custom),
+            refresh: self.issue_token_inner(
+                user_id,
+                REFRESH_TYP,
+                self.refresh_ttl_secs,
+                iat,
+                custom,
+            ),
         }
     }
 
@@ -595,7 +641,8 @@ impl JwtLifecycle {
 
     /// An access token carrying `custom` as given.
     pub(crate) fn issue_access_claims(&self, user_id: i64, custom: &CustomClaims) -> String {
-        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom)
+        let now = chrono::Utc::now().timestamp();
+        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, now, custom)
     }
 
     /// Verify an access token. Returns the claims on success, `None` if
@@ -640,7 +687,7 @@ impl JwtLifecycle {
     pub async fn refresh(&self, refresh_token: &str) -> Option<JwtTokenPair> {
         // Rotate: redeem the old refresh, issue a new pair carrying the
         // same custom payload (preserves `scope` / `roles` / `tenant`).
-        let claims = self.redeem_refresh(refresh_token).await?;
+        let claims = refused_on_store_error(self.redeem_refresh(refresh_token).await)?;
         // Signed here, so whatever it carries was checked or framework-written.
         Some(self.issue_pair_claims(claims.sub, &CustomClaims::trusted(claims.custom)))
     }
@@ -648,6 +695,7 @@ impl JwtLifecycle {
     /// Like [`Self::refresh`] but lets the caller substitute a fresh
     /// custom payload — useful when permissions may have changed since
     /// the refresh token was issued (e.g. role revoked, scope downgraded).
+    /// The framework's claims (tenant binding, session) carry over.
     ///
     /// The old refresh token is single use here too: a second refresh
     /// of it returns `Ok(None)`.
@@ -662,17 +710,22 @@ impl JwtLifecycle {
     ) -> Result<Option<JwtTokenPair>, JwtIssueError> {
         // Checked before the old token is redeemed, so a refusal keeps it.
         let custom = CustomClaims::checked(new_custom)?;
-        Ok(self.refresh_with_claims(refresh_token, &custom).await)
+        let Some(claims) = refused_on_store_error(self.redeem_refresh(refresh_token).await) else {
+            return Ok(None);
+        };
+        let custom = custom.keeping_framework_claims(&claims.custom);
+        Ok(Some(self.issue_pair_claims(claims.sub, &custom)))
     }
 
-    /// [`Self::refresh_with`] for claims the framework built.
+    /// [`Self::refresh_with`] for claims the framework built; `Ok(None)` for
+    /// a token already redeemed, a store error kept apart.
     pub(crate) async fn refresh_with_claims(
         &self,
         refresh_token: &str,
         custom: &CustomClaims,
-    ) -> Option<JwtTokenPair> {
+    ) -> Result<Option<JwtTokenPair>, JtiStoreError> {
         let claims = self.redeem_refresh(refresh_token).await?;
-        Some(self.issue_pair_claims(claims.sub, custom))
+        Ok(claims.map(|c| self.issue_pair_claims(c.sub, custom)))
     }
 
     /// Revoke a token by adding its JTI to the blacklist. Subsequent
@@ -746,16 +799,16 @@ impl JwtLifecycle {
         user_id: i64,
         typ: &str,
         ttl_secs: i64,
+        iat: i64,
         custom: &CustomClaims,
     ) -> String {
-        // The clock `JwtBackend` compares `iat` against the user's stamps with.
         let now = chrono::Utc::now().timestamp();
         let jti = random_jti();
         // Custom claims first — the standard claims set below CANNOT be overridden.
         let mut payload = custom.0.clone();
         payload.insert("sub".into(), serde_json::Value::from(user_id));
         payload.insert("exp".into(), serde_json::Value::from(now + ttl_secs));
-        payload.insert("iat".into(), serde_json::Value::from(now));
+        payload.insert("iat".into(), serde_json::Value::from(iat));
         payload.insert("jti".into(), serde_json::Value::String(jti));
         payload.insert("typ".into(), serde_json::Value::String(typ.into()));
 
@@ -777,17 +830,14 @@ impl JwtLifecycle {
     }
 
     /// Single-use redemption of a refresh token: `mark_used` is the one
-    /// atomic check, so of two concurrent redemptions only one wins.
-    async fn redeem_refresh(&self, token: &str) -> Option<JwtClaims> {
-        let claims = self.decode_unexpired(token)?;
-        if claims.typ != REFRESH_TYP {
-            return None;
-        }
-        or_closed(
-            self.jti_store().mark_used(&claims.jti, claims.exp).await,
-            false,
-        )
-        .then_some(claims)
+    /// atomic check, so of two concurrent redemptions only one wins. A
+    /// store error is not "already redeemed": the token may still be good.
+    async fn redeem_refresh(&self, token: &str) -> Result<Option<JwtClaims>, JtiStoreError> {
+        let Some(claims) = self.decode_refresh(token) else {
+            return Ok(None);
+        };
+        let won = self.jti_store().mark_used(&claims.jti, claims.exp).await?;
+        Ok(won.then_some(claims))
     }
 
     /// A refresh token's claims by signature, expiry and `typ`, ignoring
@@ -908,6 +958,14 @@ pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Opt
     !keys.is_empty() && or_closed(store.any_used(&keys).await, true)
 }
 
+/// The public refresh API refuses on a store error, logged.
+fn refused_on_store_error(r: Result<Option<JwtClaims>, JtiStoreError>) -> Option<JwtClaims> {
+    r.unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::jti_store", error = %e, "refusing the refresh token");
+        None
+    })
+}
+
 /// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
 fn family_key(fam: &str) -> String {
     format!("fam:{fam}")
@@ -946,6 +1004,10 @@ pub(crate) fn check_reserved(
 mod tests {
     use super::*;
 
+    fn key(bytes: Vec<u8>) -> crate::auth::signed_cookie::SessionSecret {
+        crate::auth::signed_cookie::SessionSecret::try_from(bytes).unwrap()
+    }
+
     /// 32 bytes, because that is the floor `new` enforces.
     ///
     /// This helper signed with an 11-byte `b"test-secret"` — a key the
@@ -960,13 +1022,13 @@ mod tests {
     /// No store given: revocations go to the registry, never this process.
     #[test]
     fn the_default_store_is_not_process_local() {
-        assert!(!JwtLifecycle::new(vec![7u8; 32]).jti_store_is_process_local());
+        assert!(!JwtLifecycle::new(key(vec![7u8; 32])).jti_store_is_process_local());
     }
 
     /// Before a request binds the registry, every token is refused.
     #[tokio::test]
     async fn an_unbound_lifecycle_refuses_tokens() {
-        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let j = JwtLifecycle::new(key(vec![7u8; 32]));
         let pair = j.issue_pair(1);
         assert!(j.verify_access(&pair.access).await.is_none());
         assert!(j.refresh(&pair.refresh).await.is_none());
@@ -986,7 +1048,7 @@ mod tests {
     /// An unbound default stores nothing, so a revoke there must not report success.
     #[tokio::test]
     async fn an_unbound_lifecycle_fails_to_revoke() {
-        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let j = JwtLifecycle::new(key(vec![7u8; 32]));
         let pair = j.issue_pair(1);
         assert_eq!(j.try_revoke(&pair.access).await, Err(RevokeFailed));
         assert!(!j.revoke(&pair.access).await);
@@ -1149,7 +1211,7 @@ mod tests {
     #[tokio::test]
     async fn wrong_secret_fails_verification() {
         let j1 = jwt();
-        let j2 = JwtLifecycle::new(b"a-different-secret-32-bytes-long!".to_vec());
+        let j2 = JwtLifecycle::new(key(b"a-different-secret-32-bytes-long!".to_vec()));
         let pair = j1.issue_pair(5);
         assert!(j2.verify_access(&pair.access).await.is_none());
     }
@@ -1166,7 +1228,7 @@ mod tests {
 
     #[test]
     fn custom_ttls() {
-        let j = JwtLifecycle::new(b"custom-ttl-secret-32-bytes-long!!".to_vec())
+        let j = JwtLifecycle::new(key(b"custom-ttl-secret-32-bytes-long!!".to_vec()))
             .with_access_ttl(60)
             .with_refresh_ttl(3600);
         assert_eq!(j.access_ttl_secs, 60);
@@ -1320,6 +1382,24 @@ mod tests {
         assert_eq!(roles, vec!["viewer"]);
     }
 
+    /// Fresh app claims on refresh keep the tenant the pair was issued for.
+    #[tokio::test]
+    async fn refresh_with_keeps_the_tenant_binding() {
+        let j = jwt();
+        let acme = crate::core::tenant::TenantSlug::new(1, "acme");
+        let roles = |r: &str| map(serde_json::json!({ "roles": [r] }));
+        let pair = j.issue_pair_for_tenant(7, &acme, roles("admin")).unwrap();
+        let pair = j
+            .refresh_with(&pair.refresh, roles("viewer"))
+            .await
+            .unwrap()
+            .unwrap();
+        let claims = j.verify_access(&pair.access).await.unwrap();
+        assert_eq!(claims.user_id_in(UserTokenScope::Tenant(&acme)), Ok(7));
+        let roles: Vec<String> = claims.get_custom("roles").unwrap();
+        assert_eq!(roles, vec!["viewer"]);
+    }
+
     #[tokio::test]
     async fn refresh_with_invalid_token_returns_ok_none() {
         let j = jwt();
@@ -1390,8 +1470,9 @@ mod tests {
         let secret = b"shared-test-secret-32-bytes-long".to_vec();
         let shared: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
 
-        let j_a = JwtLifecycle::new(secret.clone()).with_jti_store(std::sync::Arc::clone(&shared));
-        let j_b = JwtLifecycle::new(secret).with_jti_store(std::sync::Arc::clone(&shared));
+        let j_a =
+            JwtLifecycle::new(key(secret.clone())).with_jti_store(std::sync::Arc::clone(&shared));
+        let j_b = JwtLifecycle::new(key(secret)).with_jti_store(std::sync::Arc::clone(&shared));
 
         let pair = j_a.issue_pair(7);
         // Both instances accept the token before revocation.
@@ -1427,17 +1508,13 @@ mod tests {
         assert_eq!(j.blacklist_size().await, 2);
     }
 
-    /// A short signing key is refused, not quietly accepted.
-    ///
-    /// `JwtBackend::new` and `auth_routes::build_jwt` both enforced this
-    /// floor; the constructor that actually *signs* did not. A two-byte
-    /// key produced perfectly valid tokens that anyone could forge, and
-    /// every verifier downstream accepted them — there was nothing to
-    /// notice. Audit A-06.
+    /// A short signing key cannot reach `new`: the key type refuses it.
     #[test]
-    #[should_panic(expected = "need >= 32")]
     fn a_short_signing_key_is_refused() {
-        let _ = JwtLifecycle::new(b"too-short".to_vec());
+        assert!(matches!(
+            crate::auth::signed_cookie::SessionSecret::try_from(b"too-short".to_vec()),
+            Err(crate::auth::signed_cookie::SessionSecretError::TooShort { actual: 9 })
+        ));
     }
 
     /// And exactly 32 bytes is accepted, so the boundary is `>=` rather
@@ -1445,7 +1522,7 @@ mod tests {
     /// comparison inverted.
     #[test]
     fn a_thirty_two_byte_key_is_accepted() {
-        let life = JwtLifecycle::new(vec![7u8; 32]);
+        let life = JwtLifecycle::new(key(vec![7u8; 32]));
         assert_eq!(life.access_ttl_secs, DEFAULT_ACCESS_TTL_SECS);
     }
 }

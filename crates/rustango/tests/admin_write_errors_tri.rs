@@ -120,7 +120,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<AParent>(pool).await;
     fresh_table::<AChild>(pool).await;
     fresh_table::<Item>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     for t in ["wrerr_parent", "wrerr_aparent", "wrerr_item"] {
@@ -467,7 +467,7 @@ async fn a_create_audit_records_an_unticked_box(pool: &Pool) {
         .unwrap()
         .remove(0);
     let pk = row.id.get().unwrap().to_string();
-    let entries = rustango::orm::audit::fetch_for_entity_pool(pool, "wrerr_item", &pk)
+    let entries = rustango::orm::audit::fetch_for_entity(pool, "wrerr_item", &pk)
         .await
         .unwrap();
     let changes = &entries[0].changes;

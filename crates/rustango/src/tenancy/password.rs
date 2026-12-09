@@ -14,8 +14,6 @@
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
 
-use argon2::password_hash::rand_core::OsRng;
-
 use super::error::TenancyError;
 use crate::auth::passwords::PasswordError;
 
@@ -40,46 +38,7 @@ pub fn hash(plaintext: &str) -> Result<String, TenancyError> {
     })
 }
 
-/// Generate a random password of the requested length.
-///
-/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
-/// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
-/// can be read aloud or transcribed without confusion). The generator
-/// is `OsRng`-backed; output is suitable for one-shot operator-driven
-/// resets and for first-boot bootstrap accounts.
-///
-/// Caller must surface the generated password to the operator —
-/// [`hash`] discards it on the way to the database, so a forgotten
-/// `--generate` output cannot be recovered.
-///
-/// # Panics
-/// If `length` is zero. Lengths under 12 are accepted but should be
-/// avoided for production use.
-#[must_use]
-pub fn generate(length: usize) -> String {
-    assert!(length > 0, "password length must be > 0");
-    use argon2::password_hash::rand_core::RngCore;
-    // 58 unambiguous chars (no 0/O, 1/l/I).
-    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut rng = OsRng;
-    let mut out = String::with_capacity(length);
-    let mut buf = [0u8; 64];
-    let mut filled = 0;
-    while out.len() < length {
-        if filled == 0 {
-            rng.fill_bytes(&mut buf);
-            filled = buf.len();
-        }
-        let byte = buf[buf.len() - filled];
-        filled -= 1;
-        // Reject-and-retry to avoid modulo bias.
-        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
-        if byte <= max.saturating_mul(255 / max) {
-            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
-        }
-    }
-    out
-}
+pub(crate) use crate::auth::passwords::generate;
 
 /// Verify a plaintext password against a PHC-format hash.
 ///
@@ -280,7 +239,7 @@ mod tests {
             .where_(User::id.eq(id))
             .update()
             .set_typed(User::active.set(false))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(change(&pool, &stale).await.unwrap());
@@ -301,7 +260,7 @@ mod tests {
             .where_(User::id.eq(id))
             .update()
             .set_typed(User::password_hash.set("OTHER".to_owned()))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(!change(&pool, &stale).await.unwrap());

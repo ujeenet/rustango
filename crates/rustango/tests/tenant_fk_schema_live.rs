@@ -453,9 +453,9 @@ async fn a_table_only_in_public_is_unreachable_through_a_tenant_pool() {
         "public on the tenant's path: {path}"
     );
     let read = rustango::sql::raw_execute_pool(
-        &scoped,
         "SELECT 1 FROM rustango_users LIMIT 1",
         Vec::new(),
+        &scoped,
     )
     .await;
     assert!(read.is_err(), "the tenant read public.rustango_users");
@@ -525,9 +525,9 @@ async fn citext_in_public_compares_case_insensitively_for_a_tenant() {
         .unwrap();
     let scoped = pools.scoped_pool_dyn(&org).await.unwrap();
     rustango::sql::raw_execute_pool(
-        &scoped,
         "INSERT INTO ci_probe VALUES ('A@x.io')",
         Vec::new(),
+        &scoped,
     )
     .await
     .unwrap();
@@ -595,7 +595,7 @@ async fn an_extension_in_another_tenants_schema_stays_off_the_path() {
         .unwrap();
     let path = show_search_path(&scoped).await;
     assert!(!path.contains(&a_name), "A's schema on B's path: {path}");
-    let read = rustango::sql::raw_execute_pool(&scoped, "SELECT 1 FROM a_secret", Vec::new()).await;
+    let read = rustango::sql::raw_execute_pool("SELECT 1 FROM a_secret", Vec::new(), &scoped).await;
     assert!(read.is_err(), "tenant B read tenant A's table");
     scoped.close().await;
     drop(pools);

@@ -145,8 +145,10 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     assert_eq!(tools, vec!["add"]);
 
     let jwt = Arc::new(
-        JwtLifecycle::new(b"doc-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"doc-secret-at-least-32-bytes-long!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

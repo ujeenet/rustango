@@ -96,7 +96,7 @@ pub(crate) fn or_closed(answer: Result<bool, JtiStoreError>, closed: bool) -> bo
 ///     Box::pin(async move {
 ///         // One atomic round trip. Not `rows_affected == 1`: a MySQL
 ///         // skip also reports 1 row, so a replay would pass.
-///         rustango::sql::insert_or_ignore(&pool, &insert).await.map_err(JtiStoreError::new)
+///         rustango::sql::insert_or_ignore(&insert, &pool).await.map_err(JtiStoreError::new)
 ///     })
 /// }
 /// ```

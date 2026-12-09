@@ -1,7 +1,7 @@
 //! Per-tenant fan-out for background sweeps.
 //!
 //! The framework's cleanup helpers — [`crate::media::MediaManager::purge_orphans`],
-//! [`crate::orm::audit::cleanup_older_than_pool`], [`crate::orm::prunable::prune_all`]
+//! [`crate::orm::audit::cleanup_older_than`], [`crate::orm::prunable::prune_all`]
 //! — each take one pool. Under tenancy their tables are per-tenant, so
 //! running one against a single pool cleans one tenant and leaves the
 //! rest growing. [`crate::scheduler::Scheduler::every`] takes a closure

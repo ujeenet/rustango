@@ -41,7 +41,7 @@ mod scenarios {
             r#"INSERT INTO d6jd_doc (id, data, created) VALUES (2, '{"meta":{"kind":"page"},"items":[{"name":"z"}],"tags":["a"]}', '2024-03-15 14:00:00')"#,
             r#"INSERT INTO d6jd_doc (id, data, created) VALUES (3, '{"meta":{"kind":"post"},"items":[{"name":"w"}],"tags":["a","b"]}', '2025-07-01 09:00:00')"#,
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 
@@ -248,17 +248,17 @@ mod scenarios {
     /// `.dates("created", "month")` — distinct truncated
     /// dates, ascending, plus `order_desc` reversal.
     pub async fn check_dates_truncation(pool: &Pool) {
-        let months = fetch_dates_pool(pool, Doc::objects().dates("created", DateKind::Month))
+        let months = fetch_dates_pool(Doc::objects().dates("created", DateKind::Month), pool)
             .await
             .expect("dates(month)");
         let rendered: Vec<String> = months.iter().map(|d| d.to_string()).collect();
         assert_eq!(rendered, vec!["2024-03-01", "2025-07-01"]);
 
         let desc = fetch_dates_pool(
-            pool,
             Doc::objects()
                 .dates("created", DateKind::Month)
                 .order_desc(true),
+            pool,
         )
         .await
         .expect("dates(month) desc");
@@ -270,8 +270,8 @@ mod scenarios {
     /// timestamps.
     pub async fn check_datetimes_truncation(pool: &Pool) {
         let hours = fetch_datetimes_pool(
-            pool,
             Doc::objects().datetimes("created", DateTimeKind::Hour),
+            pool,
         )
         .await
         .expect("datetimes(hour)");

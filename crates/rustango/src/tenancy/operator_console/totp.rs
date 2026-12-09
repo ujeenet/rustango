@@ -210,7 +210,12 @@ fn expired(next: &str) -> Response<Body> {
 }
 
 fn otpauth(state: &ConsoleState, op: &auth::Operator, secret: &TotpSecret) -> String {
-    crate::auth::totp::otpauth_url(&state.op_brand.name, &op.username, secret)
+    crate::auth::totp::otpauth_url(
+        &state.op_brand.name,
+        &op.username,
+        secret,
+        Default::default(),
+    )
 }
 
 /// The secret an enrollment shows: the one in progress, else a new one.
@@ -653,7 +658,7 @@ mod missing_table_tests {
             .update()
             .set("secret", "not-sealed".to_owned())
             .set("confirmed", true)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap();
         let owed = gate(Policy::Optional).owed(pool, 1).await;

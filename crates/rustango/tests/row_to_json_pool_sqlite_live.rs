@@ -71,7 +71,7 @@ async fn select_rows_as_json_pool_decodes_sqlite_rows() {
     let fields = fields();
     let mut q = SelectQuery::new(Widget::SCHEMA);
     q.order_by = vec![rustango::core::OrderItem::column("id", false)];
-    let rows = select_rows_as_json(&pool, &q, &fields)
+    let rows = select_rows_as_json(&q, &fields, &pool)
         .await
         .expect("select_rows_as_json");
 
@@ -91,9 +91,9 @@ async fn select_one_row_as_json_pool_returns_none_for_miss() {
 
     let fields = fields();
     let got = select_one_row_as_json(
-        &pool,
         &SelectQuery::by_pk(Widget::SCHEMA, "id", SqlValue::I64(9999)),
         &fields,
+        &pool,
     )
     .await
     .expect("select_one_row_as_json");
@@ -116,9 +116,9 @@ async fn select_one_row_as_json_pool_returns_decoded_row_for_hit() {
 
     let fields = fields();
     let got = select_one_row_as_json(
-        &pool,
         &SelectQuery::by_pk(Widget::SCHEMA, "id", SqlValue::I64(pk)),
         &fields,
+        &pool,
     )
     .await
     .expect("select_one_row_as_json")

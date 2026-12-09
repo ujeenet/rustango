@@ -119,7 +119,7 @@ mod scenarios {
             "INSERT INTO d6join_like (id, post_id) VALUES (2, 1)",
             "INSERT INTO d6join_like (id, post_id) VALUES (3, 2)",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 

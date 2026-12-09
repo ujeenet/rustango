@@ -203,10 +203,7 @@ impl SessionSecret {
     /// **decoded** bytes, which is the key that actually signs).
     pub fn from_b64(raw: &str) -> Result<Self, SessionSecretError> {
         match base64::engine::general_purpose::STANDARD.decode(raw.trim()) {
-            Ok(bytes) if bytes.len() >= 32 => Ok(Self(bytes)),
-            Ok(bytes) => Err(SessionSecretError::TooShort {
-                actual: bytes.len(),
-            }),
+            Ok(bytes) => Self::try_from(bytes),
             Err(e) => Err(SessionSecretError::BadBase64 {
                 cause: e.to_string(),
             }),
@@ -223,7 +220,7 @@ impl SessionSecret {
     /// cookie for the admin, the operator console and every tenant
     /// member. Refuse it here instead of signing with it.
     ///
-    /// Use [`Self::from_b64`] if you want a `Result` instead.
+    /// Use `SessionSecret::try_from(bytes)` if you want a `Result` instead.
     #[must_use]
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         assert!(
@@ -238,6 +235,20 @@ impl SessionSecret {
     /// [`sign`] / their layer's own encode/decode helpers.
     pub(crate) fn key(&self) -> &[u8] {
         &self.0
+    }
+}
+
+/// The non-panicking key check: under 32 bytes is `TooShort`.
+impl TryFrom<Vec<u8>> for SessionSecret {
+    type Error = SessionSecretError;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, SessionSecretError> {
+        if bytes.len() < 32 {
+            return Err(SessionSecretError::TooShort {
+                actual: bytes.len(),
+            });
+        }
+        Ok(Self(bytes))
     }
 }
 
@@ -517,7 +528,7 @@ pub(crate) async fn revoke_sessions<T: crate::core::Model + Send + 'static>(
         .set(SESSIONS_REVOKED_AT, cutoff);
     // A logout stands even when the request around it rolls back.
     let pool = pool.clone();
-    crate::sql::outside_atomic(async move { stamp.execute_pool(&pool).await }).await?;
+    crate::sql::outside_atomic(async move { stamp.execute(&pool).await }).await?;
     Ok(())
 }
 
@@ -543,7 +554,7 @@ pub async fn deactivate<T: crate::core::Model + Send + 'static>(
         .filter(|f| f.column == SESSIONS_REVOKED_AT)
         .collect();
     let select = SelectQuery::by_pk(T::SCHEMA, "id", SqlValue::I64(id));
-    let Some(row) = crate::sql::select_one_row_as_json(pool, &select, &fields).await? else {
+    let Some(row) = crate::sql::select_one_row_as_json(&select, &fields, pool).await? else {
         return Ok(false);
     };
     let prev = row
@@ -557,7 +568,7 @@ pub async fn deactivate<T: crate::core::Model + Send + 'static>(
         .filter("id", id)
         .update()
         .set("active", false)
-        .execute_pool(pool)
+        .execute(pool)
         .await?;
     Ok(true)
 }

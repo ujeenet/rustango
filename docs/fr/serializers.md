@@ -375,20 +375,20 @@ d'ancrage inter-champs voit la ligne stockée avec ces clés superposées.
 
 Pour vérifier avant enregistrement qu'une ligne candidate n'entrera pas en
 collision sur un index d'unicité multi-colonnes, appeler
-`check_unique_together_pool` avant l'enregistrement (il prend un
-`rustango::sql::Pool`, donc fonctionne sur chaque backend) :
+`check_unique_together` avant l'enregistrement (il prend en dernier un
+`&Pool`, ou un `&mut PoolTx` ouvert pour vérifier dans la transaction ; il fonctionne sur chaque backend) :
 
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::api::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
 values.insert("user_id", SqlValue::I64(self.user_id));
 
 // None on insert; Some(&pk) on update so the row doesn't clash with itself.
-check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 ```
 
 Il parcourt les index d'unicité multi-colonnes déclarés du modèle et retourne

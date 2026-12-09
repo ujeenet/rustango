@@ -984,12 +984,8 @@ mod tests {
         let url = format!("sqlite://{}", dir.path().join("t.db").display());
         let pool = crate::sql::Pool::connect(&url).await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
-        crate::sql::raw_execute_pool(
-            &pool,
-            "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
-             VALUES ('carol', '', 0, 1, datetime('now'))",
-            Vec::new(),
-        )
+        crate::sql::raw_execute_pool("INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
+             VALUES ('carol', '', 0, 1, datetime('now'))", Vec::new(), &pool)
         .await
         .unwrap();
         let uid = 1;

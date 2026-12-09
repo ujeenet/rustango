@@ -31,8 +31,8 @@
 //!     with_rollback(&pool, |tx| Box::pin(async move {
 //!         // Rolled back when the closure returns.
 //!         let mut tx = tx.lock().await?;
-//!         insert_tx(&mut tx, &article_q("First")).await?;
-//!         insert_tx(&mut tx, &article_q("Second")).await?;
+//!         insert_tx(&article_q("First"), &mut tx).await?;
+//!         insert_tx(&article_q("Second"), &mut tx).await?;
 //!         Ok(())
 //!     })).await.unwrap();
 //!
@@ -98,7 +98,7 @@ where
 ///
 /// ```ignore
 /// rustango::with_rollback!(&pool, |tx| {
-///     insert_tx(&mut *tx.lock().await?, &q).await?;
+///     insert_tx(&q, &mut *tx.lock().await?).await?;
 ///     // ... assertions ...
 ///     Ok(())
 /// }).await
@@ -200,7 +200,7 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
     // A test reset commits on its own.
     let mut tx = own_transaction(pool).await?;
     for sql in pool.dialect().clear_tables_sql(tables) {
-        raw_execute_tx(&mut tx, &sql, Vec::new()).await?;
+        raw_execute_tx(&sql, Vec::new(), &mut tx).await?;
     }
     tx.commit().await?;
     Ok(())

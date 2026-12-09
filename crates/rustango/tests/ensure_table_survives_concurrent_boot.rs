@@ -54,7 +54,7 @@ async fn concurrent_ensure_table_all_succeed() {
     // Start from nothing, so every task races to create rather than
     // finding the object already there — which is the only window the
     // bug lives in.
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE IF EXISTS rustango_jobs", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS rustango_jobs", Vec::new(), &pool)
         .await
         .expect("drop");
 
@@ -111,22 +111,22 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
         return;
     };
 
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE IF EXISTS dup_probe_1458", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS dup_probe_1458", Vec::new(), &pool)
         .await
         .expect("drop");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE dup_probe_1458 (k TEXT PRIMARY KEY)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
 
     let insert = "INSERT INTO dup_probe_1458 (k) VALUES ('same')";
-    rustango::sql::raw_execute_pool(&pool, insert, Vec::new())
+    rustango::sql::raw_execute_pool(insert, Vec::new(), &pool)
         .await
         .expect("first insert");
-    let second = rustango::sql::raw_execute_pool(&pool, insert, Vec::new()).await;
+    let second = rustango::sql::raw_execute_pool(insert, Vec::new(), &pool).await;
 
     assert!(
         second.is_err(),
@@ -134,5 +134,5 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
          23505 to `pg_class_relname_nsp_index` is what keeps that true"
     );
 
-    let _ = rustango::sql::raw_execute_pool(&pool, "DROP TABLE dup_probe_1458", Vec::new()).await;
+    let _ = rustango::sql::raw_execute_pool("DROP TABLE dup_probe_1458", Vec::new(), &pool).await;
 }

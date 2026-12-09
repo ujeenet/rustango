@@ -306,7 +306,7 @@ pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
         .where_(User::username.eq(username.clone()))
         .update()
         .set_typed(User::is_superuser.set(on))
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .map_err(|e| TenancyError::Validation(format!("set-superuser: {e}")))?;
     if affected == 0 {
@@ -418,7 +418,7 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
         .update()
         .set_typed(User::password_hash.set(hash))
         .set_typed(User::password_changed_at.set(Some(chrono::Utc::now())))
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .map_err(|e| TenancyError::Validation(format!("reset-password: {e}")))?;
     if affected == 0 {

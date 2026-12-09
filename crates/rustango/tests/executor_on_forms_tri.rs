@@ -53,7 +53,7 @@ async fn writes_run_on_the_transaction(pool: &Pool) {
         vec!["label"],
         vec![vec![SqlValue::I64(1), SqlValue::String("b".into())]],
     );
-    assert_eq!(bulk_update_on(&mut tx, &update).await.unwrap(), 1);
+    assert_eq!(bulk_update_on(&update, &mut tx).await.unwrap(), 1);
     Item::bulk_upsert_on(&[item(1, "c"), item(2, "d")], &["id"], &["label"], &mut tx)
         .await
         .unwrap();
@@ -83,14 +83,14 @@ async fn date_buckets_read_on_the_transaction(pool: &Pool) {
     for id in [1, 2] {
         item(id, "x").insert_tx(&mut tx).await.unwrap();
     }
-    let days = fetch_dates_on(&mut tx, Item::objects().dates("at", DateKind::Day))
+    let days = fetch_dates_on(Item::objects().dates("at", DateKind::Day), &mut tx)
         .await
         .unwrap();
     let day = |d| chrono::NaiveDate::from_ymd_opt(2023, 11, d).unwrap();
     assert_eq!(days, vec![day(15), day(16)]);
     let stamps = fetch_datetimes_on(
-        &mut tx,
         Item::objects().datetimes("at", rustango::query::DateTimeKind::Hour),
+        &mut tx,
     )
     .await
     .unwrap();

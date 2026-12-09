@@ -169,7 +169,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
     rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
     rustango::testkit::matrix::fresh_table::<Trash>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "tvop_trash", pool)
@@ -354,7 +354,7 @@ fn touch_rows<'a>(
             vec![Assignment::new("title", SqlValue::from("touched"))],
             WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
         );
-        rustango::sql::update_pool(pool, &q)
+        rustango::sql::update_pool(&q, pool)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -391,7 +391,7 @@ async fn retitle(
         vec![Assignment::new("title", SqlValue::from(title))],
         WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
     );
-    rustango::sql::update_tx(tx, &q)
+    rustango::sql::update_tx(&q, tx)
         .await
         .map(drop)
         .map_err(|e| e.to_string())
@@ -613,7 +613,7 @@ async fn a_hooked_bulk_action_matches_uuid_keys(pool: &Pool) {
     const HIDDEN: &str = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
     for (id, title) in [(OPEN, "open-u"), (HIDDEN, "hidden-u")] {
         let sql = format!("INSERT INTO tvop_tag (id, title) VALUES ('{id}', '{title}')");
-        rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("seed tag");
     }
@@ -704,7 +704,7 @@ async fn a_concurrent_change_is_judged_after_it_lands(pool: &Pool) {
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&mut tx, &edit)
+        rustango::sql::update_tx(&edit, &mut tx)
             .await
             .expect("edit");
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
@@ -878,7 +878,7 @@ async fn a_tx_action_judges_rows_after_a_concurrent_change(pool: &Pool) {
         vec![Assignment::new("title", SqlValue::from("locked-1"))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(ids[0]))),
     );
-    rustango::sql::update_tx(&mut tx, &edit)
+    rustango::sql::update_tx(&edit, &mut tx)
         .await
         .expect("edit");
     let barrier = Arc::new(tokio::sync::Barrier::new(2));

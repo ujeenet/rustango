@@ -1,5 +1,5 @@
-//! v0.41 — MySQL parity for `Fixture::load_into_pool` +
-//! `load_all_pool`. Mirrors `fixtures_sqlite_live.rs`.
+//! v0.41 — MySQL parity for `Fixture::load_into` +
+//! `load_all`. Mirrors `fixtures_sqlite_live.rs`.
 //!
 //! Reads `MYSQL_TEST_URL`. Tests skip silently when unset.
 
@@ -7,7 +7,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::orm::fixtures::{load_all_pool, Fixture};
+use rustango::orm::fixtures::{load_all, Fixture};
 use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 
@@ -58,9 +58,9 @@ async fn fixture_load_into_pool_inserts_rows_on_mysql() {
         );
 
     let inserted = f
-        .load_into_pool("fixture_widgets", &pool)
+        .load_into("fixture_widgets", &pool)
         .await
-        .expect("load_into_pool");
+        .expect("load_into");
     assert_eq!(inserted, 2);
 
     let my = pool.as_mysql().expect("mysql pool");
@@ -98,8 +98,8 @@ async fn load_all_pool_orders_fixtures_on_mysql() {
             .clone(),
     );
 
-    let total = load_all_pool(&[("fixture_widgets", &f1), ("fixture_widgets", &f2)], &pool)
+    let total = load_all(&[("fixture_widgets", &f1), ("fixture_widgets", &f2)], &pool)
         .await
-        .expect("load_all_pool");
+        .expect("load_all");
     assert_eq!(total, 2);
 }

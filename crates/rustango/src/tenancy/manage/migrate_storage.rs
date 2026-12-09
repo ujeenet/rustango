@@ -491,7 +491,7 @@ impl MoveCtx<'_> {
             .offline()
             .update()
             .set_typed(Org::active.set(true))
-            .execute_pool(&self.pools.registry_pool())
+            .execute(&self.pools.registry_pool())
             .await?;
         expect_one(n, &self.parsed.slug)
     }
@@ -639,7 +639,7 @@ async fn set_active(
         .where_(Org::id.eq(id))
         .update()
         .set_typed(Org::active.set(active))
-        .execute_pool(&pools.registry_pool())
+        .execute(&pools.registry_pool())
         .await?;
     crate::tenancy::invalidate_org_cache();
     pools.invalidate(slug).await;

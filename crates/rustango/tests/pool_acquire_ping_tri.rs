@@ -82,14 +82,14 @@ async fn drop_idle_then_query(pool: &Pool) {
     // Below the threshold the dead connection is handed out unpinged:
     // the hot path pays no round trip.
     kill_idle(&fresh, pool).await;
-    let stale = raw_execute_pool(&fresh, "SELECT 1", vec![]).await;
+    let stale = raw_execute_pool("SELECT 1", vec![], &fresh).await;
     assert!(stale.is_err(), "a recently idle connection was pinged");
 
     // Past the threshold, so the next checkout pings whatever the failure left idle.
     past_threshold().await;
     kill_idle(&fresh, pool).await;
     past_threshold().await;
-    let alive = raw_execute_pool(&fresh, "SELECT 1", vec![]).await;
+    let alive = raw_execute_pool("SELECT 1", vec![], &fresh).await;
     assert!(
         alive.is_ok(),
         "the dead idle connection was handed out: {alive:?}"

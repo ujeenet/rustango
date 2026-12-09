@@ -63,9 +63,9 @@ async fn seeded() -> Pool {
 
     for label in ["a", "b", "c"] {
         rustango::sql::raw_execute_pool(
-            &pool,
             "INSERT INTO auto_now_add_fmt (label) VALUES (?)",
             vec![SqlValue::String(label.to_owned())],
+            &pool,
         )
         .await
         .expect("insert");
@@ -237,12 +237,12 @@ async fn rows_written_by_the_db_and_by_rust_sort_together() {
     // Rust value, one hour older than the three the DEFAULT wrote.
     let older = Utc::now() - Duration::hours(1);
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO auto_now_add_fmt (label, created_at) VALUES (?, ?)",
         vec![
             SqlValue::String("rust-written".to_owned()),
             SqlValue::DateTime(older),
         ],
+        &pool,
     )
     .await
     .expect("insert with an explicit timestamp");
@@ -280,12 +280,12 @@ async fn a_value_written_by_now_compares_against_a_bound_timestamp() {
     // Overwrite one row's timestamp through the ORM's `now()` — the
     // `SET col = now()` path — using the dialect's own emission.
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!(
             "UPDATE auto_now_add_fmt SET created_at = strftime('{}','now') WHERE label = 'a'",
             "%Y-%m-%dT%H:%M:%f000+00:00"
         ),
         Vec::new(),
+        &pool,
     )
     .await
     .expect("set via now()");
@@ -347,13 +347,13 @@ async fn the_two_engines_render_the_same_bytes() {
     // The Rust side: whatever the bind path writes for the same
     // instant. Read back through a round-trip so this is the bytes
     // that actually land in a column, not a formatting call.
-    rustango::sql::raw_execute_pool(&pool, "CREATE TABLE r (v TEXT)", Vec::new())
+    rustango::sql::raw_execute_pool("CREATE TABLE r (v TEXT)", Vec::new(), &pool)
         .await
         .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO r (v) VALUES (?)",
         vec![SqlValue::DateTime(d)],
+        &pool,
     )
     .await
     .expect("insert");
@@ -393,13 +393,13 @@ async fn an_upgraded_table_with_the_old_default_still_gets_canonical_rows() {
 
     // The pre-#1464 shape, exactly as an upgraded database holds it.
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE auto_now_add_fmt (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create with the legacy default");

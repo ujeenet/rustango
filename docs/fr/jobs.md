@@ -762,7 +762,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 Le même problème — « un worker n'est pas une requête » — frappe le travail
 *basé sur le temps*, et les helpers de balayage du framework sont l'endroit où
-ça mord : `MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` et
+ça mord : `MediaManager::purge_orphans`, `orm::audit::cleanup_older_than` et
 `orm::prunable::prune_all` prennent chacun **un seul pool**, et chaque table qu'ils
 touchent est par tenant. Un pool veut dire un tenant — et un pool du registry en
 mode schéma veut dire seulement `public`, pendant que les lignes de chaque

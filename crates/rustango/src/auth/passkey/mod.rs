@@ -23,9 +23,11 @@
 //! ## User verification and PRF
 //!
 //! [`RegistrationOptions`](crate::auth::passkey::RegistrationOptions) and [`AuthenticationOptions`](crate::auth::passkey::AuthenticationOptions) ask for
-//! `userVerification: "required"` and the PRF extension; check the flag on
-//! the outcome with `require(UserVerification::Required)`. The browser
-//! gets base64url fields; decode them before calling the API:
+//! `userVerification: "required"` by default, and for PRF with `.prf()` /
+//! `.prf_salt(..)`. Pass the same [`UserVerification`](crate::auth::passkey::UserVerification)
+//! to `verify_registration` / `verify_authentication`, which refuse a
+//! touch-only key under `Required`. The browser gets base64url fields;
+//! decode them before calling the API:
 //!
 //! ```text
 //! const b64 = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -218,7 +220,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
         .filter("user_id", user_id)
         .filter("credential_id", credential_id.to_owned())
         .compile_delete()?;
-    if crate::sql::delete_pool(pool, &query).await? == 0 {
+    if crate::sql::delete_pool(&query, pool).await? == 0 {
         return Ok(false);
     }
     crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
@@ -283,7 +285,7 @@ pub async fn update_sign_count(
             .filter("sign_count__lt", new_count)
             .update()
             .set("sign_count", new_count)
-            .execute_pool(pool)
+            .execute(pool)
             .await?;
         if moved > 0 {
             return Ok(SignCountUpdate::Advanced);

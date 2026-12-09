@@ -831,10 +831,10 @@ pub(crate) async fn default_runs(pool: &Pool, c: &ColumnDef, declared: &str) -> 
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
     conn.close_on_drop();
     let mut tx = conn.begin().await.map_err(|e| e.to_string())?;
-    raw_execute_tx(&mut tx, &create, Vec::new())
+    raw_execute_tx(&create, Vec::new(), &mut tx)
         .await
         .map_err(|e| e.to_string())?;
-    raw_execute_tx(&mut tx, &insert, Vec::new())
+    raw_execute_tx(&insert, Vec::new(), &mut tx)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -894,7 +894,7 @@ pub(crate) async fn roundtrip(
     let mut conn = pool.acquire().await?;
     conn.close_on_drop();
     let mut tx = conn.begin().await?;
-    raw_execute_tx(&mut tx, &create, Vec::new()).await?;
+    raw_execute_tx(&create, Vec::new(), &mut tx).await?;
     let out: Option<String> = if k == DialectKind::Postgres {
         let reg = SqlValue::from(format!("pg_temp.{name}"));
         let attr = "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a \
@@ -902,26 +902,26 @@ pub(crate) async fn roundtrip(
                     WHERE d.adrelid = to_regclass($1) AND a.attname = $2";
         match kind {
             ExprKind::Default { column } => raw_query_tx::<(String,)>(
-                &mut tx,
                 attr,
                 vec![reg, SqlValue::from(column.column.clone())],
+                &mut tx,
             )
             .await?
             .pop()
             .map(|r| r.0),
             ExprKind::Generated { .. } => raw_query_tx::<(String,)>(
-                &mut tx,
                 attr,
                 vec![reg, SqlValue::from("_rgo_g".to_owned())],
+                &mut tx,
             )
             .await?
             .pop()
             .map(|r| r.0),
             ExprKind::Check => raw_query_tx::<(String,)>(
-                &mut tx,
                 "SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint \
                  WHERE conrelid = to_regclass($1) AND conname = '_rgo_c'",
                 vec![reg],
+                &mut tx,
             )
             .await?
             .pop()
@@ -933,19 +933,15 @@ pub(crate) async fn roundtrip(
                     .collect::<Vec<_>>()
                     .join(", ");
                 raw_execute_tx(
-                    &mut tx,
                     &format!(
                         "CREATE INDEX _rgo_i ON {} ({keys}) WHERE {declared}",
                         d.quote_ident(name)
                     ),
                     Vec::new(),
+                    &mut tx,
                 )
                 .await?;
-                raw_query_tx::<(String,)>(
-                    &mut tx,
-                    "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i WHERE i.indrelid = to_regclass($1)",
-                    vec![reg],
-                )
+                raw_query_tx::<(String,)>("SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i WHERE i.indrelid = to_regclass($1)", vec![reg], &mut tx)
                 .await?
                 .pop()
                 .map(|r| r.0)
@@ -953,9 +949,9 @@ pub(crate) async fn roundtrip(
         }
     } else {
         let show: Vec<(String, String)> = raw_query_tx(
-            &mut tx,
             &format!("SHOW CREATE TABLE {}", d.quote_ident(name)),
             Vec::new(),
+            &mut tx,
         )
         .await?;
         let ddl = show.into_iter().next().map(|r| r.1).unwrap_or_default();

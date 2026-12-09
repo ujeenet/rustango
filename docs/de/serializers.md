@@ -380,20 +380,20 @@ darübergelegt.
 
 Um vor dem Speichern zu prüfen, dass eine Kandidatenzeile nicht mit einem
 Unique-Index über mehrere Spalten kollidiert, rufe
-`check_unique_together_pool` auf (es nimmt einen `rustango::sql::Pool` und
-funktioniert daher auf jedem Backend):
+`check_unique_together` auf (es nimmt zuletzt einen `&Pool` oder eine
+offene `&mut PoolTx`, um in der Transaktion zu prüfen, und funktioniert auf jedem Backend):
 
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::api::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
 values.insert("user_id", SqlValue::I64(self.user_id));
 
 // None on insert; Some(&pk) on update so the row doesn't clash with itself.
-check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 ```
 
 Es durchläuft die deklarierten Unique-Indexe des Modells über mehrere Spalten

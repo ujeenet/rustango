@@ -13,6 +13,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use rustango::auth::passwords as password;
 use rustango::core::tenant::StorageMode;
 use rustango::sql::{sqlx::PgPool, Auto, ForeignKey};
 use rustango::tenancy::{
@@ -20,7 +21,7 @@ use rustango::tenancy::{
         create_operator_if_missing, create_tenant_if_missing, create_user_if_missing,
         CreateTenantOpts,
     },
-    password, TenantPools,
+    TenantPools,
 };
 
 use crate::models::{Author, Post};

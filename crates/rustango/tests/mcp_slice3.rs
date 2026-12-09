@@ -88,9 +88,7 @@ async fn aborted_call_is_still_audited() {
             .await
             .expect("sqlite"),
     );
-    rustango::orm::audit::ensure_table_pool(&pool)
-        .await
-        .unwrap();
+    rustango::orm::audit::ensure_table(&pool).await.unwrap();
     let mut ctx = ctx_with_tools(&["hang"]).await;
     ctx.pool = pool.clone();
     let call = call_tool(

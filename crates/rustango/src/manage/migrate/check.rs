@@ -377,7 +377,7 @@ where
     }
 
     // DB connectivity — tri-dialect via raw_execute_pool.
-    if crate::sql::raw_execute_pool(pool, "SELECT 1", Vec::new())
+    if crate::sql::raw_execute_pool("SELECT 1", Vec::new(), pool)
         .await
         .is_err()
     {

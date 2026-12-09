@@ -137,7 +137,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
         .await
         .expect("users table");
     let mut user = rustango::testkit::user();
-    user.password_hash = rustango::tenancy::password::hash("first-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
@@ -194,7 +194,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     assert_eq!(whoami_with(old_cookie.clone()).await, "user:alice");
 
     // Change the password, stamped in the same second the session was issued.
-    user.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     user.save(&tenant).await.expect("change password");
 
@@ -282,7 +282,7 @@ async fn session_operator_ends_on_a_same_second_password_change() {
         .expect("operators table");
     let mut op = rustango::tenancy::Operator::new(
         "root",
-        rustango::tenancy::password::hash("first-password").unwrap(),
+        rustango::auth::passwords::hash("first-password").unwrap(),
     );
     op.insert(&reg).await.expect("seed operator");
 
@@ -306,7 +306,7 @@ async fn session_operator_ends_on_a_same_second_password_change() {
     let cookie = format!("{COOKIE_NAME}={}", encode(&op_secret, &login));
     assert_eq!(whoami_with(&app, &cookie).await, "op:root");
 
-    op.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    op.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     op.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     op.save(&reg).await.expect("change password");
     assert_eq!(
@@ -333,7 +333,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
         .await
         .expect("users table");
     let mut user = rustango::testkit::user();
-    user.password_hash = rustango::tenancy::password::hash("first-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
 
     let secret = rustango::tenancy::session::SessionSecret::from_bytes(
@@ -357,7 +357,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     let cookie = set_cookie.split(';').next().unwrap().to_owned();
     assert_eq!(whoami_with(&app, &cookie).await, "member:alice");
 
@@ -368,7 +369,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
     )
     .unwrap()
     .iat;
-    user.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(iat, 999_000_000);
     user.save(&tenant).await.expect("change password");
     assert_eq!(
@@ -382,7 +383,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     assert_eq!(
         whoami_with(&app, relogin.split(';').next().unwrap()).await,
         "member:alice",
@@ -441,7 +443,8 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     let cookies = format!(
         "{COOKIE_NAME}={}; {}",
         encode(&secret, &tenant_session),
@@ -467,7 +470,8 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     assert_eq!(
         whoami_with(&app, relogin.split(';').next().unwrap()).await,
         "false|true",
@@ -495,7 +499,7 @@ async fn session_operator_ends_at_the_logout_cutoff() {
         .expect("operators table");
     let mut op = rustango::tenancy::Operator::new(
         "root",
-        rustango::tenancy::password::hash("first-password").unwrap(),
+        rustango::auth::passwords::hash("first-password").unwrap(),
     );
     op.insert(&reg).await.expect("seed operator");
     let op_secret = rustango::tenancy::session::SessionSecret::from_bytes(

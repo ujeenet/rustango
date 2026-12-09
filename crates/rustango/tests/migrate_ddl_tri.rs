@@ -174,7 +174,7 @@ fn assert_rebuilds(pool: &Pool, change: SchemaChange, table: &str) {
 /// parser. `ERROR 1064` shows up here and nowhere else.
 async fn run(pool: &Pool, stmts: &[String]) {
     for sql in stmts {
-        raw_execute_pool(pool, sql, Vec::new())
+        raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| {
                 panic!(
@@ -342,7 +342,7 @@ async fn a_table_can_be_renamed(pool: &Pool) {
         "SELECT COUNT(*) FROM {}",
         d.quote_ident("dc_tri_widget_renamed")
     );
-    raw_execute_pool(pool, &sql, Vec::new())
+    raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("the renamed table should exist on {}: {e}", d.name()));
 
@@ -386,7 +386,7 @@ async fn a_column_can_be_renamed(pool: &Pool) {
         d.quote_ident("renamed_n"),
         d.quote_ident("dc_tri_widget"),
     );
-    raw_execute_pool(pool, &sql, Vec::new())
+    raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("the renamed column should exist on {}: {e}", d.name()));
 }
@@ -517,7 +517,7 @@ async fn mysql_junction_key_limit_matches_the_server(pool: &Pool) {
     // One char wider: the server itself refuses the key.
     let wider = junction.replacen("VARCHAR(384)", "VARCHAR(385)", 1);
     assert_ne!(wider, junction, "{junction}");
-    let e = raw_execute_pool(pool, &wider, Vec::new())
+    let e = raw_execute_pool(&wider, Vec::new(), pool)
         .await
         .expect_err("MySQL took a key over 3072 bytes");
     assert!(

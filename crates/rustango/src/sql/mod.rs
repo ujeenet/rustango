@@ -152,13 +152,13 @@ pub use executor::{
     __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
     bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
     explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
-    fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch_filtered,
-    fetch_with_prefetch_pool, get_or_create, get_or_create_tx, in_atomic, insert_or_ignore,
-    insert_pool, insert_tx, on_commit, on_commit_pending, outside_atomic, own_transaction,
-    raw_execute_pool, raw_execute_tx, raw_query_pool, raw_query_tx, run_ddl_idempotent,
-    select_one_row_as_json, select_one_row_pool, select_rows_as_json, select_rows_pool,
-    transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite,
-    update_or_create, update_or_create_tx, update_pool, update_tx, write_transaction,
+    fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered,
+    get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx,
+    on_commit, on_commit_pending, outside_atomic, own_transaction, raw_execute_pool,
+    raw_execute_tx, raw_query_pool, raw_query_tx, run_ddl_idempotent, select_one_row_as_json,
+    select_one_row_pool, select_rows_as_json, select_rows_pool, transaction_pool, try_get_flat,
+    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, update_or_create,
+    update_or_create_tx, update_pool, update_tx, write_transaction,
 };
 // Derive plumbing: related-row reads and the per-backend RETURNING row.
 #[doc(hidden)]
@@ -183,7 +183,7 @@ pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::{stored_key, stored_keys};
-pub use executor::{truncate, truncate_cascade, TruncateMode};
+pub use executor::{truncate, truncate_cascade, SaveIf, TruncateMode};
 // PG-typed back-compat surface gone (issue #270 / T1.8 waves 1–4):
 // the entire family of `_on` functions + `&PgPool` wrappers + the
 // `Fetcher`/`Counter`/`Updater`/`Deleter` extension traits is deleted
@@ -213,7 +213,7 @@ pub mod __macro_internals {
         insert_returning_on, update_on,
     };
     pub use super::executor::{refuse_unreadable_pk, returned_uuid};
-    pub use super::executor::{row_saved, write_tx, WriteTx};
+    pub use super::executor::{row_saved, save_if_outcome, write_tx, WriteTx};
 
     /// The clock for `auto_now*` and soft-delete stamps, cut to the
     /// microseconds every backend stores, so the copy kept on `self` equals the row.

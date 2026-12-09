@@ -1200,7 +1200,7 @@ pub(super) async fn count_where(
     where_clause: crate::core::WhereExpr,
 ) -> Result<i64, crate::sql::ExecError> {
     let count = crate::core::CountQuery::new(model, where_clause);
-    crate::sql::count_rows_pool(pool, &count).await
+    crate::sql::count_rows_pool(&count, pool).await
 }
 
 /// The `?page=` parameter, for the list views that take nothing else.
@@ -2486,7 +2486,7 @@ async fn org_edit_branding(
             value: crate::core::SqlValue::String(slug.clone()),
         }]),
     };
-    if let Err(e) = crate::sql::update_pool(&state.registry, &update_q).await {
+    if let Err(e) = crate::sql::update_pool(&update_q, &state.registry).await {
         return redirect_with_error(
             &slug,
             &withheld(

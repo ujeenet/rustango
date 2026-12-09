@@ -800,7 +800,7 @@ impl ServerAdmin {
             .alter_login_password_sql(login, password, retain_current)
             .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
         const WHAT: &str = "change a login's password";
-        match crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await {
+        match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => Ok(()),
             // Driver text can quote the statement, password included.
             Err(e) if fault(&e) == Fault::Denied => Err(TenantDbError::Denied {
@@ -1074,7 +1074,7 @@ fn exists_as(e: TenantDbError, typed: impl FnOnce() -> TenantDbError) -> TenantD
 
 /// Run one DDL statement; a missing right becomes [`TenantDbError::Denied`].
 async fn step(pool: &Pool, sql: &str, what: &'static str) -> Result<(), TenantDbError> {
-    match crate::sql::raw_execute_pool(pool, sql, Vec::new()).await {
+    match crate::sql::raw_execute_pool(sql, Vec::new(), pool).await {
         Ok(_) => Ok(()),
         Err(e) => Err(denied_or_exec(e, what)),
     }
@@ -1412,7 +1412,7 @@ mod tests {
             .await
             .unwrap();
         let session = Pool::connect(created.url()).await.unwrap();
-        crate::sql::raw_execute_pool(&session, "SELECT 1", Vec::new())
+        crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &session)
             .await
             .unwrap();
         undo_create(pool, &name, Some(&login))

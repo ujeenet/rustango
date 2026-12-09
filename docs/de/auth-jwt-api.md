@@ -56,7 +56,8 @@ Konto bekommen alle dasselbe `401 invalid credentials`, sodass der Endpunkt
 keine Konten verrät. Logins teilen die Rate-Limits und die Kontosperre des
 Tenant-Admin-Logins: Über dem Limit lautet die Antwort `429`, und `503`, wenn
 das Passwort-Hashing ausgelastet ist. `/me` antwortet für ein inaktives Konto
-mit `403`. Pfade, TTLs und der Signierschlüssel sind über `Config`
+mit `403`. Ein Refresh oder Logout, den der JTI-Store nicht speichern konnte,
+antwortet mit `503` und `Retry-After`. Pfade, TTLs und der Signierschlüssel sind über `Config`
 konfigurierbar.
 
 ## Die Verdrahtung
@@ -147,12 +148,13 @@ Lebenszyklus ohne die eingebaute HTTP-Form wollen:
 
 ```rust
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use std::sync::Arc;
 
 // Außerhalb von `JwtAuth` braucht ein Lifecycle einen Store, sonst lehnt er jedes Token ab.
 // InMemoryJtiStore gilt für einen Prozess; siehe den Abschnitt zum JTI-Store unten.
-let jwt = JwtLifecycle::new(secret_32_bytes)
+let jwt = JwtLifecycle::new(SessionSecret::try_from(key_bytes)?)
     .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: das Paar ausstellen.
@@ -205,7 +207,7 @@ Standardmäßig **bewahrt** `refresh` die benutzerdefinierten Claims des Tokens.
 Wenn sich Berechtigungen geändert haben könnten (Rolle widerrufen, Scope
 herabgestuft), verwenden Sie `refresh_with(token, new_claims)`, um ein frisches
 Payload einzusetzen, während die alte Refresh-JTI dennoch auf die Sperrliste
-gesetzt wird.
+gesetzt wird. Die Claims des Frameworks (Tenant-Bindung, Sitzung) bleiben erhalten.
 
 `POST /api/auth/refresh` prüft zusätzlich: Eine Passwortänderung seit dem Login beendet
 die Kette, keine Kette überlebt `Config::refresh_absolute_ttl_secs` (30 Tage) ab dem

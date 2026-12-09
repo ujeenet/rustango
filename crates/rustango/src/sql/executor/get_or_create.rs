@@ -84,7 +84,7 @@ where
 /// let (post, created) = rustango::sql::get_or_create_tx(
 ///     Post::objects().filter("slug", "hello"),
 ///     |tx| Box::pin(async move {
-///         rustango::sql::insert_tx(tx, &query).await?;
+///         rustango::sql::insert_tx(&query, tx).await?;
 ///         Ok(post)
 ///     }),
 ///     &mut tx,
@@ -108,7 +108,7 @@ where
 {
     let select = qs.compile()?;
     match at_most_one(
-        select_rows_tx_with_related(tx, &select).await?,
+        select_rows_tx_with_related(&select, tx).await?,
         "get_or_create",
     )? {
         Some(row) => Ok((row, false)),
@@ -144,7 +144,7 @@ where
     >,
 {
     let select = qs.compile()?;
-    let found = select_rows_tx_with_related(tx, &select).await?;
+    let found = select_rows_tx_with_related(&select, tx).await?;
     let existing = match at_most_one(found, "update_or_create")? {
         Some(row) => row,
         None => {
@@ -192,7 +192,7 @@ where
         return Err(err);
     }
     let select = winner_read(select, tx.dialect(), share);
-    let row = at_most_one(select_rows_tx_with_related(tx, &select).await?, op)?.ok_or(err)?;
+    let row = at_most_one(select_rows_tx_with_related(&select, tx).await?, op)?.ok_or(err)?;
     Ok((row, false))
 }
 
@@ -267,7 +267,7 @@ where
         select = winner_read(select, pool.dialect(), share);
     }
     at_most_one(
-        super::select_rows_pool_with_related(pool, &select).await?,
+        super::select_rows_pool_with_related(&select, pool).await?,
         op,
     )?
     .ok_or(err)

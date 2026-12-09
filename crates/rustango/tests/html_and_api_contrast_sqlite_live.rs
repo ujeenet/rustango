@@ -52,7 +52,6 @@ const POST_FIELDS: &[&str] = &["id", "title", "body", "status", "author_id", "pu
 async fn seeded_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE posts (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             title        TEXT NOT NULL,
@@ -62,15 +61,16 @@ async fn seeded_pool() -> Pool {
             published_at TEXT NOT NULL DEFAULT (datetime('now'))
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create table");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO posts (id, title, body, status, author_id, published_at) VALUES \
          (1, 'Hello Rustango', 'First post body.', 'published', 1, '2026-01-01T00:00:00Z'), \
          (2, 'Second Post',    'More words.',      'published', 1, '2026-01-02T00:00:00Z')",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");

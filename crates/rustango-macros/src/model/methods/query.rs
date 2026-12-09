@@ -292,7 +292,7 @@ pub(crate) fn emit_where_basic(cx: &ModelCtx) -> TokenStream2 {
                 return ::core::result::Result::Ok(::std::vec::Vec::new());
             }
             let _key = ::std::format!("{}__in", col);
-            let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)?;
+            let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(_values, pool)?;
             let _split = _batches.len() > 1;
             let mut _rows = ::std::vec::Vec::new();
             for _keys in _batches {
@@ -340,7 +340,7 @@ pub(crate) fn emit_where_basic(cx: &ModelCtx) -> TokenStream2 {
             }
             let _key = ::std::format!("{}__not_in", col);
             // A `NOT IN` cannot be split: past the bind cap it is refused.
-            let _values = #root::__rt::sql::__rustango_one_in_list::<Self>(pool, _values)?;
+            let _values = #root::__rt::sql::__rustango_one_in_list::<Self>(_values, pool)?;
             #root::__rt::query::QuerySet::<Self>::default()
                 .filter(&_key, #root::__rt::core::SqlValue::List(_values))
                 .fetch(pool)
@@ -1027,12 +1027,12 @@ pub(crate) fn emit_paging_bulk_where(cx: &ModelCtx, runs: &BulkRuns) -> TokenStr
         /// parity.
         ///
         /// For multi-column updates drop into the queryset
-        /// builder: `Self::query().filter(...).update().set(...).set(...).execute_pool(&pool)`.
+        /// builder: `Self::query().filter(...).update().set(...).set(...).execute(&pool)`.
         ///
         /// # Errors
-        /// As [`UpdaterPool::execute_pool`].
+        /// As [`UpdaterPool::execute`].
         ///
-        /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+        /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
         pub async fn update_where(
             where_col: &str,
             where_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,
@@ -1075,9 +1075,9 @@ pub(crate) fn emit_paging_bulk_where(cx: &ModelCtx, runs: &BulkRuns) -> TokenStr
         /// returned count is rows affected.
         ///
         /// # Errors
-        /// As [`UpdaterPool::execute_pool`].
+        /// As [`UpdaterPool::execute`].
         ///
-        /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+        /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
         pub async fn update_all(
             set_col: &str,
             set_val: impl ::core::convert::Into<#root::__rt::core::SqlValue>,

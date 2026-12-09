@@ -98,7 +98,7 @@ async fn an_older_case_insensitive_table_is_upgraded(pool: &Pool) {
     }
     let old = "ALTER TABLE `rustango_translations` MODIFY COLUMN `key` VARCHAR(200) \
                CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL";
-    rustango::sql::raw_execute_pool(pool, old, Vec::new())
+    rustango::sql::raw_execute_pool(old, Vec::new(), pool)
         .await
         .expect("old collation");
     ensure_table_pool(pool).await.expect("upgrade");
@@ -125,7 +125,7 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
     }
     let old = "ALTER TABLE `rustango_translations` MODIFY COLUMN `key` VARCHAR(200) \
                CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL";
-    exec(pool, old, Vec::new()).await.expect("old collation");
+    exec(old, Vec::new(), pool).await.expect("old collation");
     let db: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT DATABASE()", Vec::new(), pool)
         .await
         .expect("db name");
@@ -135,7 +135,7 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
         "CREATE USER 'rg_noalter'@'%' IDENTIFIED BY 'noalter'".to_owned(),
         format!("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE ON `{db}`.* TO 'rg_noalter'@'%'"),
     ] {
-        exec(pool, &sql, Vec::new()).await.expect(&sql);
+        exec(&sql, Vec::new(), pool).await.expect(&sql);
     }
     // The slot database under nextest, the one `db` names.
     let url = rustango::testkit::matrix::Backend::MySql
@@ -153,14 +153,14 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
 
     // A table-level grant applies at once; the refused pool still skips.
     let grant = format!("GRANT ALTER ON `{db}`.`rustango_translations` TO 'rg_noalter'@'%'");
-    exec(pool, &grant, Vec::new()).await.expect("grant alter");
+    exec(&grant, Vec::new(), pool).await.expect("grant alter");
     ensure_table_pool(&limited).await.expect("second ensure");
     assert!(key_collation(pool).await.ends_with("_ci"), "retried");
 
     let fresh = Pool::connect(&url).await.expect("fresh pool");
     ensure_table_pool(&fresh).await.expect("fresh ensure");
     assert!(key_collation(pool).await.ends_with("_cs"));
-    exec(pool, "DROP USER 'rg_noalter'@'%'", Vec::new())
+    exec("DROP USER 'rg_noalter'@'%'", Vec::new(), pool)
         .await
         .expect("drop user");
 }
@@ -243,9 +243,9 @@ async fn a_database_error_rolls_the_save_back(pool: &Pool) {
         "CREATE TABLE {PIN} (id BIGINT PRIMARY KEY, tr_id BIGINT NOT NULL, \
          FOREIGN KEY (tr_id) REFERENCES rustango_translations (id))"
     );
-    exec(pool, &ddl, Vec::new()).await.expect("pin table");
+    exec(&ddl, Vec::new(), pool).await.expect("pin table");
     let pin = format!("INSERT INTO {PIN} (id, tr_id) VALUES (1, {fr})");
-    exec(pool, &pin, Vec::new()).await.expect("pin fr");
+    exec(&pin, Vec::new(), pool).await.expect("pin fr");
     // en is cleared first; deleting the key then fails on the pinned fr row.
     let mut form: Vec<_> = cell("en", "greet", "", "Hello").to_vec();
     form.push(("delkey:greet".to_owned(), "on".to_owned()));
@@ -276,7 +276,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
         created_at: Auto::Unset,
         updated_at: Auto::Unset,
     };
-    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+    Translation::bulk_insert_or_ignore(&[row("Olá")], pool)
         .await
         .expect("legacy row");
     assert_eq!(
@@ -300,7 +300,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
         ("pt-br", "Tchau")
     );
     // A delete reaches a leftover spelling too.
-    Translation::bulk_insert_or_ignore_pool(&[row("Olá")], pool)
+    Translation::bulk_insert_or_ignore(&[row("Olá")], pool)
         .await
         .expect("legacy row");
     delete_override(pool, "pt-br", "greet")

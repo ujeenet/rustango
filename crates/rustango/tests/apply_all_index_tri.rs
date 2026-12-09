@@ -39,13 +39,13 @@ async fn setup(pool: &Pool) {
     use rustango::sql::raw_execute_pool;
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     if mysql {
-        let _ = raw_execute_pool(pool, "SET FOREIGN_KEY_CHECKS = 0", vec![]).await;
+        let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
     }
     rustango::migrate::drop_all_pool(pool)
         .await
         .expect("drop_all_pool");
     if mysql {
-        let _ = raw_execute_pool(pool, "SET FOREIGN_KEY_CHECKS = 1", vec![]).await;
+        let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
     }
 }
 

@@ -48,7 +48,6 @@ fn build_app(pool: Pool) -> axum::Router {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE "ffo_account" (
             "id"        INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"  TEXT NOT NULL,
@@ -61,6 +60,7 @@ async fn fresh_pool() -> Pool {
             "anything"  TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -178,12 +178,8 @@ async fn get_text(pool: Pool, uri: &str) -> String {
 #[tokio::test]
 async fn search_skips_secret_fields() {
     let pool = fresh_pool().await;
-    rustango::sql::raw_execute_pool(
-        &pool,
-        r#"INSERT INTO "ffo_account" ("username", "secret", "color", "bio", "age", "homepage", "contact", "anything")
-           VALUES ('alice', 'hunter2', '#000000', '', 1, '', '', '')"#,
-        Vec::new(),
-    )
+    rustango::sql::raw_execute_pool(r#"INSERT INTO "ffo_account" ("username", "secret", "color", "bio", "age", "homepage", "contact", "anything")
+           VALUES ('alice', 'hunter2', '#000000', '', 1, '', '', '')"#, Vec::new(), &pool)
     .await
     .expect("seed");
 
@@ -228,7 +224,7 @@ async fn secret_list_filter_gets_no_facet() {
         "CREATE TABLE ffo_vault (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, pin TEXT NOT NULL)",
         "INSERT INTO ffo_vault (id, kind, pin) VALUES (1, 'kind-x', 'pin-s3cr3t')",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
@@ -263,7 +259,7 @@ async fn explicit_search_fields_skip_the_secret() {
         "CREATE TABLE ffo_login (id INTEGER PRIMARY KEY, username TEXT NOT NULL, secret TEXT NOT NULL)",
         "INSERT INTO ffo_login (id, username, secret) VALUES (1, 'bob', 'hunter2')",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }

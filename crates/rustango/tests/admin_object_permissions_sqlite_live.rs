@@ -54,20 +54,20 @@ fn build_app(pool: Pool) -> axum::Router {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE op_post (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             title    TEXT NOT NULL,
             owner_id INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO op_post (id, title, owner_id) VALUES (1, 'Hi', 7), (2, 'Seen', 8)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");
@@ -170,13 +170,13 @@ rustango::register_object_permission!("op_bulk", "stamp_selected", deny);
 async fn bulk_pool(deleted: bool) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE op_bulk (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, deleted_at TEXT)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     let at = if deleted {
@@ -185,11 +185,11 @@ async fn bulk_pool(deleted: bool) -> Pool {
         "NULL"
     };
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!(
             "INSERT INTO op_bulk (id, owner_id, deleted_at) VALUES (1, 42, {at}), (2, 7, {at})"
         ),
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");
@@ -223,7 +223,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1&_selected=2";
     assert_eq!(run_action(&pool, form).await, StatusCode::FORBIDDEN);
     assert_eq!(live_ids(&pool).await, vec![1, 2], "nothing deleted");
-    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity(&pool, "op_bulk", "1").await;
     assert!(
         audit.unwrap().is_empty(),
         "a refused action writes no audit row"
@@ -232,7 +232,7 @@ async fn delete_selected_refuses_when_a_row_hook_denies() {
     let form = "action=delete_selected&_selected=1";
     assert_eq!(run_action(&pool, form).await, StatusCode::SEE_OTHER);
     assert_eq!(live_ids(&pool).await, vec![2]);
-    let audit = rustango::orm::audit::fetch_for_entity_pool(&pool, "op_bulk", "1").await;
+    let audit = rustango::orm::audit::fetch_for_entity(&pool, "op_bulk", "1").await;
     assert_eq!(audit.unwrap().len(), 1, "the allowed delete is audited");
 }
 
@@ -342,7 +342,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
         "CREATE TABLE op_ctx (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL)",
         "INSERT INTO op_ctx (id, owner_id) VALUES (1, 42), (2, 7), (3, 42)",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
@@ -423,7 +423,7 @@ async fn view_pool() -> Pool {
         "CREATE TABLE op_cite (id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL)",
         "INSERT INTO op_cite (id, post_id) VALUES (1, 1), (2, 2)",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect(sql);
     }
@@ -484,16 +484,16 @@ async fn run_purge(perms: Option<&[&str]>, form: &'static str) -> StatusCode {
     use rustango::admin::ActionPerm;
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE op_purge (id INTEGER PRIMARY KEY)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
-    rustango::sql::raw_execute_pool(&pool, "INSERT INTO op_purge (id) VALUES (1)", Vec::new())
+    rustango::sql::raw_execute_pool("INSERT INTO op_purge (id) VALUES (1)", Vec::new(), &pool)
         .await
         .expect("seed");
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     let mut b = rustango::admin::Builder::new(pool)
@@ -579,16 +579,16 @@ rustango::register_object_permission!("op_shared", "view", only_global);
 async fn the_fixed_pool_admin_is_no_tenants() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE op_shared (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO op_shared (id, title) VALUES (1, 'Shared')",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");

@@ -23,7 +23,7 @@ async fn mutual_deactivation_keeps_one_active(pool: &Pool) {
             .where_(Operator::id.gt(0))
             .compile_delete()
             .expect("delete all");
-        rustango::sql::delete_pool(pool, &objs)
+        rustango::sql::delete_pool(&objs, pool)
             .await
             .expect("clear");
         let a = operator(pool, format!("a{round}")).await;
@@ -65,7 +65,7 @@ async fn a_stale_target_reports_already_so(pool: &Pool) {
         .where_(Operator::id.gt(0))
         .compile_delete()
         .expect("delete all");
-    rustango::sql::delete_pool(pool, &objs)
+    rustango::sql::delete_pool(&objs, pool)
         .await
         .expect("clear");
     let _keeper = operator(pool, "keeper".into()).await;

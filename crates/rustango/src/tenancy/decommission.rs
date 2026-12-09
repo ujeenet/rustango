@@ -257,10 +257,10 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
         .map_err(crate::sql::ExecError::from)?;
     // Deactivation commits on its own, never with a caller's block.
     let mut tx = crate::sql::own_transaction(registry).await?;
-    let updated = crate::sql::update_tx(&mut tx, &update).await?;
+    let updated = crate::sql::update_tx(&update, &mut tx).await?;
     if updated > 0 {
         let forget = super::provision_store::forget_unsucceeded_runs(id)?;
-        crate::sql::update_tx(&mut tx, &forget).await?;
+        crate::sql::update_tx(&forget, &mut tx).await?;
     }
     tx.commit().await?;
     Ok(updated)
@@ -839,7 +839,7 @@ async fn destroy<DB: TenantDb>(
         DropPlan::None(schema) => {
             rep.started(Step::DropSchema).await;
             let sql = schema.drop_sql(super::SchemaDrop::IfExistsCascade);
-            if let Err(e) = crate::sql::raw_execute_pool(registry, &sql, Vec::new()).await {
+            if let Err(e) = crate::sql::raw_execute_pool(&sql, Vec::new(), registry).await {
                 return rep.fail(Step::DropSchema, e.into()).await;
             }
             // A rerun finds the schema gone and drops the role again.
@@ -975,7 +975,7 @@ pub(crate) async fn remove_org_row(
         .where_(OrgHost::org_id.eq(id))
         .compile_delete()
         .map_err(crate::sql::ExecError::from)?;
-    crate::sql::delete_pool(registry, &hosts).await?;
+    crate::sql::delete_pool(&hosts, registry).await?;
     super::invalidate_host_cache();
     // Runs keep their history but forget the Org, so a later Org that
     // reuses the id cannot look like the one they left half-made.
@@ -983,7 +983,7 @@ pub(crate) async fn remove_org_row(
         .where_(super::provision_store::ProvisioningRun::org_id.eq(Some(id)))
         .update()
         .set("org_id", None::<i64>)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     let deleted = org.clone().delete(registry).await?;
     if deleted == 0 {
@@ -1282,7 +1282,7 @@ impl BroughtDrop {
             #[cfg(feature = "mysql")]
             Self::Server { pool, database } => {
                 let sql = database.drop_sql(pool.dialect());
-                crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await?;
+                crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
                 Ok(())
             }
             #[cfg(feature = "sqlite")]

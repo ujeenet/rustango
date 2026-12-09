@@ -12,8 +12,8 @@ plano.
 > **Fuente:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, sus
 > formas `_async`, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — detrás de la característica `passwords`
-> (activada por defecto: la característica por defecto `admin` la arrastra; también en `batteries`). Para las utilidades de contraseña de usuario integradas
-> con la multitenencia, consulta `rustango::tenancy::password`.
+> (activada por defecto: la característica por defecto `admin` la arrastra; también en `batteries`). Los usuarios de los inquilinos y los operadores
+> también usan este módulo, y `generate(length)` crea una contraseña aleatoria.
 >
 > **Versión ejecutable:** cada fragmento a continuación está copiado del ejemplo
 > probado [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_passwords.rs)
@@ -320,10 +320,8 @@ actual (o no es argon2id v19). Tras un inicio de sesión con éxito:
 - `strength_score` es una heurística, no un motor de políticas — no detectará
   `Summer2024!`. Superpón una búsqueda en listas de filtraciones para una
   aplicación real de la robustez.
-- Para aplicaciones multitenencia con el almacén de usuarios del framework,
-  prefiere `rustango::tenancy::password` (el mismo argon2id, integrado con el
-  modelo de usuario del inquilino). Este módulo es la versión autónoma para
-  aplicaciones que poseen su propia tabla User.
+- Las aplicaciones multitenencia con el almacén de usuarios del framework usan
+  este mismo módulo: usuarios y operadores guardan los mismos hashes argon2id.
 
 
 ---

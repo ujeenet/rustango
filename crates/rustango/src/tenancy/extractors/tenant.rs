@@ -812,7 +812,7 @@ mod tests {
             .await
             .unwrap();
         let mut t = Tenant::for_test_sqlite(crate::testkit::org(), sq);
-        crate::sql::raw_execute_pool(t.pool(), "CREATE TABLE t (id INTEGER)", Vec::new())
+        crate::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), t.pool())
             .await
             .unwrap();
         sqlx::query("INSERT INTO t VALUES (1)")

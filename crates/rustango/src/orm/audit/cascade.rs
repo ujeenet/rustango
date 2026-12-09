@@ -607,9 +607,7 @@ async fn column_values(
 #[cfg(all(test, feature = "tenancy"))]
 mod tx_source_tests {
     use crate::core::Model as _;
-    use crate::orm::audit::{
-        fetch_for_entity_pool, with_tenant_source, writing_to_tenant, AuditSource,
-    };
+    use crate::orm::audit::{fetch_for_entity, with_tenant_source, writing_to_tenant, AuditSource};
     #[cfg(feature = "postgres")]
     use crate::sql::CounterPool as _;
     use crate::sql::Pool;
@@ -642,7 +640,7 @@ mod tx_source_tests {
         crate::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
         crate::testkit::matrix::fresh_table::<Shelf>(pool).await;
         crate::testkit::matrix::fresh_table::<Book>(pool).await;
-        crate::orm::audit::ensure_table_pool(pool).await.unwrap();
+        crate::orm::audit::ensure_table(pool).await.unwrap();
         crate::orm::audit::AuditLog::delete_where("entity_table", Book::SCHEMA.table, pool)
             .await
             .unwrap();
@@ -680,7 +678,7 @@ mod tx_source_tests {
                     Via::DeleteTx | Via::DeleteOnTx => {
                         let mut tx = crate::sql::transaction_pool(pool).await.unwrap();
                         if matches!(via, Via::DeleteTx) {
-                            crate::sql::delete_tx(&mut tx, &query()).await.unwrap();
+                            crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
                         } else {
                             let qs = Shelf::objects().filter("id", 1_i64);
                             qs.delete_on(&mut tx).await.unwrap();
@@ -690,7 +688,7 @@ mod tx_source_tests {
                     Via::ConnBegin => {
                         let mut conn = pool.acquire().await.unwrap();
                         let mut tx = conn.begin().await.unwrap();
-                        crate::sql::delete_tx(&mut tx, &query()).await.unwrap();
+                        crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
                         tx.commit().await.unwrap();
                     }
                     Via::DeleteOnConn => {
@@ -704,7 +702,7 @@ mod tx_source_tests {
             .await;
         })
         .await;
-        let rows = fetch_for_entity_pool(pool, Book::SCHEMA.table, "1")
+        let rows = fetch_for_entity(pool, Book::SCHEMA.table, "1")
             .await
             .unwrap();
         rows.first().map(|e| e.source.clone())

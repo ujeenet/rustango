@@ -242,7 +242,7 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
         .await
         .expect("first deploy");
     let table = "rustango_user_permissions";
-    rustango::sql::raw_execute_pool(&pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), &pool)
         .await
         .unwrap();
 
@@ -271,9 +271,9 @@ async fn registry_migrate_from_a_dir_without_system_restores_the_schema() {
         .expect("first deploy");
     let (table, column) = ("rustango_operators", "password_changed_at");
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!("ALTER TABLE {table} DROP COLUMN {column}"),
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -298,7 +298,7 @@ async fn manage_migrate(
 }
 
 async fn exec(pool: &rustango::sql::Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap();
 }

@@ -275,7 +275,7 @@ async fn seed_pending(mgr: &MediaManager, pool: &Pool) -> i64 {
         .where_(Media::id.eq(id))
         .update()
         .set("status", "pending")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("set pending");
     id
@@ -309,7 +309,7 @@ async fn finalize_and_purge_pending_respect_the_status_on_mysql() {
                 "uploaded_at",
                 chrono::Utc::now() - chrono::Duration::hours(2),
             )
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .expect("age it");
     }

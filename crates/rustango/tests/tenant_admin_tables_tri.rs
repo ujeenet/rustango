@@ -317,7 +317,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     let has_table = |t: &str| {
         let (pool, sql) = (pool.clone(), format!("SELECT 1 FROM {t} WHERE 1 = 0"));
         async move {
-            rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
                 .await
                 .is_ok()
         }
@@ -330,7 +330,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     #[cfg(feature = "passkey")]
     tables.push("rustango_webauthn_credentials");
     for t in &tables {
-        rustango::sql::raw_execute_pool(&pool, &format!("DROP TABLE {t}"), Vec::new())
+        rustango::sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
             .await
             .expect("drop");
     }
@@ -345,7 +345,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
         let section = section.split("\n\n").next().unwrap();
         for stmt in section.split(";\n").map(|s| s.trim().trim_end_matches(';')) {
             if !stmt.is_empty() {
-                rustango::sql::raw_execute_pool(&pool, stmt, Vec::new())
+                rustango::sql::raw_execute_pool(stmt, Vec::new(), &pool)
                     .await
                     .unwrap_or_else(|e| panic!("{t}: {stmt}: {e}"));
             }

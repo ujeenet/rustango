@@ -233,7 +233,7 @@ impl Env {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
-        user.password_hash = rustango::tenancy::password::hash("pw-123456789").unwrap();
+        user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {

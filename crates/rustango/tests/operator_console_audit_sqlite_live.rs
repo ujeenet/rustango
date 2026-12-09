@@ -59,7 +59,7 @@ async fn boot() -> Booted {
     let password = "letmein-please";
     let mut op = Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash(password).unwrap(),
+        rustango::auth::passwords::hash(password).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 

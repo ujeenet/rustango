@@ -237,7 +237,7 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
 async fn db_default_integer_pk_is_read_or_refused(pool: &Pool) {
     let q = rustango::core::InsertQuery::new(Ticket::SCHEMA, vec!["name"], vec!["T".into()])
         .returning(vec!["id"]);
-    let inserted = rustango::sql::insert_returning_pool(pool, &q).await;
+    let inserted = rustango::sql::insert_returning_pool(&q, pool).await;
     let rows = Ticket::objects().count(pool).await.expect("count");
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
         assert!(inserted.is_err(), "{inserted:?}");
@@ -302,7 +302,7 @@ async fn model_form_fills_a_v7_pk(pool: &Pool) {
 async fn model_form_for_fills_a_v7_pk_and_skips_generated(pool: &Pool) {
     let mf =
         ModelFormFor::<V7Doc>::parse(&HashMap::from([("name".into(), "C".into())])).expect("valid");
-    rustango::sql::insert_pool(pool, &mf.into_insert_query())
+    rustango::sql::insert_pool(&mf.into_insert_query(), pool)
         .await
         .expect("v7 insert");
     let docs: Vec<V7Doc> = rustango::sql::FetcherPool::fetch(V7Doc::objects(), pool)
@@ -311,7 +311,7 @@ async fn model_form_for_fills_a_v7_pk_and_skips_generated(pool: &Pool) {
     v7(&docs[0].id.get().expect("pk").to_string());
     let mf = ModelFormFor::<Line>::parse(&HashMap::from([("price".into(), "1.5".into())]))
         .expect("a generated column is not input");
-    rustango::sql::insert_pool(pool, &mf.into_insert_query())
+    rustango::sql::insert_pool(&mf.into_insert_query(), pool)
         .await
         .expect("generated insert");
     assert_eq!(Line::objects().count(pool).await.expect("count"), 1);
@@ -371,7 +371,7 @@ async fn an_insert_of_only_defaults_writes_them(pool: &Pool) {
     if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
         let q = rustango::core::BulkInsertQuery::new(Flag::SCHEMA, vec![], vec![vec![], vec![]])
             .returning(vec!["id"]);
-        rustango::sql::bulk_insert_pool(pool, &q)
+        rustango::sql::bulk_insert_pool(&q, pool)
             .await
             .expect("bulk");
         assert_eq!(Flag::objects().count(pool).await.expect("count"), 3);

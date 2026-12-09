@@ -6,7 +6,7 @@ mod b_fa91852e {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             use rustango::core::Column as _;
-            use rustango::core::{Op, SqlValue, WhereExpr};   // for filter_op / where_raw below
+            use rustango::core::{Op, SqlValue, WhereExpr}; // for filter_op / where_raw below
             use rustango::sql::FetcherPool as _;
 
             // Simplest — fetch all
@@ -15,21 +15,24 @@ mod b_fa91852e {
             // Single equality filter
             let drafts = Post::objects()
                 .where_(Post::status.eq("draft"))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Chained filters (AND)
             let recent_drafts = Post::objects()
                 .where_(Post::status.eq("draft"))
                 .where_(Post::author_id.eq(42))
                 .where_(Post::deleted_at.is_null())
-                .order_by(&[("created_at", true)])        // true = DESC
+                .order_by(&[("created_at", true)]) // true = DESC
                 .limit(20)
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // String-keyed filter (validated at compile of the queryset)
             let by_id = Post::objects()
                 .filter_op("id", Op::Eq, SqlValue::I64(42))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // OR / nested
             let qs = Post::objects().where_raw(WhereExpr::Or(vec![
@@ -41,7 +44,8 @@ mod b_fa91852e {
             // true (binary case = "exactly one is true").
             let either_but_not_both = Post::objects()
                 .where_(Post::status.eq("draft").xor(Post::author_id.eq(42)))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
             // Tri-dialect emission: native logical XOR exists on MySQL but not PG
             // or SQLite, so the writer emits a portable CASE-WHEN-1/0 tally
             // `% 2 = 1`; a NULL operand counts as false.
@@ -56,13 +60,14 @@ mod b_27c0dd27 {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             use rustango::core::funcs::lower;
-            use rustango::core::{F, NullsOrder};
+            use rustango::core::{NullsOrder, F};
 
             // 1. Plain field + ASC/DESC (back-compat — implicit NULLS handling
             //    differs between dialects; see the dialect note below).
             Post::objects()
                 .order_by(&[("published_at", true), ("id", false)])
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // 2. Explicit NULLS FIRST/LAST control — portable across PG, MySQL,
             //    and SQLite. MySQL has no native `NULLS …` keyword; the writer
@@ -70,7 +75,8 @@ mod b_27c0dd27 {
             //    ordering matches PG/SQLite.
             Post::objects()
                 .order_by_with_nulls(&[("score", true, NullsOrder::Last)])
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // 3. Arbitrary Expr in the ORDER BY position — case-insensitive
             //    title sort via `LOWER(title)`, computed sort keys via
@@ -78,7 +84,8 @@ mod b_27c0dd27 {
             Post::objects()
                 .order_by_expr(lower(F("title")), false)
                 .order_by_expr_with_nulls(F("score") + 1_i64, true, NullsOrder::Last)
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -90,17 +97,15 @@ mod b_4104bcf8 {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             // Three random posts.
-            Post::objects()
-                .order_random()
-                .limit(3)
-                .fetch(&pool).await?;
+            Post::objects().order_random().limit(3).fetch(&pool).await?;
 
             // Random tie-breaker after a primary sort: posts ordered by score
             // descending, with ties shuffled.
             Post::objects()
                 .order_by(&[("score", true)])
                 .order_random()
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -118,7 +123,8 @@ mod b_00d03dff {
                 .where_(Post::id.gte(offset))
                 .order_by(&[("id", false)])
                 .limit(1)
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -129,21 +135,31 @@ mod b_8ce5df71 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            use std::collections::HashMap;
             use rustango::sql::Auto;
+            use std::collections::HashMap;
 
             // Default shape: keyed by the Auto<i64> PK.
             let books: HashMap<i64, Book> = Book::objects()
-                .in_bulk(Book::id, [1_i64, 2, 3], |b| match b.id {
-                    Auto::Set(v) => v,
-                    Auto::Unset  => unreachable!("fetched row has Auto::Set PK"),
-                }, &pool)
+                .in_bulk(
+                    Book::id,
+                    [1_i64, 2, 3],
+                    |b| match b.id {
+                        Auto::Set(v) => v,
+                        Auto::Unset => unreachable!("fetched row has Auto::Set PK"),
+                    },
+                    &pool,
+                )
                 .await?;
             assert_eq!(books[&1].title, "The Rust Programming Language");
 
             // `field_name=` equivalent — key by any unique column.
             let by_isbn: HashMap<String, Book> = Book::objects()
-                .in_bulk(Book::isbn, ["isbn-1".to_string()], |b| b.isbn.clone(), &pool)
+                .in_bulk(
+                    Book::isbn,
+                    ["isbn-1".to_string()],
+                    |b| b.isbn.clone(),
+                    &pool,
+                )
                 .await?;
         };
         Ok(())
@@ -161,7 +177,8 @@ mod b_93cae6e9 {
                 .union(Post::objects().where_(Post::status.eq("review")))
                 .order_by(&[("created_at", true)])
                 .limit(50)
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -183,9 +200,7 @@ mod b_1c685ce0 {
 
             // 2. Row-by-row loop — buffer one chunk internally, yield one row.
             let mut iter = Post::objects().order_by(&[("id", false)]).iterator(2_000)?;
-            while let Some(post) = iter.next_row(&pool).await? {
-                /* … */
-            }
+            while let Some(post) = iter.next_row(&pool).await? { /* … */ }
         };
         Ok(())
     }
@@ -197,8 +212,12 @@ mod b_0f8894c6 {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             let mut tx = rustango::sql::transaction_pool(&pool).await?;
-            rustango::sql::raw_execute_tx(&mut tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![])
-                .await?;
+            rustango::sql::raw_execute_tx(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                vec![],
+                &mut tx,
+            )
+            .await?;
 
             // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
             // so every chunk reads from the same snapshot.
@@ -211,9 +230,13 @@ mod b_0f8894c6 {
                     .offset(offset)
                     .fetch_on(&mut tx)
                     .await?;
-                if rows.is_empty() { break; }
+                if rows.is_empty() {
+                    break;
+                }
                 for post in &rows { /* … */ }
-                if (rows.len() as i64) < chunk_size { break; }
+                if (rows.len() as i64) < chunk_size {
+                    break;
+                }
                 offset += rows.len() as i64;
             }
             tx.commit().await?;
@@ -235,20 +258,23 @@ mod b_c2324b75 {
                 .where_(Post::published.eq(true))
                 .order_by(&[("id", false)])
                 .values_dict(&["id", "title"])
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // 2. Ordered tuple per row.
             //    Cell ordering matches the column-list argument.
             let rows: Vec<Vec<SqlValue>> = Post::objects()
-                .values_list(&["title", "id"])  // title first, id second
-                .fetch(&pool).await?;
+                .values_list(&["title", "id"]) // title first, id second
+                .fetch(&pool)
+                .await?;
 
             // 3. Single-column typed scalar.
             //    Returns Vec<U> directly via sqlx's typed scalar path.
             let ids: Vec<i64> = Post::objects()
                 .where_(Post::published.eq(true))
                 .values_list_flat("id")
-                .fetch::<i64>(&pool).await?;
+                .fetch::<i64>(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -264,22 +290,26 @@ mod b_d84611b4 {
             // Names starting with "al" (case-sensitive).
             User::objects()
                 .where_(User::name.regex("^al.*"))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Names starting with "al" — case-insensitive.
             User::objects()
                 .where_(User::name.iregex("^al.*"))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Negated: exclude names starting with "admin" (case-sensitive).
             User::objects()
                 .where_(User::name.not_regex("^admin"))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Lookup-suffix string form.
             User::objects()
                 .filter("name__iregex", "^bob")
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -291,8 +321,8 @@ mod b_63407b9b {
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             use rustango::core::case::{case, value};
-            use rustango::core::{Column as _, F};
             use rustango::core::funcs::lower;
+            use rustango::core::{Column as _, F};
             use rustango::sql::UpdaterPool as _;
 
             // Custom ordering — published posts first, drafts last.
@@ -306,11 +336,13 @@ mod b_63407b9b {
                         .when(Post::status.eq("draft"), 2_i64)
                         .default(99_i64),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool)
+                .await?;
 
             let ordered = Post::objects()
                 .order_by(&[("priority", false), ("id", false)])
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Computed default on update — drafts get a lowercased title for
             // the label, everything else uses the title verbatim.
@@ -322,7 +354,8 @@ mod b_63407b9b {
                         .when(Post::status.eq("draft"), lower(F("title")))
                         .default(F("title")),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool)
+                .await?;
 
             // AND / OR composition in the WHEN predicate.
             let viral = Post::status.eq("published").and(Post::views.gt(1_000_i64));
@@ -335,7 +368,8 @@ mod b_63407b9b {
                         .when(Post::status.eq("published"), value("live"))
                         .default(value("pending")),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -346,7 +380,7 @@ mod b_91153489 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            use rustango::core::subquery::{exists, not_exists, in_subquery, outer_ref};
+            use rustango::core::subquery::{exists, in_subquery, not_exists, outer_ref};
             use rustango::core::{Column as _, WhereExpr};
 
             // "Authors with no books" — the canonical anti-join. Build the inner
@@ -356,7 +390,8 @@ mod b_91153489 {
                 .compile()?;
             let orphans = Author::objects()
                 .where_raw(not_exists(no_books))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // "Authors who have a published book of more than 100 pages" — the
             // inner predicate combines a correlation (outer_ref) with literal
@@ -368,7 +403,8 @@ mod b_91153489 {
                 .compile()?;
             let long_writers = Author::objects()
                 .where_raw(exists(inner))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
 
             // Compose EXISTS with an OR.
             let inner = Book::objects()
@@ -379,7 +415,8 @@ mod b_91153489 {
                     Author::name.eq("Carol").into(),
                     exists(inner),
                 ]))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -415,7 +452,7 @@ mod b_5996fc88 {
                 .annotate("avg_pages", avg("pages").into())
                 .annotate("page_stddev", stddev("pages").into())
                 .compile()?;
-            let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
+            let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
         };
         Ok(())
     }
@@ -432,7 +469,10 @@ mod b_f38abcda {
             last_value("score")
                 .partition_by("tenant_id")
                 .order_by(&[("created_at", true)])
-                .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
+                .frame(WindowFrame::rows(
+                    FrameBoundary::UnboundedPreceding,
+                    FrameBoundary::UnboundedFollowing,
+                ))
         };
         Ok(())
     }
@@ -470,10 +510,10 @@ mod b_bfbfc631 {
                 .aggregate()
                 .group_by("author_id")
                 .annotate("post_count", count_all().into())
-                .filter("status",     Op::Eq, "published")
+                .filter("status", Op::Eq, "published")
                 .filter("post_count", Op::Gt, 10_i64)
                 .compile()?;
-            let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+            let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
         };
         Ok(())
     }
@@ -507,7 +547,8 @@ mod b_387890fc {
                         Comment::is_approved.eq(true).into(),
                     ]),
                 ))
-                .fetch(&pool).await?;
+                .fetch(&pool)
+                .await?;
         };
         Ok(())
     }
@@ -520,8 +561,8 @@ mod b_7b010da5 {
         let _ = {
             let mut post = Post::objects().fetch(&pool).await?.pop().unwrap();
             post.title = "new title".into();
-            post.save_partial(&["title"], &pool).await?;  // SET "title" = $1
-                                                              // — leaves body, status, views untouched
+            post.save_partial(&["title"], &pool).await?; // SET "title" = $1
+                                                         // — leaves body, status, views untouched
         };
         Ok(())
     }
@@ -564,15 +605,18 @@ mod b_ee44430d {
             let db = pool.as_sqlite().ok_or("not a SQLite pool")?;
 
             // Raw query → typed rows
-            let rows = sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM posts WHERE views > ? ORDER BY views DESC")
-                .bind(1000)
-                .fetch_all(db)
-                .await?;
+            let rows = sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, title FROM posts WHERE views > ? ORDER BY views DESC",
+            )
+            .bind(1000)
+            .fetch_all(db)
+            .await?;
 
             // Raw with model decoding
-            let posts: Vec<Post> = sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE complicated_condition")
-                .fetch_all(db)
-                .await?;
+            let posts: Vec<Post> =
+                sqlx::query_as::<_, Post>("SELECT * FROM posts WHERE complicated_condition")
+                    .fetch_all(db)
+                    .await?;
 
             // Raw without rows (DDL / DML)
             sqlx::query("VACUUM").execute(db).await?;
@@ -592,7 +636,8 @@ mod b_a8613729 {
                 "SELECT COUNT(*) FROM posts WHERE complicated",
                 vec![],
                 &pool,
-            ).await?;
+            )
+            .await?;
             let count = rows.first().map(|r| r.0).unwrap_or(0);
         };
         Ok(())

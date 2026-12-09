@@ -74,7 +74,7 @@ mod scenarios {
             "INSERT INTO d6sub_book (id, author_id, title, published) VALUES (5, 4, 'D2', FALSE)",
             "INSERT INTO d6sub_book (id, author_id, title, published) VALUES (6, 4, 'D3', TRUE)",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 

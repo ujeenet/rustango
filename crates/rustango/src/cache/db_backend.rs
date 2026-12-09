@@ -168,13 +168,13 @@ impl DatabaseCache {
     /// Run a write; `Ok(None)` when queued by [`crate::sql::outside_atomic`].
     async fn write(&self, sql: String, binds: Vec<SqlValue>) -> Result<Option<u64>, ExecError> {
         if !crate::sql::in_block(&self.pool) {
-            return crate::sql::raw_execute_pool(&self.pool, &sql, binds)
+            return crate::sql::raw_execute_pool(&sql, binds, &self.pool)
                 .await
                 .map(Some);
         }
         let pool = self.pool.clone();
         crate::sql::outside_atomic(
-            async move { crate::sql::raw_execute_pool(&pool, &sql, binds).await },
+            async move { crate::sql::raw_execute_pool(&sql, binds, &pool).await },
         )
         .await
     }
@@ -253,7 +253,7 @@ impl DatabaseCache {
         }
         // Best effort: a non-owner PG role or a MySQL role without INDEX still gets a cache.
         let ddl = format!("CREATE INDEX {guard}{index} ON {on} (expires)");
-        if let Err(e) = crate::sql::run_ddl_idempotent(&self.pool, &ddl).await {
+        if let Err(e) = crate::sql::run_ddl_idempotent(&ddl, &self.pool).await {
             static WARNED: AtomicBool = AtomicBool::new(false);
             if !WARNED.swap(true, Ordering::Relaxed) {
                 tracing::warn!(
@@ -297,7 +297,7 @@ impl DatabaseCache {
         self.refuse_in_block("DatabaseCache::drop_table")?;
         let table = crate::sql::quote_qualified(self.pool.dialect(), &self.table);
         let sql = format!("DROP TABLE IF EXISTS {table}");
-        crate::sql::raw_execute_pool(&self.pool, &sql, vec![])
+        crate::sql::raw_execute_pool(&sql, vec![], &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("drop_table: {e}")))?;
         Ok(())
@@ -491,7 +491,6 @@ impl Cache for DatabaseCache {
             // covers the absent case, and the UPDATE's own predicate
             // is the compare-and-swap for the expired one.
             let inserted = crate::sql::raw_execute_pool(
-                &self.pool,
                 &format!(
                     "INSERT IGNORE INTO {table} (cache_key, value, expires) \
                      VALUES ({p1}, {p2}, {p3})"
@@ -501,6 +500,7 @@ impl Cache for DatabaseCache {
                     SqlValue::String(value.to_owned()),
                     SqlValue::I64(expires),
                 ],
+                &self.pool,
             )
             .await
             .map_err(|e| CacheError::Connection(format!("add: {e}")))?;
@@ -509,7 +509,6 @@ impl Cache for DatabaseCache {
                 return Ok(true);
             }
             let took = crate::sql::raw_execute_pool(
-                &self.pool,
                 &format!(
                     "UPDATE {table} SET value = {p1}, expires = {p2} \
                      WHERE cache_key = {p3} AND expires <> 0 AND expires <= {p4}"
@@ -520,6 +519,7 @@ impl Cache for DatabaseCache {
                     StoredKey::new(key).into_value(),
                     SqlValue::I64(now),
                 ],
+                &self.pool,
             )
             .await
             .map_err(|e| CacheError::Connection(format!("add: {e}")))?;
@@ -531,7 +531,6 @@ impl Cache for DatabaseCache {
         // an expired row. A failed predicate writes nothing and
         // reports 0 rows.
         let took = crate::sql::raw_execute_pool(
-            &self.pool,
             &format!(
                 "INSERT INTO {table} (cache_key, value, expires) \
                  VALUES ({p1}, {p2}, {p3}) \
@@ -546,6 +545,7 @@ impl Cache for DatabaseCache {
                 SqlValue::I64(expires),
                 SqlValue::I64(now),
             ],
+            &self.pool,
         )
         .await
         .map_err(|e| CacheError::Connection(format!("add: {e}")))?;
@@ -641,16 +641,16 @@ impl Cache for DatabaseCache {
             // The cache's own transaction: it never rolls back with a caller.
             let mut tx = crate::sql::own_transaction(&self.pool).await.map_err(err)?;
             crate::sql::raw_execute_tx(
-                &mut tx,
                 &format!("{insert} ON DUPLICATE KEY UPDATE {set}"),
                 binds,
+                &mut tx,
             )
             .await
             .map_err(err)?;
             let rows: Vec<(String,)> = crate::sql::raw_query_tx(
-                &mut tx,
                 &format!("SELECT value FROM {table} WHERE cache_key = {p1}"),
                 vec![StoredKey::new(key).into_value()],
+                &mut tx,
             )
             .await
             .map_err(err)?;
@@ -714,7 +714,7 @@ impl Cache for DatabaseCache {
             StoredKey::new(key).into_value(),
             SqlValue::I64(Self::now_unix_ms()),
         ];
-        let n = crate::sql::raw_execute_pool(&self.pool, &sql, binds)
+        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
             .await
             .map_err(|e| CacheError::Connection(format!("replace: {e}")))?;
         self.after_write().await;

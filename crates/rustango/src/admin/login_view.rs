@@ -311,7 +311,7 @@ async fn login_submit(
     );
     // A failed lookup (e.g. schema not migrated yet) checked nothing:
     // 503, and the dropped attempt is given back, not counted.
-    let row = match crate::sql::select_one_row_as_json(&state.pool, &select, &fields).await {
+    let row = match crate::sql::select_one_row_as_json(&select, &fields, &state.pool).await {
         Ok(row) => row,
         Err(e) => {
             tracing::error!(target: "rustango::admin", error = %e, "admin login: user lookup failed");
@@ -607,7 +607,7 @@ async fn change_password_submit(
     // can be verified before the hash is replaced.
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(session.user_id));
-    let row = crate::sql::select_one_row_as_json(&state.pool, &select, &fields)
+    let row = crate::sql::select_one_row_as_json(&select, &fields, &state.pool)
         .await
         .ok()
         .flatten();
@@ -676,7 +676,7 @@ async fn change_password_submit(
         &new_hash,
         None,
     );
-    match crate::sql::update_pool(&state.pool, &q).await {
+    match crate::sql::update_pool(&q, &state.pool).await {
         Ok(1) => {}
         Ok(_) => {
             return Html(render_change_password_form(
@@ -811,7 +811,7 @@ fn enroll_otpauth(
     secret: &crate::auth::totp::TotpSecret,
 ) -> String {
     let issuer = state.config.title.as_deref().unwrap_or("Rustango Admin");
-    crate::auth::totp::otpauth_url(issuer, account, secret)
+    crate::auth::totp::otpauth_url(issuer, account, secret, Default::default())
 }
 
 #[cfg(feature = "totp")]
@@ -1373,7 +1373,7 @@ async fn live_check(
 ) -> GateCheck {
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(user_id));
-    match crate::sql::select_one_row_as_json(pool, &select, &fields).await {
+    match crate::sql::select_one_row_as_json(&select, &fields, pool).await {
         Ok(Some(row)) => {
             let current = row
                 .get("password_hash")

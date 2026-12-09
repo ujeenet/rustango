@@ -204,7 +204,7 @@ fn emit_pk_methods(cx: &ModelCtx) -> Option<TokenStream2> {
                         ::core::clone::Clone::clone(&self.#pk_ident)
                     ),
                 );
-                #root::__rt::sql::__macro_internals::delete_on(_executor, &_query).await
+                #root::__rt::sql::__macro_internals::delete_on(&_query, _executor).await
             }
 
             #pool_delete_method

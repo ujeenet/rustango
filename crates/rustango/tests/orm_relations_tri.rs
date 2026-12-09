@@ -14,8 +14,8 @@ use rustango::core::{
     BulkInsertQuery, FieldSchema, FieldType, Model as _, ModelSchema, Op, SqlValue,
 };
 use rustango::sql::{
-    bulk_insert_pool, fetch_with_prefetch_filtered, fetch_with_prefetch_pool, Auto,
-    CounterPool as _, ExecError, FetcherPool as _, ForeignKey, Pool,
+    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, Auto, CounterPool as _,
+    ExecError, FetcherPool as _, ForeignKey, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -401,7 +401,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<VaultGem>(pool).await;
     fresh_table::<Dated>(pool).await;
     fresh_table::<DatedKid>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::testkit::create_tables(pool, &[TAGGABLES])
@@ -510,7 +510,7 @@ async fn dangling_fk_select_related_fails(pool: &Pool) {
         .expect("loose article");
     let row = vec![1_i64.into(), "a".into(), 99_i64.into()];
     let cols = vec!["id", "title", "editor"];
-    bulk_insert_pool(pool, &BulkInsertQuery::new(LOOSE_ARTICLE, cols, vec![row]))
+    bulk_insert_pool(&BulkInsertQuery::new(LOOSE_ARTICLE, cols, vec![row]), pool)
         .await
         .expect("dangling row");
     let err = Article::objects()
@@ -939,8 +939,8 @@ const ROWS: i64 = 33_000;
 async fn bulk_update_past_the_bind_cap(pool: &Pool) {
     let rows: Vec<Vec<SqlValue>> = (0..ROWS).map(|i| vec![i.into(), 0_i64.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Row::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed");
@@ -967,8 +967,8 @@ async fn in_bulk_past_the_bind_cap(pool: &Pool) {
 async fn seed_rows(pool: &Pool, ids: impl Iterator<Item = i64>) {
     let rows: Vec<Vec<SqlValue>> = ids.map(|i| vec![i.into(), i.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Row::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed rows");
@@ -1051,8 +1051,8 @@ fn days(ids: impl Iterator<Item = i64>) -> Vec<chrono::NaiveDate> {
 async fn seed_dated(pool: &Pool, ids: impl Iterator<Item = i64>) {
     let rows: Vec<Vec<SqlValue>> = ids.map(|i| vec![i.into(), day(i).into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Dated::SCHEMA, vec!["id", "day"], rows),
+        pool,
     )
     .await
     .expect("seed dated");
@@ -1157,7 +1157,7 @@ async fn expanded_prefetch_past_the_bind_cap(pool: &Pool) {
         .await
         .expect("kid");
     }
-    let all = fetch_with_prefetch_pool::<Dated, DatedKid>(Dated::objects(), "dated", pool)
+    let all = fetch_with_prefetch::<Dated, DatedKid>(Dated::objects(), "dated", pool)
         .await
         .expect("prefetch batches its IN list");
     assert_eq!(all.len(), KEYS as usize);
@@ -1221,7 +1221,7 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
             .find(|(p, _)| p.id == ROWS - 1)
             .map(|(_, kids)| kids.len())
     };
-    let all = fetch_with_prefetch_pool::<Row, Child>(Row::objects(), "row", pool)
+    let all = fetch_with_prefetch::<Row, Child>(Row::objects(), "row", pool)
         .await
         .expect("prefetch batches its IN list");
     assert_eq!(kids_of_last(all), Some(1));
@@ -1269,7 +1269,7 @@ async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
         assert_eq!(kids, [(1, 2), (1, 2)], "on {}", pool.dialect().name());
     };
     check(
-        fetch_with_prefetch_pool::<Row, Child>(parents(), "row", pool)
+        fetch_with_prefetch::<Row, Child>(parents(), "row", pool)
             .await
             .expect("prefetch"),
     );
@@ -1358,7 +1358,7 @@ async fn prefetch_matches_an_fk_on_a_unique_column(pool: &Pool) {
         out
     };
     let want = vec![(1, vec![12]), (2, vec![10, 11])];
-    let all = fetch_with_prefetch_pool::<Shop, Item>(Shop::objects(), "shop", pool)
+    let all = fetch_with_prefetch::<Shop, Item>(Shop::objects(), "shop", pool)
         .await
         .expect("prefetch");
     assert_eq!(ids(all), want);
@@ -1395,8 +1395,8 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
 async fn bulk_update_is_all_or_none(pool: &Pool) {
     let rows: Vec<Vec<SqlValue>> = (0..ROWS).map(|i| vec![i.into(), i.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Uniq::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed");
@@ -1666,7 +1666,7 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     }
     assert_eq!(video.tags_m2m().all::<i64>(pool).await.unwrap(), vec![1]);
     let rows =
-        rustango::sql::count_rows_pool(pool, &CountQuery::from_select(SelectQuery::new(TAGGABLES)))
+        rustango::sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
             .await
             .unwrap();
     // Post 8's two, the video's, audited 3's, and post 7's two off Postgres.

@@ -1895,7 +1895,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+///     let _ = p.save_if(Post::version, 3_i64, pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1916,7 +1916,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+///     let _ = p.save_if(Tag::version, 3_i64, pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1930,7 +1930,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, "3").await;
+///     let _ = p.save_if(Post::version, "3", pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1963,7 +1963,7 @@ pub trait Model: Sized + Send + Sync + 'static {
         &[]
     }
 
-    /// Audited runner for `QuerySet::update().execute_pool`; the macro
+    /// Audited runner for `QuerySet::update().execute`; the macro
     /// sets it on audited models (#1747).
     #[doc(hidden)]
     fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {

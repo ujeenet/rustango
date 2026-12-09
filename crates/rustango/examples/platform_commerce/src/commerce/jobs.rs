@@ -228,7 +228,7 @@ impl Job for InventoryReconciliation {
                 .where_(InventoryItem::on_hand.gt(0_i64))
                 .update()
                 .set_expr("on_hand", F("on_hand") - 1_i64)
-                .execute_pool(&pool)
+                .execute(&pool)
                 .await
                 // Retryable: a lock timeout or serialization failure is exactly
                 // what a backoff is for.

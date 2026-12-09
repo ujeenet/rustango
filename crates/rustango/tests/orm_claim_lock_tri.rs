@@ -157,7 +157,7 @@ async fn a_share_lock_keeps_nowait(pool: &Pool) {
         .fetch_on(&mut tx)
         .await
         .expect("hold the row");
-    let read = rustango::sql::select_rows_pool::<Job>(pool, &share);
+    let read = rustango::sql::select_rows_pool::<Job>(&share, pool);
     let other = tokio::time::timeout(std::time::Duration::from_secs(5), read)
         .await
         .expect("the share lock waited: NOWAIT was dropped");
@@ -180,9 +180,9 @@ async fn a_single_row_read_fetches_one_row(pool: &Pool) {
     if pool.dialect().kind() == DialectKind::Sqlite {
         // SQLite decodes NULL as 0; text in the integer column fails instead.
         rustango::sql::raw_execute_pool(
-            pool,
             "UPDATE ocl_job SET worker = 'x' WHERE id = 2",
             Vec::new(),
+            pool,
         )
         .await
         .expect("text in row 2");
@@ -191,7 +191,7 @@ async fn a_single_row_read_fetches_one_row(pool: &Pool) {
         .order_by(&[("id", false)])
         .compile()
         .expect("compile");
-    let first: Option<(i64, i64)> = rustango::sql::select_one_row_pool(pool, &q)
+    let first: Option<(i64, i64)> = rustango::sql::select_one_row_pool(&q, pool)
         .await
         .expect("only the first row is read");
     assert_eq!(first, Some((1, 7)));
@@ -216,7 +216,7 @@ async fn a_single_row_json_read_fetches_one_row(pool: &Pool) {
     let fields: Vec<_> = <Job as rustango::core::Model>::SCHEMA
         .scalar_fields()
         .collect();
-    let row = rustango::sql::select_one_row_as_json(pool, &q, &fields)
+    let row = rustango::sql::select_one_row_as_json(&q, &fields, pool)
         .await
         .expect("only the first row is read")
         .expect("a row");

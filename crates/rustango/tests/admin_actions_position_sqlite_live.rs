@@ -72,7 +72,7 @@ async fn seeded_pool(table: &str) -> Pool {
             "title" TEXT NOT NULL
         )"#,
     );
-    rustango::sql::raw_execute_pool(&pool, &ddl, Vec::new())
+    rustango::sql::raw_execute_pool(&ddl, Vec::new(), &pool)
         .await
         .expect("create");
     // Seed one row so the action-bar branch renders (the template

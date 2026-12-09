@@ -94,7 +94,7 @@ fn retag_action() -> TenantBulkActionPoolFn {
                 .filter("id__in", SqlValue::List(pks.to_vec()))
                 .update()
                 .set("tag", "m")
-                .execute_pool(pool)
+                .execute(pool)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -111,7 +111,7 @@ fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
                 vec![rustango::core::Assignment::new("tag", SqlValue::from("t"))],
                 WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
             );
-            rustango::sql::update_tx(tx, &q)
+            rustango::sql::update_tx(&q, tx)
                 .await
                 .map(drop)
                 .map_err(|e| e.to_string())
@@ -129,7 +129,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     rustango::testkit::create_tables_for::<Memo>(&pool)
         .await
         .expect("memos table");
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     let (mut shown, mut hidden) = (Vec::new(), Vec::new());

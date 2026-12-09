@@ -86,7 +86,7 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let password = "letmein";
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash(password).unwrap(),
+        rustango::auth::passwords::hash(password).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -241,7 +241,7 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -1422,9 +1422,9 @@ async fn a_registry_blip_does_not_end_the_stream() {
     assert_eq!(resp.status(), StatusCode::OK);
     // Hide the operators table, so the per-poll session lookup errors.
     raw_execute_pool(
-        &registry,
         "ALTER TABLE rustango_operators RENAME TO blip_operators",
         vec![],
+        &registry,
     )
     .await
     .unwrap();
@@ -1434,9 +1434,9 @@ async fn a_registry_blip_does_not_end_the_stream() {
         .await
         .unwrap();
     raw_execute_pool(
-        &registry,
         "ALTER TABLE blip_operators RENAME TO rustango_operators",
         vec![],
+        &registry,
     )
     .await
     .unwrap();

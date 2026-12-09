@@ -61,7 +61,7 @@ mod scenarios {
             "INSERT INTO d6delta_row (id, name) VALUES (3, 'gamma')",
             "INSERT INTO d6delta_row (id, name) VALUES (4, 'beta')",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 

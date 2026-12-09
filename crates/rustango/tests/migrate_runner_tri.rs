@@ -2170,7 +2170,7 @@ fn write(dir: &std::path::Path, mig: &Migration) {
 }
 
 async fn exec(pool: &Pool, sql: &str) -> Result<(), String> {
-    raw_execute_pool(pool, sql, Vec::new())
+    raw_execute_pool(sql, Vec::new(), pool)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())

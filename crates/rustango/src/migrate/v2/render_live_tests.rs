@@ -26,12 +26,12 @@ const TABLES: &[&str] = &[
 
 async fn clean(pool: &Pool) {
     for t in TABLES {
-        let _ = raw_execute_pool(pool, &format!("DROP TABLE IF EXISTS {t}"), Vec::new()).await;
+        let _ = raw_execute_pool(&format!("DROP TABLE IF EXISTS {t}"), Vec::new(), pool).await;
     }
 }
 
 async fn exec(pool: &Pool, sql: &str) -> Result<(), String> {
-    raw_execute_pool(pool, sql, Vec::new())
+    raw_execute_pool(sql, Vec::new(), pool)
         .await
         .map(drop)
         .map_err(|e| format!("{sql}: {e}"))
@@ -52,7 +52,7 @@ async fn run_unit(pool: &Pool, u: &Unit) -> Result<(), String> {
             let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
             let mut tx = conn.begin().await.map_err(|e| e.to_string())?;
             for s in &u.sql {
-                raw_execute_tx(&mut tx, s, binds.clone())
+                raw_execute_tx(s, binds.clone(), &mut tx)
                     .await
                     .map_err(|e| format!("{s}: {e}"))?;
             }

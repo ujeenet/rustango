@@ -363,7 +363,7 @@ async fn store_url<DB: TenantDb>(
         .where_(Org::database_url.eq(Some(expected.to_owned())))
         .update()
         .set("database_url", Some(stored))
-        .execute_pool(&pools.registry_pool())
+        .execute(&pools.registry_pool())
         .await?;
     if n == 0 {
         return Err(TenancyError::Validation(format!(

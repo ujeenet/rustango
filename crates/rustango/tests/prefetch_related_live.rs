@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::sql::fetch_with_prefetch_pool;
+use rustango::sql::fetch_with_prefetch;
 use rustango::sql::{sqlx, Auto, ForeignKey};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -120,7 +120,7 @@ async fn prefetch_groups_children_under_parents() {
     }
 
     let groups: Vec<(Author, Vec<Post>)> =
-        fetch_with_prefetch_pool::<Author, Post>(Author::objects(), "author", &pool.clone().into())
+        fetch_with_prefetch::<Author, Post>(Author::objects(), "author", &pool.clone().into())
             .await
             .unwrap();
     assert_eq!(groups.len(), 3);
@@ -151,7 +151,7 @@ async fn prefetch_with_no_parents_returns_empty() {
     };
     setup(&pool).await;
     let groups: Vec<(Author, Vec<Post>)> =
-        fetch_with_prefetch_pool::<Author, Post>(Author::objects(), "author", &pool.clone().into())
+        fetch_with_prefetch::<Author, Post>(Author::objects(), "author", &pool.clone().into())
             .await
             .unwrap();
     assert!(groups.is_empty());
@@ -192,13 +192,10 @@ async fn on_reads_are_counted_and_stay_flat() {
     })
     .await;
     assert_num_queries(2, async {
-        let groups = fetch_with_prefetch_pool::<Author, Post>(
-            Author::objects(),
-            "author",
-            &pool.clone().into(),
-        )
-        .await
-        .unwrap();
+        let groups =
+            fetch_with_prefetch::<Author, Post>(Author::objects(), "author", &pool.clone().into())
+                .await
+                .unwrap();
         assert_eq!(groups.len(), 3);
     })
     .await;
@@ -209,7 +206,7 @@ async fn on_reads_are_counted_and_stay_flat() {
         assert_eq!(page.unwrap().total, 3);
         let q = Author::objects().compile().unwrap();
         assert_eq!(
-            rustango::sql::select_rows_pool::<Author>(&pool.clone().into(), &q)
+            rustango::sql::select_rows_pool::<Author>(&q, &pool.clone().into())
                 .await
                 .unwrap()
                 .len(),

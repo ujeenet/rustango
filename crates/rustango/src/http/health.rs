@@ -386,7 +386,7 @@ async fn run_ready(state: &HealthState) -> (StatusCode, Value) {
             }
             // Postgres, MySQL and SQLite all accept `SELECT 1`, and
             // the Pool enum dispatches it, so no per-dialect SQL.
-            crate::sql::raw_execute_pool(&pool, "SELECT 1", Vec::new())
+            crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &pool)
                 .await
                 .map_err(|e| e.to_string())?;
             *last_ok

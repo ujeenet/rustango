@@ -181,9 +181,9 @@ async fn check_drift_reports_a_hand_added_column() {
         .unwrap();
     assert!(out.contains("No drift."), "{out}");
     crate::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE cl_t ADD COLUMN stray INTEGER",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();

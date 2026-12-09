@@ -64,19 +64,23 @@ async fn enroll_confirm_verify_lifecycle() {
         .await
         .unwrap()
         .expect("confirmed secret present");
-    assert_eq!(got.0, secret.0, "stored secret round-trips byte-for-byte");
+    assert_eq!(
+        got.as_bytes(),
+        secret.as_bytes(),
+        "stored secret round-trips byte-for-byte"
+    );
 
     // A code generated against the stored secret verifies (the exact
     // check `login_submit` performs); a wrong code does not.
     let t = 1_700_000_000_u64;
-    let code = totp::generate_at(&got, t, 30, 6);
+    let code = totp::generate_at(&got, t, Default::default());
     assert!(
-        totp::verify_at(&got, &code, t, 30, 6, 1),
+        totp::verify_at(&got, &code, t, Default::default()),
         "valid code passes"
     );
     let bad = if code == "000000" { "111111" } else { "000000" };
     assert!(
-        !totp::verify_at(&got, bad, t, 30, 6, 1),
+        !totp::verify_at(&got, bad, t, Default::default()),
         "wrong code rejected"
     );
 
@@ -91,10 +95,11 @@ async fn enroll_confirm_verify_lifecycle() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        still.0, secret.0,
+        still.as_bytes(),
+        secret.as_bytes(),
         "the old secret gates login until confirmed"
     );
-    let code2 = totp::generate(&secret2, 30, 6);
+    let code2 = totp::generate(&secret2, Default::default());
     assert!(totp_store::confirm_with_code(&pool, uid, &secret2, &code2)
         .await
         .unwrap());
@@ -102,8 +107,16 @@ async fn enroll_confirm_verify_lifecycle() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(got2.0, secret2.0, "new secret is the active one");
-    assert_ne!(got2.0, secret.0, "old secret no longer stored");
+    assert_eq!(
+        got2.as_bytes(),
+        secret2.as_bytes(),
+        "new secret is the active one"
+    );
+    assert_ne!(
+        got2.as_bytes(),
+        secret.as_bytes(),
+        "old secret no longer stored"
+    );
 }
 
 /// An unreadable device table is an error, not "this admin has no
@@ -135,7 +148,7 @@ async fn an_unreadable_device_table_is_an_error_not_an_absent_device() {
         "an enrolled, confirmed admin must report a second factor"
     );
 
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE rustango_admin_totp", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE rustango_admin_totp", Vec::new(), &pool)
         .await
         .expect("drop the device table");
 
@@ -172,7 +185,7 @@ async fn an_undecodable_confirmed_secret_is_an_error() {
         .filter("user_id", uid)
         .update()
         .set("secret_base32", "not-base32!")
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .expect("corrupt the secret");
     assert!(totp_store::confirmed_secret_checked(&pool, uid)
@@ -183,7 +196,7 @@ async fn an_undecodable_confirmed_secret_is_an_error() {
         .filter("user_id", uid)
         .update()
         .set("secret_base32", "")
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .expect("empty the secret");
     assert!(totp_store::confirmed_secret_checked(&pool, uid)

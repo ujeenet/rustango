@@ -481,7 +481,7 @@ pub fn snapshot_changes(after: &[(&str, Value)]) -> Value {
 }
 
 /// Render the `DELETE … WHERE occurred_at < $1` used by
-/// [`cleanup_older_than_pool`] through the dialect emitter.
+/// [`cleanup_older_than`] through the dialect emitter.
 ///
 /// SQLite gets a second leg that normalises the **stored** value before
 /// comparing, so the sweep is correct whether a row holds the old
@@ -529,7 +529,7 @@ pub fn __test_cleanup_older_than_sql(dialect: &dyn crate::sql::Dialect) -> Strin
 }
 
 /// Render the per-row retention DELETE used by
-/// [`cleanup_keep_last_n_pool`]. `ROW_NUMBER() OVER (PARTITION BY)` works
+/// [`cleanup_keep_last_n`]. `ROW_NUMBER() OVER (PARTITION BY)` works
 /// on PG, MySQL 8+ and SQLite 3.25+, so only quoting and placeholders
 /// differ.
 fn audit_cleanup_keep_last_n_sql(dialect: &dyn crate::sql::Dialect) -> String {
@@ -646,7 +646,7 @@ fn cutoff_before(days: i64) -> chrono::DateTime<chrono::Utc> {
 ///
 /// # Errors
 /// Driver / SQL failures, other than the ignored duplicate-index ones.
-pub async fn ensure_table_pool(pool: &crate::sql::Pool) -> Result<(), ExecError> {
+pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), ExecError> {
     // Render the table and its indexes from `AuditLog::SCHEMA` through the
     // migration path, so this cannot drift from the model. The table is
     // shared per database, so this stays as a defensive helper next to the
@@ -655,7 +655,7 @@ pub async fn ensure_table_pool(pool: &crate::sql::Pool) -> Result<(), ExecError>
     Ok(())
 }
 
-/// The audit-log table as [`ensure_table_pool`] creates it.
+/// The audit-log table as [`ensure_table`] creates it.
 pub(crate) fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
     use crate::core::Model as _;
     crate::migrate::SchemaSnapshot::from_models(&[AuditLog::SCHEMA])
@@ -666,7 +666,7 @@ inventory::submit! {
     crate::migrate::ensure::BootstrapTable {
         table: <AuditLog as crate::core::Model>::SCHEMA.table,
         holder: crate::migrate::ensure::BootstrapHolder::Shared,
-        ensure: |pool| Box::pin(ensure_table_pool(pool)),
+        ensure: |pool| Box::pin(ensure_table(pool)),
         ddl: |d| crate::migrate::ensure::idempotent_ddl(&bootstrap_snapshot(), d),
     }
 }
@@ -997,7 +997,7 @@ pub async fn emit_many(pool: &crate::sql::Pool, entries: &[PendingEntry]) -> Res
 /// # Errors
 /// Driver / SQL failures from the SELECT, or a JSON decode failure, for
 /// example SQLite TEXT that is not valid JSON.
-pub async fn fetch_for_entity_pool(
+pub async fn fetch_for_entity(
     pool: &crate::sql::Pool,
     entity_table: &str,
     entity_pk: &str,
@@ -1032,7 +1032,7 @@ pub async fn fetch_for_entity_pool(
 ///
 /// # Errors
 /// Driver / SQL failures from the DELETE.
-pub async fn cleanup_older_than_pool(
+pub async fn cleanup_older_than(
     pool: &crate::sql::Pool,
     cutoff_days: i64,
 ) -> Result<u64, ExecError> {
@@ -1047,7 +1047,7 @@ pub async fn cleanup_older_than_pool(
     if pool.dialect().kind() == crate::sql::DialectKind::Sqlite {
         binds.push(SqlValue::DateTime(cutoff_ts));
     }
-    crate::sql::raw_execute_pool(pool, &sql, binds).await
+    crate::sql::raw_execute_pool(&sql, binds, pool).await
 }
 
 /// Keep only the newest `keep` audit entries per row, on every backend.
@@ -1061,14 +1061,11 @@ pub async fn cleanup_older_than_pool(
 /// Driver / SQL failures from the DELETE. On MySQL 5.7 or SQLite 3.24 and
 /// older you get an "unsupported window function" error; there, write
 /// your own retention DELETE instead.
-pub async fn cleanup_keep_last_n_pool(
-    pool: &crate::sql::Pool,
-    keep: i64,
-) -> Result<u64, ExecError> {
+pub async fn cleanup_keep_last_n(pool: &crate::sql::Pool, keep: i64) -> Result<u64, ExecError> {
     use crate::core::SqlValue;
     let keep = keep.max(0);
     let sql = audit_cleanup_keep_last_n_sql(pool.dialect());
-    crate::sql::raw_execute_pool(pool, &sql, vec![SqlValue::I64(keep)]).await
+    crate::sql::raw_execute_pool(&sql, vec![SqlValue::I64(keep)], pool).await
 }
 
 /// One `audit-cleanup` rule, shared by the single-database and tenancy verbs.
@@ -1120,8 +1117,8 @@ impl Retention {
     /// Apply the rule to the audit log `pool` points at.
     pub(crate) async fn prune(self, pool: &crate::sql::Pool) -> Result<u64, ExecError> {
         match self {
-            Self::OlderThanDays(n) => cleanup_older_than_pool(pool, n).await,
-            Self::KeepLast(n) => cleanup_keep_last_n_pool(pool, n).await,
+            Self::OlderThanDays(n) => cleanup_older_than(pool, n).await,
+            Self::KeepLast(n) => cleanup_keep_last_n(pool, n).await,
         }
     }
 }
@@ -1140,7 +1137,7 @@ pub async fn delete_one_with_audit(
 ) -> Result<u64, crate::sql::ExecError> {
     // SQLite: the cascade reads before it deletes, so lock at BEGIN.
     let mut tx = crate::sql::write_tx(pool).await?;
-    let affected = crate::sql::delete_tx(&mut tx, query).await?;
+    let affected = crate::sql::delete_tx(query, &mut tx).await?;
     if affected > 0 {
         emit_one_tx(&mut tx, entry).await?;
     }
@@ -1285,7 +1282,7 @@ pub(crate) async fn insert_one_with_entry_tx(
     entry_of: impl FnOnce(&crate::core::SqlValue) -> PendingEntry,
     emit: DiffEmit,
 ) -> Result<(crate::core::SqlValue, Option<PendingEntry>), crate::sql::ExecError> {
-    let returning = crate::sql::insert_returning_tx(tx, query).await?;
+    let returning = crate::sql::insert_returning_tx(query, tx).await?;
     let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
     let entry = entry_of(&pk);
     if emit == DiffEmit::InTx {
@@ -1334,7 +1331,7 @@ async fn insert_or_upsert_tx(
         Some(crate::core::ConflictClause::DoUpdate { .. })
     ) {
         return Ok((
-            crate::sql::insert_returning_tx(tx, query).await?,
+            crate::sql::insert_returning_tx(query, tx).await?,
             AuditOp::Create,
         ));
     }
@@ -1346,10 +1343,10 @@ async fn insert_or_upsert_tx(
     }
     let mut probe = query.clone();
     probe.on_conflict = Some(crate::core::ConflictClause::DoNothing);
-    match crate::sql::insert_returning_tx(tx, &probe).await {
+    match crate::sql::insert_returning_tx(&probe, tx).await {
         Ok(row) => Ok((row, AuditOp::Create)),
         Err(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound)) => Ok((
-            crate::sql::insert_returning_tx(tx, query).await?,
+            crate::sql::insert_returning_tx(query, tx).await?,
             AuditOp::Update,
         )),
         Err(e) => Err(e),
@@ -1414,7 +1411,7 @@ where
             ..crate::core::LockMode::default()
         });
     }
-    crate::sql::select_rows_tx_with_related::<M>(tx, &select).await
+    crate::sql::select_rows_tx_with_related::<M>(&select, tx).await
 }
 
 /// `true` when only the row's own columns decide whether it matches, so
@@ -1496,7 +1493,7 @@ where
                     ..crate::core::LockMode::default()
                 });
                 let rows: Vec<M> =
-                    crate::sql::select_rows_tx_with_related::<M>(tx, &select).await?;
+                    crate::sql::select_rows_tx_with_related::<M>(&select, tx).await?;
                 *done = rows.len() < BULK_AUDIT_CHUNK;
                 *last = rows.last().map(M::__rustango_pk_value_impl);
                 Ok(rows)
@@ -1550,7 +1547,7 @@ where
                 model: query.model,
                 where_clause: pk_in(query.model, pks)?,
             };
-            affected += crate::sql::delete_tx(&mut tx, &delete).await?;
+            affected += crate::sql::delete_tx(&delete, &mut tx).await?;
             let entries: Vec<PendingEntry> = chunk.iter().map(&entry).collect();
             emit_many_tx(&mut tx, &entries).await?;
         }
@@ -1601,7 +1598,7 @@ where
             query.set.clone(),
             pk_in(query.model, pks.clone())?,
         );
-        affected += crate::sql::update_tx(&mut tx, &update).await?;
+        affected += crate::sql::update_tx(&update, &mut tx).await?;
         let after: Vec<M> =
             rows_in_tx(&mut tx, query.model, pk_in(query.model, pks)?, false).await?;
         let entries: Vec<PendingEntry> = after.iter().map(&entry).collect();
@@ -1733,7 +1730,7 @@ impl TxUpdate {
         query: &crate::core::UpdateQuery,
         pk: crate::core::SqlValue,
     ) -> Result<u64, crate::sql::ExecError> {
-        let n = crate::sql::update_tx(tx, query).await?;
+        let n = crate::sql::update_tx(query, tx).await?;
         if let (true, Some(record)) = (n > 0, self.0) {
             record(tx, pk)
                 .await
@@ -1784,7 +1781,7 @@ pub(crate) async fn remove_rows_tx(
                 model,
                 where_clause: row,
             };
-            (crate::sql::delete_tx(tx, &q).await?, entries)
+            (crate::sql::delete_tx(&q, tx).await?, entries)
         }
         Some(stamp) => {
             // The rows the stamp will change, by its own WHERE: a selected
@@ -1797,7 +1794,7 @@ pub(crate) async fn remove_rows_tx(
                     .collect(),
                 None => Vec::new(),
             };
-            let n = crate::sql::update_tx(tx, stamp).await?;
+            let n = crate::sql::update_tx(stamp, tx).await?;
             let mut entries = match reader {
                 Some(read) if n > 0 => read(tx, by_pk).await?,
                 _ => Vec::new(),
@@ -1933,7 +1930,7 @@ pub(crate) async fn insert_returning(
     pk_field: &crate::core::FieldSchema,
 ) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
     if audited_create(query).is_none() {
-        let returning = crate::sql::insert_returning_pool(pool, query).await?;
+        let returning = crate::sql::insert_returning_pool(query, pool).await?;
         let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
         return Ok((pk, returning));
     }
@@ -1966,7 +1963,7 @@ pub(crate) async fn insert_returning_tx(
     query: &crate::core::InsertQuery,
     pk_field: &crate::core::FieldSchema,
 ) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
-    let returning = crate::sql::insert_returning_tx(tx, query).await?;
+    let returning = crate::sql::insert_returning_tx(query, tx).await?;
     let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
     if let Some(record) = audited_create(query) {
         record(tx, pk.clone())
@@ -2002,7 +1999,7 @@ pub async fn update_as(
 ) -> Result<u64, crate::sql::ExecError> {
     match crate::core::ModelEntry::for_schema(query.model).and_then(|e| e.audited_update()) {
         Some(run) => run(pool, query, op).await,
-        None => crate::sql::update_pool(pool, query).await,
+        None => crate::sql::update_pool(query, pool).await,
     }
 }
 
@@ -2016,7 +2013,7 @@ pub async fn delete(
 ) -> Result<u64, crate::sql::ExecError> {
     match crate::core::ModelEntry::for_schema(query.model).and_then(|e| e.audited_delete()) {
         Some(run) => run(pool, query).await,
-        None => crate::sql::delete_pool(pool, query).await,
+        None => crate::sql::delete_pool(query, pool).await,
     }
 }
 
@@ -2065,8 +2062,8 @@ where
     Ok(affected)
 }
 
-/// Run a conflict-handling bulk insert (`bulk_upsert_pool`,
-/// `bulk_insert_or_ignore_pool`) with one audit row per row it wrote, in
+/// Run a conflict-handling bulk insert (`bulk_upsert`,
+/// `bulk_insert_or_ignore`) with one audit row per row it wrote, in
 /// one transaction (#1795). Each row is first tried with `DoNothing`; only
 /// the rows that skipped go to the `DoUpdate`, audited as `Update`.
 ///
@@ -2108,7 +2105,7 @@ where
         let probe = crate::core::InsertQuery::new(query.model, query.columns.clone(), row.clone())
             .returning(vec![pk_field.column])
             .on_conflict(crate::core::ConflictClause::DoNothing);
-        match crate::sql::insert_returning_tx(&mut tx, &probe).await {
+        match crate::sql::insert_returning_tx(&probe, &mut tx).await {
             Ok(returning) => {
                 created.push(crate::sql::inserted_pk(&probe, &returning, pk_field)?);
             }
@@ -2342,7 +2339,7 @@ mod tx_pool_tests {
             .await
             .unwrap();
         let pool = crate::sql::Pool::Sqlite(sq);
-        ensure_table_pool(&pool).await.unwrap();
+        ensure_table(&pool).await.unwrap();
         pool
     }
 
@@ -2430,7 +2427,7 @@ mod security_tests {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("a.db").display());
         let pool = crate::sql::Pool::connect(&url).await.unwrap();
-        super::ensure_table_pool(&pool).await.unwrap();
+        super::ensure_table(&pool).await.unwrap();
         let entry = super::PendingEntry {
             entity_table: "rustango_users",
             entity_pk: "1".into(),

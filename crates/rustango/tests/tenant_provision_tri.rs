@@ -522,7 +522,7 @@ impl Console {
         use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
         let mut op = rustango::tenancy::Operator::new(
             "op",
-            rustango::tenancy::password::hash("letmein").unwrap(),
+            rustango::auth::passwords::hash("letmein").unwrap(),
         );
         op.insert(registry).await.expect("seed operator");
         let dir = migrations.to_owned();
@@ -1404,14 +1404,14 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
         .where_(Org::slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&env.registry, &orgs)
+    rustango::sql::delete_pool(&orgs, &env.registry)
         .await
         .unwrap();
     let records = TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&env.registry, &records)
+    rustango::sql::delete_pool(&records, &env.registry)
         .await
         .unwrap();
     let err = env
@@ -1596,7 +1596,7 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
             "created_at",
             chrono::Utc::now() - chrono::Duration::hours(1),
         )
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
     env.provision(&env.dir("good"), &req)

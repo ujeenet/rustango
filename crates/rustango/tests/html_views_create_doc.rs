@@ -67,10 +67,10 @@ fn form_template(md: &str) -> String {
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, \
          body TEXT NOT NULL, author_id INTEGER NOT NULL CHECK (author_id > 0))",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();

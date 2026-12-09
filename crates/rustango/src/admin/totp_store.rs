@@ -86,11 +86,6 @@ impl AdminTotp {
     }
 }
 
-/// Authenticator-app defaults: 30s step, 6 digits, ±1 step of clock skew.
-const STEP_SECS: u64 = 30;
-const DIGITS: u32 = 6;
-const WINDOW: i64 = 1;
-
 /// Create the `rustango_admin_totp` table for the active backend. Safe
 /// to call repeatedly.
 ///
@@ -244,9 +239,9 @@ pub(crate) async fn redeem_in<M: DeviceTable>(
     code: &str,
     confirm: bool,
 ) -> Result<bool, crate::sql::ExecError> {
-    let Some(step) =
-        crate::auth::totp::matched_step(&secret.secret, code, STEP_SECS, DIGITS, WINDOW)
-    else {
+    // The same default shape the enrolment `otpauth_url` advertises.
+    let cfg = crate::auth::totp::TotpConfig::default();
+    let Some(step) = crate::auth::totp::matched_step(&secret.secret, code, cfg) else {
         return Ok(false);
     };
     let step = i64::try_from(step).unwrap_or(i64::MAX);
@@ -280,7 +275,7 @@ async fn write_step<M: DeviceTable>(
             .set(M::PENDING, None::<String>)
             .set("confirmed", true)
             .set("last_used_step", step)
-            .execute_pool(pool)
+            .execute(pool)
             .await?;
         if promoted == 1 {
             return Ok(promoted);
@@ -302,7 +297,7 @@ async fn write_step<M: DeviceTable>(
     } else {
         q.set(M::PENDING, None::<String>)
     };
-    q.execute_pool(pool).await
+    q.execute(pool).await
 }
 
 /// The confirmed secret of `owner`, `None` without one. A read failure, or a
@@ -375,7 +370,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
         .filter("confirmed", true)
         .update()
         .set(M::PENDING, stored.clone())
-        .execute_pool(pool)
+        .execute(pool)
         .await?;
     if staged == 1 {
         return Ok(());
@@ -386,7 +381,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
         .filter(M::OWNER, owner)
         .filter("confirmed", false)
         .compile_delete()?;
-    crate::sql::delete_pool(pool, &del).await?;
+    crate::sql::delete_pool(&del, pool).await?;
     let insert = crate::core::InsertQuery::new(
         M::SCHEMA,
         vec![M::OWNER, M::SECRET, "confirmed", "created_at"],
@@ -397,7 +392,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
             SqlValue::DateTime(chrono::Utc::now()),
         ],
     );
-    crate::sql::insert_pool(pool, &insert).await
+    crate::sql::insert_pool(&insert, pool).await
 }
 
 /// Drop the confirmed device whose secret is `secret`; `false` when it changed meanwhile.
@@ -411,7 +406,7 @@ pub(crate) async fn remove_in<M: DeviceTable>(
         .filter(M::SECRET, secret.text.clone())
         .filter("confirmed", true)
         .compile_delete()?;
-    Ok(crate::sql::delete_pool(pool, &del).await? == 1)
+    Ok(crate::sql::delete_pool(&del, pool).await? == 1)
 }
 
 /// Drop every device of `owner`, confirmed or not: a lost authenticator.
@@ -422,7 +417,7 @@ pub(crate) async fn reset_in<M: DeviceTable>(
     let del = crate::query::QuerySet::<M>::new()
         .filter(M::OWNER, owner)
         .compile_delete()?;
-    crate::sql::delete_pool(pool, &del).await
+    crate::sql::delete_pool(&del, pool).await
 }
 
 /// Fetch the device row for `user_id`, if any.
@@ -525,6 +520,6 @@ pub async fn confirm(pool: &Pool, user_id: i64) -> Result<(), crate::sql::ExecEr
             .set("pending_secret_base32", None::<String>),
         None => q.update(),
     };
-    q.set("confirmed", true).execute_pool(pool).await?;
+    q.set("confirmed", true).execute(pool).await?;
     Ok(())
 }

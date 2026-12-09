@@ -319,7 +319,7 @@ async fn long_join_labels_keep_their_key(pool: &Pool) {
     };
     let select = joined().compile().expect("compile");
     let fields: Vec<_> = LongChild::SCHEMA.scalar_fields().collect();
-    let json = rustango::sql::select_rows_as_json(pool, &select, &fields)
+    let json = rustango::sql::select_rows_as_json(&select, &fields, pool)
         .await
         .expect("json rows");
     assert_eq!(json[0][key], "deep", "json: {json:?}");

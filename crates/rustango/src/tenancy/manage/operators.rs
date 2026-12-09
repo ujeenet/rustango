@@ -143,7 +143,7 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
         )?;
         return Ok(());
     }
-    crate::orm::audit::ensure_table_pool(&registry).await?;
+    crate::orm::audit::ensure_table(&registry).await?;
     let entry = PendingEntry::new(
         "rustango_operators",
         id.to_string(),

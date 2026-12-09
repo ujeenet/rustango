@@ -66,15 +66,15 @@ async fn for_each_tenant_visits_every_active_tenant_with_its_own_pool() {
     // across tenants, a tenant would see more than its own row.
     let sweep = for_each_tenant(&pools, |org, pool| async move {
         rustango::sql::raw_execute_pool(
-            &pool,
             "CREATE TABLE IF NOT EXISTS seen (slug TEXT)",
             vec![],
+            &pool,
         )
         .await?;
         rustango::sql::raw_execute_pool(
-            &pool,
             "INSERT INTO seen (slug) VALUES (?1)",
             vec![rustango::core::SqlValue::String(org.slug.clone())],
+            &pool,
         )
         .await?;
         let rows: Vec<(String,)> =
@@ -206,7 +206,7 @@ mod job_source {
         for org in [&a, &b] {
             let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
             rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
-            audit::ensure_table_pool(&pool).await.expect("audit table");
+            audit::ensure_table(&pool).await.expect("audit table");
         }
 
         let q = InMemoryJobQueue::with_workers(1);
@@ -230,7 +230,7 @@ mod job_source {
         let mut sources = Vec::new();
         for org in [&a, &b] {
             let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
-            let rows = audit::fetch_for_entity_pool(&pool, "sweep1229_note", "1")
+            let rows = audit::fetch_for_entity(&pool, "sweep1229_note", "1")
                 .await
                 .expect("audit rows");
             sources.push(rows.first().map(|e| e.source.clone()));
@@ -288,7 +288,7 @@ mod job_source {
         for org in [a, b] {
             let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
             rustango::testkit::matrix::fresh_table::<Note>(&pool).await;
-            audit::ensure_table_pool(&pool).await.expect("audit table");
+            audit::ensure_table(&pool).await.expect("audit table");
         }
 
         let q = InMemoryJobQueue::with_workers(1);
@@ -308,7 +308,7 @@ mod job_source {
 
         let source = |org: &'static Org, pk: &'static str| async move {
             let pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
-            let rows = audit::fetch_for_entity_pool(&pool, "sweep1229_note", pk)
+            let rows = audit::fetch_for_entity(&pool, "sweep1229_note", pk)
                 .await
                 .expect("audit rows");
             rows.first().map(|e| e.source.clone())

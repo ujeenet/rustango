@@ -49,13 +49,13 @@ rustango::register_admin_list_filter!(
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "slf_post" (
             "id"     INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"  TEXT NOT NULL,
             "status" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -65,12 +65,12 @@ async fn build_pool() -> Pool {
         ("Pending", "draft"),
     ] {
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "slf_post" ("title", "status") VALUES (?, ?)"#,
             vec![
                 SqlValue::String(title.into()),
                 SqlValue::String(status.into()),
             ],
+            &pool,
         )
         .await
         .expect("seed");

@@ -437,7 +437,7 @@ async fn fetch_dst<K: FlatScalar>(
 ) -> Result<Vec<K>, ExecError> {
     let mut query = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(filters));
     query.projection = Some(vec![dst_col]);
-    super::executor::fetch_values_flat(pool, &query).await
+    super::executor::fetch_values_flat(&query, pool).await
 }
 
 async fn exists(
@@ -446,7 +446,7 @@ async fn exists(
     pool: &Pool,
 ) -> Result<bool, ExecError> {
     let select = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(filters));
-    let n = super::executor::count_rows_pool(pool, &CountQuery::from_select(select)).await?;
+    let n = super::executor::count_rows_pool(&CountQuery::from_select(select), pool).await?;
     Ok(n > 0)
 }
 
@@ -456,7 +456,7 @@ async fn delete(
     pool: &Pool,
 ) -> Result<u64, ExecError> {
     let query = DeleteQuery::new(junction, WhereExpr::and_predicates(filters));
-    super::executor::delete_pool(pool, &query).await
+    super::executor::delete_pool(&query, pool).await
 }
 
 /// `SELECT pk … FOR NO KEY UPDATE` on the source row. Without it, two PG
@@ -486,7 +486,7 @@ async fn insert_link(
 ) -> Result<bool, ExecError> {
     // One statement when the row goes in; a skip may be another key's.
     if let LinkKey::Unique = key {
-        if super::executor::insert_or_ignore(pool, query).await? {
+        if super::executor::insert_or_ignore(query, pool).await? {
             return Ok(true);
         }
         // Outside a block the key orders the writers: a plain check, then
@@ -496,7 +496,7 @@ async fn insert_link(
             if exists(query.model, link, pool).await? {
                 return Ok(false);
             }
-            super::executor::insert_pool(pool, query).await?;
+            super::executor::insert_pool(query, pool).await?;
             return Ok(true);
         }
     }
@@ -508,7 +508,7 @@ async fn insert_link(
         tx.commit().await?;
         return Ok(false);
     }
-    super::executor::insert_tx(&mut tx, query).await?;
+    super::executor::insert_tx(query, &mut tx).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -557,8 +557,8 @@ async fn replace(
         }
     };
     let del = DeleteQuery::new(junction, WhereExpr::and_predicates(owner));
-    let deleted = super::executor::delete_tx(&mut tx, &del).await?;
-    super::executor::bulk_insert_tx(&mut tx, &ins).await?;
+    let deleted = super::executor::delete_tx(&del, &mut tx).await?;
+    super::executor::bulk_insert_tx(&ins, &mut tx).await?;
     tx.commit().await?;
     // Old keys unreadable: the change is unknown, so report no diff.
     let Some(old) = old else {

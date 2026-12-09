@@ -55,7 +55,7 @@ async fn doc(pool: &Pool, mode: Mode, note: Option<Mode>) -> i64 {
 }
 
 async fn raw(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
@@ -129,7 +129,7 @@ async fn updates_write_the_stored_name(pool: &Pool) {
         .update()
         .set_typed(Doc::mode.set(Mode::Published))
         .set_typed(Doc::note.set(Some(Mode::Archived)))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update");
     let got: Vec<Doc> = Doc::objects().fetch(pool).await.expect("fetch");

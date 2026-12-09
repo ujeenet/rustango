@@ -244,15 +244,14 @@ fn secure_suffix() -> &'static str {
 /// with `; Secure` added on the prod tier. Changing the user's password
 /// ends the session.
 ///
-/// # Panics
-/// If `user` has no id (was never saved).
-#[must_use]
+/// # Errors
+/// [`crate::sql::UnsavedRow`] if `user` was never saved.
 pub fn mint_cookie(
     secret: &SessionSecret,
     user: &User,
     tenant: &crate::core::tenant::TenantSlug,
     ttl: i64,
-) -> String {
+) -> Result<String, crate::sql::UnsavedRow> {
     mint_cookie_at(secret, user, tenant, ttl, "/")
 }
 
@@ -263,20 +262,16 @@ fn mint_cookie_at(
     tenant: &crate::core::tenant::TenantSlug,
     ttl: i64,
     path: &str,
-) -> String {
-    let uid = user
-        .id
-        .get()
-        .copied()
-        .expect("mint_cookie needs a saved user row");
+) -> Result<String, crate::sql::UnsavedRow> {
+    let uid = user.id.require()?;
     let pwf = PasswordFingerprint::of(secret, &user.password_hash);
     let mut payload = MemberSessionPayload::new(uid, tenant, ttl, pwf);
     payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
     let value = encode(secret, &payload);
-    format!(
+    Ok(format!(
         "{MEMBER_COOKIE}={value}; HttpOnly; SameSite=Lax; Path={path}; Max-Age={ttl}{s}",
         s = secure_suffix(),
-    )
+    ))
 }
 
 /// Build a `Set-Cookie` value that expires the member session (logout).
@@ -547,7 +542,7 @@ impl Mount {
         user: &User,
         tenant: &crate::core::tenant::TenantSlug,
         ttl: i64,
-    ) -> String {
+    ) -> Result<String, crate::sql::UnsavedRow> {
         mint_cookie_at(secret, user, tenant, ttl, &self.path)
     }
 
@@ -874,7 +869,10 @@ async fn sso_callback_in(
     };
     attempt.succeeded().await;
     let ttl = policy.session_ttl(config.session_ttl, member.is_superuser);
-    let cookie = mount.mint_cookie(&secret, &member, &tenant, ttl);
+    // `member` was just loaded, so it has an id.
+    let Ok(cookie) = mount.mint_cookie(&secret, &member, &tenant, ttl) else {
+        return clear_flow(sso_error(SsoFailure::Incomplete, &mount));
+    };
     let landing = safe_landing(flow.next.as_deref(), &mount.url(&config.landing_url));
     crate::orm::signals::auth::send_user_logged_in(
         crate::orm::signals::auth::UserLoggedInContext {
@@ -1160,6 +1158,15 @@ mod tests {
 
     fn fp() -> PasswordFingerprint {
         PasswordFingerprint::of(&secret(), "$argon2id$test")
+    }
+
+    /// An unsaved user has no id to sign: an error, not a panic.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn mint_cookie_refuses_an_unsaved_user() {
+        let user = crate::testkit::user();
+        let tenant = crate::core::tenant::TenantSlug::new(1, "acme");
+        assert!(mint_cookie(&secret(), &user, &tenant, 60).is_err());
     }
 
     /// #2560 — provisioning a user from any verified email is opt-in.
@@ -1470,12 +1477,14 @@ mod tests {
                 .find_map(|a| a.strip_prefix("Path="))
                 .map(str::to_owned)
         };
-        let minted = Mount::at(&org, "/acme/auth/sso/corp/callback", "/auth").mint_cookie(
-            &secret(),
-            &user,
-            &crate::core::tenant::TenantSlug::new(1, "acme"),
-            60,
-        );
+        let minted = Mount::at(&org, "/acme/auth/sso/corp/callback", "/auth")
+            .mint_cookie(
+                &secret(),
+                &user,
+                &crate::core::tenant::TenantSlug::new(1, "acme"),
+                60,
+            )
+            .unwrap();
         let cleared = logout_at(&pool, &user, &org, "/acme/logout").await.unwrap();
         assert_eq!(path_of(&minted).as_deref(), Some("/acme"));
         assert_eq!(path_of(&cleared), path_of(&minted));

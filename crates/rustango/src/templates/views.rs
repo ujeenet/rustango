@@ -272,7 +272,7 @@ async fn item_object(
         use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges(schema.table, action) {
             let all: Vec<_> = schema.scalar_fields().collect();
-            let row = select_one_row_as_json(pool, &q, &all)
+            let row = select_one_row_as_json(&q, &all, pool)
                 .await
                 .map_err(|e| template_error(&format!("query row: {e}")))?;
             let judged = row
@@ -288,7 +288,7 @@ async fn item_object(
     }
     #[cfg(not(feature = "admin"))]
     let _ = action;
-    match select_one_row_as_json(pool, &q, fields).await {
+    match select_one_row_as_json(&q, fields, pool).await {
         Ok(Some(r)) => Ok(r),
         Ok(None) => Err(not_found()),
         Err(e) => Err(template_error(&format!("query row: {e}"))),
@@ -1036,7 +1036,7 @@ impl ListView {
     ///                 .filter("id__in", SqlValue::List(pks.to_vec()))
     ///                 .update()
     ///                 .set("status", "published")
-    ///                 .execute_pool(pool).await
+    ///                 .execute(pool).await
     ///                 .map(|_| ()).map_err(|e| e.to_string())
     ///         })
     ///     }))
@@ -1378,8 +1378,8 @@ async fn handle_list(
 
     let fields = resolved_fields(state.vs.schema, state.vs.fields.as_deref());
     // One after the other: inside an atomic block both reads share one connection.
-    let rows_result = select_rows_as_json(&state.pool, &select_q, &fields).await;
-    let count_result = count_rows_pool(&state.pool, &count_q).await;
+    let rows_result = select_rows_as_json(&select_q, &fields, &state.pool).await;
+    let count_result = count_rows_pool(&count_q, &state.pool).await;
     let mut object_list: Vec<Value> = match rows_result {
         Ok(r) => r,
         Err(e) => return template_error(&format!("query rows: {e}")),
@@ -2528,7 +2528,7 @@ async fn fill_success_url(
         serde_json::Value::Null
     } else {
         let q = SelectQuery::by_pk(schema, pk_field.column, pk.clone());
-        select_one_row_as_json(pool, &q, &others)
+        select_one_row_as_json(&q, &others, pool)
             .await
             .map_err(|e| e.to_string())?
             .ok_or("the saved row cannot be read back")?
@@ -2783,11 +2783,11 @@ async fn create_insert(
             .await
             .map(|(_, row)| Some(row))
     } else if insert_q.returning.is_empty() {
-        crate::sql::insert_pool(pool, &insert_q)
+        crate::sql::insert_pool(&insert_q, pool)
             .await
             .map(|()| None)
     } else {
-        crate::sql::insert_returning_pool(pool, &insert_q)
+        crate::sql::insert_returning_pool(&insert_q, pool)
             .await
             .map(Some)
     };
@@ -3019,7 +3019,7 @@ async fn duplicate_errors<'a>(
             schema,
             WhereExpr::And(std::iter::once(same).chain(other).collect()),
         );
-        if count_rows_pool(pool, &taken).await.unwrap_or(0) > 0 {
+        if count_rows_pool(&taken, pool).await.unwrap_or(0) > 0 {
             errors.insert(field.name.to_owned(), DUPLICATE_VALUE.to_owned());
         }
     }
@@ -4014,7 +4014,7 @@ async fn fetch_fk_display_map_pool(
     };
     let fields: Vec<&'static crate::core::FieldSchema> = target.scalar_fields().collect();
     #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
-    let mut rows = select_rows_as_json(pool, &q, &fields).await?;
+    let mut rows = select_rows_as_json(&q, &fields, pool).await?;
     // A target row its "view" hook hides gets no `_display`.
     #[cfg(feature = "admin")]
     {
@@ -4164,7 +4164,7 @@ async fn fetch_pks_as_objects_pool(
         Some(names) => listed_scalars(schema, &[names]),
         None => resolved_fields(schema, None),
     };
-    select_rows_as_json(pool, &q, &fields)
+    select_rows_as_json(&q, &fields, pool)
         .await
         .map_err(|e| template_error(&format!("fetch confirm rows: {e}")))
 }
@@ -4197,7 +4197,7 @@ async fn visible_pks_pool(
         use crate::auth::object_permissions::Hooks;
         if Hooks::All.judges_bulk(schema.table, (perm, named)) {
             let fields: Vec<_> = schema.scalar_fields().collect();
-            let rows = select_rows_as_json(pool, &q, &fields)
+            let rows = select_rows_as_json(&q, &fields, pool)
                 .await
                 .map_err(failed)?;
             let judged = rows.into_iter().map(|row| {
@@ -4218,7 +4218,7 @@ async fn visible_pks_pool(
         .map_err(failed)?
     {
         Some(stored) => stored,
-        None => select_rows_as_json(pool, &q, &[pk_field])
+        None => select_rows_as_json(&q, &[pk_field], pool)
             .await
             .map_err(failed)?
             .iter()
@@ -4939,12 +4939,12 @@ mod tenant {
                 Err(refused) => return refused,
             };
         let fields = resolved_fields(state.vs.schema, state.vs.fields.as_deref());
-        let mut object_list = match crate::sql::select_rows_as_json(&pool, &select_q, &fields).await
+        let mut object_list = match crate::sql::select_rows_as_json(&select_q, &fields, &pool).await
         {
             Ok(r) => r,
             Err(e) => return template_error(&format!("query rows: {e}")),
         };
-        let total = match crate::sql::count_rows_pool(&pool, &count_q).await {
+        let total = match crate::sql::count_rows_pool(&count_q, &pool).await {
             Ok(c) => c,
             Err(e) => return template_error(&format!("count rows: {e}")),
         };

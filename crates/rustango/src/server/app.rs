@@ -147,7 +147,7 @@ impl AppBuilder {
         for schema in schemas {
             for sql in ddl::create_constraints_sql_with_dialect(dialect, schema) {
                 // Best effort, so a failure must not abort a caller's PG block.
-                let _ = crate::sql::caught(&self.pool, raw_execute_pool(&self.pool, &sql, vec![]))
+                let _ = crate::sql::caught(&self.pool, raw_execute_pool(&sql, vec![], &self.pool))
                     .await;
             }
         }

@@ -25,18 +25,18 @@ pub struct CdTag {
 async fn pool_with_tags() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE v045_cd_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL)",
         vec![],
+        &pool,
     )
     .await
     .unwrap();
     // 4 rows across 2 categories — duplicates intentional.
     for cat in ["rust", "rust", "elixir", "elixir", "rust", "go"] {
         rustango::sql::raw_execute_pool(
-            &pool,
             "INSERT INTO v045_cd_tag(category) VALUES (?)",
             vec![SqlValue::String(cat.to_owned())],
+            &pool,
         )
         .await
         .unwrap();
@@ -53,7 +53,7 @@ async fn count_distinct_returns_unique_count_not_row_count() {
         CdTag::SCHEMA,
         vec![("total".into(), AggregateExpr::Count(None))],
     );
-    let totals: Vec<(i64,)> = fetch_aggregate_pool(&pool, &total_q).await.expect("total");
+    let totals: Vec<(i64,)> = fetch_aggregate_pool(&total_q, &pool).await.expect("total");
     assert_eq!(totals[0].0, 6, "row count");
 
     // Distinct categories = 3 (rust, elixir, go)
@@ -61,7 +61,7 @@ async fn count_distinct_returns_unique_count_not_row_count() {
         CdTag::SCHEMA,
         vec![("uniq".into(), AggregateExpr::CountDistinct("category"))],
     );
-    let distincts: Vec<(i64,)> = fetch_aggregate_pool(&pool, &distinct_q)
+    let distincts: Vec<(i64,)> = fetch_aggregate_pool(&distinct_q, &pool)
         .await
         .expect("count distinct");
     assert_eq!(distincts[0].0, 3, "distinct count");
@@ -81,7 +81,7 @@ async fn count_distinct_respects_where_clause() {
         Op::Eq,
         SqlValue::String("rust".to_owned()),
     ));
-    let rows: Vec<(i64,)> = fetch_aggregate_pool(&pool, &q)
+    let rows: Vec<(i64,)> = fetch_aggregate_pool(&q, &pool)
         .await
         .expect("count distinct");
     assert_eq!(rows[0].0, 1);

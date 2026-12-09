@@ -126,16 +126,16 @@ mod class_based_views {
     async fn pool() -> Pool {
         let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
         rustango::sql::raw_execute_pool(
-            &pool,
             "CREATE TABLE cp_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
             Vec::new(),
+            &pool,
         )
         .await
         .expect("create");
         rustango::sql::raw_execute_pool(
-            &pool,
             "INSERT INTO cp_post (id, title) VALUES (1, 'Hello')",
             Vec::new(),
+            &pool,
         )
         .await
         .expect("seed");

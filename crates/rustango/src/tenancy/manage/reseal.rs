@@ -675,7 +675,7 @@ impl SealedCell {
                 },
             ]),
         };
-        crate::sql::update_pool(pool, &query)
+        crate::sql::update_pool(&query, pool)
             .await
             .map(|n| n > 0)
             .map_err(|e| e.to_string())

@@ -70,7 +70,7 @@ async fn assert_expr_executes(pool: &Pool, e: Expr) {
         rhs: Expr::Literal(SqlValue::String("NYC".into())),
     });
     let q = qs.compile().expect("compile");
-    let plan = explain_pool(pool, &q, ExplainOptions::default())
+    let plan = explain_pool(&q, ExplainOptions::default(), pool)
         .await
         .unwrap_or_else(|e| {
             panic!(
