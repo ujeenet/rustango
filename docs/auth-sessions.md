@@ -50,10 +50,10 @@ use std::sync::Arc;
 let store = SessionStore::new(Arc::new(RedisCache::new("redis://localhost/0").await?) as BoxedCache);
 
 // After the password check (see auth-passwords.md): stash who the user is,
-// save → an opaque id, and set that id as the cookie.
+// log in → an opaque id bound to the user; set it as the cookie.
 let mut session = Session::new();
 session.set("user_id", user.id);
-let sid = store.save(&session).await?;
+let sid = store.login(&user.id.to_string(), &session).await?;
 // Set-Cookie: rustango_session={sid}; HttpOnly; SameSite=Lax; Secure; Path=/
 
 // On later requests: read the id from the cookie, load the session back.

@@ -1,8 +1,4 @@
 //! Tenancy errors.
-//!
-//! Slice 1 ships a small surface — `Resolution`, `Validation`,
-//! `Driver`. Later slices will grow the variants (e.g. `SecretsResolve`,
-//! `PoolExhausted`, `MissingApex`).
 
 use crate::sql::sqlx;
 

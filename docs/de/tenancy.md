@@ -108,10 +108,11 @@ Ein Tenant ohne Host, ohne Pfad-Präfix und ohne Port ist **nicht
 erreichbar** und wird abgelehnt: von `create-tenant`, von der Konsole und von
 einer Änderung am Routing.
 
-Ergebnisse werden 30 Sekunden gecacht. Ein anderer Server sieht eine
-Änderung an `rustango_orgs` innerhalb von zwei Fingerprint-Abfragen
-(`RUSTANGO_HOST_GEN_CHECK_SECS`, Standard 5 Sekunden), und nie später als
-der 30-Sekunden-Cache.
+Ergebnisse werden 30 Sekunden gecacht. Ein anderer Server sieht einen
+neuen, gelöschten, gesperrten oder reaktivierten Tenant innerhalb von zwei
+Fingerprint-Abfragen (`RUSTANGO_HOST_GEN_CHECK_SECS`, Standard 5 Sekunden).
+Eine Änderung an `host_pattern`, `database_url` oder `schema_name` bewegt
+den Fingerprint nicht; sie greift nach dem 30-Sekunden-Cache.
 
 Im Handler nimmst du `TenantScope` (hält keine Verbindung) oder `Tenant`
 (hält eine Verbindung für die Anfrage):

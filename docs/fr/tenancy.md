@@ -112,9 +112,10 @@ et il est refusé : par `create-tenant`, par la console et par une
 modification qui touche au routage.
 
 Les résultats sont mis en cache 30 secondes. Un autre serveur voit un
-changement de `rustango_orgs` en deux lectures d'empreinte
-(`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 secondes par défaut), et jamais après le
-cache de 30 secondes.
+tenant ajouté, supprimé, suspendu ou réactivé en deux lectures d'empreinte
+(`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 secondes par défaut). Une modification
+de `host_pattern`, `database_url` ou `schema_name` ne change pas
+l'empreinte ; elle s'applique après le cache de 30 secondes.
 
 Dans un handler, prenez `TenantScope` (ne garde aucune connexion) ou
 `Tenant` (garde une connexion pour la requête) :

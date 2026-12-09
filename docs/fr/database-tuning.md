@@ -177,9 +177,10 @@ identifiants à durée de vie courte depuis un gestionnaire de secrets.
 dire la même chose. SQLite sérialise les écrivains globalement — un seul
 à la fois, quelle que soit la taille du pool — donc augmenter
 `pool_max_size` ajoute de la concurrence en lecture mais jamais en
-écriture. Avec une base en mémoire, les connexions supplémentaires sont
-pires qu'inutiles : chacune est une *base vide distincte*, sauf si l'URL
-précise `cache=shared`.
+écriture. Une base en mémoire est une seule base partagée par toutes les
+connexions du pool : `sqlite::memory:` et `?mode=memory` activent tous
+deux le cache partagé. Seul `cache=private` donne à chaque connexion sa
+propre base vide.
 
 **PostgreSQL et MySQL** imposent tous deux une limite de connexions côté
 serveur. Dimensionnez vos pools dans ce budget, toutes répliques

@@ -32,10 +32,10 @@
 //! `Referrer-Policy: no-referrer` so it does not leak through
 //! `Referer`.
 //!
-//! [`JtiBlacklist`] is per process. Behind a load balancer, a redeemed
-//! token could be replayed against another process inside the TTL. A
-//! shared store (Redis `SETNX`, or a `rustango_used_jti` table) would
-//! close that. Ended impersonations are kept there too (#2038).
+//! The tenant admin backs [`JtiBlacklist`] with a
+//! [`DbJtiStore`](crate::tenancy::DbJtiStore) on the registry, so a
+//! redeemed token is refused on every replica. Ended impersonations are
+//! kept there too.
 
 use std::sync::Arc;
 

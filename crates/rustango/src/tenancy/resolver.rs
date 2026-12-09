@@ -43,9 +43,8 @@ use std::sync::{Arc, PoisonError};
 
 /// Resolve an HTTP request to an [`Org`] from the registry.
 ///
-/// Implementations live in `rustango-tenancy::resolver` (built-ins)
-/// or in user crates (custom resolvers — JWT claims, API key
-/// prefixes, geo routing, etc.).
+/// Built-ins live in this module; apps add their own (JWT claims, API
+/// key prefixes, geo routing, etc.).
 ///
 /// `Ok(None)` means "no tenant matched"; the caller decides whether
 /// that's a 404 or a fallthrough (e.g. the apex hits the operator

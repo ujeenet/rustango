@@ -1824,7 +1824,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// TLS + auth + sqlx-ramp-up on the hot path. Bounded by
     /// `config.max_cached_database_pools` — extras beyond the cap
     /// are skipped with a `tracing::warn!`. Schema-mode tenants
-    /// share the registry pool and are never pre-warmed.
+    /// are not pre-warmed.
     ///
     /// Failures on individual tenants don't abort the rest — the
     /// returned report counts successes / failures. (#60, v0.27.7)

@@ -31,15 +31,12 @@
 //!    is the right default for enterprise B2B, compliance-sensitive
 //!    deployments, and anything with fewer than a few hundred
 //!    tenants. Schema-mode (many tenants share one PG database;
-//!    isolated by `SET search_path`) is a Postgres-only
+//!    each tenant logs in as its own role) is a Postgres-only
 //!    optimization for high-N-low-revenue SaaS where connection
 //!    counts or per-tenant DB overhead actually matter. On MySQL
 //!    and SQLite, `Org.storage_mode = "schema"` returns a clear
 //!    runtime validation error pointing the user at database-mode;
 //!    isolation semantics are equivalent.
-//!
-//! See `memory/v05-multitenancy-roadmap.md` in the project memory for
-//! the full design and slice plan.
 
 // v0.38 — `tenancy::admin` is tri-dialect: handler bodies route
 // through the ORM `_pool` family + the unified `crate::sql::Pool`
