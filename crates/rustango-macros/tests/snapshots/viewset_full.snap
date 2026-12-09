@@ -20,13 +20,14 @@ impl PostViewSet {
             .search_fields(&["title", "body"])
             .ordering(&[("id", true)])
             .page_size(20usize)
-            .permissions(::rustango::__rt::viewset::ViewSetPerms {
-                list: ::std::vec!["post.view".to_owned()],
-                retrieve: ::std::vec!["post.view".to_owned()],
-                create: ::std::vec!["post.add".to_owned()],
-                update: ::std::vec!["post.change".to_owned()],
-                destroy: ::std::vec!["post.delete".to_owned()],
-            })
+            .permissions(
+                <::rustango::__rt::viewset::ViewSetPerms as ::core::default::Default>::default()
+                    .with_list(::std::vec!["post.view".to_owned()])
+                    .with_retrieve(::std::vec!["post.view".to_owned()])
+                    .with_create(::std::vec!["post.add".to_owned()])
+                    .with_update(::std::vec!["post.change".to_owned()])
+                    .with_destroy(::std::vec!["post.delete".to_owned()]),
+            )
             .serializer::<PostSerializer>()
             .router(prefix, pool.into())
     }
