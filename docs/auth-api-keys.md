@@ -134,15 +134,16 @@ returns the **plaintext token once**. On the prod tier it fails when
 `RUSTANGO_SESSION_SECRET` is unset:
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Issue a non-expiring key for user 42, labelled "ci-key".
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // Or with an expiry:
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 From the command line, the `manage` CLI wraps the same call. It creates the

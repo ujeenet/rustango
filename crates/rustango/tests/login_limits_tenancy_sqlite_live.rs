@@ -1212,9 +1212,14 @@ async fn api_key_failures_are_limited_per_ip() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     let uid = env.user(&unique("key")).await;
-    let good = rustango::tenancy::auth_backends::create_api_key(uid, "t", None, &env.tenant)
-        .await
-        .unwrap();
+    let good = rustango::tenancy::auth_backends::create_api_key(
+        rustango::auth::permissions::UserId::new(uid),
+        "t",
+        None,
+        &env.tenant,
+    )
+    .await
+    .unwrap();
     let ip = next_ip();
     for _ in 0..(IP_LIMIT * 2) {
         assert_eq!(env.api_key(&ip, &good).await.status(), StatusCode::OK);
@@ -1229,12 +1234,17 @@ async fn api_key_failures_are_limited_per_ip() {
 /// #2250 — keys whose random prefixes collide each still authenticate.
 #[tokio::test]
 async fn api_keys_sharing_a_prefix_each_authenticate() {
+    use rustango::auth::permissions::UserId;
     use rustango::tenancy::auth_backends::{create_api_key, ApiKey};
     let _g = SUITE.lock().await;
     let env = boot().await;
     let uid = env.user(&unique("pfx")).await;
-    let first = create_api_key(uid, "a", None, &env.tenant).await.unwrap();
-    let second = create_api_key(uid, "b", None, &env.tenant).await.unwrap();
+    let first = create_api_key(UserId::new(uid), "a", None, &env.tenant)
+        .await
+        .unwrap();
+    let second = create_api_key(UserId::new(uid), "b", None, &env.tenant)
+        .await
+        .unwrap();
     let (prefix, _) = first.split_once('.').unwrap();
     let (old, secret) = second.split_once('.').unwrap();
     let mut row = ApiKey::objects()
@@ -1266,10 +1276,14 @@ async fn an_expired_api_key_costs_a_verify_like_an_unknown_one() {
     let env = boot().await;
     let uid = env.user(&unique("exp")).await;
     let past = chrono::Utc::now() - chrono::Duration::hours(1);
-    let expired =
-        rustango::tenancy::auth_backends::create_api_key(uid, "t", Some(past), &env.tenant)
-            .await
-            .unwrap();
+    let expired = rustango::tenancy::auth_backends::create_api_key(
+        rustango::auth::permissions::UserId::new(uid),
+        "t",
+        Some(past),
+        &env.tenant,
+    )
+    .await
+    .unwrap();
     let r = env.api_key(&next_ip(), &expired).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 

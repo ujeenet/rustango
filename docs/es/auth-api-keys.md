@@ -136,15 +136,16 @@ el **token en texto claro una sola vez**. En el tier prod falla cuando
 `RUSTANGO_SESSION_SECRET` no está definido:
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Emitir una clave sin expiración para el usuario 42, etiquetada "ci-key".
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // O con una expiración:
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 Desde la línea de comandos, la CLI `manage` envuelve la misma llamada. Crea la

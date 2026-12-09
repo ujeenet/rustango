@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
+use rustango::auth::permissions::UserId;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
@@ -87,7 +88,9 @@ async fn ok(pool: &Pool, token: &str) -> bool {
 async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "hmac")).await;
-    let token = create_api_key(uid, "t", None, pool).await.unwrap();
+    let token = create_api_key(UserId::new(uid), "t", None, pool)
+        .await
+        .unwrap();
     let (prefix, _) = token.split_once('.').unwrap();
     assert!(
         row(pool, prefix).await.key_hash.starts_with(MAC),
@@ -194,7 +197,9 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
 async fn parallel_calls_from_one_ip_all_pass(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "parallel")).await;
-    let token = create_api_key(uid, "t", None, pool).await.unwrap();
+    let token = create_api_key(UserId::new(uid), "t", None, pool)
+        .await
+        .unwrap();
     let addr: std::net::SocketAddr = "10.63.0.1:1".parse().unwrap();
     let n = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize + 5;
     let runs = (0..n).map(|_| {

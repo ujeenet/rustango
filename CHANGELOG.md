@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.
 - The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
 
 ## [0.90.0] — 2026-12-05

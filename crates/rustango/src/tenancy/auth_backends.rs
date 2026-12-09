@@ -688,7 +688,7 @@ async fn upgrade_api_key(pool: &Pool, key: &ApiKey, mac: &str) {
 /// # Errors
 /// Driver errors.
 pub async fn create_api_key(
-    user_id: i64,
+    user_id: crate::auth::permissions::UserId,
     label: &str,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pool: &Pool,
@@ -699,7 +699,7 @@ pub async fn create_api_key(
 /// [`create_api_key`] with the MAC key given, so the CLI can pass a loaded one.
 pub(crate) async fn create_api_key_signed(
     mac_key: &crate::auth::signed_cookie::SessionSecret,
-    user_id: i64,
+    user_id: crate::auth::permissions::UserId,
     label: &str,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pool: &Pool,
@@ -723,7 +723,7 @@ pub(crate) async fn create_api_key_signed(
 
     let mut key = ApiKey {
         id: Auto::default(),
-        user_id,
+        user_id: user_id.get(),
         key_prefix: prefix.clone(),
         key_hash: hash,
         label: label.to_owned(),
@@ -1317,7 +1317,7 @@ mod tests {
         crate::testkit::create_tables_for::<ApiKey>(&pool)
             .await
             .unwrap();
-        let token = create_api_key(*user.id.get().unwrap(), "t", None, &pool)
+        let token = create_api_key(user.user_id().unwrap(), "t", None, &pool)
             .await
             .unwrap();
         let (prefix, _) = token.split_once('.').unwrap();
@@ -1479,7 +1479,7 @@ mod tests {
         crate::testkit::create_tables_for::<ApiKey>(&pool)
             .await
             .unwrap();
-        let token = create_api_key(*user.id.get().unwrap(), "t", None, &pool)
+        let token = create_api_key(user.user_id().unwrap(), "t", None, &pool)
             .await
             .unwrap();
         let call = |token: String| {

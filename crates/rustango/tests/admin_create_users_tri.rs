@@ -417,9 +417,14 @@ async fn api_key_owner_is_superuser_only(pool: &Pool) {
     create_user(pool, &owner, "pw-2520-owner-a").await;
     create_user(pool, &other, "pw-2520-owner-b").await;
     let (owner_pk, other_pk) = (user_pk(pool, &owner).await, user_pk(pool, &other).await);
-    rustango::tenancy::create_api_key(owner_pk, "k2520", None, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::create_api_key(
+        rustango::auth::permissions::UserId::new(owner_pk),
+        "k2520",
+        None,
+        pool,
+    )
+    .await
+    .unwrap();
     let key_of = |uid: i64| async move {
         ApiKey::objects()
             .where_(ApiKey::user_id.eq(uid))

@@ -253,9 +253,14 @@ async fn api_key_backend_authenticates_bearer() {
     let _g = lock().lock().await;
     let (pool, alice_id) = setup().await;
     // Issue a key for alice — the plaintext token is returned once.
-    let token = create_api_key(alice_id, "ci-key", None, &pool)
-        .await
-        .expect("create_api_key");
+    let token = create_api_key(
+        rustango::auth::permissions::UserId::new(alice_id),
+        "ci-key",
+        None,
+        &pool,
+    )
+    .await
+    .expect("create_api_key");
     let app = app();
     let _keep = pool;
 
