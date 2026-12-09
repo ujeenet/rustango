@@ -30,6 +30,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `check --deploy` collation advice says the pool's `utf8mb4_unicode_ci` connection collation only types literals and the database default decides `=` and `unique`; the MySQL docs say so too.
 - A SQLite pool that times out opening its file is diagnosed as a busy or locked file (naming `database.pool_acquire_timeout_secs`), not "nothing is listening".
 - `JwtLifecycle` tokens carry `iat`, so `JwtBackend` ends them on logout-all and on a password change; a token with no `iat` is refused everywhere.
+- The tenancy `runserver` picks the registry's backend from the URL scheme, like every other tenancy command; with `postgres` on (a default feature) it opened a SQLite or MySQL registry as Postgres.
 - `RESERVED_CLAIM_NAMES` covers every claim a verifier trusts (`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`); an app payload using one is refused at issue time.
 
 ## [0.90.0] — 2026-12-05
