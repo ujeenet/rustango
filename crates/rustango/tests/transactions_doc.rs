@@ -233,7 +233,7 @@ async fn atomic_with_on_sqlite() -> Result<(), BoxError> {
         .unwrap_err();
     assert!(matches!(
         err,
-        ExecError::Sql(SqlError::OperatorNotSupportedInDialect { .. })
+        ExecError::Sql(SqlError::FeatureNotSupportedInDialect { .. })
     ));
     assert!(err.to_string().contains("set_config"), "{err}");
 

@@ -4,7 +4,7 @@
 //! `RETURNING`.
 //!
 //! An operator with no MySQL translation gets
-//! [`SqlError::OperatorNotSupportedInDialect`] from the writers.
+//! [`SqlError::OpNotSupportedInDialect`] from the writers.
 
 use std::borrow::Cow;
 
@@ -2364,8 +2364,8 @@ mod tests {
         let err = MySql.compile_insert(&q).unwrap_err();
         assert!(matches!(
             err,
-            SqlError::OperatorNotSupportedInDialect {
-                op: "RETURNING",
+            SqlError::FeatureNotSupportedInDialect {
+                feature: "RETURNING",
                 dialect: "mysql"
             }
         ));

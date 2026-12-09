@@ -142,6 +142,21 @@ pub enum MigrateError {
         /// What the server reports as its version.
         server: String,
     },
+
+    /// An engine v2 file or project refused, with its stable code.
+    #[error("{code}: {at}: {msg}")]
+    #[non_exhaustive]
+    V2 {
+        code: super::v2::Code,
+        /// The file and JSON pointer, or `project`.
+        at: String,
+        msg: String,
+    },
+
+    /// A planned stop (shutdown signal, `--max-duration`, a batch cap);
+    /// the next run resumes.
+    #[error("{}: {}", super::v2::run::STOPPED, .0)]
+    Stopped(String),
 }
 crate::sql::from_driver!(MigrateError, Driver);
 

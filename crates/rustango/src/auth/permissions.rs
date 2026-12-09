@@ -495,8 +495,7 @@ pub async fn has_perm_pool(
             crate::sql::RowRef::Sqlite(r) => decode_has_perm_sq_row(r),
         })
     })
-    .await
-    .map_err(exec_to_sqlx)?;
+    .await?;
     let (is_super, explicit_grant, via_role, user_active) =
         rows.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
     if is_super {
@@ -513,15 +512,6 @@ pub async fn has_perm_pool(
         return Ok(granted);
     }
     Ok(via_role)
-}
-
-/// These functions return driver errors; a refusal such as `NestedAtomic`
-/// travels as its message.
-fn exec_to_sqlx(e: crate::sql::ExecError) -> sqlx::Error {
-    match e {
-        crate::sql::ExecError::Driver(err) => err,
-        other => sqlx::Error::Protocol(other.to_string()),
-    }
 }
 
 // ------------------------------------------------------------------ Role management (ORM-backed)
@@ -985,11 +975,7 @@ pub(crate) async fn permissions_of_active_user(
         ],
         pool,
     )
-    .await
-    .map_err(|e| match e {
-        crate::sql::ExecError::Driver(err) => err,
-        other => sqlx::Error::Protocol(format!("{other}")),
-    })?;
+    .await?;
     Ok(rows.into_iter().map(|(codename,)| codename).collect())
 }
 

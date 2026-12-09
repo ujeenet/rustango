@@ -1518,6 +1518,9 @@ async fn redeem_impersonation_handoff(
         return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
     }
     if let Err(e) = cfg.jti.mark_used(&payload.jti, payload.exp).await {
+        if e == super::impersonation_handoff::HandoffError::StoreUnavailable {
+            return (StatusCode::SERVICE_UNAVAILABLE, "try again").into_response();
+        }
         tracing::warn!(
             target: "rustango::tenancy::admin",
             slug = %org.slug,

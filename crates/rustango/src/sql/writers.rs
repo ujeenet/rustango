@@ -8,7 +8,7 @@
 //! Syntax with no portable form — `ILIKE`, `IS DISTINCT FROM`, the
 //! JSONB operators — is gated on [`Dialect::supports_op`]. A dialect
 //! that says `false` gets a clear
-//! [`SqlError::OperatorNotSupportedInDialect`] instead of wrong SQL.
+//! [`SqlError::OpNotSupportedInDialect`] instead of wrong SQL.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -2029,7 +2029,7 @@ fn format_bare_aggregate(b: &Sql<'_>, expr: &AggregateExpr) -> Result<String, Sq
         | AggregateExpr::Variance(col)
         | AggregateExpr::VariancePop(col) => {
             if b.d.kind() == DialectKind::Sqlite {
-                return Err(SqlError::AggregateNotSupported {
+                return Err(SqlError::AggregateNotSupportedInDialect {
                     aggregate: stddev_variance_name(expr),
                     dialect: b.d.name(),
                 });
@@ -6025,7 +6025,7 @@ fn require_op(d: &dyn Dialect, op: Op) -> Result<(), SqlError> {
     if d.supports_op(op) {
         Ok(())
     } else {
-        Err(SqlError::OperatorNotSupportedInDialect {
+        Err(SqlError::OpNotSupportedInDialect {
             op: op_label(op),
             dialect: d.name(),
         })
@@ -6193,8 +6193,8 @@ fn write_returning(b: &mut Sql<'_>, returning: &[&'static str]) -> Result<(), Sq
         // Error rather than emit SQL the backend rejects. Only the
         // executor knows whether a `LAST_INSERT_ID()` fallback fits,
         // so it catches this and decides.
-        return Err(SqlError::OperatorNotSupportedInDialect {
-            op: "RETURNING",
+        return Err(SqlError::FeatureNotSupportedInDialect {
+            feature: "RETURNING",
             dialect: b.d.name(),
         });
     }

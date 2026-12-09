@@ -47,11 +47,13 @@ mod render_live_tests;
 #[cfg(test)]
 mod render_tests;
 
-/// Why a v2 file or project does not load. Each code is stable: docs and
-/// `allow` entries name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a v2 file or project does not load, as [`MigrateError::V2`] carries
+/// it. Each code is stable: docs and `allow` entries name it.
+///
+/// [`MigrateError::V2`]: crate::migrate::MigrateError::V2
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub(crate) enum Code {
+pub enum Code {
     /// A replayed op does not match state, or a precondition fails.
     State,
     /// Not a valid v2 file: bad JSON, an unknown or missing key, a bad value.
@@ -128,7 +130,9 @@ pub(crate) enum Code {
 }
 
 impl Code {
-    pub(crate) const fn as_str(self) -> &'static str {
+    /// The stable `MV2-E…` code.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::State => "MV2-E001",
             Self::File => "MV2-E002",
@@ -166,6 +170,22 @@ impl Code {
             Self::FrameworkTable => "MV2-E034",
             Self::FkType => "MV2-E3780",
             Self::CheckColumn => "MV2-E3959",
+        }
+    }
+}
+
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<LoadError> for crate::migrate::MigrateError {
+    fn from(e: LoadError) -> Self {
+        Self::V2 {
+            code: e.code,
+            at: e.at,
+            msg: e.msg,
         }
     }
 }

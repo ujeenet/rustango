@@ -11,6 +11,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle::issue_pair_for_tenant` / `issue_access_for_tenant` mint tokens bound to a tenant's slug and org id, now that apps cannot set those claims.
 - Constructors for the structs that became `#[non_exhaustive]`: `Operator::new`, `OrgHost::new`, `TenantDatabase::new`, `UsedJti::new`, `SharedSsoProvider::new`, `SchemaSnapshot::new`, `IndexSnapshot::new`, `Join::inner` / `left` / `new`, `WindowFrame::rows` / `range` / `new`, `PageInfo::new`, `NormalizedUser::new`, `TokenResponse::new`, the OpenAPI `Info` / `Server` / `Tag` / `License` / `MediaType` / `Header` constructors, and the other query IR structs' `new`.
 - `migrate::Builder::fake_initial(bool)` and `Builder::migrate_with_progress`, so the builder covers every v1 runner permutation.
+- `MigrateError::V2 { code, .. }` with a public `migrate::v2::Code`, and `MigrateError::Stopped`, so a caller can branch on an MV2 code or a resumable stop.
+- `JtiStoreError`: `JtiStore` methods return `Result`, so a store outage refuses tokens by type.
+- `TenancyError::{SchemaModeUnsupported, MissingDatabaseUrl, BackendMismatch, BadOrgRow}` and `SqlError::FeatureNotSupportedInDialect`.
+- Constructors for `TenantContext`, `DatabaseTenantContext`, `WebhookState`, `PendingEntry`, `ConflictClause::do_update` and the agent models.
 
 ### Changed
 
@@ -18,6 +22,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
 - Before the 1.0 freeze, more public structs and every struct variant of the error and migration-event enums are `#[non_exhaustive]`; the M2M managers' fields are private. UPGRADING lists each type and its constructor.
 - Engine v1 internals, the per-ledger migrate functions, the internal `Dialect` methods and the derive plumbing in `rustango::sql` are `#[doc(hidden)]`, outside the semver promise. `auth::passkey::verify` is hidden too. `TenantPoolInvalidator` and `TenantProvisioner` are sealed; `OrgGeneration` is crate-private.
+- `PoolError::Connect` carries the `ConnectDiagnosis`; the permission API passes `ExecError` through instead of a text-only driver error. The duplicate `SqlError` variants are merged and the dead one removed.
+- The tenancy context and agent types, `PendingEntry`, `ProvisionPayload` and the `QueryError` / `ConflictClause::DoUpdate` struct variants are `#[non_exhaustive]`.
+- Docs name `ExecError::is_not_found()` as the stable "no row" check.
 - Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
 
 ### Removed

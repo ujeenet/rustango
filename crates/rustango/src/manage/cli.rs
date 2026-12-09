@@ -76,10 +76,7 @@ async fn boot_migrate_v2(
     }
     // A stopped run never opens the gate; the process exits non-zero.
     match report.stopped {
-        Some(why) => Err(crate::migrate::MigrateError::Validation(format!(
-            "{}: {why}",
-            crate::migrate::v2::run::STOPPED
-        ))),
+        Some(why) => Err(crate::migrate::MigrateError::Stopped(why)),
         None => Ok(()),
     }
 }
@@ -3010,6 +3007,10 @@ mod tests {
         assert!(
             e.to_string().starts_with(crate::migrate::v2::run::STOPPED),
             "{e}"
+        );
+        assert!(
+            matches!(e, crate::migrate::MigrateError::Stopped(_)),
+            "{e:?}"
         );
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)

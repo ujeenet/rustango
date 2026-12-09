@@ -27,6 +27,7 @@ These parts can change in a minor release:
 - **Driver escape hatches**: every item whose signature names a sqlx type — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, the `Pool` variants, `Pool::connect_postgres` and friends, `PoolConn::conn` / `PoolTx::conn`. They hand you the driver's own types, so they follow the driver's versions (see below).
 - **Features starting with `_`**, such as `_axum` or `_tera`. These are internal plumbing; turn on the public feature instead.
 - **Exact text** of error messages, log lines, admin HTML and default templates. Match on error variants, not on their text.
+- **Which driver error a "no row" is.** Check `ExecError::is_not_found()`, the stable test; the `sqlx::Error::RowNotFound` it wraps follows the driver.
 - **The SQL Rustango emits.** Results stay the same; the exact statements may change.
 - **Default values that are security limits** (timeouts, size caps, rate limits) may get stricter in a minor if a security fix needs it. The change is listed in the CHANGELOG.
 

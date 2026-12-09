@@ -22,7 +22,7 @@ async fn setup(url: &str) -> Pool {
     let store = DbJtiStore::new(pool.clone());
     let exp = chrono::Utc::now().timestamp() + 3600;
     for i in 0..ROWS {
-        assert!(store.mark_used(&format!("spent-{i}"), exp).await);
+        assert!(store.mark_used(&format!("spent-{i}"), exp).await.unwrap());
     }
     pool
 }
@@ -37,16 +37,16 @@ fn bench_backend(c: &mut Criterion, name: &str, url: &str) {
     let cached = DbJtiStore::new(pool.clone()).with_spent_cache(1024);
     let mut g = c.benchmark_group(name);
     g.bench_function("is_used_live_token", |b| {
-        b.iter(|| assert!(!rt.block_on(plain.is_used("live-token"))));
+        b.iter(|| assert!(!rt.block_on(plain.is_used("live-token")).unwrap()));
     });
     g.bench_function("is_used_revoked", |b| {
-        b.iter(|| assert!(rt.block_on(plain.is_used("spent-42"))));
+        b.iter(|| assert!(rt.block_on(plain.is_used("spent-42")).unwrap()));
     });
     g.bench_function("cached_is_used_live_token", |b| {
-        b.iter(|| assert!(!rt.block_on(cached.is_used("live-token"))));
+        b.iter(|| assert!(!rt.block_on(cached.is_used("live-token")).unwrap()));
     });
     g.bench_function("cached_is_used_revoked", |b| {
-        b.iter(|| assert!(rt.block_on(cached.is_used("spent-42"))));
+        b.iter(|| assert!(rt.block_on(cached.is_used("spent-42")).unwrap()));
     });
     g.bench_function("query_exists", |b| {
         b.iter(|| {

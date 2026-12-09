@@ -1030,7 +1030,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// `true` if this dialect can write `op` as SQL. Return `false`
     /// for an operator with no equivalent; the writer then reports
-    /// [`SqlError::OperatorNotSupportedInDialect`].
+    /// [`SqlError::OpNotSupportedInDialect`].
     #[doc(hidden)]
     fn supports_op(&self, op: Op) -> bool {
         let _ = op;

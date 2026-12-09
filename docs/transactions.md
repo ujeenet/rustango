@@ -276,7 +276,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   name given twice keeps the last value. The value is bound. The name must be dotted
   (`prefix.name`) with every part a plain identifier, so `search_path` or
   `role` return `ExecError::InvalidTxSetting`. On MySQL and SQLite, settings
-  return `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)` before the
+  return `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)` before the
   block begins.
 - **Nested blocks** cannot change these: `atomic_with` with options inside a
   block on the same pool returns `ExecError::InAtomic`.

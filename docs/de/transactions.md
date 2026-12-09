@@ -291,7 +291,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   Wert wird gebunden. Der Name muss Punkte enthalten (`prefix.name`) und jeder
   Teil ein schlichter Bezeichner sein, also liefern `search_path` oder `role`
   `ExecError::InvalidTxSetting`. Auf MySQL und SQLite liefern Einstellungen
-  `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)`, bevor der Block
+  `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)`, bevor der Block
   beginnt.
 - **Verschachtelte Blöcke** können das nicht ändern: `atomic_with` mit Optionen
   in einem Block auf demselben Pool liefert `ExecError::InAtomic`.

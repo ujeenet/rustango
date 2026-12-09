@@ -73,6 +73,40 @@ pub enum TenancyError {
     /// applies them (8.3). Answer 503.
     #[error("tenant `{slug}` is in maintenance: its migrations must be run")]
     Maintenance { slug: String },
+
+    /// A schema-mode tenant where only database mode works: a non-Postgres
+    /// backend, or a database-mode-only API such as `DatabasePools`.
+    #[error(
+        "tenancy validation: org `{slug}` is schema-mode, which this path does not serve \
+         (schema mode needs Postgres and the scoped pool); use `storage_mode = 'database'` \
+         with its own `database_url`"
+    )]
+    #[non_exhaustive]
+    SchemaModeUnsupported { slug: String },
+
+    /// A tenant whose pool needs a `database_url` and has none.
+    #[error(
+        "tenancy validation: org `{slug}` has no `database_url`; a database-mode tenant needs \
+         one (or `DatabasePools::with_url_template`)"
+    )]
+    #[non_exhaustive]
+    MissingDatabaseUrl { slug: String },
+
+    /// The tenant's `backend_kind` is not the backend this process serves.
+    #[error(
+        "tenancy validation: org `{slug}` is configured for backend `{org}` but this process \
+         serves `{serving}`; route it through the matching server instance"
+    )]
+    #[non_exhaustive]
+    BackendMismatch {
+        slug: String,
+        org: crate::core::tenant::BackendKind,
+        serving: crate::core::tenant::BackendKind,
+    },
+
+    /// A registry row whose stored storage mode or backend no variant reads.
+    #[error("tenancy validation: {0}")]
+    BadOrgRow(crate::core::tenant::BadOrgRow),
 }
 crate::sql::from_driver!(TenancyError, Driver);
 
@@ -117,9 +151,27 @@ impl TenancyError {
     /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
     pub(crate) fn user_facing(&self) -> Option<String> {
         match self {
-            // The variant's prefix is for logs, not for the operator.
-            Self::Validation(m) => Some(m.clone()),
             Self::Busy | Self::PoolBusy => Some(self.to_string()),
+            _ => self.refusal(),
+        }
+    }
+
+    /// A refused request's text without the variant's log prefix: `Validation`
+    /// and the typed conditions, which name no secret.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Validation(m) => Some(m.clone()),
+            Self::SchemaModeUnsupported { .. }
+            | Self::MissingDatabaseUrl { .. }
+            | Self::BackendMismatch { .. }
+            | Self::BadOrgRow(_) => {
+                let text = self.to_string();
+                Some(
+                    text.strip_prefix("tenancy validation: ")
+                        .unwrap_or(&text)
+                        .to_owned(),
+                )
+            }
             _ => None,
         }
     }
@@ -127,7 +179,7 @@ impl TenancyError {
 
 impl From<crate::core::tenant::BadOrgRow> for TenancyError {
     fn from(row: crate::core::tenant::BadOrgRow) -> Self {
-        Self::Validation(row.to_string())
+        Self::BadOrgRow(row)
     }
 }
 

@@ -679,11 +679,8 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
     if org.storage_mode == StorageMode::Schema {
         let pg_pools = (pools as &dyn std::any::Any)
             .downcast_ref::<TenantPools<sqlx::Postgres>>()
-            .ok_or_else(|| {
-                TenancyError::Validation(format!(
-                    "org `{}` is schema-mode but the registry is not Postgres",
-                    org.slug
-                ))
+            .ok_or_else(|| TenancyError::SchemaModeUnsupported {
+                slug: org.slug.clone(),
             })?;
         return run_for_one_tenant(pg_pools, org, &project, &chain, registry_url, observer).await;
     }
@@ -792,11 +789,9 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
 ) -> Result<Vec<Migration>, TenancyError> {
     let mode = org.storage_mode;
     if !matches!(mode, StorageMode::Database) {
-        return Err(TenancyError::Validation(format!(
-            "org `{}` is schema-mode but migrate_tenants_db only handles \
-             database-mode tenants (schema-mode is PG-only by language)",
-            org.slug,
-        )));
+        return Err(TenancyError::SchemaModeUnsupported {
+            slug: org.slug.clone(),
+        });
     }
     // Get a tenant-scoped Pool enum (no SET search_path needed for
     // database-mode), apply migrations through `migrate_pool`, then
