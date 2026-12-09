@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- `migrate::migrate_embedded_v2(pool, folders)` takes a slice of folders and returns `EmbeddedReport` (was one folder and `Vec<String>`): write `migrate_embedded_v2(&pool, &[EMBEDDED])` and read `report.applied`. It now runs the framework system chain first.
 - `admin::Builder::build()` and `admin::router()` panic when a model's `fieldsets` leave out a NOT NULL column with no default (a natural primary key included). Add the column to a fieldset, give it a default, make it nullable, or mark the table `read_only`.
 
 ## 0.90.0

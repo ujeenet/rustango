@@ -675,7 +675,7 @@ async fn run_system(pool: &Pool, run_id: &str, opts: &Options) -> Result<Vec<Str
 /// head, unowned tables), a failed unit, or a lost lock.
 pub(crate) async fn migrate(pool: &Pool, dir: &Path, opts: &Options) -> Result<Report, RunError> {
     let project = load_project(dir)?;
-    Box::pin(migrate_project(pool, &project, true, opts)).await
+    Box::pin(migrate_project(pool, &project, opts)).await
 }
 
 /// [`migrate`] over a project loaded once, as a fleet run does.
@@ -689,27 +689,25 @@ pub(crate) async fn migrate_loaded(
     opts: &Options,
 ) -> Result<Report, RunError> {
     // Boxed: a fleet nests it deep, past a debug test thread's 2 MiB stack.
-    Box::pin(migrate_project(pool, project, true, opts)).await
+    Box::pin(migrate_project(pool, project, opts)).await
 }
 
-/// [`migrate`] for `embed_migrations!` entries: no system chain, as engine
-/// v1's embedded runner.
+/// [`migrate`] for `embed_migrations!` folders, one per app.
 ///
 /// # Errors
 /// As [`migrate`], and an engine v1 entry.
 pub(crate) async fn migrate_embedded(
     pool: &Pool,
-    entries: &[(&str, &str)],
+    folders: &[&[(&str, &str)]],
     opts: &Options,
 ) -> Result<Report, RunError> {
-    let project = super::load::load_embedded(entries)?;
-    Box::pin(migrate_project(pool, &project, false, opts)).await
+    let project = super::load::load_embedded(folders)?;
+    Box::pin(migrate_project(pool, &project, opts)).await
 }
 
 async fn migrate_project(
     pool: &Pool,
     project: &Project,
-    with_system: bool,
     opts: &Options,
 ) -> Result<Report, RunError> {
     super::step::refuse_duplicates().map_err(|e| refused(Code::Unresolved, "data steps", e))?;
@@ -778,7 +776,7 @@ async fn migrate_project(
             let work = Box::pin(async {
                 // The framework's system apps first, on their own ledger (design
                 // item 23): the project's ledger never holds them.
-                let system = if with_system && own {
+                let system = if own {
                     run_system(pool, &run_id, opts).await?
                 } else {
                     Vec::new()
@@ -899,7 +897,7 @@ async fn migrate_project(
                 plan: None,
                 ..opts.clone()
             };
-            let rep = Box::pin(migrate_project(&other, project, false, &one)).await?;
+            let rep = Box::pin(migrate_project(&other, project, &one)).await?;
             applied.extend(rep.applied);
             planned.extend(rep.planned);
             warnings.extend(rep.warnings);

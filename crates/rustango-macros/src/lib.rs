@@ -209,22 +209,25 @@ pub fn derive_serializer(input: TokenStream) -> TokenStream {
 /// at compile time. Returns a `&'static [(&'static str, &'static str)]`
 /// of `(name, json_content)` pairs, lex-sorted by file stem.
 ///
-/// Pair with `rustango::migrate::migrate_embedded` at runtime — same
-/// behaviour as `migrate(pool, dir)` but with no filesystem access.
-/// The path is interpreted relative to the user's `CARGO_MANIFEST_DIR`
-/// (i.e. the crate that invokes the macro). Default is
-/// `"./migrations"` if no argument is supplied.
+/// Engine v2 projects apply them with `rustango::migrate::migrate_embedded_v2`,
+/// one macro call per app folder; engine v1 folders with
+/// `rustango::migrate::migrate_embedded_pool`. Both run with no
+/// filesystem access. The path is relative to the invoking crate's
+/// `CARGO_MANIFEST_DIR`; the default is `"./migrations"`.
 ///
 /// ```ignore
-/// const EMBEDDED: &[(&str, &str)] = rustango::embed_migrations!();
-/// // or:
-/// const EMBEDDED: &[(&str, &str)] = rustango::embed_migrations!("./migrations");
-///
-/// rustango::migrate::migrate_embedded(&pool, EMBEDDED).await?;
+/// // engine v2: the system chain, then every app folder
+/// rustango::migrate::migrate_embedded_v2(&pool, &[
+///     rustango::embed_migrations!("migrations"),
+///     rustango::embed_migrations!("blog/migrations"),
+/// ]).await?;
+/// // engine v1
+/// rustango::migrate::migrate_embedded_pool(&pool, rustango::embed_migrations!()).await?;
 /// ```
 ///
-/// **Compile-time guarantees** (rustango v0.4+, slice 5): every JSON
-/// file's `name` field must equal its file stem, every `prev`
+/// **Compile-time guarantees**: an engine v2 file's `id` must equal its
+/// file stem and its `parents` must be in the same folder. An engine v1
+/// file's `name` must equal its file stem, every `prev`
 /// reference must point to another migration in the same directory,
 /// and the JSON must parse. A broken chain — orphan `prev`, missing
 /// predecessor, malformed file — fails at macro-expansion time with

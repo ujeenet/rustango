@@ -405,7 +405,8 @@ pub mod prelude {
 
 /// Bake every migration file in a directory into the binary at
 /// compile time, for shipping a single-binary distribution. Pair
-/// with [`migrate::migrate_embedded_pool`].
+/// with [`migrate::migrate_embedded_v2`] (engine v2, one call per app
+/// folder) or [`migrate::migrate_embedded_pool`] (engine v1).
 ///
 /// A directory that does not exist still builds, with a `deprecated`
 /// warning naming it:
