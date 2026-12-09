@@ -57,32 +57,24 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "011539ad", "// 1. HTTP query string (set via ViewSet filter_fields)"),
     ("orm.md", "c999eb79", "use axum::Router;"),
     ("orm.md", "15f99a0f", "post.soft_delete(&pool).await?;        // sets deleted_at = NOW()"),
-    ("orm.md", "160884cc", "use rustango::core::aggregates::max;"),
     ("orm.md", "205fa8f4", "let mut tx = rustango::sql::transaction_pool(&pool).await?;"),
-    ("orm.md", "7ccaa3ab", "rustango::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days"),
     ("orm.md", "271016ec", "concat([F(\"first\").into(), \" \".into(), F(\"last\").into()])"),
     ("orm.md", "291ebd0a", "use rustango::core::aggregates::{count_all, sum};"),
-    ("orm.md", "2b22a706", "use rustango::core::F;"),
-    ("orm.md", "2e031647", "let mut post = Post::objects().find_or_fail(1, &pool).await?;"),
     ("orm.md", "35a7271f", "Post::objects().where_(Post::view_count.gt(100)).fetch(&pool).await?;"),
     ("orm.md", "3b596b1c", "#[derive(Model)]"),
     ("orm.md", "3daac75f", "// Writer A — flips title."),
-    ("orm.md", "4a77e5c5", "use rustango::sql::CounterPool as _;"),
     ("orm.md", "510a8b3d", "// Canonical \"claim next available row\" pattern. Worker A grabs the"),
     ("orm.md", "2418bde3", "use rustango::tenancy::extractors::Tenant;"),
     ("orm.md", "56c98699", "// Upsert on the PK — INSERT, or UPDATE every non-PK column if the"),
     ("orm.md", "5874077e", "#[rustango("),
     ("orm.md", "5d2abf75", "let author_posts = author.post_set(&pool).await?;"),
-    ("orm.md", "63ee9b70", "use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};"),
     ("orm.md", "6de0b562", "// Outer .order_by() / .limit() / .offset() / .select_for_update()"),
-    ("orm.md", "7b36c432", "// ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title"),
     ("orm.md", "7ceb5218", "let tag_ids: Vec<i64> = post.tags_m2m().all(&pool).await?;"),
     ("orm.md", "83077892", "// Bulk INSERT — rows FIRST (a `&mut [Self]`), executor/pool second."),
     ("orm.md", "447a7d9d", "use rustango::orm::audit::{with_source, AuditSource};"),
     ("orm.md", "861e148c", "use rustango::core::{Expr, Op, SqlValue, WhereExpr};"),
     ("orm.md", "a0231746", "use sqlx::sqlite::SqliteConnectOptions;"),
     ("orm.md", "aee99193", "use rustango::core::{Op, SqlValue};"),
-    ("orm.md", "b3141bbc", "use rustango::core::funcs::{"),
     ("orm.md", "c2aca856", "use rustango::core::Column as _;"),
     ("orm.md", "ceb8de63", "post.save_partial_typed((Post::title, Post::slug), &pool).await?;"),
     ("orm.md", "d91565ef", "let posts = Post::objects()"),
@@ -91,7 +83,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 72;
+const KNOWN_FAILING_MAX: usize = 64;
 
 struct Page {
     name: &'static str,

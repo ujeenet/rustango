@@ -545,6 +545,7 @@ The classic counter bug — fetch a row, bump a field, save — loses updates wh
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let post_id: i64 = 42;
 Post::objects()
     .eq("id", post_id)
     .update()
@@ -592,6 +593,7 @@ use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let id: i64 = 42;
 // Normalize on write.
 User::objects()
     .eq("id", id)
@@ -669,6 +671,7 @@ use rustango::core::funcs::{
 };
 use rustango::core::F;
 
+let id: i64 = 42;
 // 1. Stamp server-side current time on write.
 Post::objects()
     .eq("id", id)
@@ -1471,6 +1474,7 @@ On MySQL, `upsert` on a model whose key Rust fills (`default_uuid_v7`) and which
 To upsert on an arbitrary unique key, use the bulk helper — it takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
 
 ```rust
+let post = Post::objects().find_or_fail(1, &pool).await?;
 // ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title
 Post::bulk_upsert(
     &[post],
@@ -1671,13 +1675,14 @@ Cleanup:
 ```rust
 rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
 rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+```
 
-// CLI
+```bash
 manage audit-cleanup --days 90
 manage audit-cleanup --keep-last 50 --tenant acme
 ```
 
-The `_pool` helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
+The helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
 
 ---
 
@@ -1730,17 +1735,19 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 A foreign key starts out holding just the related id (`Unloaded`), and you fetch the full related row only when you ask for it. `match` on the `ForeignKey` to handle both states, or call `.get(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
 
 ```rust
-let mut post = Post::objects().find_or_fail(1, &pool).await?;
+use rustango::sql::ForeignKey;
+
+let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 
 // FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// `{ pk, value }`; `value` is a `Box<Post>`.
+match &comment.post {
+    ForeignKey::Unloaded(pk) => println!("post id = {pk}"),
+    ForeignKey::Loaded { pk, value } => println!("post = {}", value.title),
 }
 
 // Force-load
-let author = post.author.get(&pool).await?;     // fetches if Unloaded
+let post = comment.post.get(&pool).await?;     // fetches if Unloaded
 ```
 
 `get` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction.
