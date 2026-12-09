@@ -1398,7 +1398,7 @@ fn viewset_template_tenant_threads_renamed_crate_root() {
         "rustango_orm",
     );
     assert!(body.contains("use rustango_orm::core::Model as _;"));
-    assert!(body.contains("use rustango_orm::viewset::ViewSet;"));
+    assert!(body.contains("use rustango_orm::api::viewset::ViewSet;"));
     assert!(!body.contains("use rustango::"));
 }
 
