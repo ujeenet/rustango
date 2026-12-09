@@ -40,6 +40,9 @@ impl OrgResolver for FixedResolver {
 
 struct Env {
     ctx: Arc<TenantContext<sqlx::Sqlite>>,
+    /// The same registry and tenant, on pools handed the registry as a
+    /// backend-erased pool, as a mixed-backend app builds them.
+    split_ctx: Arc<TenantContext<sqlx::Sqlite>>,
     tenant: Pool,
     _dir: tempfile::TempDir,
 }
@@ -77,6 +80,14 @@ async fn boot() -> Env {
         .await
         .expect("migrate framework");
     let secret = SessionSecret::from_bytes(b"non-default-backend-secret-32b!!".to_vec());
+    let split_ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::with_registry(
+            pools.registry_pool(),
+        )),
+        ChainResolver::new().push(FixedResolver(org.clone())),
+        secret.clone(),
+        secret.clone(),
+    ));
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
         pools,
         ChainResolver::new().push(FixedResolver(org)),
@@ -85,6 +96,7 @@ async fn boot() -> Env {
     ));
     Env {
         ctx,
+        split_ctx,
         tenant,
         _dir: dir,
     }
@@ -94,6 +106,12 @@ impl Env {
     /// `router` with the SQLite context injected, as `server::Builder` does.
     fn mount(&self, router: Router) -> Router {
         inject(router, self.ctx.clone())
+    }
+
+    /// `router` with the `with_registry` context injected.
+    #[cfg(feature = "mcp")]
+    fn mount_split(&self, router: Router) -> Router {
+        inject(router, self.split_ctx.clone())
     }
 }
 
@@ -161,6 +179,14 @@ async fn mcp_default_router_serves_a_non_default_backend() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     mcp_flow(&env, Env::mount, true).await;
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_tenant_router_serves_pools_on_an_erased_registry() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    mcp_flow(&env, Env::mount_split, false).await;
 }
 
 /// Token, OAuth, JSON-RPC and SSE all answer through `mount`'s context;
