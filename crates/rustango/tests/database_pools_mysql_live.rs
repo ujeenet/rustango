@@ -166,10 +166,13 @@ async fn rejects_schema_mode() {
     org.storage_mode = rustango::core::tenant::StorageMode::Schema;
 
     let err = pools.pool_for_org(&org).await.expect_err("should reject");
-    let msg = err.to_string();
+    assert!(err.to_string().contains("schema-mode"), "{err}");
     assert!(
-        msg.contains("database-mode") || msg.contains("Schema-mode"),
-        "error should explain database-mode-only, got: {msg}"
+        matches!(
+            err,
+            rustango::tenancy::TenancyError::SchemaModeUnsupported { .. }
+        ),
+        "{err:?}"
     );
 }
 

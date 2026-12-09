@@ -64,10 +64,14 @@ async fn tenant_pools_sqlite_rejects_schema_mode() {
 
     let err = pools.database_pool_for_org(&org).await;
     assert!(err.is_err(), "schema-mode on sqlite must be rejected");
-    let msg = format!("{:?}", err.unwrap_err());
+    let err = err.unwrap_err();
+    assert!(err.to_string().contains("schema-mode"), "{err}");
     assert!(
-        msg.contains("schema-mode") || msg.contains("schema"),
-        "error message should explain schema-mode is PG-only, got: {msg}",
+        matches!(
+            err,
+            rustango::tenancy::TenancyError::SchemaModeUnsupported { .. }
+        ),
+        "{err:?}"
     );
 }
 

@@ -148,13 +148,13 @@ async fn the_spent_cache_is_bounded(pool: &Pool) {
     );
 }
 
-/// A table that cannot be read counts every id as spent.
+/// A table that cannot be read is an error, which refuses the token.
 async fn a_missing_table_refuses_tokens(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_used_jti").await;
     let store = DbJtiStore::new(pool.clone());
-    assert!(store.is_used("a").await.unwrap());
-    assert!(!store.mark_used("a", now() + 60).await.unwrap());
-    assert!(store.any_used(&["a", "b"]).await.unwrap());
+    assert!(store.is_used("a").await.is_err());
+    assert!(store.mark_used("a", now() + 60).await.is_err());
+    assert!(store.any_used(&["a", "b"]).await.is_err());
 }
 
 /// A lifecycle access token checked by `JwtBackend` ends on logout-all

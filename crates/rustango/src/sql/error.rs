@@ -97,7 +97,8 @@ pub enum SqlError {
 
     /// A statement shape or setting this backend cannot run: `RETURNING`
     /// on MySQL, a multi-statement write on a raw executor, `set_config`.
-    #[error("{feature} is not supported by the `{dialect}` dialect")]
+    // Text kept from the operator variant it split from.
+    #[error("operator `{feature}` is not supported by the `{dialect}` dialect")]
     #[non_exhaustive]
     FeatureNotSupportedInDialect {
         feature: &'static str,
