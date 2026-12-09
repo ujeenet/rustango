@@ -141,15 +141,16 @@ liefert den **Klartext-Token einmalig**. Auf dem Prod-Tier schlägt es fehl,
 wenn `RUSTANGO_SESSION_SECRET` nicht gesetzt ist:
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Einen nicht ablaufenden Schlüssel für Benutzer 42 ausstellen, mit "ci-key" beschriftet.
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // Oder mit einem Ablauf:
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 Von der Kommandozeile aus umhüllt die `manage`-CLI denselben Aufruf. Sie legt

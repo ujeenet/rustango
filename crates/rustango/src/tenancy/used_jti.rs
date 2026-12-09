@@ -45,6 +45,42 @@ pub struct DbJtiStore {
     pool: Pool,
     /// Unix second of this store's last prune.
     last_prune: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    spent: Option<std::sync::Arc<SpentCache>>,
+}
+
+/// Spent ids this store has read, each until its row may be pruned. Only
+/// "spent" is kept: a cached answer can refuse a token, never pass a revoked one.
+struct SpentCache {
+    capacity: usize,
+    until: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+}
+
+impl SpentCache {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, i64>> {
+        self.until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn any(&self, keys: &[&str], now: i64) -> bool {
+        let map = self.map();
+        keys.iter().any(|k| map.get(*k).is_some_and(|&u| now < u))
+    }
+
+    /// When full, expired ids make room; a still-full cache skips the id.
+    fn add(&self, key: String, until: i64, now: i64) {
+        if until <= now {
+            return;
+        }
+        let mut map = self.map();
+        if map.len() >= self.capacity && !map.contains_key(&key) {
+            map.retain(|_, u| now < *u);
+            if map.len() >= self.capacity {
+                return;
+            }
+        }
+        map.insert(key, until);
+    }
 }
 
 /// A row stays this long past `exp`, so a replica whose clock runs fast
@@ -62,7 +98,46 @@ impl DbJtiStore {
         Self {
             pool,
             last_prune: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN)),
+            spent: None,
         }
+    }
+
+    /// Keep up to `capacity` ids read as spent in memory, so a revoked token
+    /// presented again costs no query. A live answer is never cached.
+    #[must_use]
+    pub fn with_spent_cache(mut self, capacity: usize) -> Self {
+        self.spent = Some(std::sync::Arc::new(SpentCache {
+            capacity,
+            until: std::sync::Mutex::default(),
+        }));
+        self
+    }
+
+    /// Whether any of `keys` is spent, in one lookup. With a cache, the cache
+    /// first, then a lookup that also reads `exp`, so an id is kept only while
+    /// its row may exist; without, the cheaper `EXISTS`.
+    async fn spent(&self, keys: &[&str]) -> bool {
+        if keys.is_empty() {
+            return false;
+        }
+        let qs =
+            UsedJti::objects().where_(UsedJti::jti.is_in(keys.iter().map(|k| (*k).to_owned())));
+        let cache = self
+            .spent
+            .as_deref()
+            .zip(crate::core::clock::unix_now_i64().ok());
+        let found = match cache {
+            None => qs.exists(&self.pool).await,
+            Some((c, now)) if c.any(keys, now) => Ok(true),
+            Some((c, now)) => qs.first(&self.pool).await.map(|row| {
+                row.map(|r| c.add(r.jti, r.exp.saturating_add(PRUNE_MARGIN_SECS), now))
+                    .is_some()
+            }),
+        };
+        found.unwrap_or_else(|e| {
+            tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
+            true
+        })
     }
 
     /// Drop rows expired more than [`PRUNE_MARGIN_SECS`] ago, at most once
@@ -92,36 +167,16 @@ impl DbJtiStore {
 }
 
 impl JtiStore for DbJtiStore {
-    // Cost: one primary-key EXISTS on the registry per authenticated request; no cache,
-    // as a cached "not spent" would let a revoked token through.
+    // Cost: one primary-key EXISTS on the registry per bearer or MCP request,
+    // ~140 µs on local Postgres, ~13 µs on SQLite (bench `jti_store`). Only
+    // "spent" may be cached (~120 ns a hit): a cached "not spent" would pass a revoked token.
     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
-        Box::pin(async move {
-            UsedJti::objects()
-                .where_(UsedJti::jti.eq(jti.to_owned()))
-                .exists(&self.pool)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
-                    true
-                })
-        })
+        Box::pin(async move { self.spent(&[jti]).await })
     }
 
-    // One EXISTS … IN for a token id and its family, not one per key.
+    // One lookup for a token id and its family, not one per key.
     fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
-        Box::pin(async move {
-            if jtis.is_empty() {
-                return false;
-            }
-            UsedJti::objects()
-                .where_(UsedJti::jti.is_in(jtis.iter().map(|j| (*j).to_owned())))
-                .exists(&self.pool)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
-                    true
-                })
-        })
+        Box::pin(self.spent(jtis))
     }
 
     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {

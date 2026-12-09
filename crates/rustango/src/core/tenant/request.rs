@@ -16,19 +16,17 @@ use super::{Org, TenantSlug};
 /// A mounted context's org lookup; the error is rendered.
 pub(crate) type Resolving<'a> = BoxFuture<'a, Result<Option<Arc<Org>>, String>>;
 
-/// The request's org from the tenant context mounted on it, as `tenancy`
-/// (which owns the contexts) registers it. One per build.
-pub(crate) struct MountedResolver {
-    /// `None` when no tenant context is mounted.
-    pub(crate) resolve: for<'a> fn(&'a Parts) -> Option<Resolving<'a>>,
+/// The tenant context mounted on a request. `tenancy`, which owns the
+/// contexts, implements [`MountedLookup`] for it: without that impl the crate
+/// does not compile, so a mounted context can never read as `Global`.
+pub(crate) struct Mounted;
+
+/// The lookup the tenant contexts provide; implemented once, for [`Mounted`].
+pub(crate) trait MountedLookup {
+    /// The org of the context mounted on `parts`; `None` when none is.
+    fn resolve(parts: &Parts) -> Option<Resolving<'_>>;
     /// Whether a tenant context is mounted on these extensions.
-    pub(crate) mounted: fn(&Extensions) -> bool,
-}
-
-inventory::collect!(MountedResolver);
-
-fn mounted_resolver() -> Option<&'static MountedResolver> {
-    inventory::iter::<MountedResolver>.into_iter().next()
+    fn mounted(ext: &Extensions) -> bool;
 }
 
 /// Who a request's cache keys, limits and permission checks belong to.
@@ -65,7 +63,7 @@ impl RequestTenant {
         if let Some(t) = parts.extensions.get::<TenantSlug>() {
             return Self::Tenant(t.clone());
         }
-        let Some(pending) = mounted_resolver().and_then(|r| (r.resolve)(&*parts)) else {
+        let Some(pending) = Mounted::resolve(&*parts) else {
             // Not stored: a context mounted further in must still resolve.
             return Self::Global;
         };
@@ -101,7 +99,7 @@ impl RequestTenant {
     pub(crate) fn unmounted(extensions: &Extensions) -> bool {
         Self::get(extensions).is_none()
             && extensions.get::<TenantSlug>().is_none()
-            && !mounted_resolver().is_some_and(|r| (r.mounted)(extensions))
+            && !Mounted::mounted(extensions)
     }
 
     /// The tenant, when there is one.
@@ -212,13 +210,6 @@ mod tests {
 
     fn parts() -> Parts {
         Request::builder().body(()).unwrap().into_parts().0
-    }
-
-    /// `tenancy` registers the one resolver; without it a mounted context
-    /// would read as `Global` and share state across tenants.
-    #[test]
-    fn tenancy_registers_one_mounted_resolver() {
-        assert_eq!(inventory::iter::<MountedResolver>.into_iter().count(), 1);
     }
 
     #[tokio::test]

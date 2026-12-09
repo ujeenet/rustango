@@ -141,15 +141,16 @@ réécrites en HMAC à la première utilisation.
 `RUSTANGO_SESSION_SECRET` n'est pas défini :
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Émettre une clé sans expiration pour l'utilisateur 42, étiquetée "ci-key".
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // Ou avec une expiration :
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 Depuis la ligne de commande, la CLI `manage` enveloppe le même appel. Elle crée

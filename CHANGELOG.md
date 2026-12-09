@@ -7,9 +7,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
+- `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
 
 ### Changed
 
+- `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.
+- The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
 - Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
 
 ### Fixed

@@ -282,8 +282,7 @@ pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
     auth_backends::ensure_api_keys_table_pool(&pool).await?;
     let user_id = user_id_by_username(&username, &pool).await?;
     let token =
-        auth_backends::create_api_key_signed(mac_key, user_id.get(), &label, expires_at, &pool)
-            .await?;
+        auth_backends::create_api_key_signed(mac_key, user_id, &label, expires_at, &pool).await?;
 
     if source == Some(crate::tenancy::session::KeySource::DevFile) {
         writeln!(

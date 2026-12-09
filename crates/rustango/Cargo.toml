@@ -765,6 +765,12 @@ name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]
 
+# The spent-token check per bearer request; SQLite file, Postgres via BENCH_PG_URL.
+[[bench]]
+name              = "jti_store"
+harness           = false
+required-features = ["sqlite", "tenancy"]
+
 # SQL text handed to the driver per statement; in-memory SQLite.
 [[bench]]
 name              = "sql_text"
