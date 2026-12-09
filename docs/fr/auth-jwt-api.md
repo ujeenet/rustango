@@ -56,7 +56,8 @@ reçoivent tous le même `401 invalid credentials`, donc l'endpoint ne révèle 
 les comptes. Les logins partagent les limites de débit et le verrouillage de
 compte du login admin du tenant : au-delà de la limite la réponse est `429`, et
 `503` quand le hachage des mots de passe est saturé. `/me` répond `403` pour un
-compte inactif. Les chemins, TTL et la clé de signature sont configurables via
+compte inactif. Un refresh ou un logout que le store JTI n'a pas pu enregistrer
+répond `503` avec `Retry-After`. Les chemins, TTL et la clé de signature sont configurables via
 `Config`.
 
 ## Le câblage
@@ -205,7 +206,8 @@ assert!(jwt.refresh(&pair.refresh).await.is_none());   // l'ancien refresh est m
 Par défaut, `refresh` **préserve** les claims personnalisés du token. Si les
 permissions ont pu changer (rôle révoqué, portée réduite), utilisez
 `refresh_with(token, new_claims)` pour substituer un payload frais tout en
-mettant quand même en liste noire l'ancien JTI de rafraîchissement.
+mettant quand même en liste noire l'ancien JTI de rafraîchissement. Les claims
+du framework (liaison au tenant, session) sont conservés.
 
 `POST /api/auth/refresh` ajoute trois contrôles : un changement de mot de passe depuis le
 login termine la chaîne, aucune chaîne ne dépasse `Config::refresh_absolute_ttl_secs`

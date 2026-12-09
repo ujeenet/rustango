@@ -96,7 +96,8 @@ tokens de rafraîchissement — les deux sont identiques sur le fil à `typ` pr�
 donc un token de rafraîchissement présenté comme bearer serait une
 authentification valant des jours au lieu de quelques minutes. Ses tokens portent
 `iat` : ils prennent donc fin aussi au logout-all et au changement de mot de passe ;
-pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Un token sans
+pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Juste après un
+logout-all, émettez avec `issue_pair_for_user` / `issue_pair_for_tenant_user`. Un token sans
 `iat` est refusé.
 
 **La révocation est active par défaut.** Comme un `JwtLifecycle` par défaut,

@@ -1770,6 +1770,33 @@ mod tests {
         }
     }
 
+    /// A lifecycle pair for `user` minted in the second a logout-all stamped is accepted.
+    #[tokio::test]
+    async fn a_lifecycle_pair_right_after_logout_all_is_accepted() {
+        let (pool, mut user) = jwt_user("jwt_lifecycle_after_logout_all").await;
+        let cutoff =
+            crate::auth::signed_cookie::logout_cutoff_at(None, chrono::Utc::now().timestamp());
+        user.sessions_revoked_at = Some(cutoff);
+        user.save(&pool).await.unwrap();
+        let key = || crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+        let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let backend = JwtBackend::new(key()).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key()).with_jti_store(store);
+        let none = serde_json::Map::new;
+        for (pair, tenant) in [
+            (lifecycle.issue_pair_for_user(&user, none()).unwrap(), None),
+            (
+                lifecycle
+                    .issue_pair_for_tenant_user(&user, &acme(), none())
+                    .unwrap(),
+                Some("acme"),
+            ),
+        ] {
+            let r = bearer(&backend, &pair.access, tenant, &pool).await;
+            assert!(matches!(r, Ok(Some(_))), "{tenant:?}: {r:?}");
+        }
+    }
+
     /// Every token the backend issues can be revoked.
     #[test]
     fn issued_tokens_carry_a_jti() {

@@ -845,16 +845,21 @@ async fn refresh_in(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let grace = auth.0.reuse_grace_secs;
     jwt.note_refresh_attempt(&claims.jti, grace).await;
-    let Some(pair) = jwt.refresh_with_claims(&body.refresh, &custom).await else {
-        // Already redeemed. A retry just after rotation only gets the 401;
-        // a later reuse is a stolen token, so end the chain.
-        if !jwt.recently_attempted(&claims.jti, grace).await {
-            // A failure is logged there; this answer is a refusal anyway.
-            let _ = jwt
-                .revoke_family(&session.fam, session.ends_at(&auth))
-                .await;
+    let pair = match jwt.refresh_with_claims(&body.refresh, &custom).await {
+        Ok(Some(pair)) => pair,
+        // The token may be good: the client retries, the chain lives.
+        Err(e) => return Err(not_recorded(e)),
+        Ok(None) => {
+            // Already redeemed. A retry just after rotation only gets the 401;
+            // a later reuse is a stolen token, so end the chain.
+            if !jwt.recently_attempted(&claims.jti, grace).await {
+                // A failure is logged there; this answer is a refusal anyway.
+                let _ = jwt
+                    .revoke_family(&session.fam, session.ends_at(&auth))
+                    .await;
+            }
+            return Err(refused());
         }
-        return Err(refused());
     };
     Ok(Json(RefreshOutput {
         access: pair.access,
@@ -932,15 +937,7 @@ async fn logout_in(
     // any token signed for this tenant, expired or already rotated, so a
     // thief's rotated refresh dies with it (#2419).
     // A revocation the store did not record leaves the session live: say so.
-    let not_recorded = |_| {
-        let mut resp = err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "logout was not recorded; try again",
-        );
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, LOGOUT_RETRY_SECS.into());
-        resp
-    };
+    let not_recorded = |_| not_recorded("logout was not recorded; try again");
     for token in std::iter::once(bearer.0.as_str()).chain(refresh.as_deref()) {
         let Some(c) = jwt.decode_signed(token) else {
             continue;
@@ -1212,10 +1209,18 @@ fn missing_bearer() -> Response {
     )
 }
 
-/// An `ApiError` body; a 5xx cause is logged, not sent (#1684).
-/// `Retry-After` on a logout the JTI store did not record.
-const LOGOUT_RETRY_SECS: u64 = 5;
+/// `Retry-After` on a write the JTI store did not record.
+const STORE_RETRY_SECS: u64 = 5;
 
+/// 503 with `Retry-After`: the JTI store did not record a write.
+fn not_recorded(cause: impl std::fmt::Display) -> Response {
+    let mut resp = err(StatusCode::SERVICE_UNAVAILABLE, cause);
+    resp.headers_mut()
+        .insert(axum::http::header::RETRY_AFTER, STORE_RETRY_SECS.into());
+    resp
+}
+
+/// An `ApiError` body; a 5xx cause is logged, not sent (#1684).
 fn err(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     crate::http::api_errors::ApiError::logged(status, "auth_routes", msg).into_response()
 }
@@ -1466,6 +1471,61 @@ mod tests {
         };
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "5");
+    }
+
+    /// Reads work, writes fail; a family revocation is recorded so a test sees it.
+    #[cfg(feature = "sqlite")]
+    struct WritesFailStore(std::sync::Mutex<Vec<String>>);
+
+    #[cfg(feature = "sqlite")]
+    impl crate::auth::jti_store::JtiStore for WritesFailStore {
+        fn is_used<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async { Ok(false) })
+        }
+        fn mark_used<'a>(
+            &'a self,
+            key: &'a str,
+            _: i64,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async move {
+                if key.starts_with("fam:") {
+                    self.0.lock().unwrap().push(key.to_owned());
+                    return Ok(true);
+                }
+                Err(crate::auth::jti_store::JtiStoreError::new("write failed"))
+            })
+        }
+    }
+
+    /// A refresh the store could not record is a 503, and its family lives.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_refresh_the_store_could_not_record_answers_503() {
+        let store = Arc::new(WritesFailStore(Default::default()));
+        let (auth, pool, user) = refresh_env_cfg(Config {
+            jti_store: Some(store.clone()),
+            ..Config::default()
+        })
+        .await;
+        let body = RefreshInput {
+            refresh: login(&auth, &user),
+        };
+        let resp = refresh_in(auth, TenantScope::for_test(org(), pool), body).await;
+        let Err(resp) = resp else {
+            panic!("refresh answered success");
+        };
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+        assert!(store.0.lock().unwrap().is_empty(), "the family was revoked");
     }
 
     /// Like Redis `SET NX EX`: a TTL of zero or less is refused, nothing stored.

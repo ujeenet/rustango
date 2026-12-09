@@ -93,7 +93,8 @@ tokens de refresco — ambos son idénticos en el cable salvo por `typ`, así qu
 token de refresco presentado como bearer sería una credencial de acceso con días
 de vida en lugar de minutos. Sus tokens llevan `iat`, así que también terminan con un
 logout-all y un cambio de contraseña; para una ruta de tenant emítelos con
-`issue_pair_for_tenant`. Un token sin `iat` se rechaza.
+`issue_pair_for_tenant`. Justo después de un logout-all, emítelos con
+`issue_pair_for_user` / `issue_pair_for_tenant_user`. Un token sin `iat` se rechaza.
 
 **La revocación está activada por defecto.** Como un `JwtLifecycle` por defecto,
 `JwtBackend` consulta el registro del contexto de tenant de la petición (un `EXISTS`

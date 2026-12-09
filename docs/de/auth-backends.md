@@ -96,7 +96,8 @@ weist dessen Refresh-Token zurück — beide sind bis auf `typ` auf der Leitung
 identisch, ein als Bearer vorgelegter Refresh-Token wäre also ein
 Zugangsnachweis mit Tagen statt Minuten Lebensdauer. Seine Token tragen `iat` und
 enden darum auch mit Logout-all und Passwortwechsel; für eine Tenant-Route prägen Sie
-sie mit `issue_pair_for_tenant`. Ein Token ohne `iat` wird abgewiesen.
+sie mit `issue_pair_for_tenant`. Direkt nach einem Logout-all prägen Sie mit
+`issue_pair_for_user` / `issue_pair_for_tenant_user`. Ein Token ohne `iat` wird abgewiesen.
 
 **Widerruf ist standardmäßig an.** Wie ein standardmäßiges `JwtLifecycle` prüft
 `JwtBackend` die Registry des Tenant-Kontexts der Anfrage (ein indiziertes `EXISTS`

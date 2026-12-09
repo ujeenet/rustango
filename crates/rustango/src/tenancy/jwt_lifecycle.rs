@@ -247,6 +247,19 @@ impl CustomClaims {
         self
     }
 
+    /// Carry `from`'s framework claims (tenant binding, session) onto these.
+    fn keeping_framework_claims(
+        mut self,
+        from: &serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        for name in RESERVED_CLAIM_NAMES {
+            if let (false, Some(value)) = (STANDARD_CLAIMS.contains(name), from.get(*name)) {
+                self.0.insert((*name).to_owned(), value.clone());
+            }
+        }
+        self
+    }
+
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn into_map(self) -> serde_json::Map<String, serde_json::Value> {
         self.0
@@ -265,6 +278,9 @@ pub struct RevokeFailed;
 pub enum JwtIssueError {
     #[error("reserved claim `{0}` cannot be set in custom payload")]
     ReservedClaim(String),
+    /// The user was never saved, so it has no id to put in `sub`.
+    #[error(transparent)]
+    Unsaved(#[from] crate::sql::UnsavedRow),
 }
 
 const ACCESS_TYP: &str = "access";
@@ -542,11 +558,57 @@ impl JwtLifecycle {
         Ok(self.issue_pair_claims(user_id, &claims))
     }
 
+    /// [`Self::issue_pair_with`] for `user`. `iat` lands after its last
+    /// logout-all, so `JwtBackend` accepts a pair minted in that second.
+    ///
+    /// # Errors
+    /// [`JwtIssueError::ReservedClaim`] as [`Self::issue_pair_with`];
+    /// [`JwtIssueError::Unsaved`] for a user never saved.
+    pub fn issue_pair_for_user(
+        &self,
+        user: &crate::auth::User,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        self.issue_pair_user(user, &CustomClaims::checked(custom)?)
+    }
+
+    /// [`Self::issue_pair_for_tenant`] for `user`, as [`Self::issue_pair_for_user`].
+    ///
+    /// # Errors
+    /// As [`Self::issue_pair_for_user`].
+    pub fn issue_pair_for_tenant_user(
+        &self,
+        user: &crate::auth::User,
+        tenant: &crate::core::tenant::TenantSlug,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        self.issue_pair_user(user, &CustomClaims::checked(custom)?.for_tenant(tenant))
+    }
+
+    fn issue_pair_user(
+        &self,
+        user: &crate::auth::User,
+        custom: &CustomClaims,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        let iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
+        Ok(self.issue_pair_at(user.id.require()?, iat, custom))
+    }
+
     /// A pair carrying `custom` as given.
     pub(crate) fn issue_pair_claims(&self, user_id: i64, custom: &CustomClaims) -> JwtTokenPair {
+        self.issue_pair_at(user_id, chrono::Utc::now().timestamp(), custom)
+    }
+
+    fn issue_pair_at(&self, user_id: i64, iat: i64, custom: &CustomClaims) -> JwtTokenPair {
         JwtTokenPair {
-            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom),
-            refresh: self.issue_token_inner(user_id, REFRESH_TYP, self.refresh_ttl_secs, custom),
+            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, iat, custom),
+            refresh: self.issue_token_inner(
+                user_id,
+                REFRESH_TYP,
+                self.refresh_ttl_secs,
+                iat,
+                custom,
+            ),
         }
     }
 
@@ -579,7 +641,8 @@ impl JwtLifecycle {
 
     /// An access token carrying `custom` as given.
     pub(crate) fn issue_access_claims(&self, user_id: i64, custom: &CustomClaims) -> String {
-        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom)
+        let now = chrono::Utc::now().timestamp();
+        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, now, custom)
     }
 
     /// Verify an access token. Returns the claims on success, `None` if
@@ -624,7 +687,7 @@ impl JwtLifecycle {
     pub async fn refresh(&self, refresh_token: &str) -> Option<JwtTokenPair> {
         // Rotate: redeem the old refresh, issue a new pair carrying the
         // same custom payload (preserves `scope` / `roles` / `tenant`).
-        let claims = self.redeem_refresh(refresh_token).await?;
+        let claims = refused_on_store_error(self.redeem_refresh(refresh_token).await)?;
         // Signed here, so whatever it carries was checked or framework-written.
         Some(self.issue_pair_claims(claims.sub, &CustomClaims::trusted(claims.custom)))
     }
@@ -632,6 +695,7 @@ impl JwtLifecycle {
     /// Like [`Self::refresh`] but lets the caller substitute a fresh
     /// custom payload — useful when permissions may have changed since
     /// the refresh token was issued (e.g. role revoked, scope downgraded).
+    /// The framework's claims (tenant binding, session) carry over.
     ///
     /// The old refresh token is single use here too: a second refresh
     /// of it returns `Ok(None)`.
@@ -646,17 +710,22 @@ impl JwtLifecycle {
     ) -> Result<Option<JwtTokenPair>, JwtIssueError> {
         // Checked before the old token is redeemed, so a refusal keeps it.
         let custom = CustomClaims::checked(new_custom)?;
-        Ok(self.refresh_with_claims(refresh_token, &custom).await)
+        let Some(claims) = refused_on_store_error(self.redeem_refresh(refresh_token).await) else {
+            return Ok(None);
+        };
+        let custom = custom.keeping_framework_claims(&claims.custom);
+        Ok(Some(self.issue_pair_claims(claims.sub, &custom)))
     }
 
-    /// [`Self::refresh_with`] for claims the framework built.
+    /// [`Self::refresh_with`] for claims the framework built; `Ok(None)` for
+    /// a token already redeemed, a store error kept apart.
     pub(crate) async fn refresh_with_claims(
         &self,
         refresh_token: &str,
         custom: &CustomClaims,
-    ) -> Option<JwtTokenPair> {
+    ) -> Result<Option<JwtTokenPair>, JtiStoreError> {
         let claims = self.redeem_refresh(refresh_token).await?;
-        Some(self.issue_pair_claims(claims.sub, custom))
+        Ok(claims.map(|c| self.issue_pair_claims(c.sub, custom)))
     }
 
     /// Revoke a token by adding its JTI to the blacklist. Subsequent
@@ -730,16 +799,16 @@ impl JwtLifecycle {
         user_id: i64,
         typ: &str,
         ttl_secs: i64,
+        iat: i64,
         custom: &CustomClaims,
     ) -> String {
-        // The clock `JwtBackend` compares `iat` against the user's stamps with.
         let now = chrono::Utc::now().timestamp();
         let jti = random_jti();
         // Custom claims first — the standard claims set below CANNOT be overridden.
         let mut payload = custom.0.clone();
         payload.insert("sub".into(), serde_json::Value::from(user_id));
         payload.insert("exp".into(), serde_json::Value::from(now + ttl_secs));
-        payload.insert("iat".into(), serde_json::Value::from(now));
+        payload.insert("iat".into(), serde_json::Value::from(iat));
         payload.insert("jti".into(), serde_json::Value::String(jti));
         payload.insert("typ".into(), serde_json::Value::String(typ.into()));
 
@@ -761,17 +830,14 @@ impl JwtLifecycle {
     }
 
     /// Single-use redemption of a refresh token: `mark_used` is the one
-    /// atomic check, so of two concurrent redemptions only one wins.
-    async fn redeem_refresh(&self, token: &str) -> Option<JwtClaims> {
-        let claims = self.decode_unexpired(token)?;
-        if claims.typ != REFRESH_TYP {
-            return None;
-        }
-        or_closed(
-            self.jti_store().mark_used(&claims.jti, claims.exp).await,
-            false,
-        )
-        .then_some(claims)
+    /// atomic check, so of two concurrent redemptions only one wins. A
+    /// store error is not "already redeemed": the token may still be good.
+    async fn redeem_refresh(&self, token: &str) -> Result<Option<JwtClaims>, JtiStoreError> {
+        let Some(claims) = self.decode_refresh(token) else {
+            return Ok(None);
+        };
+        let won = self.jti_store().mark_used(&claims.jti, claims.exp).await?;
+        Ok(won.then_some(claims))
     }
 
     /// A refresh token's claims by signature, expiry and `typ`, ignoring
@@ -893,6 +959,14 @@ pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Opt
 }
 
 /// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
+/// The public refresh API refuses on a store error, logged.
+fn refused_on_store_error(r: Result<Option<JwtClaims>, JtiStoreError>) -> Option<JwtClaims> {
+    r.unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::jti_store", error = %e, "refusing the refresh token");
+        None
+    })
+}
+
 fn family_key(fam: &str) -> String {
     format!("fam:{fam}")
 }
@@ -1304,6 +1378,24 @@ mod tests {
             .unwrap();
 
         let claims = j.verify_access(&new_pair.access).await.unwrap();
+        let roles: Vec<String> = claims.get_custom("roles").unwrap();
+        assert_eq!(roles, vec!["viewer"]);
+    }
+
+    /// Fresh app claims on refresh keep the tenant the pair was issued for.
+    #[tokio::test]
+    async fn refresh_with_keeps_the_tenant_binding() {
+        let j = jwt();
+        let acme = crate::core::tenant::TenantSlug::new(1, "acme");
+        let roles = |r: &str| map(serde_json::json!({ "roles": [r] }));
+        let pair = j.issue_pair_for_tenant(7, &acme, roles("admin")).unwrap();
+        let pair = j
+            .refresh_with(&pair.refresh, roles("viewer"))
+            .await
+            .unwrap()
+            .unwrap();
+        let claims = j.verify_access(&pair.access).await.unwrap();
+        assert_eq!(claims.user_id_in(UserTokenScope::Tenant(&acme)), Ok(7));
         let roles: Vec<String> = claims.get_custom("roles").unwrap();
         assert_eq!(roles, vec!["viewer"]);
     }
