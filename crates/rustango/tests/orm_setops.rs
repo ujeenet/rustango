@@ -201,7 +201,7 @@ mod scenarios {
                 matches!(
                     r,
                     Err(rustango::sql::ExecError::Sql(
-                        rustango::sql::SqlError::SetOpOrderOutsideProjection { column: "rnk" }
+                        rustango::sql::SqlError::SetOpOrderOutsideProjection { column: "rnk", .. }
                     ))
                 ),
                 "{r:?}"

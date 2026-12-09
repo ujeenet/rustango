@@ -172,7 +172,7 @@ async fn missing_fk_target_returns_named_error() {
     let mut orphan: ForeignKey<Author> = ForeignKey::unloaded(9999);
     let err = orphan.get_on(&pool).await.unwrap_err();
     match err {
-        ExecError::ForeignKeyTargetMissing { table, pk } => {
+        ExecError::ForeignKeyTargetMissing { table, pk, .. } => {
             assert_eq!(table, "rustango_fk_author");
             assert_eq!(pk, "9999");
         }
@@ -284,7 +284,7 @@ async fn string_pk_fk_missing_target_renders_pk_in_error() {
     let mut orphan: ForeignKey<StrUser, String> = ForeignKey::unloaded("does-not-exist".to_owned());
     let err = orphan.get_on(&pool).await.unwrap_err();
     match err {
-        ExecError::ForeignKeyTargetMissing { table, pk } => {
+        ExecError::ForeignKeyTargetMissing { table, pk, .. } => {
             assert_eq!(table, "rustango_fk_str_user");
             assert_eq!(pk, "does-not-exist");
         }

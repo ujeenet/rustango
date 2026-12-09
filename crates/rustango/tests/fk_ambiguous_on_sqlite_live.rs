@@ -94,7 +94,7 @@ async fn differing_on_columns_are_refused() {
     let mut fk: ForeignKey<Target, String> = ForeignKey::unloaded("a".into());
     let err = fk.get_pool(&pool).await.expect_err("ambiguous");
     match err {
-        ExecError::AmbiguousForeignKeyTarget { table, columns } => {
+        ExecError::AmbiguousForeignKeyTarget { table, columns, .. } => {
             assert_eq!(table, "amb_target");
             assert_eq!(columns, "code, slug");
         }

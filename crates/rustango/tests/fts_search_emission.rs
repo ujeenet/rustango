@@ -65,7 +65,7 @@ fn search_rejects_on_mysql_with_op_not_supported() {
         .unwrap();
     let err = MySql.compile_select(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("search"), "op label: {op}");
             assert_eq!(dialect, "mysql");
         }
@@ -85,7 +85,7 @@ fn search_rejects_on_sqlite_with_op_not_supported() {
         .unwrap();
     let err = Sqlite.compile_select(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("search"), "op label: {op}");
             assert_eq!(dialect, "sqlite");
         }

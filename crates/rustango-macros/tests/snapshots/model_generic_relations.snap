@@ -334,10 +334,12 @@ impl Activity {
         }
         if _returned.len() != rows.len() {
             return ::core::result::Result::Err(
-                ::rustango::__rt::sql::ExecError::Sql(::rustango::__rt::sql::SqlError::BulkInsertReturningMismatch {
-                    expected: rows.len(),
-                    actual: _returned.len(),
-                }),
+                ::rustango::__rt::sql::ExecError::Sql(
+                    ::rustango::__rt::sql::SqlError::__bulk_insert_returning_mismatch(
+                        rows.len(),
+                        _returned.len(),
+                    ),
+                ),
             );
         }
         for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
@@ -3213,11 +3215,13 @@ impl Activity {
             }
             1 => ::core::result::Result::Ok(_rows.remove(0)),
             n => {
-                ::core::result::Result::Err(::rustango::__rt::sql::ExecError::MultipleRowsReturned {
-                    op: "sole",
-                    table: <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
-                    count: n,
-                })
+                ::core::result::Result::Err(
+                    ::rustango::__rt::sql::ExecError::__multiple_rows_returned(
+                        "sole",
+                        <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
+                        n,
+                    ),
+                )
             }
         }
     }
@@ -3534,14 +3538,14 @@ pub mod __rustango_cols_Activity {
 }
 impl Activity {
     pub fn labels_m2m(&self) -> ::rustango::__rt::sql::GenericM2MManager {
-        ::rustango::__rt::sql::GenericM2MManager {
-            src_pk: self.__rustango_pk_value(),
-            src_schema: <Self as ::rustango::__rt::core::Model>::SCHEMA,
-            through: "snap_labelled",
-            pk_col: "obj_pk",
-            ct_col: "ct_id",
-            dst_col: "label_id",
-        }
+        ::rustango::__rt::sql::GenericM2MManager::__new(
+            self.__rustango_pk_value(),
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            "snap_labelled",
+            "obj_pk",
+            "ct_id",
+            "label_id",
+        )
     }
 }
 ::rustango::__rt::core::inventory::submit! {

@@ -314,7 +314,7 @@ fn outer_ref_without_any_subquery_wrap_is_an_emit_error() {
     );
     let err = Postgres.compile_update(&q).unwrap_err();
     assert!(
-        matches!(err, SqlError::OuterRefOutsideSubquery { column } if column == "id"),
+        matches!(err, SqlError::OuterRefOutsideSubquery { column, .. } if column == "id"),
         "expected OuterRefOutsideSubquery, got {err:?}",
     );
 }

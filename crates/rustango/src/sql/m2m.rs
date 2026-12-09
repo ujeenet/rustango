@@ -56,16 +56,57 @@ use crate::core::{
 /// directly.
 pub struct M2MManager {
     /// PK value of the source model instance.
-    pub src_pk: SqlValue,
+    src_pk: SqlValue,
     /// SQL name of the junction table (e.g. `"post_tags"`).
-    pub through: &'static str,
+    through: &'static str,
     /// Column in `through` that references the source model's PK.
-    pub src_col: &'static str,
+    src_col: &'static str,
     /// Column in `through` that references the target model's PK.
-    pub dst_col: &'static str,
+    dst_col: &'static str,
 }
 
 impl M2MManager {
+    /// For the derive's `<name>_m2m()`; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __new(
+        src_pk: SqlValue,
+        through: &'static str,
+        src_col: &'static str,
+        dst_col: &'static str,
+    ) -> Self {
+        Self {
+            src_pk,
+            through,
+            src_col,
+            dst_col,
+        }
+    }
+
+    /// PK value of the source model instance.
+    #[must_use]
+    pub fn src_pk(&self) -> &SqlValue {
+        &self.src_pk
+    }
+
+    /// SQL name of the junction table.
+    #[must_use]
+    pub fn through(&self) -> &'static str {
+        self.through
+    }
+
+    /// Junction column that references the source model's PK.
+    #[must_use]
+    pub fn src_col(&self) -> &'static str {
+        self.src_col
+    }
+
+    /// Junction column that references the target model's PK.
+    #[must_use]
+    pub fn dst_col(&self) -> &'static str {
+        self.dst_col
+    }
+
     /// Every destination PK linked to the source instance, decoded as the
     /// target's key type `K` (`i64`, `String`, `Uuid`, ...).
     ///
@@ -665,19 +706,78 @@ fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
 /// declaring `#[rustango(generic_m2m(...))]` — do not build directly.
 pub struct GenericM2MManager {
     /// PK value of the owning model instance (the `pk_col` value).
-    pub src_pk: SqlValue,
+    src_pk: SqlValue,
     /// Schema of the owning model — used to resolve its `content_type_id`
     /// (the `ct_col` value) at call time.
-    pub src_schema: &'static crate::core::ModelSchema,
+    src_schema: &'static crate::core::ModelSchema,
     /// SQL name of the polymorphic junction table (e.g. `"taggables"`).
-    pub through: &'static str,
+    through: &'static str,
     /// Junction column holding the owning instance's PK (e.g. `"taggable_id"`).
-    pub pk_col: &'static str,
+    pk_col: &'static str,
     /// Junction column holding the owning model's `content_type_id`
     /// discriminator (e.g. `"taggable_type"`).
-    pub ct_col: &'static str,
+    ct_col: &'static str,
     /// Junction column holding the related model's PK (e.g. `"tag_id"`).
-    pub dst_col: &'static str,
+    dst_col: &'static str,
+}
+
+impl GenericM2MManager {
+    /// For the derive's `<name>_m2m()`; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __new(
+        src_pk: SqlValue,
+        src_schema: &'static crate::core::ModelSchema,
+        through: &'static str,
+        pk_col: &'static str,
+        ct_col: &'static str,
+        dst_col: &'static str,
+    ) -> Self {
+        Self {
+            src_pk,
+            src_schema,
+            through,
+            pk_col,
+            ct_col,
+            dst_col,
+        }
+    }
+
+    /// PK value of the owning model instance.
+    #[must_use]
+    pub fn src_pk(&self) -> &SqlValue {
+        &self.src_pk
+    }
+
+    /// Schema of the owning model.
+    #[must_use]
+    pub fn src_schema(&self) -> &'static crate::core::ModelSchema {
+        self.src_schema
+    }
+
+    /// SQL name of the polymorphic junction table.
+    #[must_use]
+    pub fn through(&self) -> &'static str {
+        self.through
+    }
+
+    /// Junction column holding the owning instance's PK.
+    #[must_use]
+    pub fn pk_col(&self) -> &'static str {
+        self.pk_col
+    }
+
+    /// Junction column holding the owning model's content type id.
+    #[must_use]
+    pub fn ct_col(&self) -> &'static str {
+        self.ct_col
+    }
+
+    /// Junction column holding the related model's PK.
+    #[must_use]
+    pub fn dst_col(&self) -> &'static str {
+        self.dst_col
+    }
 }
 
 /// The junction deletes an owner delete must run first: rows whose
