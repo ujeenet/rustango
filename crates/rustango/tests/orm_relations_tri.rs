@@ -1241,7 +1241,7 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
 
 /// A parent the parent query returns twice gets its children on each copy.
 async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
-    use rustango::core::{joins::aliased, Join, JoinKind, WhereExpr};
+    use rustango::core::{joins::aliased, Join, WhereExpr};
     seed_rows(pool, 1..3).await;
     for id in [1, 2] {
         Child {
@@ -1254,17 +1254,15 @@ async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
     }
     // One parent row per child.
     let parents = || {
-        Row::objects().join(Join {
-            target: Child::SCHEMA,
-            alias: "kid",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
+        Row::objects().join(Join::inner(
+            Child::SCHEMA,
+            "kid",
+            WhereExpr::ExprCompare {
                 lhs: aliased("kid", "row"),
                 op: Op::Eq,
                 rhs: aliased(Row::SCHEMA.table, "id"),
             },
-            project: vec![],
-        })
+        ))
     };
     let check = |groups: Vec<(Row, Vec<Child>)>| {
         let kids: Vec<(i64, usize)> = groups.iter().map(|(p, k)| (p.id, k.len())).collect();

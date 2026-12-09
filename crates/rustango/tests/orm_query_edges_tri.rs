@@ -6,9 +6,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{NaiveDate, TimeZone as _, Utc};
-use rustango::core::{
-    joins::aliased, Column as _, Join, JoinKind, Model as _, Op, QueryError, WhereExpr,
-};
+use rustango::core::{joins::aliased, Column as _, Join, Model as _, Op, QueryError, WhereExpr};
 use rustango::sql::{ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -263,17 +261,15 @@ async fn ad_hoc_alias_clashing_a_relation_filter(pool: &Pool) {
     let _ = pool;
     let compiled = City::objects()
         .filter("country__num", 100_i64)
-        .join(Join {
-            target: Leaf::SCHEMA,
-            alias: "country",
-            kind: JoinKind::Left,
-            on: WhereExpr::ExprCompare {
+        .join(Join::left(
+            Leaf::SCHEMA,
+            "country",
+            WhereExpr::ExprCompare {
                 lhs: aliased("country", "id"),
                 op: Op::Eq,
                 rhs: aliased("oqe_city", "id"),
             },
-            project: vec![],
-        })
+        ))
         .compile();
     assert!(
         matches!(compiled, Err(QueryError::DuplicateJoinAlias { ref alias }) if alias == "country"),
@@ -299,17 +295,15 @@ async fn ad_hoc_join_equal_to_the_relation_join(pool: &Pool) {
     for (lhs, rhs) in [(city.clone(), country.clone()), (country, city)] {
         let rows: Vec<City> = City::objects()
             .filter("country__num", 200_i64)
-            .join(Join {
-                target: Country::SCHEMA,
-                alias: "country",
-                kind: JoinKind::Left,
-                on: WhereExpr::ExprCompare {
+            .join(Join::left(
+                Country::SCHEMA,
+                "country",
+                WhereExpr::ExprCompare {
                     lhs,
                     op: Op::Eq,
                     rhs,
                 },
-                project: vec![],
-            })
+            ))
             .fetch(pool)
             .await
             .expect("the same join is reused");
@@ -837,17 +831,15 @@ async fn window_columns_beside_a_join(pool: &Pool) {
         .expect("pet");
     }
     let rows = Pet::objects()
-        .join(Join {
-            target: Owner::SCHEMA,
-            alias: "owner",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
+        .join(Join::inner(
+            Owner::SCHEMA,
+            "owner",
+            WhereExpr::ExprCompare {
                 lhs: aliased("owner", "id"),
                 op: Op::Eq,
                 rhs: aliased("oqe_pet", "owner_ref"),
             },
-            project: vec![],
-        })
+        ))
         .aggregate()
         .group_by("id")
         .group_by("owner_ref")

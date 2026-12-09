@@ -7,8 +7,8 @@
 
 use rustango::core::joins::{aliased, col_filter};
 use rustango::core::{
-    AggregateExpr, BulkInsertQuery, CountQuery, Join, JoinKind, Model as _, Op, QueryError,
-    SqlValue, WhereExpr,
+    AggregateExpr, BulkInsertQuery, CountQuery, Join, Model as _, Op, QueryError, SqlValue,
+    WhereExpr,
 };
 use rustango::sql::{
     atomic, bulk_insert_pool, raw_query_pool, CounterPool as _, ExecError, ExistsPool as _,
@@ -382,32 +382,28 @@ async fn grouped_aggregate_honours_distinct(pool: &Pool) {
 
 /// `INNER JOIN occ_book AS <alias>` on the same author.
 fn same_author(alias: &'static str) -> Join {
-    Join {
-        target: Book::SCHEMA,
+    Join::inner(
+        Book::SCHEMA,
         alias,
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+        WhereExpr::ExprCompare {
             lhs: aliased(alias, "author"),
             op: Op::Eq,
             rhs: aliased("occ_book", "author"),
         },
-        project: vec![],
-    }
+    )
 }
 
 /// `INNER JOIN occ_author AS a` on the book's author.
 fn author_join() -> Join {
-    Join {
-        target: Author::SCHEMA,
-        alias: "a",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    Join::inner(
+        Author::SCHEMA,
+        "a",
+        WhereExpr::ExprCompare {
             lhs: aliased("a", "id"),
             op: Op::Eq,
             rhs: aliased("occ_book", "author"),
         },
-        project: vec![],
-    }
+    )
 }
 
 /// A self-join shares every column name: WHERE and the aggregate's
@@ -643,17 +639,15 @@ async fn grouped_aggregate_order_by_ungrouped_join_column(pool: &Pool) {
 
 /// A subquery in `having` keeps its own `a` alias, not the derived one.
 async fn grouped_aggregate_having_subquery_alias(pool: &Pool) {
-    let self_join = Join {
-        target: Author::SCHEMA,
-        alias: "a",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let self_join = Join::inner(
+        Author::SCHEMA,
+        "a",
+        WhereExpr::ExprCompare {
             lhs: aliased("a", "id"),
             op: Op::Eq,
             rhs: aliased("occ_author", "id"),
         },
-        project: vec![],
-    };
+    );
     let bob = Author::objects()
         .join(self_join)
         .where_raw(col_filter("a", "name", Op::Eq, "Bob"))

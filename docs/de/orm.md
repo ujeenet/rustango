@@ -1094,7 +1094,7 @@ Jedes gibt einen `WindowBuilder` mit drei verkettbaren Modifikatoren zurück:
 
 - `.partition_by("col")` — hängt eine `PARTITION BY`-Spalte an. Rufe es mehrmals auf für Mehr-Spalten-Partitionierung.
 - `.order_by(&[("col", desc)])` — hängt `ORDER BY`-Spalten an (`desc = true` → DESC).
-- `.frame(WindowFrame { kind, start, end })` — setzt die optionale `ROWS`/`RANGE`-Frame-Klausel. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.frame(WindowFrame::rows(start, end))` — setzt die optionale `ROWS`/`RANGE`-Frame-Klausel. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 Der Builder senkt per `Into<AggregateExpr>` ab, sodass Fensterfunktionen mit `annotate()` komponieren. `Into<Expr>` ist ebenfalls implementiert (der IR-Level-Slot für Fensterausdrücke), aber **jedes Backend, das **Rustango** unterstützt, beschränkt Fensterfunktionen auf die `SELECT`-Liste und die `ORDER BY`-Klausel einer Abfrage** — sie können nicht in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING` erscheinen. Der Writer gatet die Emission nicht darauf, sodass `set_expr("col", row_number())` zu SQL kompiliert, das die Datenbank bei der Ausführung ablehnt. Baue Fensterausdrücke über `annotate()`; greif zu einer Unterabfrage, wenn du ein Fensterergebnis in einen WHERE-Filter oder ein UPDATE einspeisen musst.
 
@@ -1103,16 +1103,13 @@ Der Builder senkt per `Into<AggregateExpr>` ab, sodass Fensterfunktionen mit `an
 Ein nacktes `last_value(col).order_by(&[("x", false)])` emittiert `LAST_VALUE("col") OVER (ORDER BY "x")` und sieht aus, als sollte es das letzte `col` der Partition zurückgeben. Tut es nicht — SQLs *Default*-Fensterframe ist `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, sodass `LAST_VALUE` den Wert der **aktuellen Zeile** zurückgibt, nicht der letzten Zeile der Partition. Um das intuitive "letzte Zeile der Partition"-Verhalten zu erhalten, übergib einen expliziten unbegrenzten Frame:
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::window::last_value;
+use rustango::core::{FrameBoundary, WindowFrame};
 
 last_value("score")
     .partition_by("tenant_id")
     .order_by(&[("created_at", true)])
-    .frame(WindowFrame {
-        kind: FrameKind::Rows,
-        start: FrameBoundary::UnboundedPreceding,
-        end: Some(FrameBoundary::UnboundedFollowing),
-    })
+    .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
 `first_value` hat diese Falle nicht — der Start des Default-Frames stimmt mit dem Partitionsstart überein, sodass die intuitive Antwort herausfällt.
@@ -1124,21 +1121,13 @@ Ein **reines Fenster**-`annotate()` auf `.aggregate()` erzeugt inzwischen gar ke
 **Frame-Klauseln:**
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::{FrameBoundary, WindowFrame};
 
 // Running total over the last 7 rows:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(6),
-    end: Some(FrameBoundary::CurrentRow),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
 // Centered 11-row window:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(5),
-    end: Some(FrameBoundary::Following(5)),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
 ```
 
 **Tri-dialektische Emission:**
@@ -1272,21 +1261,20 @@ Registriere jeden Pool beim Start einmal unter einem Namen: `rustango::orm::data
 
 ### Benutzerdefinierte Joins
 
-Wenn der Join nicht von einem Foreign Key getrieben wird — ein benutzerdefiniertes Prädikat, ein Non-Equi-Join, INNER statt LEFT, ein Self-Join oder ein Join auf einer Nicht-PK-Spalte — verwende `.join(Join { … })`. Sein `on`-Feld nimmt jedes `WhereExpr`, sodass `and()` / `or()` / `Not` / Funktionsaufrufe / Spalte-gegen-Spalte / Literalfilter alle frei komponieren.
+Wenn der Join nicht von einem Foreign Key getrieben wird — ein benutzerdefiniertes Prädikat, ein Non-Equi-Join, INNER statt LEFT, ein Self-Join oder ein Join auf einer Nicht-PK-Spalte — verwende `.join(Join::inner(…))`. Sein `on`-Feld nimmt jedes `WhereExpr`, sodass `and()` / `or()` / `Not` / Funktionsaufrufe / Spalte-gegen-Spalte / Literalfilter alle frei komponieren.
 
 ```rust
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 
 // "Posts that have at least one APPROVED comment" — INNER JOIN with
 // an extra predicate inside the ON. Posts with no approved comment
 // drop out; LEFT JOIN would keep them.
 Post::objects()
-    .join(Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    .join(Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             // Column-on-column condition — both sides aliased.
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
@@ -1298,8 +1286,7 @@ Post::objects()
             // `"c"."is_approved" = $N`.
             Comment::is_approved.eq(true).into(),
         ]),
-        project: vec![],
-    })
+    ))
     .fetch(&pool).await?;
 ```
 

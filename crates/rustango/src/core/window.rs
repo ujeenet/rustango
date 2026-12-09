@@ -55,7 +55,7 @@
 //! - `.partition_by(col)` — add a `PARTITION BY` column; call it again
 //!   for more columns.
 //! - `.order_by(&[("col", desc)])` — add `ORDER BY` columns.
-//! - `.frame(WindowFrame { … })` — set the `ROWS`/`RANGE` frame.
+//! - `.frame(WindowFrame::rows(start, end))` — set the `ROWS`/`RANGE` frame.
 //!
 //! The builder lowers through `Into<AggregateExpr>` for `annotate()`,
 //! and `Into<Expr>` for the rest of the IR.
@@ -132,21 +132,57 @@ pub enum FrameBoundary {
 /// (when `end` is `Some`) or just `ROWS|RANGE <start>` (when `end`
 /// is `None`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WindowFrame {
     pub kind: FrameKind,
     pub start: FrameBoundary,
     pub end: Option<FrameBoundary>,
 }
 
+impl WindowFrame {
+    /// A `kind` frame `BETWEEN start AND end`, or just `start` when `end` is `None`.
+    #[must_use]
+    pub const fn new(kind: FrameKind, start: FrameBoundary, end: Option<FrameBoundary>) -> Self {
+        Self { kind, start, end }
+    }
+
+    /// `ROWS BETWEEN start AND end`.
+    #[must_use]
+    pub const fn rows(start: FrameBoundary, end: FrameBoundary) -> Self {
+        Self::new(FrameKind::Rows, start, Some(end))
+    }
+
+    /// `RANGE BETWEEN start AND end`.
+    #[must_use]
+    pub const fn range(start: FrameBoundary, end: FrameBoundary) -> Self {
+        Self::new(FrameKind::Range, start, Some(end))
+    }
+}
+
 /// Window-expression IR. Carries the function kind, its arguments
 /// (e.g. `LAG`'s expr/offset/default), and the OVER clause.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WindowExpr {
     pub kind: WindowFn,
     pub args: Vec<Expr>,
     pub partition_by: Vec<&'static str>,
     pub order_by: Vec<OrderClause>,
     pub frame: Option<WindowFrame>,
+}
+
+impl WindowExpr {
+    /// `kind(args) OVER ()`; set the partition, order and frame fields after.
+    #[must_use]
+    pub fn new(kind: WindowFn, args: Vec<Expr>) -> Self {
+        Self {
+            kind,
+            args,
+            partition_by: Vec::new(),
+            order_by: Vec::new(),
+            frame: None,
+        }
+    }
 }
 
 /// Fluent wrapper around a [`WindowExpr`]. Build one with the free

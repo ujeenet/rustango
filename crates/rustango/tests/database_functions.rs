@@ -353,11 +353,7 @@ fn function_in_where_column_compare() {
     // Build a SELECT … WHERE name = LOWER("other_col"). Use the
     // QuerySet helper to get a SelectQuery, swap the where clause.
     let mut q = Row::objects().compile().unwrap();
-    q.where_clause = WhereExpr::ColumnCompare(ColumnFilter {
-        column: "name",
-        op: Op::Eq,
-        rhs: lower(F("name")),
-    });
+    q.where_clause = WhereExpr::ColumnCompare(ColumnFilter::new("name", Op::Eq, lower(F("name"))));
     let stmt = Postgres.compile_select(&q).unwrap();
     assert!(
         stmt.sql.contains(r#"WHERE "name" = LOWER("name")"#),
@@ -393,7 +389,7 @@ fn unary_function_with_zero_args_errors() {
         let q = update_set_expr(Expr::Function { kind, args: vec![] });
         let err = Postgres.compile_update(&q).unwrap_err();
         assert!(
-            matches!(err, SqlError::FunctionArityMismatch { func, expected: "1", got: 0 } if func == name),
+            matches!(err, SqlError::FunctionArityMismatch { func, expected: "1", got: 0, .. } if func == name),
             "expected arity-1 error for {name}, got {err:?}",
         );
     }
@@ -412,7 +408,8 @@ fn unary_function_with_two_args_errors() {
             SqlError::FunctionArityMismatch {
                 func: "LOWER",
                 expected: "1",
-                got: 2
+                got: 2,
+                ..
             }
         ),
         "expected arity error, got {err:?}",

@@ -81,19 +81,17 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "447a7d9d", "use rustango::orm::audit::{with_source, AuditSource};"),
     ("orm.md", "861e148c", "use rustango::core::{Expr, Op, SqlValue, WhereExpr};"),
     ("orm.md", "a0231746", "use sqlx::sqlite::SqliteConnectOptions;"),
-    ("orm.md", "a1ebe5f5", "use rustango::core::{FrameBoundary, FrameKind, WindowFrame};"),
     ("orm.md", "aee99193", "use rustango::core::{Op, SqlValue};"),
     ("orm.md", "b3141bbc", "use rustango::core::funcs::{"),
     ("orm.md", "c2aca856", "use rustango::core::Column as _;"),
     ("orm.md", "ceb8de63", "post.save_partial_typed((Post::title, Post::slug), &pool).await?;"),
     ("orm.md", "d91565ef", "let posts = Post::objects()"),
-    ("orm.md", "e115b399", "use rustango::core::joins::aliased;"),
     ("orm.md", "ee6e61e1", "// Page-number — page 2 of 50-row pages = LIMIT 50 OFFSET 50."),
     ("orm.md", "f0c6d25d", "// .only(...) — fetch only the named columns."),
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 74;
+const KNOWN_FAILING_MAX: usize = 72;
 
 struct Page {
     name: &'static str,

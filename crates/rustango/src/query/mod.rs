@@ -1058,14 +1058,13 @@ impl<T: Model> QuerySet<T> {
     ///
     /// ```ignore
     /// use rustango::core::joins::aliased;
-    /// use rustango::core::{Join, JoinKind, Op, WhereExpr};
+    /// use rustango::core::{Join, Op, WhereExpr};
     ///
     /// Post::objects()
-    ///     .join(Join {
-    ///         target: Comment::SCHEMA,
-    ///         alias: "c",
-    ///         kind: JoinKind::Inner,
-    ///         on: WhereExpr::And(vec![
+    ///     .join(Join::inner(
+    ///         Comment::SCHEMA,
+    ///         "c",
+    ///         WhereExpr::And(vec![
     ///             WhereExpr::ExprCompare {
     ///                 lhs: aliased("c", "post_id"),
     ///                 op: Op::Eq,
@@ -1075,8 +1074,7 @@ impl<T: Model> QuerySet<T> {
     ///             // alias (`c`) by default — no need to `aliased()` here.
     ///             Comment::is_approved.eq(true).into(),
     ///         ]),
-    ///         project: vec![],
-    ///     })
+    ///     ))
     ///     .fetch(&pool).await?;
     /// ```
     ///

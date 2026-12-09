@@ -8,6 +8,7 @@
 mod prelude {
     pub use chrono::{DateTime, Utc};
     pub use rustango::core::Column as _;
+    pub use rustango::core::Model as _;
     pub use rustango::sql::{Auto, FetcherPool as _, Pool};
     pub use rustango::Model;
 
@@ -57,6 +58,15 @@ mod prelude {
         pub status: String,
         pub pages: i64,
         pub author_id: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_comment")]
+    pub struct Comment {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub post_id: i64,
+        pub is_approved: bool,
     }
 
     #[derive(Model, Debug, Clone)]

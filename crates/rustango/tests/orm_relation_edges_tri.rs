@@ -4,9 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{
-    joins::aliased, Join, JoinKind, Model as _, Op, Relation, SqlValue, WhereExpr,
-};
+use rustango::core::{joins::aliased, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -249,17 +247,18 @@ async fn reverse_set_reads_the_fk_target_column(pool: &Pool) {
 async fn ad_hoc_join_named_like_an_fk(pool: &Pool) {
     seed_city(pool).await;
     let rows: Vec<City> = City::objects()
-        .join(Join {
-            target: Country::SCHEMA,
-            alias: "country",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
-                lhs: aliased("country", "num"),
-                op: Op::Eq,
-                rhs: aliased("edg_city", "country"),
-            },
-            project: vec!["num"],
-        })
+        .join(
+            Join::inner(
+                Country::SCHEMA,
+                "country",
+                WhereExpr::ExprCompare {
+                    lhs: aliased("country", "num"),
+                    op: Op::Eq,
+                    rhs: aliased("edg_city", "country"),
+                },
+            )
+            .with_project(vec!["num"]),
+        )
         .fetch(pool)
         .await
         .expect("an ad-hoc join is not decoded as a relation");
@@ -305,17 +304,18 @@ async fn long_join_labels_keep_their_key(pool: &Pool) {
     let alias = "a_rather_long_foreign_key_field_name_here";
     let key = "a_rather_long_foreign_key_field_name_here__an_extremely_long_column_name_for_labels";
     let joined = || {
-        LongChild::objects().join(Join {
-            target: LongParent::SCHEMA,
-            alias,
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
-                lhs: aliased(alias, "id"),
-                op: Op::Eq,
-                rhs: aliased("edg_lc", alias),
-            },
-            project: vec!["an_extremely_long_column_name_for_labels"],
-        })
+        LongChild::objects().join(
+            Join::inner(
+                LongParent::SCHEMA,
+                alias,
+                WhereExpr::ExprCompare {
+                    lhs: aliased(alias, "id"),
+                    op: Op::Eq,
+                    rhs: aliased("edg_lc", alias),
+                },
+            )
+            .with_project(vec!["an_extremely_long_column_name_for_labels"]),
+        )
     };
     let select = joined().compile().expect("compile");
     let fields: Vec<_> = LongChild::SCHEMA.scalar_fields().collect();

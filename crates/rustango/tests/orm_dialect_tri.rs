@@ -1041,10 +1041,7 @@ async fn distinct_on_keeps_search_and_derived_joins(pool: &Pool) {
     };
 
     let mut q = by_title().compile().expect("compile");
-    q.search = Some(SearchClause {
-        columns: vec!["title"],
-        query: "ban".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["title"], "ban"));
     let rows: Vec<Post> = rustango::sql::select_rows_pool(pool, &q)
         .await
         .expect("search");
@@ -1208,10 +1205,7 @@ async fn ilike_on_int_and_uuid_columns(pool: &Pool) {
         ("token", "2A4E-9B7D".to_owned(), ids[0]),
     ] {
         let mut q = Blob::objects().compile().expect("compile");
-        q.search = Some(SearchClause {
-            columns: vec![col],
-            query: query.clone(),
-        });
+        q.search = Some(SearchClause::new(vec![col], query.clone()));
         let rows = rustango::sql::select_rows_pool(pool, &q).await;
         assert_eq!(got(rows.expect("search")), [want], "search {col}");
 

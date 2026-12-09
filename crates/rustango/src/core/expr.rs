@@ -260,9 +260,21 @@ pub enum JsonPathStep {
 /// `Column::eq()` / `.and()` / `.or()` builders used for `WHERE` work
 /// here too. `then` is any [`Expr`], including a nested `Case`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CaseBranch {
     pub condition: super::query::WhereExpr,
     pub then: Expr,
+}
+
+impl CaseBranch {
+    /// `WHEN condition THEN then`.
+    #[must_use]
+    pub fn new(condition: super::query::WhereExpr, then: impl Into<Expr>) -> Self {
+        Self {
+            condition,
+            then: then.into(),
+        }
+    }
 }
 
 /// Scalar database functions, built through [`crate::core::funcs`].
