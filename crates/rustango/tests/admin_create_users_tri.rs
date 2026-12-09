@@ -310,15 +310,10 @@ async fn deactivating_a_user_ends_its_sessions(pool: &Pool) {
 /// tenant's database URL; neither model has a `password` widget.
 async fn registry_admin_hides_credentials(pool: &Pool) {
     use rustango::tenancy::Operator;
-    let mut op = Operator {
-        id: rustango::sql::Auto::default(),
-        username: unique("op"),
-        password_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$HASH1158MARK".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$HASH1158MARK",
+    );
     op.insert(pool).await.expect("seed operator");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = unique("o");
@@ -650,15 +645,7 @@ async fn admin_password_fields_apply_the_policy(pool: &Pool) {
 }
 
 async fn seed_operator(pool: &Pool, name: &str) -> i64 {
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: name.to_owned(),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(name.to_owned(), "x");
     op.insert(pool).await.expect("seed operator");
     op.id.get().copied().unwrap()
 }

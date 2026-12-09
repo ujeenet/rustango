@@ -29,6 +29,7 @@ use crate::core::tenant::{BackendKind, Org, StorageMode};
     scope = "registry",
     display = "name"
 )]
+#[non_exhaustive]
 pub struct DbServer {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -115,6 +116,7 @@ pub struct DbServer {
     display = "database_name",
     unique_together = "server_name, database_name"
 )]
+#[non_exhaustive]
 pub struct TenantDatabase {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -744,6 +746,25 @@ fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Op
 }
 
 impl TenantDatabase {
+    /// An unsaved, unlinked record of `database_name` on `server_name`.
+    #[must_use]
+    pub fn new(
+        org_slug: impl Into<String>,
+        server_name: impl Into<String>,
+        database_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: crate::sql::Auto::Unset,
+            org_slug: org_slug.into(),
+            org_id: None,
+            server_name: server_name.into(),
+            database_name: database_name.into(),
+            login_name: None,
+            created: false,
+            created_at: crate::sql::Auto::Unset,
+        }
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
     /// else by slug while the record was never linked.
     ///

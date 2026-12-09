@@ -3,7 +3,7 @@
 //! Without an observer the runner is silent until it finishes, so a
 //! long run shows nothing and a failure does not say which migration
 //! died. Pass an observer to
-//! [`migrate_pool_with_progress`](crate::migrate::migrate_pool_with_progress)
+//! [`Builder::migrate_with_progress`](crate::migrate::Builder::migrate_with_progress)
 //! and it is called as each migration starts and finishes.
 //!
 //! ## Observers must not block
@@ -19,9 +19,9 @@
 //! migrating process is not.
 //!
 //! ```ignore
-//! use rustango::migrate::{migrate_pool_with_progress, MigrationEvent};
+//! use rustango::migrate::{Builder, MigrationEvent};
 //!
-//! migrate_pool_with_progress(&pool, dir, &|event: MigrationEvent| {
+//! Builder::new().migrate_with_progress(&pool, dir, &|event: MigrationEvent| {
 //!     if let MigrationEvent::Finished { name, index, total, .. } = &event {
 //!         println!("[{index}/{total}] {name}");
 //!     }
@@ -41,12 +41,14 @@ pub enum MigrationEvent {
     /// The pending set is known. Emitted once, before any migration
     /// runs, so a watcher can size a progress bar. Also emitted when
     /// `total` is 0 and nothing else will follow.
+    #[non_exhaustive]
     Planned {
         /// How many migrations will be attempted.
         total: usize,
     },
 
     /// About to apply this migration.
+    #[non_exhaustive]
     Started {
         /// File stem, e.g. `0002_add_bio_to_author`.
         name: String,
@@ -56,6 +58,7 @@ pub enum MigrationEvent {
     },
 
     /// This migration is done, and the run continues.
+    #[non_exhaustive]
     Finished {
         name: String,
         index: usize,
@@ -70,6 +73,7 @@ pub enum MigrationEvent {
 
     /// This migration failed. A chain is ordered, so the runner stops
     /// here and no further events follow.
+    #[non_exhaustive]
     Failed {
         name: String,
         index: usize,
@@ -92,6 +96,7 @@ pub enum Outcome {
 
     /// Ran, but skipped the operations for tables that already
     /// existed. The listed tables were left exactly as they were.
+    #[non_exhaustive]
     RanPartial {
         /// Tables whose operations were skipped because they were
         /// already present.
@@ -114,7 +119,7 @@ pub enum Outcome {
 /// closure:
 ///
 /// ```ignore
-/// migrate_pool_with_progress(&pool, dir, &|e| tx.try_send(e).ok()).await?;
+/// Builder::new().migrate_with_progress(&pool, dir, &|e| tx.try_send(e).ok()).await?;
 /// ```
 ///
 /// **Implementations must not block.** Events arrive while the migrate

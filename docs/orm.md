@@ -1096,7 +1096,7 @@ Each returns a `WindowBuilder` with three chainable modifiers:
 
 - `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
 - `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC).
-- `.frame(WindowFrame { kind, start, end })` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.frame(WindowFrame::rows(start, end))` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 The builder lowers via `Into<AggregateExpr>` so window functions compose with `annotate()`. `Into<Expr>` is also implemented (the IR-level slot for window expressions), but **every backend **Rustango** supports restricts window functions to the `SELECT` list and `ORDER BY` clause of a query** — they cannot appear in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. The writer doesn't gate emission on this, so `set_expr("col", row_number())` compiles to SQL the database rejects at execute. Build window expressions through `annotate()`; reach for a subquery if you need to feed a window result into a WHERE filter or an UPDATE.
 
@@ -1105,16 +1105,13 @@ The builder lowers via `Into<AggregateExpr>` so window functions compose with `a
 A bare `last_value(col).order_by(&[("x", false)])` emits `LAST_VALUE("col") OVER (ORDER BY "x")` and looks like it should return the partition's last `col`. It doesn't — SQL's *default* window frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, so `LAST_VALUE` returns the **current row's** value, not the partition's last row. To get the intuitive "last row of the partition" behavior, pass an explicit unbounded frame:
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::window::last_value;
+use rustango::core::{FrameBoundary, WindowFrame};
 
 last_value("score")
     .partition_by("tenant_id")
     .order_by(&[("created_at", true)])
-    .frame(WindowFrame {
-        kind: FrameKind::Rows,
-        start: FrameBoundary::UnboundedPreceding,
-        end: Some(FrameBoundary::UnboundedFollowing),
-    })
+    .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
 `first_value` doesn't have this trap — the default frame's start matches the partition start, so the intuitive answer falls out.
@@ -1126,21 +1123,13 @@ A **window-only** `annotate()` on `.aggregate()` now emits no `GROUP BY` at all 
 **Frame clauses:**
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::{FrameBoundary, WindowFrame};
 
 // Running total over the last 7 rows:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(6),
-    end: Some(FrameBoundary::CurrentRow),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
 // Centered 11-row window:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(5),
-    end: Some(FrameBoundary::Following(5)),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
 ```
 
 **Tri-dialect emission:**
@@ -1274,21 +1263,20 @@ Register each pool under a name once at startup: `rustango::orm::databases::regi
 
 ### Custom joins
 
-When the join isn't driven by a foreign key — a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column — use `.join(Join { … })`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
+When the join isn't driven by a foreign key — a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column — use `.join(Join::inner(…))`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
 
 ```rust
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 
 // "Posts that have at least one APPROVED comment" — INNER JOIN with
 // an extra predicate inside the ON. Posts with no approved comment
 // drop out; LEFT JOIN would keep them.
 Post::objects()
-    .join(Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    .join(Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             // Column-on-column condition — both sides aliased.
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
@@ -1300,8 +1288,7 @@ Post::objects()
             // `"c"."is_approved" = $N`.
             Comment::is_approved.eq(true).into(),
         ]),
-        project: vec![],
-    })
+    ))
     .fetch(&pool).await?;
 ```
 

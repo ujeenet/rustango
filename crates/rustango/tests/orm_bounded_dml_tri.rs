@@ -604,7 +604,7 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
 /// A join used to be dropped, so the write reached every row.
 async fn join_dml_is_refused(pool: &Pool) {
     use rustango::core::joins::aliased;
-    use rustango::core::{Join, JoinKind, Model as _, Op, WhereExpr};
+    use rustango::core::{Join, Model as _, Op, WhereExpr};
     rustango::testkit::matrix::fresh_table::<Child>(pool).await;
     Child {
         id: 1,
@@ -618,15 +618,7 @@ async fn join_dml_is_refused(pool: &Pool) {
         op: Op::Eq,
         rhs: aliased("bdml_item", "id"),
     };
-    let joined = || {
-        Item::objects().join(Join {
-            target: Child::SCHEMA,
-            alias: "c",
-            kind: JoinKind::Inner,
-            on: on(),
-            project: vec![],
-        })
-    };
+    let joined = || Item::objects().join(Join::inner(Child::SCHEMA, "c", on()));
     let e = joined().compile_delete().unwrap_err();
     assert!(matches!(e, QueryError::JoinDml { .. }), "{e:?}");
     let sub = Child::objects().compile().unwrap();

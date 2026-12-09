@@ -286,6 +286,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The default is plain `INTEGER` / `BIGINT`. PG uses `SERIAL`
     /// and `BIGSERIAL`, SQLite `INTEGER PRIMARY KEY AUTOINCREMENT`,
     /// MySQL `BIGINT AUTO_INCREMENT`.
+    #[doc(hidden)]
     fn serial_type(&self, field_type: FieldType) -> &'static str {
         match field_type {
             FieldType::I32 => "INTEGER",
@@ -297,6 +298,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `PRIMARY KEY`, as SQLite does: it needs
     /// `INTEGER PRIMARY KEY AUTOINCREMENT` as one phrase. Otherwise
     /// the DDL writer appends `PRIMARY KEY` itself.
+    #[doc(hidden)]
     fn serial_type_includes_primary_key(&self) -> bool {
         false
     }
@@ -304,6 +306,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The column type for a non-`Auto` integer primary key that has a
     /// DB default, when [`Self::column_type`] would make the DB ignore
     /// that default. `None` keeps [`Self::column_type`].
+    #[doc(hidden)]
     fn defaulted_integer_pk_type(&self) -> Option<&'static str> {
         None
     }
@@ -314,35 +317,41 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// PG and MySQL add them afterwards, so tables that reference
     /// each other resolve across the batch. SQLite has no
     /// `ADD CONSTRAINT`, so its FKs must be in the CREATE.
+    #[doc(hidden)]
     fn inline_fks_in_create_table(&self) -> bool {
         false
     }
 
     /// `true` when an integer FK column must match the width of the key it
     /// references (MySQL 3780), so a junction keeps an `INT` pk's width.
+    #[doc(hidden)]
     fn fk_needs_same_int_width(&self) -> bool {
         false
     }
 
     /// `true` when changing a table's constraints means rebuilding the
     /// table (SQLite), not an `ALTER` (#1557, #1982).
+    #[doc(hidden)]
     fn alters_by_rebuild(&self) -> bool {
         false
     }
 
     /// `true` if the server enforces `ON DELETE SET DEFAULT`. InnoDB
     /// accepts the clause and then refuses the parent delete (#1573).
+    #[doc(hidden)]
     fn supports_on_delete_set_default(&self) -> bool {
         true
     }
 
     /// `true` when changing a column restates its whole definition
     /// (MySQL's `MODIFY COLUMN`), not one property at a time (#1676).
+    #[doc(hidden)]
     fn modifies_whole_column(&self) -> bool {
         false
     }
 
     /// `true` when renaming a column a CHECK reads is refused (MySQL 3959).
+    #[doc(hidden)]
     fn check_blocks_column_rename(&self) -> bool {
         false
     }
@@ -369,6 +378,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `max_length` matters only to MySQL, which needs it to tell an
     /// unbounded `String` (a `LONGTEXT` column, which allows no literal
     /// default) from a bounded one (a `VARCHAR(n)`, which does).
+    #[doc(hidden)]
     fn translate_default_expr(&self, expr: &str, _ty: &str, _max_length: Option<u32>) -> String {
         expr.to_owned()
     }
@@ -380,6 +390,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// canonical format.
     ///
     /// It is only a backstop. Every writer binds its own timestamp.
+    #[doc(hidden)]
     fn current_timestamp_default(&self) -> String {
         self.translate_default_expr("now()", "datetime", None)
     }
@@ -387,12 +398,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The database's current time in UTC, comparable with a bound
     /// `DateTime<Utc>`, whatever the session time zone. `F::Now` emits it;
     /// a lease uses it too, as its writers' clocks may disagree.
+    #[doc(hidden)]
     fn utc_now_sql(&self) -> String {
         self.current_timestamp_default()
     }
 
     /// The full column clause for such a timestamp:
     /// `<type> NOT NULL DEFAULT <now>`.
+    #[doc(hidden)]
     fn timestamp_now_column(&self) -> String {
         format!(
             "{} NOT NULL DEFAULT {}",
@@ -404,6 +417,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// A boolean literal for `DEFAULT` clauses and inline
     /// comparisons. `TRUE` / `FALSE` by default; SQLite and MySQL use
     /// `1` / `0`, having no boolean type.
+    #[doc(hidden)]
     fn bool_literal(&self, b: bool) -> &'static str {
         if b {
             "TRUE"
@@ -415,6 +429,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `true` if `CREATE INDEX CONCURRENTLY` works. Only Postgres.
     /// Elsewhere a non-atomic migration falls back to a plain
     /// `CREATE INDEX` with a warning.
+    #[doc(hidden)]
     fn supports_concurrent_index(&self) -> bool {
         false
     }
@@ -422,6 +437,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `true` if `CREATE INDEX IF NOT EXISTS` is accepted. MySQL has
     /// no such form, so the renderer drops the guard there. The
     /// migration ledger already prevents re-runs.
+    #[doc(hidden)]
     fn supports_create_index_if_not_exists(&self) -> bool {
         true
     }
@@ -433,6 +449,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// An implementation must check the method token and return `""`
     /// for one the backend does not know, so the index is still
     /// created as a btree.
+    #[doc(hidden)]
     fn index_method_clause(&self, method: &str) -> String {
         match method {
             "" | "btree" => String::new(),
@@ -449,6 +466,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The default is `ON CONFLICT (…) DO NOTHING`. MySQL uses
     /// `ON DUPLICATE KEY UPDATE <col> = <col>`, a no-op write that
     /// satisfies its requirement for at least one SET expression.
+    #[doc(hidden)]
     fn insert_on_conflict_skip(&self, conflict_cols: &[&str]) -> String {
         if conflict_cols.is_empty() {
             return String::new();
@@ -457,11 +475,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// The `INSERT` tail when no column is named (#2416).
+    #[doc(hidden)]
     fn default_values_clause(&self) -> &'static str {
         " DEFAULT VALUES"
     }
 
     /// The VALUES cell asking for `pk`'s default in a multi-row insert (#2416).
+    #[doc(hidden)]
     fn default_pk_cell(&self, _pk: &crate::core::FieldSchema) -> &'static str {
         "DEFAULT"
     }
@@ -475,6 +495,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// `true` if arrays, ranges, hstore, vectors and geometries bind.
     /// Postgres only; elsewhere the writer refuses them.
+    #[doc(hidden)]
     fn binds_pg_only_values(&self) -> bool {
         true
     }
@@ -521,17 +542,20 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// is the exception, so the writer sorts on `<col> IS NULL`
     /// first: `DESC` on that term for NULLS FIRST, `ASC` for
     /// NULLS LAST.
+    #[doc(hidden)]
     fn supports_nulls_order(&self) -> bool {
         true
     }
 
     /// The name of the random-number function. `RANDOM` on PG and
     /// SQLite, `RAND` on MySQL.
+    #[doc(hidden)]
     fn random_fn(&self) -> &'static str {
         "RANDOM"
     }
 
     /// Truncate the quoted `col` to a `DATE` bucket, for `.dates()`.
+    #[doc(hidden)]
     fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
         match kind {
             DateKind::Year => format!("DATE_TRUNC('year', {col})::date"),
@@ -542,6 +566,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Truncate the quoted `col` to a timestamp bucket that decodes as
     /// `DateTime<Utc>`. `utc` truncates a PG `TIMESTAMPTZ` in UTC.
+    #[doc(hidden)]
     fn datetime_bucket_sql(&self, kind: DateTimeKind, col: &str, utc: bool) -> String {
         let unit = match kind {
             DateTimeKind::Year => "year",
@@ -560,6 +585,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     ///
     /// MySQL and SQLite demand a `LIMIT` alongside any `OFFSET`; PG
     /// accepts a bare `OFFSET` and returns `None`.
+    #[doc(hidden)]
     fn offset_without_limit_clause(&self) -> Option<&'static str> {
         None
     }
@@ -567,24 +593,28 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `true` if `IN (<subquery>)` rejects a `LIMIT`/`OFFSET` inside
     /// (MySQL 1235), so the writer wraps it in a derived table. Inside an
     /// UPDATE/DELETE it also wraps one that reads the target (1093).
+    #[doc(hidden)]
     fn in_subquery_limit_needs_derived_table(&self) -> bool {
         false
     }
 
     /// `true` if a plain read in a transaction sees its first read's
     /// snapshot (MySQL REPEATABLE READ), not rows committed since.
+    #[doc(hidden)]
     fn plain_reads_see_snapshot(&self) -> bool {
         false
     }
 
     /// `true` if a `WITH` may hold a `DELETE` (Postgres only), so an owner
     /// delete and its junction cleanup run as one statement.
+    #[doc(hidden)]
     fn supports_dml_in_cte(&self) -> bool {
         false
     }
 
     /// Cast a SUM back to BIGINT. PG returns NUMERIC and MySQL
     /// DECIMAL, neither of which the row decoder reads.
+    #[doc(hidden)]
     fn cast_aggregate_to_int(&self, expr: &str) -> String {
         format!("CAST({expr} AS BIGINT)")
     }
@@ -593,6 +623,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// PostgreSQL AVG of any int returns NUMERIC; MySQL AVG returns
     /// DOUBLE for ints, DECIMAL for decimals. Default: ANSI
     /// `CAST(<expr> AS DOUBLE PRECISION)`.
+    #[doc(hidden)]
     fn cast_aggregate_to_float(&self, expr: &str) -> String {
         format!("CAST({expr} AS DOUBLE PRECISION)")
     }
@@ -602,6 +633,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// integer column is rejected, and `$1::INTEGER` says which NULL
     /// is meant. Other dialects return `None` and the writer skips
     /// the cast.
+    #[doc(hidden)]
     fn null_cast(&self, ty: FieldType) -> Option<&'static str> {
         let _ = ty;
         None
@@ -615,6 +647,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `DROP CONSTRAINT IF EXISTS`, which is idempotent. MySQL spells
     /// it `DROP CHECK` (MariaDB `DROP CONSTRAINT`) and takes no `IF EXISTS`,
     /// so it errors when the constraint is already gone.
+    #[doc(hidden)]
     fn drop_check_constraint_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String>;
 
     /// `ALTER TABLE <table> DROP …` for a named foreign key, or
@@ -623,10 +656,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     ///
     /// Postgres uses `DROP CONSTRAINT IF EXISTS`, MySQL the
     /// non-idempotent `DROP FOREIGN KEY`.
+    #[doc(hidden)]
     fn drop_foreign_key_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String>;
 
     /// How a catalog query binds `table`: the qualified name on PG, whose
     /// queries look it up with `to_regclass`; the bare name elsewhere.
+    #[doc(hidden)]
     fn catalog_table(&self, table: TableTarget<'_>) -> String {
         table.table().to_owned()
     }
@@ -634,6 +669,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Query for the names of the FKs on one column, binding `(table,
     /// column)`. Single-column FKs only: a composite one stays (#1557).
     /// `None` where FKs cannot be dropped by name (SQLite).
+    #[doc(hidden)]
     fn foreign_key_names_sql(&self) -> Option<&'static str> {
         None
     }
@@ -645,6 +681,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// trailing options, the JSON array of columns `ON DELETE SET NULL (..)`
     /// names or NULL)`. A schema is NULL for the migrating one. What a key
     /// change that the FKs refuse drops and adds back; `None` where none does.
+    #[doc(hidden)]
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         None
     }
@@ -653,12 +690,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// referenced table)` row per key column, by name then key order. A table
     /// rename keeps the names, so drops match on these. `None` where FKs drop
     /// by rebuild.
+    #[doc(hidden)]
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Whether [`Self::drop_foreign_key_sql`] passes over a missing FK
     /// (`IF EXISTS`) rather than failing.
+    #[doc(hidden)]
     fn drops_missing_foreign_key(&self) -> bool {
         false
     }
@@ -666,12 +705,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Query for an index's first column when no other index starts with it,
     /// binding `(table, index)`, where an FK refuses to lose the only index
     /// it can use (MySQL, 1553; #2244).
+    #[doc(hidden)]
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Query for the multi-column FKs on `table` that only `index` can serve,
     /// binding `(table, index, index)` (MySQL, 1553; #2326).
+    #[doc(hidden)]
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
         None
     }
@@ -680,6 +721,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `table`, binding `(table, name)`, while no other FK leads with its
     /// first column. MySQL makes it for an FK on unindexed columns and keeps
     /// it when the FK is dropped.
+    #[doc(hidden)]
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
         None
     }
@@ -687,24 +729,28 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Query for the names of the single-column UNIQUE indexes on one
     /// column, binding `(table, column)`. `Some` where an `AlterColumnUnique`
     /// drops the index by that name (MySQL) (#1676).
+    #[doc(hidden)]
     fn unique_index_names_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Query for the columns of one table's single-column, non-partial
     /// UNIQUE indexes or constraints, primary key aside, binding `(table)`.
+    #[doc(hidden)]
     fn unique_columns_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Query for `(column, ON DELETE action)` of one table's single-column
     /// FKs, binding `(table)`. The action is its SQL token, such as `CASCADE`.
+    #[doc(hidden)]
     fn fk_delete_actions_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Drop the index `name` from `table`, for
     /// [`Self::unique_index_names_sql`]'s and [`Self::foreign_key_index_sql`]'s names.
+    #[doc(hidden)]
     fn drop_unique_index_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String> {
         let _ = (table, name);
         None
@@ -714,6 +760,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// already there, binding `(quoted table, column)` in that order.
     /// `None` where the counter follows explicit ids by itself (MySQL,
     /// SQLite); Postgres' sequence does not, so `loaddata` needs it (#1911).
+    #[doc(hidden)]
     fn reset_sequence_sql(&self, table: &str, column: &str) -> Option<String> {
         let _ = (table, column);
         None
@@ -722,12 +769,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Statement that defers FK checks to `COMMIT` for the current
     /// transaction only. Default (SQLite): the pragma; `None` where no
     /// transaction-scoped form exists.
+    #[doc(hidden)]
     fn defer_foreign_keys_sql(&self) -> Option<&'static str> {
         Some("PRAGMA defer_foreign_keys = ON")
     }
 
     /// Statements that empty `tables` in any order, run in one
     /// transaction. Default (SQLite): FK checks deferred to `COMMIT`.
+    #[doc(hidden)]
     fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
         self.defer_foreign_keys_sql()
             .map(str::to_owned)
@@ -742,6 +791,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Query for the tables with an FK to one table, binding `(table)`, for a
     /// cascading truncate. `None` where `TRUNCATE … CASCADE` finds them (PG).
+    #[doc(hidden)]
     fn referencing_tables_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
@@ -751,6 +801,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Statements that truncate `table`. `Plain` is a `DELETE`, so each FK's
     /// `ON DELETE` applies; `Cascade` also empties `referencing`, in any order.
+    #[doc(hidden)]
     fn truncate_sql(
         &self,
         table: &str,
@@ -771,6 +822,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Add a named UNIQUE on one column of an existing table. PG and MySQL
     /// share this form; SQLite has no `ADD CONSTRAINT` and overrides it.
+    #[doc(hidden)]
     fn add_unique_constraint_sql(
         &self,
         table: TableTarget<'_>,
@@ -788,6 +840,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `true` if partial indexes, `CREATE INDEX … WHERE <expr>`, are
     /// supported. MySQL has no equivalent, so the migration writer
     /// drops the WHERE clause there and warns.
+    #[doc(hidden)]
     fn supports_partial_index(&self) -> bool {
         true
     }
@@ -803,6 +856,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// its own on top. An unknown token is `false`, so the warning
     /// fires.
     #[must_use]
+    #[doc(hidden)]
     fn supports(&self, token: &str) -> bool {
         self.default_supports(token)
     }
@@ -810,6 +864,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The tokens every backend supports. An override of
     /// [`Self::supports`] calls this and adds its own.
     #[must_use]
+    #[doc(hidden)]
     fn default_supports(&self, token: &str) -> bool {
         matches!(
             token,
@@ -824,6 +879,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     ///
     /// This is neither [`Self::null_cast`], which is PG-only, nor
     /// [`Self::column_type`], which carries lengths for DDL.
+    #[doc(hidden)]
     fn cast_type(&self, ty: FieldType) -> Option<&'static str> {
         Some(match ty {
             FieldType::I16 => "SMALLINT",
@@ -860,6 +916,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `(bytes, cap)` of an index key over these `(type, max_length)`
     /// columns, when the backend caps a key; `None` when it does not.
     /// `bytes == u32::MAX` means a column cannot be in a key at all.
+    #[doc(hidden)]
     fn index_key_size(&self, _cols: &[(FieldType, Option<u32>)]) -> Option<(u32, u32)> {
         None
     }
@@ -871,6 +928,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The default uses Postgres names. MySQL overrides most of them:
     /// it has no `TIMESTAMPTZ`, `JSONB` or `UUID`, and spells
     /// `BOOLEAN` as `TINYINT(1)`.
+    #[doc(hidden)]
     fn column_type(&self, ty: FieldType, max_length: Option<u32>) -> String {
         match ty {
             FieldType::I16 => "SMALLINT".into(),
@@ -907,6 +965,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// The column type of a sized `Decimal`: `NUMERIC(P, S)` on PG and SQLite.
+    #[doc(hidden)]
     fn decimal_type(&self, spec: crate::core::DecimalSpec) -> String {
         format!("NUMERIC({}, {})", spec.max_digits(), spec.decimal_places())
     }
@@ -918,6 +977,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The default is plain `TEXT`, which leaves case handling to the
     /// query. Use `LOWER(…)` there on a dialect that does not
     /// override this.
+    #[doc(hidden)]
     fn ci_text_type(&self, max_length: Option<u32>) -> String {
         let _ = max_length;
         "TEXT".to_owned()
@@ -925,6 +985,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// A `VARCHAR(max_length)` that compares case- and accent-sensitively,
     /// as PG and SQLite text does. MySQL and MariaDB need an `_as_cs` collation.
+    #[doc(hidden)]
     fn cs_text_type(&self, max_length: u32) -> String {
         format!("VARCHAR({max_length})")
     }
@@ -932,6 +993,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// One-column rows: the columns of `table` whose collation ignores
     /// case, for an upgrade to [`Self::cs_text_type`]. `None` where text
     /// compares byte-wise.
+    #[doc(hidden)]
     fn ci_columns_sql(&self, table: &str) -> Option<CompiledStatement> {
         let _ = table;
         None
@@ -940,24 +1002,28 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// DDL a migration runs before it writes a case-insensitive column,
     /// such as `CREATE EXTENSION IF NOT EXISTS citext SCHEMA public` on
     /// Postgres. `None` when nothing is needed.
+    #[doc(hidden)]
     fn ci_text_extension_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// The cast every bind against a case-insensitive column needs, as
     /// `citext` on Postgres, where a text bind compares case-sensitively.
+    #[doc(hidden)]
     fn ci_text_bind_cast(&self) -> Option<&'static str> {
         None
     }
 
     /// A one-row, one-column query for the database's default collation,
     /// which `check --deploy` reads. `None` where text compares byte-wise.
+    #[doc(hidden)]
     fn default_collation_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// A one-row, one-column query converting a time to a named zone; a
     /// NULL cell means `trunc_with_tz` returns NULL. `None` where it cannot.
+    #[doc(hidden)]
     fn named_time_zone_sql(&self) -> Option<&'static str> {
         None
     }
@@ -965,6 +1031,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `true` if this dialect can write `op` as SQL. Return `false`
     /// for an operator with no equivalent; the writer then reports
     /// [`SqlError::OperatorNotSupportedInDialect`].
+    #[doc(hidden)]
     fn supports_op(&self, op: Op) -> bool {
         let _ = op;
         true
@@ -978,6 +1045,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Case-insensitive LIKE: `<col> ILIKE <p>` on Postgres,
     /// `LOWER(<col>) LIKE LOWER(<p>)` elsewhere.
+    #[doc(hidden)]
     fn write_ilike(&self, sql: &mut String, qualified_col: &str, placeholder: &str, negated: bool) {
         sql.push_str(qualified_col);
         sql.push_str(if negated { " NOT ILIKE " } else { " ILIKE " });
@@ -986,12 +1054,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// `qualified_col` as text a `LIKE` can match, given its field type
     /// (`None` when unknown). Postgres casts a non-text column (#2229).
+    #[doc(hidden)]
     fn like_operand(&self, qualified_col: &str, ty: Option<FieldType>) -> String {
         let _ = ty;
         qualified_col.to_owned()
     }
 
     /// [`Self::write_ilike`] on [`Self::like_operand`].
+    #[doc(hidden)]
     fn write_ilike_typed(
         &self,
         sql: &mut String,
@@ -1005,6 +1075,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Case-sensitive `<col> [NOT] LIKE <p>` on [`Self::like_operand`] (#2263).
+    #[doc(hidden)]
     fn write_like_typed(
         &self,
         sql: &mut String,
@@ -1023,6 +1094,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The default is Postgres' `~`, `!~`, `~*` and `!~*`. MySQL and
     /// SQLite use `REGEXP` and `NOT REGEXP` with an inline `(?i)` /
     /// `(?-i)` flag in the pattern.
+    #[doc(hidden)]
     fn write_regex(
         &self,
         sql: &mut String,
@@ -1049,6 +1121,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// # Errors
     /// [`SqlError::OpNotSupportedInDialect`] on MySQL and SQLite,
     /// which have nothing like it.
+    #[doc(hidden)]
     fn write_trigram_similar(
         &self,
         sql: &mut String,
@@ -1070,6 +1143,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// [`SqlError::OpNotSupportedInDialect`] on MySQL and SQLite.
     /// Their full-text search works differently enough that this
     /// shape has no meaning there.
+    #[doc(hidden)]
     fn write_search(
         &self,
         sql: &mut String,
@@ -1091,6 +1165,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// # Errors
     /// `OpNotSupportedInDialect` when the dialect doesn't support
     /// PG array operators.
+    #[doc(hidden)]
     fn write_array_op(
         &self,
         sql: &mut String,
@@ -1113,6 +1188,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// # Errors
     /// [`SqlError::OpNotSupportedInDialect`] on MySQL and SQLite,
     /// which have no range type.
+    #[doc(hidden)]
     fn write_range_op(
         &self,
         sql: &mut String,
@@ -1130,6 +1206,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Null-safe equality. Postgres: `<col> IS [NOT] DISTINCT FROM <p>`.
     /// `distinct = true` means "not equal under null-safe semantics".
+    #[doc(hidden)]
     fn write_null_safe_eq(
         &self,
         sql: &mut String,
@@ -1148,6 +1225,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Write the placeholder of a bound JSON value. PG and SQLite take
     /// it as is; MySQL wraps it, since sqlx binds JSON as text.
+    #[doc(hidden)]
     fn write_json_param(&self, sql: &mut String, placeholder: &str) {
         sql.push_str(placeholder);
     }
@@ -1155,18 +1233,21 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Write `<lhs> = <p>` (`<>` when `ne`) for a bound JSON value at
     /// `placeholder`, and return `true`; `false` keeps the plain operator
     /// with [`Self::write_json_param`].
+    #[doc(hidden)]
     fn write_json_eq(&self, _sql: &mut String, _lhs: &str, _placeholder: &str, _ne: bool) -> bool {
         false
     }
 
     /// Write the placeholder of a bound Decimal. SQLite wraps it, since
     /// sqlx binds it as text there.
+    #[doc(hidden)]
     fn write_decimal_param(&self, sql: &mut String, placeholder: &str) {
         sql.push_str(placeholder);
     }
 
     /// JSON containment: `<col> @> <p>::jsonb` (Postgres) /
     /// `JSON_CONTAINS(<col>, <p>)` (MySQL).
+    #[doc(hidden)]
     fn write_json_contains(&self, sql: &mut String, qualified_col: &str, placeholder: &str) {
         sql.push_str(qualified_col);
         sql.push_str(" @> ");
@@ -1177,6 +1258,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// The inverse of [`Self::write_json_contains`]:
     /// `<col> <@ <p>::jsonb` on Postgres, `JSON_CONTAINS(<p>, <col>)`
     /// on MySQL, with the arguments the other way round.
+    #[doc(hidden)]
     fn write_json_contained_by(&self, sql: &mut String, qualified_col: &str, placeholder: &str) {
         sql.push_str(qualified_col);
         sql.push_str(" <@ ");
@@ -1186,6 +1268,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Top-level JSON key existence: `<col> ? <p>` (Postgres) /
     /// `JSON_CONTAINS_PATH(<col>, 'one', CONCAT('$.', JSON_QUOTE(<p>)))` (MySQL).
+    #[doc(hidden)]
     fn write_json_has_key(&self, sql: &mut String, qualified_col: &str, placeholder: &str) {
         sql.push_str(qualified_col);
         sql.push_str(" ? ");
@@ -1194,6 +1277,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// True when the JSON value has **any** of these keys: Postgres'
     /// `?|` operator.
+    #[doc(hidden)]
     fn write_json_has_any_keys(
         &self,
         sql: &mut String,
@@ -1205,6 +1289,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// True when the JSON value has **all** of these keys: Postgres'
     /// `?&` operator.
+    #[doc(hidden)]
     fn write_json_has_all_keys(
         &self,
         sql: &mut String,
@@ -1224,6 +1309,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// # Errors
     /// [`SqlError::ConflictNotSupportedInDialect`] when the dialect
     /// cannot express the requested shape.
+    #[doc(hidden)]
     fn write_conflict_clause(
         &self,
         sql: &mut String,
@@ -1252,6 +1338,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// SQL that tries a session-scoped advisory lock without waiting and
     /// returns whether it was taken. The runner polls it on a connection
     /// outside the pool. `None` skips the lock.
+    #[doc(hidden)]
     fn acquire_session_lock_sql(&self) -> Option<String> {
         None
     }
@@ -1259,6 +1346,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// SQL that releases the lock from
     /// [`Self::acquire_session_lock_sql`]. A failure here is logged,
     /// not returned: the migration's own error matters more.
+    #[doc(hidden)]
     fn release_session_lock_sql(&self) -> Option<String> {
         None
     }
@@ -1266,6 +1354,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// SQL that takes a transaction-scoped advisory lock, released at
     /// COMMIT or ROLLBACK. It stops two processes from both passing
     /// `CREATE TABLE IF NOT EXISTS` for the ledger and then colliding.
+    #[doc(hidden)]
     fn acquire_xact_lock_sql(&self) -> Option<String> {
         None
     }
@@ -1273,12 +1362,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// One statement setting `n` transaction-local settings, binds in pairs
     /// (name, value). `None` where there are none: MySQL user variables
     /// outlive the transaction on a pooled connection, SQLite has none.
+    #[doc(hidden)]
     fn set_tx_settings_sql(&self, _n: usize) -> Option<String> {
         None
     }
 
     /// The suffix for a `SELECT` that takes shared row locks until the
     /// transaction ends. `None` where there are no row locks (SQLite).
+    #[doc(hidden)]
     fn share_lock_suffix(&self) -> Option<&'static str> {
         None
     }
@@ -1289,12 +1380,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// comments at all.
     ///
     /// An implementation must escape single quotes itself.
+    #[doc(hidden)]
     fn write_inline_column_comment(&self, _comment: &str) -> Option<String> {
         None
     }
 
     /// The `GENERATED ALWAYS AS (…) STORED [NOT NULL]` after a generated
     /// column's type; every column-definition writer goes through it.
+    #[doc(hidden)]
     fn write_generated_column(&self, sql: &mut String, expr: &str, nullable: bool) {
         sql.push_str(" GENERATED ALWAYS AS (");
         sql.push_str(expr);
@@ -1310,6 +1403,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     ///
     /// The runner calls this for every field that has a comment. An
     /// implementation must escape single quotes itself.
+    #[doc(hidden)]
     fn column_comment_statement(
         &self,
         _table: TableTarget<'_>,
@@ -1321,12 +1415,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// The table comment to splice into the `CREATE TABLE` trailer.
     /// [`Self::write_inline_column_comment`] for the whole table.
+    #[doc(hidden)]
     fn write_inline_table_comment(&self, _comment: &str) -> Option<String> {
         None
     }
 
     /// A `COMMENT ON TABLE` statement to run after `CREATE TABLE`.
     /// [`Self::column_comment_statement`] for the whole table.
+    #[doc(hidden)]
     fn table_comment_statement(&self, _table: TableTarget<'_>, _comment: &str) -> Option<String> {
         None
     }
@@ -1334,6 +1430,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Set the comment on an existing table; `""` drops it. Defaults to
     /// [`Self::table_comment_statement`]; MySQL alters the table instead.
     /// A dialect that writes the comment inline must override it, or a change is a no-op.
+    #[doc(hidden)]
     fn alter_table_comment_statement(
         &self,
         table: TableTarget<'_>,
@@ -1347,6 +1444,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// `CREATE DATABASE` for `db`, with `collation` where the backend
     /// takes one.
+    #[doc(hidden)]
     fn create_database_sql(
         &self,
         _db: &DatabaseName,
@@ -1356,38 +1454,45 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// `DROP DATABASE IF EXISTS` for `db`.
+    #[doc(hidden)]
     fn drop_database_sql(&self, _db: &DatabaseName) -> Option<String> {
         None
     }
 
     /// Drop `db` even with sessions open, where the backend can.
+    #[doc(hidden)]
     fn force_drop_database_sql(&self, _db: &DatabaseName) -> Option<String> {
         None
     }
 
     /// One row, one count: whether the server knows `collation`.
+    #[doc(hidden)]
     fn collation_exists_sql(&self, _collation: &Collation) -> Option<CompiledStatement> {
         None
     }
 
     /// One row, one count: whether database `db` exists.
+    #[doc(hidden)]
     fn database_exists_sql(&self, _db: &DatabaseName) -> Option<CompiledStatement> {
         None
     }
 
     /// The schema that names a connection's temp tables, where the backend
     /// has one; MySQL has none, so a temp table there is unqualified.
+    #[doc(hidden)]
     fn temp_schema(&self) -> Option<&'static str> {
         None
     }
 
     /// Temp tables are dropped at COMMIT (`ON COMMIT DROP`), so they never
     /// outlive one transaction: safe behind a transaction-mode pooler.
+    #[doc(hidden)]
     fn temp_tables_end_with_transaction(&self) -> bool {
         false
     }
 
     /// Drop the connection's temp tables `tables`, never a real table.
+    #[doc(hidden)]
     fn drop_temp_tables_sql(&self, tables: &[&str]) -> Vec<String> {
         tables
             .iter()
@@ -1400,33 +1505,39 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// One row, one count: whether a real table `table` is in the current
     /// database, where an unqualified temp table of that name would hide it.
+    #[doc(hidden)]
     fn real_table_exists_sql(&self, _table: &str) -> Option<CompiledStatement> {
         None
     }
 
     /// Refresh the planner's statistics for the temp table `table`, where
     /// they are not kept up by the server.
+    #[doc(hidden)]
     fn analyze_temp_table_sql(&self, _table: &str) -> Option<String> {
         None
     }
 
     /// One row, one count: whether `login` exists.
+    #[doc(hidden)]
     fn login_exists_sql(&self, _login: &Login) -> Option<CompiledStatement> {
         None
     }
 
     /// Create `login` with `password`. The password is escaped here.
+    #[doc(hidden)]
     fn create_login_sql(&self, _login: &Login, _password: &LoginPassword) -> Option<String> {
         None
     }
 
     /// Drop `login` if it exists.
+    #[doc(hidden)]
     fn drop_login_sql(&self, _login: &Login) -> Option<String> {
         None
     }
 
     /// Give `login` a new password. `retain_current` keeps the old one
     /// valid too where the backend has dual passwords (MySQL 8.0.14+).
+    #[doc(hidden)]
     fn alter_login_password_sql(
         &self,
         _login: &Login,
@@ -1437,6 +1548,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// Forget the password `alter_login_password_sql` retained.
+    #[doc(hidden)]
     fn discard_old_password_sql(&self, _login: &Login) -> Option<String> {
         None
     }
@@ -1444,34 +1556,40 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// One row: may the current login drop `db`, alter and drop `login`,
     /// and end `login`'s sessions. `NULL` for an object that is absent.
     /// `None` where the server-wide rights the probe reads are enough.
+    #[doc(hidden)]
     fn tenant_rights_sql(&self, _db: &DatabaseName, _login: &Login) -> Option<CompiledStatement> {
         None
     }
 
     /// One row, two counts: sessions in `db` whose application name is
     /// `tag`, and the others.
+    #[doc(hidden)]
     fn database_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
         None
     }
 
     /// End the sessions in `db` whose application name is `tag`. One row,
     /// one count.
+    #[doc(hidden)]
     fn end_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
         None
     }
 
     /// Statements on the server connection that give `login` all rights
     /// on `db` and keep other logins out of it.
+    #[doc(hidden)]
     fn grant_database_sql(&self, _db: &DatabaseName, _login: &Login) -> Vec<String> {
         Vec::new()
     }
 
     /// Statements run inside the new database itself, as the admin.
+    #[doc(hidden)]
     fn grant_in_database_sql(&self, _login: &Login) -> Vec<String> {
         Vec::new()
     }
 
     /// One row, one text column: the server version.
+    #[doc(hidden)]
     fn server_version_sql(&self) -> Option<&'static str> {
         None
     }
@@ -1480,6 +1598,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// (the current one when `None`), folded as the server compares names,
     /// so aliases of one server compare equal. `version` is
     /// [`Self::server_version_sql`]'s answer.
+    #[doc(hidden)]
     fn database_identity_sql(
         &self,
         _version: &str,
@@ -1490,29 +1609,34 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// The current login's server-level rights. The row shape is the
     /// dialect's own; `tenancy::server_admin` reads it.
+    #[doc(hidden)]
     fn login_privileges_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Rows of one text column: the session's grant lines, roles included.
     /// Read in place of [`Self::login_privileges_sql`] where present.
+    #[doc(hidden)]
     fn login_grants_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// One row, one text column: the current login (MySQL: `user@host`).
+    #[doc(hidden)]
     fn current_account_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// One row: user, database, and whether the current login may
     /// create schemas in the current database.
+    #[doc(hidden)]
     fn schema_privileges_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// What an admin runs to give `account` the `rights`; `database` is
     /// where [`AdminRight::CreateSchema`] applies. Empty where nothing helps.
+    #[doc(hidden)]
     fn grant_admin_rights_sql(
         &self,
         _account: &ServerAccount,
@@ -1524,6 +1648,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Run on each admin connection before any DDL, so the emitted
     /// literals mean what the emitter assumed.
+    #[doc(hidden)]
     fn admin_session_sql(&self) -> Option<&'static str> {
         None
     }

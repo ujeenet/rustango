@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Model as _, Op, WhereExpr};
+use rustango::core::{Join, Model as _, Op, WhereExpr};
 use rustango::query::QuerySet;
 use rustango::sql::{
     atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, FetcherPool as _, ForeignKey,
@@ -230,17 +230,15 @@ async fn create_fill_join_finish(pool: &Pool) {
         .unwrap();
     assert_eq!(hits.iter().map(|i| i.id).collect::<Vec<_>>(), vec![1, 3]);
 
-    let join = Join {
-        target: TmpRow::SCHEMA,
-        alias: "r",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join = Join::inner(
+        TmpRow::SCHEMA,
+        "r",
+        WhereExpr::ExprCompare {
             lhs: aliased("r", "sku"),
             op: Op::Eq,
             rhs: aliased("ttri_item", "sku"),
         },
-        project: vec![],
-    };
+    );
     let joined = Item::objects()
         .join(join)
         .order_by(&[("id", false)])
@@ -554,11 +552,10 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
     TmpLine::bulk_insert_on(&[line(1, 1, 5), line(2, 99, 999)], &mut t)
         .await
         .unwrap();
-    let join = Join {
-        target: TmpRow::SCHEMA,
-        alias: "r",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join = Join::inner(
+        TmpRow::SCHEMA,
+        "r",
+        WhereExpr::ExprCompare {
             lhs: aliased("r", "id"),
             op: Op::Eq,
             rhs: aliased(
@@ -566,8 +563,7 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
                 TmpLine::SCHEMA.field("row").unwrap().column,
             ),
         },
-        project: vec![],
-    };
+    );
     let joined: Vec<i64> = QuerySet::<TmpLine>::new()
         .join(join)
         .fetch_on(&mut t)
@@ -664,7 +660,8 @@ async fn insert_from_refusals(pool: &Pool) {
             Err(ExecError::Sql(
                 rustango::sql::SqlError::InsertShapeMismatch {
                     columns: 2,
-                    values: 3
+                    values: 3,
+                    ..
                 }
             ))
         ),

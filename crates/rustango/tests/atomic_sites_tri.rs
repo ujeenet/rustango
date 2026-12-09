@@ -12,7 +12,7 @@
 use rustango::cache::{Cache as _, DatabaseCache};
 use rustango::core::Column as _;
 use rustango::orm::fixtures::{load_all_pool, Fixture};
-use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool, SqlError};
+use rustango::sql::{ExecError, FetcherPool as _, Pool, SqlError};
 use rustango::tenancy::Operator;
 use rustango::{tri_dialect_test, Model};
 
@@ -80,15 +80,7 @@ async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
 }
 
 async fn seed_operator(pool: &Pool, name: &str) -> Operator {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: name.to_owned(),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(name.to_owned(), "x");
     op.insert(pool).await.expect("seed operator");
     op
 }

@@ -118,13 +118,13 @@ fn jwt_claim_get_decodes_in_place() {
 #[cfg(feature = "tenancy")]
 #[test]
 fn jwt_custom_claim_decodes_in_place() {
-    let c = rustango::tenancy::jwt_lifecycle::JwtClaims {
-        sub: 1,
-        exp: 0,
-        iat: 0,
-        jti: String::new(),
-        typ: "access".into(),
-        custom: serde_json::Map::from_iter([("tags".to_owned(), tags())]),
-    };
+    let c = rustango::tenancy::jwt_lifecycle::JwtClaims::__new(
+        1,
+        0,
+        0,
+        String::new(),
+        "access".into(),
+        serde_json::Map::from_iter([("tags".to_owned(), tags())]),
+    );
     typed_read_costs_one_decode(|| c.get_custom("tags"), &tags());
 }

@@ -43,9 +43,7 @@ pub(crate) fn emit_tx_insert(cx: &ModelCtx) -> TokenStream2 {
         let emit = tx_emit(cx, &quote!(Create));
         let refuse_pkless = if audited_fields.is_some() && primary_key.is_none() {
             quote! {
-                return ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
-                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-                });
+                return ::core::result::Result::Err(#root::__rt::sql::ExecError::__missing_primary_key(<Self as #root::__rt::core::Model>::SCHEMA.table));
             }
         } else {
             quote!()

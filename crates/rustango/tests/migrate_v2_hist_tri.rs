@@ -113,14 +113,8 @@ fn kinds() -> TableSnapshot {
 
 /// Create/alter through the migrate renderer, as a v2 runner would.
 async fn apply(pool: &Pool, old: &[TableSnapshot], new: &[TableSnapshot]) -> Vec<String> {
-    let old = SchemaSnapshot {
-        tables: old.to_vec(),
-        ..Default::default()
-    };
-    let new = SchemaSnapshot {
-        tables: new.to_vec(),
-        ..Default::default()
-    };
+    let old = SchemaSnapshot::new(old.to_vec());
+    let new = SchemaSnapshot::new(new.to_vec());
     let changes = detect_changes(&old, &new);
     let batch = render_changes_split_with_dialect(&changes, &new, pool.dialect()).expect("render");
     assert!(batch.rebuild.is_none(), "spike tables never rebuild");

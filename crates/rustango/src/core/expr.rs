@@ -34,6 +34,8 @@
 //! has no `field_type()` until the schema resolves it, and it does not
 //! bind as a parameter. Two types keep both honest.
 
+#![deny(clippy::exhaustive_structs)]
+
 use std::ops;
 
 use super::value::SqlValue;
@@ -260,9 +262,21 @@ pub enum JsonPathStep {
 /// `Column::eq()` / `.and()` / `.or()` builders used for `WHERE` work
 /// here too. `then` is any [`Expr`], including a nested `Case`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CaseBranch {
     pub condition: super::query::WhereExpr,
     pub then: Expr,
+}
+
+impl CaseBranch {
+    /// `WHEN condition THEN then`.
+    #[must_use]
+    pub fn new(condition: super::query::WhereExpr, then: impl Into<Expr>) -> Self {
+        Self {
+            condition,
+            then: then.into(),
+        }
+    }
 }
 
 /// Scalar database functions, built through [`crate::core::funcs`].
@@ -621,6 +635,7 @@ expr_from_primitive! {
 /// [`Expr::BinOp`] with no `.into()` at the call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types)] // A bare `F` reads as a call at the use site.
+#[allow(clippy::exhaustive_structs)] // `F("col")` is the API.
 pub struct F(pub &'static str);
 
 impl F {

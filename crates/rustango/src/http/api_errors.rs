@@ -38,6 +38,7 @@ use serde_json::{json, Value};
 
 /// An API error. Every field is sent to the client.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ApiError {
     pub status: StatusCode,
     pub code: String,

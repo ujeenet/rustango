@@ -1094,7 +1094,7 @@ Cada uno devuelve un `WindowBuilder` con tres modificadores encadenables:
 
 - `.partition_by("col")` — añade una columna `PARTITION BY`. Llama varias veces para particionamiento multi-columna.
 - `.order_by(&[("col", desc)])` — añade columnas `ORDER BY` (`desc = true` → DESC).
-- `.frame(WindowFrame { kind, start, end })` — establece la cláusula de frame `ROWS`/`RANGE` opcional. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.frame(WindowFrame::rows(start, end))` — establece la cláusula de frame `ROWS`/`RANGE` opcional. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 El builder desciende vía `Into<AggregateExpr>` para que las funciones de ventana se compongan con `annotate()`. `Into<Expr>` también está implementado (el slot a nivel de IR para expresiones de ventana), pero **cada backend que **Rustango** soporta restringe las funciones de ventana a la lista `SELECT` y a la cláusula `ORDER BY` de una consulta** — no pueden aparecer en `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. El writer no bloquea la emisión por esto, así que `set_expr("col", row_number())` compila a un SQL que la base de datos rechaza en ejecución. Construye las expresiones de ventana a través de `annotate()`; recurre a una subconsulta si necesitas alimentar un resultado de ventana a un filtro WHERE o a un UPDATE.
 
@@ -1103,16 +1103,13 @@ El builder desciende vía `Into<AggregateExpr>` para que las funciones de ventan
 Un `last_value(col).order_by(&[("x", false)])` simple emite `LAST_VALUE("col") OVER (ORDER BY "x")` y parece que debería devolver el último `col` de la partición. No lo hace — el frame de ventana *predeterminado* de SQL es `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, así que `LAST_VALUE` devuelve el valor de la **fila actual**, no la última fila de la partición. Para obtener el comportamiento intuitivo de "última fila de la partición", pasa un frame no acotado explícito:
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::window::last_value;
+use rustango::core::{FrameBoundary, WindowFrame};
 
 last_value("score")
     .partition_by("tenant_id")
     .order_by(&[("created_at", true)])
-    .frame(WindowFrame {
-        kind: FrameKind::Rows,
-        start: FrameBoundary::UnboundedPreceding,
-        end: Some(FrameBoundary::UnboundedFollowing),
-    })
+    .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
 `first_value` no tiene esta trampa — el inicio del frame predeterminado coincide con el inicio de la partición, así que la respuesta intuitiva sale sola.
@@ -1124,21 +1121,13 @@ Un `annotate()` **solo de ventana** sobre `.aggregate()` ya no emite ningún `GR
 **Cláusulas de frame:**
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::{FrameBoundary, WindowFrame};
 
 // Running total over the last 7 rows:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(6),
-    end: Some(FrameBoundary::CurrentRow),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
 // Centered 11-row window:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(5),
-    end: Some(FrameBoundary::Following(5)),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
 ```
 
 **Emisión tri-dialecto:**
@@ -1272,21 +1261,20 @@ Registra cada pool con un nombre una vez al arrancar: `rustango::orm::databases:
 
 ### Joins personalizados
 
-Cuando el join no está impulsado por una foreign key — un predicado personalizado, un join no-equi, INNER en lugar de LEFT, un self-join, o unir por una columna que no es PK — usa `.join(Join { … })`. Su campo `on` toma cualquier `WhereExpr`, así que `and()` / `or()` / `Not` / llamadas de función / columna-vs-columna / filtros literales se componen todos libremente.
+Cuando el join no está impulsado por una foreign key — un predicado personalizado, un join no-equi, INNER en lugar de LEFT, un self-join, o unir por una columna que no es PK — usa `.join(Join::inner(…))`. Su campo `on` toma cualquier `WhereExpr`, así que `and()` / `or()` / `Not` / llamadas de función / columna-vs-columna / filtros literales se componen todos libremente.
 
 ```rust
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 
 // "Posts that have at least one APPROVED comment" — INNER JOIN with
 // an extra predicate inside the ON. Posts with no approved comment
 // drop out; LEFT JOIN would keep them.
 Post::objects()
-    .join(Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    .join(Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             // Column-on-column condition — both sides aliased.
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
@@ -1298,8 +1286,7 @@ Post::objects()
             // `"c"."is_approved" = $N`.
             Comment::is_approved.eq(true).into(),
         ]),
-        project: vec![],
-    })
+    ))
     .fetch(&pool).await?;
 ```
 

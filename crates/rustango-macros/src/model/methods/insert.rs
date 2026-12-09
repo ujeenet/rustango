@@ -252,9 +252,7 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
     let audited_insert = audited_fields.is_some() && primary_key.is_some();
     let insert_pool_body = if audited_fields.is_some() {
         quote! {
-            ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
-                table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-            })
+            ::core::result::Result::Err(#root::__rt::sql::ExecError::__missing_primary_key(<Self as #root::__rt::core::Model>::SCHEMA.table))
         }
     } else {
         quote!(self.__rustango_insert_exec(pool).await)

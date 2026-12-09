@@ -127,7 +127,7 @@ fn pg_only_values_are_refused_at_compile_on_mysql_and_sqlite() {
     let refused = |name: &str, kind: &str, res: Result<_, SqlError>| {
         let err = res.expect_err(&format!("{name} compiled a {kind}"));
         assert!(
-            matches!(err, SqlError::ValueNotSupportedInDialect { value, dialect }
+            matches!(err, SqlError::ValueNotSupportedInDialect { value, dialect, .. }
                 if value == kind && dialect == name),
             "{name}: {err:?}"
         );

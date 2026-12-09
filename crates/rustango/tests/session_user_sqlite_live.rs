@@ -282,15 +282,10 @@ async fn session_operator_ends_on_a_same_second_password_change() {
     rustango::testkit::create_tables_for::<rustango::tenancy::Operator>(&reg)
         .await
         .expect("operators table");
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: "root".into(),
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        "root",
+        rustango::tenancy::password::hash("first-password").unwrap(),
+    );
     op.insert(&reg).await.expect("seed operator");
 
     let op_secret = rustango::tenancy::session::SessionSecret::from_bytes(
@@ -502,15 +497,10 @@ async fn session_operator_ends_at_the_logout_cutoff() {
     rustango::testkit::create_tables_for::<rustango::tenancy::Operator>(&reg)
         .await
         .expect("operators table");
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: "root".into(),
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        "root",
+        rustango::tenancy::password::hash("first-password").unwrap(),
+    );
     op.insert(&reg).await.expect("seed operator");
     let op_secret = rustango::tenancy::session::SessionSecret::from_bytes(
         b"test_oper_session_secret____32b!".to_vec(),

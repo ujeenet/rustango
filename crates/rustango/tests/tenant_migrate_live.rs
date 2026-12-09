@@ -79,10 +79,7 @@ fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
         ]
     }))
     .unwrap();
-    rmig::SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    rmig::SchemaSnapshot::new(vec![table])
 }
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
@@ -590,10 +587,7 @@ async fn schema_mode_tenants_share_citext() {
             scope: rmig::MigrationScope::Tenant,
             replaces: Vec::new(),
             merges: Vec::new(),
-            snapshot: rmig::SchemaSnapshot {
-                tables: vec![table],
-                ..Default::default()
-            },
+            snapshot: rmig::SchemaSnapshot::new(vec![table]),
             forward: vec![rmig::Operation::Schema(rmig::SchemaChange::CreateTable(
                 "ci_users".into(),
             ))],

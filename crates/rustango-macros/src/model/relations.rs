@@ -578,12 +578,12 @@ pub(crate) fn m2m_accessor_tokens(
         let dst_col = rel.dst.as_str();
         quote! {
             pub fn #method_ident(&self) -> #root::__rt::sql::M2MManager {
-                #root::__rt::sql::M2MManager {
-                    src_pk: self.__rustango_pk_value(),
-                    through: #through,
-                    src_col: #src_col,
-                    dst_col: #dst_col,
-                }
+                #root::__rt::sql::M2MManager::__new(
+                    self.__rustango_pk_value(),
+                    #through,
+                    #src_col,
+                    #dst_col,
+                )
             }
         }
     });
@@ -612,14 +612,14 @@ pub(crate) fn generic_m2m_accessor_tokens(
         let related_col = rel.related_column.as_str();
         quote! {
             pub fn #method_ident(&self) -> #root::__rt::sql::GenericM2MManager {
-                #root::__rt::sql::GenericM2MManager {
-                    src_pk: self.__rustango_pk_value(),
-                    src_schema: <Self as #root::__rt::core::Model>::SCHEMA,
-                    through: #through,
-                    pk_col: #pk_col,
-                    ct_col: #ct_col,
-                    dst_col: #related_col,
-                }
+                #root::__rt::sql::GenericM2MManager::__new(
+                    self.__rustango_pk_value(),
+                    <Self as #root::__rt::core::Model>::SCHEMA,
+                    #through,
+                    #pk_col,
+                    #ct_col,
+                    #related_col,
+                )
             }
         }
     });

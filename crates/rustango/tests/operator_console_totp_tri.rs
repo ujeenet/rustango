@@ -9,7 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use rustango::auth::totp::{self, TotpSecret};
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::sql::{sqlx, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::{Operator, OperatorTotp, TenantPoolInvalidator, TenantPools};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
@@ -69,17 +69,12 @@ fn app(pool: &Pool, require: bool) -> Router {
 }
 
 async fn operator(pool: &Pool) -> Operator {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("totp"),
-        password_hash: rustango::tenancy::password::hash_async(PASSWORD)
+    let mut op = Operator::new(
+        unique("totp"),
+        rustango::tenancy::password::hash_async(PASSWORD)
             .await
             .unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    );
     op.insert(pool).await.expect("seed operator");
     op
 }

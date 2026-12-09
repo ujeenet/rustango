@@ -51,13 +51,7 @@ async fn tenant_with_host(pool: &Pool, tag: &str) -> (String, i64) {
     });
     org.save(pool).await.expect("insert org");
     let id = *org.id.get().expect("org id");
-    let mut host = OrgHost {
-        id: Auto::default(),
-        org_id: id,
-        hostname: format!("{slug}.example.test"),
-        enabled: true,
-        created_at: Auto::default(),
-    };
+    let mut host = OrgHost::new(id, format!("{slug}.example.test"));
     host.save(pool).await.expect("insert host");
     (slug, id)
 }

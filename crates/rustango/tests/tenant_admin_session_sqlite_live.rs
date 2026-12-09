@@ -11,7 +11,7 @@ use rustango::admin::AdminSession;
 use rustango::auth::object_permissions::Actor;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
+use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
@@ -208,15 +208,10 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
 /// Log an operator into the console: the operator, the console and its cookie.
 async fn console_session(env: &Env) -> (Operator, axum::Router, String) {
     let password = "operator-password-1";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::tenancy::password::hash(password).unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
 
     let console = rustango::tenancy::operator_console::router_with_impersonation(
@@ -513,15 +508,10 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
     rustango::tenancy::invalidate_org_cache();
 
     let password = "operator-password-1";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::tenancy::password::hash(password).unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
 
     let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
@@ -637,15 +627,10 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
 
 /// A seeded operator and a `server::Builder` app on apex `apex.test`.
 async fn builder_app(env: &Env) -> (Operator, axum::Router) {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash("operator-password-1").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::tenancy::password::hash("operator-password-1").unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
     let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
     let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")

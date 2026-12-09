@@ -150,6 +150,7 @@ impl RunKind {
         ordering = "-started_at",
     )
 )]
+#[non_exhaustive]
 pub struct ProvisioningRun {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -249,6 +250,7 @@ pub struct ProvisioningRun {
     display = "message",
     admin(list_display = "run_id, seq, step, status", ordering = "run_id, seq")
 )]
+#[non_exhaustive]
 pub struct ProvisioningEvent {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,

@@ -5,6 +5,8 @@
 //! parameterized statement per dialect, so both crates use the types
 //! in this module.
 
+#![deny(clippy::exhaustive_structs)]
+
 use std::borrow::Cow;
 
 use super::expr::Expr;
@@ -214,6 +216,7 @@ impl Filter {
 /// being filtered; `rhs` is any [`Expr`], usually `Expr::Column` for a
 /// plain column-vs-column compare or a `BinOp` tree for arithmetic.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ColumnFilter {
     /// Left-hand column (the field being filtered on, schema-resolved).
     pub column: &'static str,
@@ -225,6 +228,18 @@ pub struct ColumnFilter {
     /// Right-hand side. Usually `Expr::Column(other)`, but any
     /// expression tree works.
     pub rhs: Expr,
+}
+
+impl ColumnFilter {
+    /// `column <op> rhs`.
+    #[must_use]
+    pub fn new(column: &'static str, op: Op, rhs: impl Into<Expr>) -> Self {
+        Self {
+            column,
+            op,
+            rhs: rhs.into(),
+        }
+    }
 }
 
 /// Boolean expression in a `WHERE` clause — leaf [`Filter`]s composed
@@ -323,6 +338,7 @@ pub enum RelAggKind {
 /// is resolved in SQL by its natural key, so no async lookup is needed
 /// while the query is built.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CtFilter {
     pub ct_column: &'static str,
     pub ct_table: &'static str,
@@ -816,12 +832,24 @@ pub enum DistinctMode {
 
 /// One branch of a set-algebra compound query.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompoundBranch {
     /// `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT`.
     pub op: SetOp,
     /// The branch itself — a complete `SelectQuery` whose projection
     /// must match the outer query's column shape (same model).
     pub query: Box<SelectQuery>,
+}
+
+impl CompoundBranch {
+    /// `op (query)`.
+    #[must_use]
+    pub fn new(op: SetOp, query: SelectQuery) -> Self {
+        Self {
+            op,
+            query: Box::new(query),
+        }
+    }
 }
 
 /// SQL set-algebra operator, behind `.union()` / `.intersection()` /
@@ -957,6 +985,7 @@ impl PartialEq for Join {
 /// constructor and converts with `Into<OrderItem>` in every
 /// `SelectQuery` / `AggregateQuery` / window ORDER BY slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OrderClause {
     /// SQL column name on the main table. `QuerySet::order_by`
     /// already resolved it from the Rust field name, so the writer
@@ -964,6 +993,14 @@ pub struct OrderClause {
     pub column: &'static str,
     /// `true` for `DESC`, `false` for the default `ASC`.
     pub desc: bool,
+}
+
+impl OrderClause {
+    /// Order by `column`, descending when `desc`.
+    #[must_use]
+    pub const fn new(column: &'static str, desc: bool) -> Self {
+        Self { column, desc }
+    }
 }
 
 /// Where NULLs sort next to real values.
@@ -1139,12 +1176,51 @@ pub enum JoinKind {
 ///
 /// [`Expr::AliasedColumn`]: crate::core::Expr::AliasedColumn
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Join {
     pub target: &'static ModelSchema,
     pub alias: &'static str,
     pub kind: JoinKind,
     pub on: WhereExpr,
     pub project: Vec<&'static str>,
+}
+
+impl Join {
+    /// A `kind` join on `target AS alias ON on`, projecting no columns.
+    #[must_use]
+    pub const fn new(
+        target: &'static ModelSchema,
+        alias: &'static str,
+        kind: JoinKind,
+        on: WhereExpr,
+    ) -> Self {
+        Self {
+            target,
+            alias,
+            kind,
+            on,
+            project: Vec::new(),
+        }
+    }
+
+    /// `INNER JOIN target AS alias ON on`.
+    #[must_use]
+    pub const fn inner(target: &'static ModelSchema, alias: &'static str, on: WhereExpr) -> Self {
+        Self::new(target, alias, JoinKind::Inner, on)
+    }
+
+    /// `LEFT JOIN target AS alias ON on`.
+    #[must_use]
+    pub const fn left(target: &'static ModelSchema, alias: &'static str, on: WhereExpr) -> Self {
+        Self::new(target, alias, JoinKind::Left, on)
+    }
+
+    /// Add these target columns to the SELECT list as `<alias>__<col>`.
+    #[must_use]
+    pub fn with_project(mut self, project: Vec<&'static str>) -> Self {
+        self.project = project;
+        self
+    }
 }
 
 /// What a derived-table join selects from: a plain typed `SELECT` or
@@ -1202,6 +1278,7 @@ impl From<AggregateQuery> for DerivedSource {
 ///
 /// [`Expr::AliasedColumn`]: crate::core::Expr::AliasedColumn
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SubqueryJoin {
     /// The derived table — a plain `SELECT` or an aggregate/window query.
     pub subquery: DerivedSource,
@@ -1221,14 +1298,45 @@ pub struct SubqueryJoin {
     pub lateral: bool,
 }
 
+impl SubqueryJoin {
+    /// A non-lateral `kind` join on `(subquery) AS alias ON on`.
+    #[must_use]
+    pub const fn new(
+        subquery: DerivedSource,
+        alias: &'static str,
+        kind: JoinKind,
+        on: WhereExpr,
+    ) -> Self {
+        Self {
+            subquery,
+            alias,
+            kind,
+            on,
+            lateral: false,
+        }
+    }
+}
+
 /// `(col1 ILIKE %q% OR col2 ILIKE %q% …)` — single-parameter case-insensitive
 /// substring match across multiple columns. Used by the admin's `?q=…` box.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SearchClause {
     /// SQL columns to search across. Empty with a query = matches nothing.
     pub columns: Vec<&'static str>,
     /// User-supplied query text. The writer wraps it in `%…%` for `ILIKE`.
     pub query: String,
+}
+
+impl SearchClause {
+    /// Match `query` against `columns`.
+    #[must_use]
+    pub fn new(columns: Vec<&'static str>, query: impl Into<String>) -> Self {
+        Self {
+            columns,
+            query: query.into(),
+        }
+    }
 }
 
 /// What to do when an insert hits a unique constraint. Set it on
@@ -2298,6 +2406,37 @@ impl PartialEq for AggregateQuery {
 /// # #[derive(rustango::Model)] #[rustango(table = "t")] pub struct T { #[rustango(primary_key)] id: i64 }
 /// # fn main() {
 /// let _ = AggregateQuery { ..AggregateQuery::new(T::SCHEMA, vec![]) };
+/// # }
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = OrderClause { ..OrderClause::new("a", false) };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = SearchClause { ..SearchClause::new(vec!["a"], "q") };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = ColumnFilter { ..ColumnFilter::new("a", Op::Eq, SqlValue::Null) };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = CaseBranch { ..CaseBranch::new(WhereExpr::And(vec![]), SqlValue::Null) };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = WindowFrame { ..WindowFrame::rows(FrameBoundary::CurrentRow, FrameBoundary::CurrentRow) };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// let _ = WindowExpr { ..WindowExpr::new(WindowFn::RowNumber, vec![]) };
+/// ```
+/// ```compile_fail
+/// # use rustango::core::*;
+/// # #[derive(rustango::Model)] #[rustango(table = "t")] pub struct T { #[rustango(primary_key)] id: i64 }
+/// # fn main() {
+/// let _ = Join { ..Join::inner(T::SCHEMA, "t2", WhereExpr::And(vec![])) };
 /// # }
 /// ```
 #[cfg(doctest)]

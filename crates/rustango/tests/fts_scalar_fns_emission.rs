@@ -86,7 +86,7 @@ fn mysql_rejects_to_tsvector() {
     let q = update_set(to_tsvector(F("body")));
     let err = MySql.compile_update(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("to_tsvector"), "op label: {op}");
             assert_eq!(dialect, "mysql");
         }
@@ -111,7 +111,7 @@ fn sqlite_rejects_ts_rank() {
     let q = update_set(ts_rank(to_tsvector(F("body")), plainto_tsquery("q")));
     let err = Sqlite.compile_update(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             // The outer expression evaluates inside-out: `to_tsvector`
             // is reached first and rejected; the user retargets the
             // backend or replaces the call with a raw FTS5 expression.

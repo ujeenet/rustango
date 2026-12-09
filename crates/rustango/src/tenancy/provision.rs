@@ -2914,7 +2914,9 @@ async fn migrate_new_tenant<DB: TenantDb>(
 /// reads it back from [`super::provision_store`] instead, which is what
 /// makes a console work when the pod serving the stream is not the pod
 /// doing the work.
-pub trait TenantProvisioner: Send + Sync {
+///
+/// Sealed: only `Provisioner` implements it, so it can grow without a break.
+pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
     /// Stand up a tenant, recording the run.
     fn provision<'a>(
         &'a self,
@@ -3077,6 +3079,8 @@ impl<DB: TenantDb> Provisioner<DB> {
         std::sync::Arc::new(self)
     }
 }
+
+impl<DB: TenantDb> super::__sealed::Sealed for Provisioner<DB> {}
 
 impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
     fn provision<'a>(

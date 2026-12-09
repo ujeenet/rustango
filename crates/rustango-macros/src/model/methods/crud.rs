@@ -676,11 +676,11 @@ pub(crate) fn emit_find_or(cx: &ModelCtx) -> TokenStream2 {
                 ),
                 1 => ::core::result::Result::Ok(_rows.remove(0)),
                 n => ::core::result::Result::Err(
-                    #root::__rt::sql::ExecError::MultipleRowsReturned {
-                        op: "sole",
-                        table: <Self as #root::__rt::core::Model>::SCHEMA.name,
-                        count: n,
-                    },
+                    #root::__rt::sql::ExecError::__multiple_rows_returned(
+                        "sole",
+                        <Self as #root::__rt::core::Model>::SCHEMA.name,
+                        n,
+                    ),
                 ),
             }
         }

@@ -684,13 +684,10 @@ async fn insert_host_behind_the_cache(pool: &Pool, org_slug: &str, hostname: &st
         .await
         .expect("query")
         .expect("org");
-    let mut row = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: org.id.get().copied().unwrap_or_default(),
-        hostname: hostname.to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = rustango::tenancy::OrgHost::new(
+        org.id.get().copied().unwrap_or_default(),
+        hostname.to_owned(),
+    );
     row.insert(pool).await.expect("insert");
 }
 

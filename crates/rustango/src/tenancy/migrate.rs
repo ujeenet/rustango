@@ -118,11 +118,13 @@ pub enum Chain {
 #[non_exhaustive]
 pub enum TenantMigrationEvent {
     /// The active-tenant set has been read. Emitted once, up front.
+    #[non_exhaustive]
     Planned {
         /// How many tenants will be migrated.
         tenants: usize,
     },
     /// Starting this tenant.
+    #[non_exhaustive]
     TenantStarted {
         slug: String,
         /// 1-based.
@@ -130,6 +132,7 @@ pub enum TenantMigrationEvent {
         total: usize,
     },
     /// A migration-level event from inside one tenant's run.
+    #[non_exhaustive]
     Migration {
         slug: String,
         chain: Chain,
@@ -138,6 +141,7 @@ pub enum TenantMigrationEvent {
     /// This tenant is done. Unlike the migration runner, a failure here
     /// is **not** terminal: `migrate_tenants_db` deliberately continues
     /// with the remaining tenants, so more events follow.
+    #[non_exhaustive]
     TenantFinished {
         slug: String,
         index: usize,

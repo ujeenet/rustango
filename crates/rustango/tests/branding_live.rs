@@ -94,15 +94,8 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
     );
     let password = "letmein".to_owned();
     let hash = rustango::tenancy::password::hash(&password).unwrap();
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: hash,
-        active: true,
-        created_at: now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
+    op.created_at = now();
     op.insert(&pool.clone().into()).await.unwrap();
 
     let slug = format!(

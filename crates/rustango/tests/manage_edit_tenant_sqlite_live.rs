@@ -456,13 +456,10 @@ async fn own_extra_hosts_are_not_a_clash_and_case_is_ignored() {
         .await
         .expect("acme's own extra host");
 
-    let mut legacy = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: b.org("acme").await.id.get().copied().unwrap_or_default(),
-        hostname: "LEGACY.example.com".to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut legacy = rustango::tenancy::OrgHost::new(
+        b.org("acme").await.id.get().copied().unwrap_or_default(),
+        "LEGACY.example.com".to_owned(),
+    );
     legacy.insert(&b.registry).await.expect("legacy row");
     let err = b
         .run(&[

@@ -25,6 +25,7 @@ use serde::Serialize;
         ordering = "hostname",
     )
 )]
+#[non_exhaustive]
 pub struct OrgHost {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -58,6 +59,20 @@ pub struct OrgHost {
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
     pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+impl OrgHost {
+    /// An unsaved, enabled `hostname` for the tenant with id `org_id`.
+    #[must_use]
+    pub fn new(org_id: i64, hostname: impl Into<String>) -> Self {
+        Self {
+            id: crate::sql::Auto::Unset,
+            org_id,
+            hostname: hostname.into(),
+            enabled: true,
+            created_at: crate::sql::Auto::Unset,
+        }
+    }
 }
 
 /// A hostname a tenant answers on, from either source.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::{Operator, TenantPoolInvalidator, TenantPools};
 use rustango::testkit::sso_check::SharedSsoProvider;
 use rustango::tri_dialect_test;
@@ -66,15 +66,10 @@ async fn console(pool: &Pool) -> Console {
         invalidator(pool),
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![5u8; 32]),
     );
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(PASSWORD).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::tenancy::password::hash(PASSWORD).unwrap(),
+    );
     op.insert(pool).await.expect("seed operator");
     // Operator ids restart when another suite recreates the operators table,
     // so a device left by the TOTP suite could claim this id; clear it.

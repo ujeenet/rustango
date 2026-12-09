@@ -118,14 +118,12 @@ async fn setup(pool: &Pool) {
 }
 
 fn person(sub: &str, email: &str, raw: serde_json::Value) -> Identity {
-    Identity::from_profile(NormalizedUser {
-        provider: "oidc".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw,
+    Identity::from_profile({
+        let mut v = NormalizedUser::new("oidc", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.raw = raw;
+        v
     })
 }
 
@@ -272,15 +270,10 @@ async fn the_default_policy_keeps_link_outcomes(pool: &Pool) {
             let acct = One(Some(
                 Account::new(7, privileged, active).with_superuser(superuser),
             ));
-            let mut profile = NormalizedUser {
-                provider: "oidc".into(),
-                provider_user_id: format!("old-{n}"),
-                email: Some("Ann@Example.com".into()),
-                email_verified: verified,
-                name: None,
-                avatar_url: None,
-                raw: serde_json::json!({}),
-            };
+            let mut profile = NormalizedUser::new("oidc", format!("old-{n}"));
+            profile.email = Some("Ann@Example.com".into());
+            profile.email_verified = verified;
+            profile.raw = serde_json::json!({});
             let resolved = resolve_by_slug(pool, slug, "https://x/cb".into())
                 .await
                 .unwrap()
@@ -623,14 +616,13 @@ fn tok() -> String {
 }
 
 fn member(sub: &str, email: &str, raw: serde_json::Value) -> Identity {
-    Identity::from_profile(NormalizedUser {
-        provider: "oidc".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: Some("Ann Example".into()),
-        avatar_url: None,
-        raw,
+    Identity::from_profile({
+        let mut v = NormalizedUser::new("oidc", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.name = Some("Ann Example".into());
+        v.raw = raw;
+        v
     })
 }
 
@@ -1518,15 +1510,10 @@ async fn member_auto_provision_is_unchanged(pool: &Pool) {
         .unwrap()
         .unwrap();
     let key = resolved.key(LinkSource::Tenant);
-    let profile = NormalizedUser {
-        provider: "oidc".into(),
-        provider_user_id: format!("mem-{t}"),
-        email: Some(format!("mem-{t}@example.com")),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw: serde_json::json!({}),
-    };
+    let mut profile = NormalizedUser::new("oidc", format!("mem-{t}"));
+    profile.email = Some(format!("mem-{t}@example.com"));
+    profile.email_verified = true;
+    profile.raw = serde_json::json!({});
     let identity = Identity::from_profile(profile);
     let sign_in = |auto_provision: bool| {
         let policy = resolved

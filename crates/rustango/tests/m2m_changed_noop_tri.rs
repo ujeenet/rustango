@@ -160,14 +160,14 @@ async fn setup(pool: &Pool) {
 }
 
 fn tags(through: &'static ModelSchema) -> GenericM2MManager {
-    GenericM2MManager {
-        src_pk: SqlValue::I64(1),
-        src_schema: Doc::SCHEMA,
-        through: through.table,
-        pk_col: "taggable_id",
-        ct_col: "taggable_type",
-        dst_col: "tag_id",
-    }
+    GenericM2MManager::__new(
+        SqlValue::I64(1),
+        Doc::SCHEMA,
+        through.table,
+        "taggable_id",
+        "taggable_type",
+        "tag_id",
+    )
 }
 
 fn actions(fired: &Fired) -> Vec<M2mAction> {
@@ -178,12 +178,12 @@ fn actions(fired: &Fired) -> Vec<M2mAction> {
 
 async fn set_on_an_i32_through_model(pool: &Pool) {
     let (_signals, fired) = record_contexts().await;
-    let p = M2MManager {
-        src_pk: SqlValue::I64(1),
-        through: PostTagI32::SCHEMA.table,
-        src_col: "post_id",
-        dst_col: "tag_id",
-    };
+    let p = M2MManager::__new(
+        SqlValue::I64(1),
+        PostTagI32::SCHEMA.table,
+        "post_id",
+        "tag_id",
+    );
     p.set(&[5_i64, 6], pool).await.expect("set");
     p.set(&[6_i64, 5], pool).await.expect("same set");
     // The keyless through model can hold one link twice: `removed` lists it once.
@@ -208,12 +208,12 @@ async fn set_on_an_i32_through_model(pool: &Pool) {
 /// `add` skips a present link even when the through model has no unique key.
 async fn add_twice_on_a_keyless_through_model(pool: &Pool) {
     let (_signals, fired) = record().await;
-    let p = M2MManager {
-        src_pk: SqlValue::I64(1),
-        through: PostTagI32::SCHEMA.table,
-        src_col: "post_id",
-        dst_col: "tag_id",
-    };
+    let p = M2MManager::__new(
+        SqlValue::I64(1),
+        PostTagI32::SCHEMA.table,
+        "post_id",
+        "tag_id",
+    );
     p.add(5_i64, pool).await.expect("add");
     p.add(5_i64, pool).await.expect("duplicate add");
     assert_eq!(actions(&fired), [M2mAction::Add]);
@@ -223,12 +223,7 @@ async fn add_twice_on_a_keyless_through_model(pool: &Pool) {
 /// Only the link itself is a no-op: another unique key's refusal is an error, as in `set`.
 async fn add_refused_by_another_unique_key(pool: &Pool) {
     let (_signals, fired) = record().await;
-    let p = M2MManager {
-        src_pk: SqlValue::I64(1),
-        through: ONE_TAG.table,
-        src_col: "post_id",
-        dst_col: "tag_id",
-    };
+    let p = M2MManager::__new(SqlValue::I64(1), ONE_TAG.table, "post_id", "tag_id");
     p.add(5_i64, pool).await.expect("add");
     p.add(5_i64, pool).await.expect("duplicate add");
     p.add(6_i64, pool)
@@ -277,12 +272,7 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         .await
         .expect("tag");
     }
-    let tags = || M2MManager {
-        src_pk: SqlValue::I64(1),
-        through: "m2m_lock_post_tags",
-        src_col: "post_id",
-        dst_col: "tag_id",
-    };
+    let tags = || M2MManager::__new(SqlValue::I64(1), "m2m_lock_post_tags", "post_id", "tag_id");
     let statements = rustango::testkit::assertions::QueryCounter::scope(async {
         tags().add(7_i64, pool).await.expect("add");
         rustango::testkit::assertions::QueryCounter::current()
@@ -363,12 +353,7 @@ async fn generic_set_with_uuid_keys(pool: &Pool) {
 }
 
 fn post(id: i64) -> M2MManager {
-    M2MManager {
-        src_pk: SqlValue::I64(id),
-        through: JUNCTION.table,
-        src_col: "post_id",
-        dst_col: "tag_id",
-    }
+    M2MManager::__new(SqlValue::I64(id), JUNCTION.table, "post_id", "tag_id")
 }
 
 type Fired = Arc<Mutex<Vec<(M2mAction, Vec<SqlValue>)>>>;

@@ -421,26 +421,35 @@ mod b_5996fc88 {
     }
 }
 
-// use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
-mod b_e8b40072 {
+// use rustango::core::window::last_value;
+mod b_f38abcda {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+            use rustango::core::window::last_value;
+            use rustango::core::{FrameBoundary, WindowFrame};
+
+            last_value("score")
+                .partition_by("tenant_id")
+                .order_by(&[("created_at", true)])
+                .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::{FrameBoundary, WindowFrame};
+mod b_ea0ffc9d {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::{FrameBoundary, WindowFrame};
 
             // Running total over the last 7 rows:
-            let frame = WindowFrame {
-                kind: FrameKind::Rows,
-                start: FrameBoundary::Preceding(6),
-                end: Some(FrameBoundary::CurrentRow),
-            };
+            let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
             // Centered 11-row window:
-            let frame = WindowFrame {
-                kind: FrameKind::Rows,
-                start: FrameBoundary::Preceding(5),
-                end: Some(FrameBoundary::Following(5)),
-            };
+            let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
         };
         Ok(())
     }
@@ -465,6 +474,40 @@ mod b_bfbfc631 {
                 .filter("post_count", Op::Gt, 10_i64)
                 .compile()?;
             let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::joins::aliased;
+mod b_387890fc {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::joins::aliased;
+            use rustango::core::{Join, Op, WhereExpr};
+
+            // "Posts that have at least one APPROVED comment" — INNER JOIN with
+            // an extra predicate inside the ON. Posts with no approved comment
+            // drop out; LEFT JOIN would keep them.
+            Post::objects()
+                .join(Join::inner(
+                    Comment::SCHEMA,
+                    "c",
+                    WhereExpr::And(vec![
+                        // Column-on-column condition — both sides aliased.
+                        WhereExpr::ExprCompare {
+                            lhs: aliased("c", "post_id"),
+                            op: Op::Eq,
+                            rhs: aliased("post", "id"),
+                        },
+                        // Bare Filter — unqualified columns inside `on` resolve
+                        // to the joined alias ("c"), so this becomes
+                        // `"c"."is_approved" = $N`.
+                        Comment::is_approved.eq(true).into(),
+                    ]),
+                ))
+                .fetch(&pool).await?;
         };
         Ok(())
     }

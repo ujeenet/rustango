@@ -8,13 +8,7 @@ use rustango::migrate::{
 };
 
 fn empty_snapshot() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 fn user_table() -> TableSnapshot {
@@ -106,10 +100,7 @@ fn round_trip_schema_only_migration() {
         scope: rustango::migrate::MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: SchemaSnapshot {
-            tables: vec![user_table()],
-            ..Default::default()
-        },
+        snapshot: SchemaSnapshot::new(vec![user_table()]),
         forward: vec![Operation::Schema(SchemaChange::CreateTable(
             "snap_user".into(),
         ))],
@@ -129,10 +120,7 @@ fn round_trip_mixed_schema_and_data_ops() {
         scope: rustango::migrate::MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: SchemaSnapshot {
-            tables: vec![user_table()],
-            ..Default::default()
-        },
+        snapshot: SchemaSnapshot::new(vec![user_table()]),
         forward: vec![
             Operation::Schema(SchemaChange::AddColumn {
                 table: "article".into(),
@@ -191,10 +179,7 @@ fn write_then_load_round_trip_via_filesystem() {
         scope: rustango::migrate::MigrationScope::default(),
         replaces: Vec::new(),
         merges: Vec::new(),
-        snapshot: SchemaSnapshot {
-            tables: vec![user_table()],
-            ..Default::default()
-        },
+        snapshot: SchemaSnapshot::new(vec![user_table()]),
         forward: vec![Operation::Schema(SchemaChange::CreateTable(
             "snap_user".into(),
         ))],

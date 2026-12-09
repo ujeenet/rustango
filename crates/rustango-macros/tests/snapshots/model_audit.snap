@@ -288,10 +288,12 @@ impl Audited {
         let mut _tx = ::rustango::__rt::sql::__macro_internals::write_tx(pool).await?;
         Self::__rustango_bulk_insert_exec(rows, &mut *_tx).await?;
         if rows.iter().any(|_row| _row.__rustango_audit_pk().is_empty()) {
-            return ::core::result::Result::Err(::rustango::__rt::sql::ExecError::AuditUnsupported {
-                table: <Self as ::rustango::__rt::core::Model>::SCHEMA.table,
-                reason: "MySQL has no RETURNING to read the written rows",
-            });
+            return ::core::result::Result::Err(
+                ::rustango::__rt::sql::ExecError::__audit_unsupported(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA.table,
+                    "MySQL has no RETURNING to read the written rows",
+                ),
+            );
         }
         let _entries: ::std::vec::Vec<::rustango::__rt::audit::PendingEntry> = rows
             .iter()
@@ -346,10 +348,12 @@ impl Audited {
         }
         if _returned.len() != rows.len() {
             return ::core::result::Result::Err(
-                ::rustango::__rt::sql::ExecError::Sql(::rustango::__rt::sql::SqlError::BulkInsertReturningMismatch {
-                    expected: rows.len(),
-                    actual: _returned.len(),
-                }),
+                ::rustango::__rt::sql::ExecError::Sql(
+                    ::rustango::__rt::sql::SqlError::__bulk_insert_returning_mismatch(
+                        rows.len(),
+                        _returned.len(),
+                    ),
+                ),
             );
         }
         for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
@@ -3547,11 +3551,13 @@ impl Audited {
             }
             1 => ::core::result::Result::Ok(_rows.remove(0)),
             n => {
-                ::core::result::Result::Err(::rustango::__rt::sql::ExecError::MultipleRowsReturned {
-                    op: "sole",
-                    table: <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
-                    count: n,
-                })
+                ::core::result::Result::Err(
+                    ::rustango::__rt::sql::ExecError::__multiple_rows_returned(
+                        "sole",
+                        <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
+                        n,
+                    ),
+                )
             }
         }
     }

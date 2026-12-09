@@ -63,6 +63,7 @@ pub enum PoolError {
         "URL scheme `{scheme}` requires the `{feature}` Cargo feature on rustango \
          — add `features = [\"{feature}\"]` to your dependency"
     )]
+    #[non_exhaustive]
     FeatureNotEnabled {
         scheme: &'static str,
         feature: &'static str,

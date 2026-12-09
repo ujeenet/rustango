@@ -76,7 +76,7 @@ fn mysql_rejects_similarity_with_clean_error() {
     let q = update_set(trigram_similarity(F("title"), "rust"));
     let err = MySql.compile_update(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("SIMILARITY"), "op label: {op}");
             assert_eq!(dialect, "mysql");
         }
@@ -90,7 +90,7 @@ fn sqlite_rejects_word_similarity_with_clean_error() {
     let q = update_set(trigram_word_similarity(F("title"), "rust"));
     let err = Sqlite.compile_update(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("WORD_SIMILARITY"), "op label: {op}");
             assert_eq!(dialect, "sqlite");
         }

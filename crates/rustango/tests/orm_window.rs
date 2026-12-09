@@ -30,10 +30,9 @@ mod scenarios {
 
     use rustango::core::joins::aliased;
     use rustango::core::window::{
-        dense_rank, first_value, lag, lead, ntile, rank, sum_over, FrameBoundary, FrameKind,
-        WindowFrame,
+        dense_rank, first_value, lag, lead, ntile, rank, sum_over, FrameBoundary, WindowFrame,
     };
-    use rustango::core::{Join, JoinKind, Model as _, Op, SqlValue, WhereExpr};
+    use rustango::core::{Join, Model as _, Op, SqlValue, WhereExpr};
     use rustango::sql::{raw_execute_pool, Auto, ExecError, FetcherPool as _, Pool, SqlError};
     use rustango::Model;
 
@@ -223,11 +222,10 @@ mod scenarios {
                 first_value("points")
                     .partition_by("player")
                     .order_by(&[("day", false)])
-                    .frame(WindowFrame {
-                        kind: FrameKind::Rows,
-                        start: FrameBoundary::UnboundedPreceding,
-                        end: Some(FrameBoundary::CurrentRow),
-                    })
+                    .frame(WindowFrame::rows(
+                        FrameBoundary::UnboundedPreceding,
+                        FrameBoundary::CurrentRow,
+                    ))
                     .into(),
             )
             .filter(
@@ -319,19 +317,17 @@ mod scenarios {
         let rows: Vec<Score> = Score::objects()
             .distinct_on(&["tenant_id"])
             .order_by(&[("tenant_id", false), ("points", true)])
-            .join(Join {
-                target: Tenant::SCHEMA,
-                alias: "t",
-                // Inside an `on` predicate bare columns resolve to the
-                // joined alias — the outer side is explicitly aliased.
-                kind: JoinKind::Inner,
-                on: WhereExpr::ExprCompare {
+            // Inside an `on` predicate bare columns resolve to the
+            // joined alias — the outer side is explicitly aliased.
+            .join(Join::inner(
+                Tenant::SCHEMA,
+                "t",
+                WhereExpr::ExprCompare {
                     lhs: aliased("t", "id"),
                     op: Op::Eq,
                     rhs: aliased("d6win_score", "tenant_id"),
                 },
-                project: vec![],
-            })
+            ))
             .fetch(pool)
             .await
             .expect("distinct_on + join on every backend");
@@ -369,7 +365,7 @@ mod scenarios {
                 .map(|rows: Vec<Tenant>| rows.len())
                 .expect_err("LATERAL must be rejected on sqlite");
             match err {
-                ExecError::Sql(SqlError::LateralJoinNotSupported { dialect }) => {
+                ExecError::Sql(SqlError::LateralJoinNotSupported { dialect, .. }) => {
                     assert_eq!(dialect, "sqlite");
                 }
                 other => panic!(

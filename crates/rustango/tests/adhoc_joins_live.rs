@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use rustango::core::joins::aliased;
-use rustango::core::{Filter, Join, JoinKind, Model as _, Op, SqlValue, WhereExpr};
+use rustango::core::{Filter, Join, Model as _, Op, SqlValue, WhereExpr};
 use rustango::sql::{sqlx, Auto};
 use rustango::Model;
 use tokio::sync::Mutex;
@@ -103,11 +103,10 @@ async fn inner_join_with_extra_predicate_filters_outer_rows() {
     };
     fresh(&pool).await;
 
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
                 op: Op::Eq,
@@ -117,8 +116,7 @@ async fn inner_join_with_extra_predicate_filters_outer_rows() {
             // passes `qualify_with: Some(join.alias)`.
             WhereExpr::Predicate(Filter::new("is_approved", Op::Eq, SqlValue::Bool(true))),
         ]),
-        project: vec![],
-    };
+    );
 
     let posts: Vec<Post> = Post::objects()
         .join(join)
@@ -148,17 +146,15 @@ async fn left_join_preserves_outer_rows_without_match() {
     };
     fresh(&pool).await;
 
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Left,
-        on: WhereExpr::ExprCompare {
+    let join = Join::left(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("ajl_post", "id"),
         },
-        project: vec![],
-    };
+    );
 
     let posts: Vec<Post> = Post::objects()
         .join(join)

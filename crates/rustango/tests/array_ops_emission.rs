@@ -98,7 +98,7 @@ fn mysql_rejects_array_contains_with_clean_error() {
         .unwrap();
     let err = MySql.compile_select(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("array operators"), "op label: {op}");
             assert_eq!(dialect, "mysql");
         }

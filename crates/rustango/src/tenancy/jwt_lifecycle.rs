@@ -66,6 +66,7 @@ impl std::fmt::Debug for JwtTokenPair {
 
 /// Claims extracted from a verified token.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct JwtClaims {
     /// Subject — the user id.
     pub sub: i64,
@@ -84,6 +85,27 @@ pub struct JwtClaims {
 }
 
 impl JwtClaims {
+    /// Test hook; real claims come from verifying a token.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __new(
+        sub: i64,
+        exp: i64,
+        iat: i64,
+        jti: String,
+        typ: String,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        Self {
+            sub,
+            exp,
+            iat,
+            jti,
+            typ,
+            custom,
+        }
+    }
+
     /// Look up a custom claim by name. Returns `None` when absent or when
     /// the value can't be decoded into `T`.
     ///

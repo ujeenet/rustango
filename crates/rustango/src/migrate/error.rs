@@ -61,6 +61,7 @@ pub enum MigrateError {
          tenancy).\n\
          Cause: {source}"
     )]
+    #[non_exhaustive]
     PartiallyApplied {
         /// The migration that moved the schema without recording it.
         migration: String,

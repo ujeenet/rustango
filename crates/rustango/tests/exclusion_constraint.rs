@@ -101,13 +101,7 @@ fn snapshot_round_trips_exclusion_constraint() {
 #[test]
 fn diff_emits_add_exclusion_for_new_constraint() {
     let schema = <Booking as rustango::core::Model>::SCHEMA;
-    let prev = SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    };
+    let prev = SchemaSnapshot::new(vec![]);
     let current = SchemaSnapshot::from_models(&[schema]);
     let changes = detect_changes(&prev, &current);
 

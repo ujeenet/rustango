@@ -520,15 +520,10 @@ impl Console {
     /// A console on `registry`, reached as `url`.
     async fn boot_on(registry: &Pool, url: &str, migrations: &Path) -> Self {
         use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
-        let mut op = rustango::tenancy::Operator {
-            id: rustango::sql::Auto::default(),
-            username: "op".into(),
-            password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = rustango::tenancy::Operator::new(
+            "op",
+            rustango::tenancy::password::hash("letmein").unwrap(),
+        );
         op.insert(registry).await.expect("seed operator");
         let dir = migrations.to_owned();
         let app = typed!(registry, p => {
@@ -1402,16 +1397,7 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
     env.clean(&[&a]).await;
 
     // A recorded database keeps its server in use, tenant row or not.
-    let mut ghost = TenantDatabase {
-        id: rustango::sql::Auto::default(),
-        org_slug: "ghost".into(),
-        org_id: None,
-        server_name: "main".into(),
-        database_name: "ghost".into(),
-        login_name: None,
-        created: false,
-        created_at: rustango::sql::Auto::default(),
-    };
+    let mut ghost = TenantDatabase::new("ghost", "main", "ghost");
     ghost.insert(&env.registry).await.unwrap();
     // Only the record is left to say so.
     let orgs = Org::objects()
@@ -1588,16 +1574,8 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
         .await
         .expect("leftover");
     admin.close().await;
-    let mut record = TenantDatabase {
-        id: rustango::sql::Auto::default(),
-        org_slug: a.clone(),
-        org_id: None,
-        server_name: "main".into(),
-        database_name: a.clone(),
-        login_name: None,
-        created: true,
-        created_at: rustango::sql::Auto::default(),
-    };
+    let mut record = TenantDatabase::new(a.clone(), "main", a.clone());
+    record.created = true;
     record.insert(&env.registry).await.unwrap();
     let req = ProvisionRequest::on_server(&a, "main");
 

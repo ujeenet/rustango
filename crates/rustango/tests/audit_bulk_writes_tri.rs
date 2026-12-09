@@ -834,7 +834,7 @@ mod cascade {
         let rolled: Result<(), ExecError> = rustango::sql::atomic(pool, move |_tx| {
             Box::pin(async move {
                 Shelf::delete_where("id", 1_i64, &p).await?;
-                Err(ExecError::MissingPrimaryKey { table: "rollback" })
+                Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
             })
         })
         .await;

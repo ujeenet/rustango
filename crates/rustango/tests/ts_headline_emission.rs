@@ -85,7 +85,7 @@ fn mysql_rejects_ts_headline() {
     // either rejects directly or rejects the inner `plainto_tsquery`
     // first depending on emission order. Either is acceptable.
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(
                 op.contains("ts_headline") || op.contains("plainto_tsquery"),
                 "op label: {op}"

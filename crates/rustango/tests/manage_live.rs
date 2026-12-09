@@ -1462,7 +1462,7 @@ async fn create_tenant_refuses_a_schema_another_tenant_uses() {
 async fn console_create_refuses_a_schema_another_tenant_uses() {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use rustango::sql::{Auto, FetcherPool as _};
+    use rustango::sql::FetcherPool as _;
     use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
     use rustango::tenancy::provision::Provisioner;
     use tower::ServiceExt;
@@ -1489,15 +1489,10 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     org.save(&registry).await.unwrap();
 
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash("letmein").unwrap(),
+    );
     op.insert(&registry).await.unwrap();
     let provisioner = Provisioner::new(pools.clone(), url.clone(), &dir).erased();
     let app = router_with_provisioning(

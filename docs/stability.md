@@ -23,7 +23,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 
 These parts can change in a minor release:
 
-- **Anything `#[doc(hidden)]` or starting with `__`**, such as `rustango::__rt`. These exist for the macros; don't use them directly.
+- **Anything `#[doc(hidden)]` or starting with `__`**, such as `rustango::__rt`: hidden modules, re-exports, functions and trait methods (most `Dialect` methods, the engine v1 internals in `migrate`). These exist for the macros and the framework; don't use them directly.
 - **Driver escape hatches**: every item whose signature names a sqlx type — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, the `Pool` variants, `Pool::connect_postgres` and friends, `PoolConn::conn` / `PoolTx::conn`. They hand you the driver's own types, so they follow the driver's versions (see below).
 - **Features starting with `_`**, such as `_axum` or `_tera`. These are internal plumbing; turn on the public feature instead.
 - **Exact text** of error messages, log lines, admin HTML and default templates. Match on error variants, not on their text.
@@ -34,9 +34,11 @@ These parts can change in a minor release:
 
 When we add a method to a public trait that you implement (for example a storage backend, a cache backend or an auth backend), the new method always has a default body. Your implementation keeps building.
 
+Sealed traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) can't be implemented outside Rustango, so they can gain methods in a minor release.
+
 ## Dependencies in the public API
 
-Rustango's public API exposes types from **axum**, **sqlx** and **Tera**. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.
+Rustango's public API exposes types from **axum**, **sqlx** and **Tera**, and `indexmap::IndexMap` in the OpenAPI model. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.
 
 Other dependencies are private. We update them in any release.
 

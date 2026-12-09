@@ -191,7 +191,7 @@ mod scenarios {
                 .map(|rows: Vec<Doc>| rows.len())
                 .expect_err("negative index must be rejected on MySQL");
             match err {
-                ExecError::Sql(SqlError::OpNotSupportedInDialect { op, dialect }) => {
+                ExecError::Sql(SqlError::OpNotSupportedInDialect { op, dialect, .. }) => {
                     assert!(
                         op.contains("negative"),
                         "error should mention negative indices: {op}"

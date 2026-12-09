@@ -329,7 +329,7 @@ mod scenarios {
             .map(|rows: Vec<Author>| rows.len())
             .expect_err("OuterRef outside a subquery must error");
         match err {
-            ExecError::Sql(SqlError::OuterRefOutsideSubquery { column }) => {
+            ExecError::Sql(SqlError::OuterRefOutsideSubquery { column, .. }) => {
                 assert_eq!(column, "id");
             }
             other => panic!("expected OuterRefOutsideSubquery, got {other:?}"),

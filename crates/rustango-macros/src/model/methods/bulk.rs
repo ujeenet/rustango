@@ -19,10 +19,10 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> TokenStream2 {
             Self::__rustango_bulk_insert_exec(rows, &mut *_tx).await?;
             // MySQL has no RETURNING: a database-filled PK stays unset.
             if rows.iter().any(|_row| _row.__rustango_audit_pk().is_empty()) {
-                return ::core::result::Result::Err(#root::__rt::sql::ExecError::AuditUnsupported {
-                    table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-                    reason: "MySQL has no RETURNING to read the written rows",
-                });
+                return ::core::result::Result::Err(#root::__rt::sql::ExecError::__audit_unsupported(
+                    <Self as #root::__rt::core::Model>::SCHEMA.table,
+                    "MySQL has no RETURNING to read the written rows",
+                ));
             }
             let _entries: ::std::vec::Vec<#root::__rt::audit::PendingEntry> = rows
                 .iter()
@@ -106,10 +106,10 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> TokenStream2 {
                 }
                 if _returned.len() != rows.len() {
                     return ::core::result::Result::Err(#root::__rt::sql::ExecError::Sql(
-                        #root::__rt::sql::SqlError::BulkInsertReturningMismatch {
-                            expected: rows.len(),
-                            actual: _returned.len(),
-                        },
+                        #root::__rt::sql::SqlError::__bulk_insert_returning_mismatch(
+                            rows.len(),
+                            _returned.len(),
+                        ),
                     ));
                 }
                 for (_row, _row_mut) in _returned.into_iter().zip(rows.iter_mut()) {
@@ -259,9 +259,9 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
             .await
         },
         (true, false) => quote! {
-            ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
-                table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-            })
+            ::core::result::Result::Err(#root::__rt::sql::ExecError::__missing_primary_key(
+                <Self as #root::__rt::core::Model>::SCHEMA.table,
+            ))
         },
     };
     let refuse_upsert = cx.refuse("bulk_upsert_on");

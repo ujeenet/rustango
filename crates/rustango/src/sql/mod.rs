@@ -77,12 +77,11 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
-// Bounds public fns, so it stays nameable; derive support, not public API.
+// Derive plumbing over raw driver rows; not public API.
 #[doc(hidden)]
-pub use backend::AssignAutoPkPool;
 pub use backend::{
     apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
-    try_get_returning_sqlite, MyReturningRow, PgReturningRow, SqliteReturningRow,
+    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, PgReturningRow, SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
@@ -143,26 +142,30 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
-// Derive-implemented bounds of public fns: nameable for generic code, not
-// public API. Prefer `QuerySet<T>: FetcherPool<T>` as a bound.
+// The executor's entry points. `FetcherPool` & co are derive-implemented:
+// prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
-    FetcherTx, FlatScalar, InsertReturningPool, Isolation, Page, PoolConn, PoolTx, PooledConn,
-    ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
+    FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, ReusableExecutor,
+    SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
     __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
     __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
     bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
     explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
     fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch_filtered,
-    fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
-    get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool,
-    insert_returning_pool, insert_returning_tx, insert_tx, on_commit, on_commit_pending,
-    outside_atomic, own_transaction, raw_execute_pool, raw_execute_tx, raw_query_pool,
-    raw_query_tx, run_ddl_idempotent, select_one_row_as_json, select_one_row_pool,
-    select_rows_as_json, select_rows_pool, select_rows_pool_with_related,
-    select_rows_tx_with_related, transaction_pool, try_get_flat, try_get_flat_my,
-    try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
-    update_tx, write_transaction,
+    fetch_with_prefetch_pool, get_or_create, get_or_create_tx, in_atomic, insert_or_ignore,
+    insert_pool, insert_tx, on_commit, on_commit_pending, outside_atomic, own_transaction,
+    raw_execute_pool, raw_execute_tx, raw_query_pool, raw_query_tx, run_ddl_idempotent,
+    select_one_row_as_json, select_one_row_pool, select_rows_as_json, select_rows_pool,
+    transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite,
+    update_or_create, update_or_create_tx, update_pool, update_tx, write_transaction,
+};
+// Derive plumbing: related-row reads and the per-backend RETURNING row.
+#[doc(hidden)]
+pub use executor::{
+    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered, insert_returning_pool,
+    insert_returning_tx, select_rows_pool_with_related, select_rows_tx_with_related,
+    InsertReturningPool,
 };
 #[doc(hidden)]
 pub use executor::{

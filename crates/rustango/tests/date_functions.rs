@@ -112,7 +112,8 @@ fn now_with_args_returns_arity_error() {
         SqlError::FunctionArityMismatch {
             func: "NOW",
             expected: "0",
-            got: 1
+            got: 1,
+            ..
         }
     ));
 }
