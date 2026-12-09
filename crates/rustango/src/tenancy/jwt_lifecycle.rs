@@ -12,34 +12,36 @@
 //!
 //! ## Quick start
 //!
-//! ```ignore
+//! ```no_run
+//! use std::sync::Arc;
+//! use rustango::auth::signed_cookie::SessionSecret;
 //! use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+//! use rustango::tenancy::DbJtiStore;
 //!
+//! # async fn demo(registry: rustango::sql::Pool, key_b64: &str, user_id: i64)
+//! #     -> Result<(), Box<dyn std::error::Error>> {
 //! // Outside `auth_routes` / the MCP router, give it a store.
-//! // `SessionSecret::try_from(bytes)?` refuses a key under 32 bytes.
-//! let jwt = JwtLifecycle::new(SessionSecret::from_b64(&key_b64)?)
-//!     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
+//! // `SessionSecret::from_b64` refuses a key under 32 bytes.
+//! let jwt = JwtLifecycle::new(SessionSecret::from_b64(key_b64)?)
+//!     .with_jti_store(Arc::new(DbJtiStore::new(registry)));
 //!
-//! // Login: issue both tokens
+//! // Login: send `pair.access` in the Authorization header (short TTL),
+//! // `pair.refresh` in an HttpOnly cookie or secure storage (long TTL).
 //! let pair = jwt.issue_pair(user_id);
-//! // Send pair.access to the client (short TTL, in Authorization header)
-//! // Send pair.refresh to the client (long TTL, in HttpOnly cookie or secure storage)
 //!
-//! // Authenticated request:
-//! match jwt.verify_access(&access_token) {
-//!     Some(claims) => { /* claims.sub is the user id */ }
-//!     None => { /* 401 */ }
+//! // Authenticated request: `None` is a 401.
+//! if let Some(claims) = jwt.verify_access(&pair.access).await {
+//!     let _user_id = claims.sub;
 //! }
 //!
-//! // Refresh endpoint:
-//! match jwt.refresh(&refresh_token) {
-//!     Some(new_pair) => { /* return new_pair to client */ }
-//!     None => { /* 401 — refresh expired or revoked */ }
-//! }
+//! // Refresh endpoint: `None` means expired or revoked.
+//! let pair = jwt.refresh(&pair.refresh).await.ok_or("refresh refused")?;
 //!
-//! // Logout:
-//! jwt.revoke(&access_token);   // blacklist the access JTI
-//! jwt.revoke(&refresh_token);  // blacklist the refresh JTI
+//! // Logout: an `Err` means the store did not record it; say so.
+//! jwt.try_revoke(&pair.access).await?;
+//! jwt.try_revoke(&pair.refresh).await?;
+//! # Ok(())
+//! # }
 //! ```
 
 use std::sync::Arc;

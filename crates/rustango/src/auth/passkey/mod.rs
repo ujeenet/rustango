@@ -1,8 +1,7 @@
-//! Passkey / WebAuthn support — issue #392.
+//! Passkey / WebAuthn support.
 //!
-//! This is the **foundation slice**: credential storage. It defines the
-//! `rustango_webauthn_credentials` table + a small store API that the
-//! registration / authentication ceremonies (the next slice) build on.
+//! Credential storage (the `rustango_webauthn_credentials` table and a
+//! small store API) plus the registration and authentication ceremonies.
 //!
 //! ## Design
 //!

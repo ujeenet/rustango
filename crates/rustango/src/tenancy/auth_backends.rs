@@ -440,8 +440,8 @@ crate::register_admin_superuser_fields!(ApiKey, Change, [user_id]);
 
 /// Create the API keys table if missing, on every backend.
 ///
-/// Picks the per-dialect DDL constant based on `pool.dialect().name()`
-/// and runs each statement separately (sqlx's simple-prepare rejects
+/// Renders the DDL from `ApiKey::SCHEMA` for the pool's dialect and runs
+/// each statement separately (sqlx's simple-prepare rejects
 /// multi-statement strings).
 ///
 /// # Errors
@@ -743,11 +743,8 @@ pub(crate) async fn create_api_key_signed(
 ///
 /// [`SessionSecret`]: super::operator_console::SessionSecret
 ///
-/// v0.38 — `from_session_secret` + the verify/issue impls depend on
-/// `operator_console::session::sign` which is PG-gated until slice 5.
-/// The backend struct + `new()` stay unconditional so projects can
-/// still register it (sqlite/mysql apps would build the secret bytes
-/// themselves until then).
+/// [`JwtBackend::new`] works on every backend; `from_session_secret`
+/// needs the `postgres` feature.
 pub struct JwtBackend {
     /// Signs tokens and the login-session `pwf` claim.
     secret: crate::auth::signed_cookie::SessionSecret,

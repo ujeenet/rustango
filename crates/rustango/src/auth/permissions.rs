@@ -34,6 +34,7 @@
 //!
 //! | Model | Table | Description |
 //! |---|---|---|
+//! | [`Permission`] | `rustango_permissions` | Known codenames, one per model action |
 //! | [`Role`] | `rustango_roles` | Named groups of permissions |
 //! | [`RolePermission`] | `rustango_role_permissions` | Codename → role |
 //! | [`UserRole`] | `rustango_user_roles` | User → role membership |
@@ -900,7 +901,9 @@ fn decode_has_perm_sq_row(row: &sqlx::sqlite::SqliteRow) -> (bool, Option<bool>,
     )
 }
 
-/// Every codename `uid` holds, on every backend.
+/// Every codename granted to `uid` by roles or per-user rows, on every
+/// backend. A superuser gets only those explicit grants here, though
+/// [`has_perm_pool`] passes them on every codename.
 ///
 /// The CTE
 /// + UNION ALL shape is supported on PG, MySQL 8+ and SQLite 3.8+,
