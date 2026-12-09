@@ -25,9 +25,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
+use crate::core::tenant::TenantSlug;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{JwtIssueError, JwtLifecycle};
-use crate::tenancy::{AgentError, TenancyError, TenantSlug};
+use crate::tenancy::{AgentError, TenancyError};
 
 use super::router::AuthedMcpState;
 use super::transport::handle_message;

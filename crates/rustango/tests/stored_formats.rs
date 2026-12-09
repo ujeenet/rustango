@@ -45,7 +45,7 @@ fn copy_of(tag: &str, sub: &str) -> PathBuf {
 async fn manage(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut out = Vec::new();
     let args = args.iter().map(|a| (*a).to_owned());
-    let res = rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out).await;
+    let res = rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out).await;
     let text = String::from_utf8_lossy(&out).into_owned();
     res.map(|()| text.clone())
         .map_err(|e| format!("{e}\n{text}"))

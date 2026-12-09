@@ -412,8 +412,8 @@ async fn show_outcome(
 pub(super) async fn resumable(registry: &crate::sql::Pool, slug: &str) -> Option<i64> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let org = super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.to_owned()))
+    let org = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(registry)
         .await
         .ok()?
@@ -485,8 +485,8 @@ pub(super) async fn provision_resume(
     if resumable(&state.registry, &run.slug).await != Some(run_id) {
         return back("This run's tenant cannot be resumed any more.").await;
     }
-    let org = match super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(run.slug.clone()))
+    let org = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(run.slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -711,8 +711,8 @@ pub(super) async fn test_tenant_connection(
     let Some(pools) = state.pools.clone() else {
         return probe_bad("This console is read-only.");
     };
-    let rows: Vec<super::super::Org> = match super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.clone()))
+    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {

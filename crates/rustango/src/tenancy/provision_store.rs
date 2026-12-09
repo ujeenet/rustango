@@ -706,7 +706,7 @@ pub async fn open_migrate_run(
 pub async fn open_operation_run(
     registry: &Pool,
     kind: RunKind,
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     let run = insert_operation_run(registry, kind, org, requested_by).await?;
@@ -738,7 +738,7 @@ pub async fn open_operation_run(
 async fn insert_operation_run(
     registry: &Pool,
     kind: RunKind,
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     let mut run = ProvisioningRun {

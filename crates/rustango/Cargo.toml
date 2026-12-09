@@ -246,7 +246,7 @@ websocket = ["_axum", "sse", "csrf", "axum/ws", "dep:tungstenite"]
 # Tenant-scoped agent identities + scoped-JWT auth (Slice 2+). `tenancy`
 # brings the agent/skill models + per-request pool; `sse` the server→client
 # notification bus; `serializer`/`openapi` the tool inputSchema; `jwt`
-# exposes `crate::signing` (agent-bound pagination cursors) and reflects that
+# exposes `crate::crypto::signing` (agent-bound pagination cursors) and reflects that
 # MCP agent tokens are JWTs. Epic #1013.
 mcp = ["tenancy", "sse", "serializer", "openapi", "jwt", "_axum", "dep:async-stream"]
 
@@ -411,7 +411,7 @@ template_views = ["forms", "csrf", "_axum", "_tera", "dep:serde_urlencoded"]
 admin = [
     "forms",
     "csrf",
-    # #253 — admin session auth uses argon2 via crate::passwords for
+    # #253 — admin session auth uses argon2 via crate::auth::passwords for
     # the AdminUser password hash. `passwords` was already a
     # transitive dep through forms/tenancy in practice; this makes
     # the relationship explicit so `--features sqlite,admin` builds
@@ -502,7 +502,7 @@ tenancy = [
     # The capability features exist to stop the feature table lying about what
     # it pulls in; widening one while introducing them would defeat that.
     "dep:hmac",
-    # Tenant access tokens go through the one HS256 codec in `crate::jwt`.
+    # Tenant access tokens go through the one HS256 codec in `crate::auth::jwt`.
     "jwt",
     "dep:password-hash",
     "_rand",

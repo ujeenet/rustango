@@ -571,12 +571,11 @@ mod tests {
         assert_eq!(cookies(&browser), (2, 2));
         #[cfg(all(feature = "tenancy", feature = "sqlite"))]
         {
+            use crate::core::tenant::BackendKind;
             use crate::core::tenant::DispatchedOrg;
             use crate::sql::sqlx;
             use crate::tenancy::extractors::DatabaseTenantContext;
-            use crate::tenancy::{
-                session::SessionSecret, BackendKind, ChainResolver, DatabasePools,
-            };
+            use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
             let secret = || SessionSecret::from_bytes(vec![7; 32]);
             let ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
                 pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),

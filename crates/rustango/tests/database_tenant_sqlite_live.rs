@@ -21,9 +21,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
-use rustango::tenancy::{BackendKind, ChainResolver, DatabasePools, Org, OrgResolver};
+use rustango::tenancy::{ChainResolver, DatabasePools, OrgResolver};
 use tower::ServiceExt;
 
 /// Synthetic resolver that always returns the same baked-in Org.

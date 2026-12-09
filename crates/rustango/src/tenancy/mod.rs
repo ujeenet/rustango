@@ -104,15 +104,6 @@ pub mod operators;
 pub mod org_edit;
 pub mod org_host;
 pub mod password;
-/// Moved to [`crate::auth::permissions`] in 0.80.0.
-#[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::auth::permissions; the old path is removed in 1.0.0"
-)]
-pub mod permissions {
-    pub use crate::auth::permissions::*;
-}
 mod pools;
 #[cfg(feature = "postgres")]
 pub(crate) mod schema_role;
@@ -121,15 +112,6 @@ pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
 pub mod preflight;
-/// Moved to [`crate::auth::principal`] in 0.80.0.
-#[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::auth::principal; the old path is removed in 1.0.0"
-)]
-pub mod principal {
-    pub use crate::auth::principal::*;
-}
 /// Standing up a tenant — the steps the `create-tenant` verb runs,
 /// callable from anything that is not a terminal.
 pub mod provision;
@@ -143,15 +125,6 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
-/// Moved to [`crate::core::tenant`] in 0.80.0.
-#[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::core::tenant; the old path is removed in 1.0.0"
-)]
-pub mod request_tenant {
-    pub use crate::core::tenant::{RequestTenant, TenantPathPrefix};
-}
 mod resolver;
 mod resolver_cache;
 #[cfg(feature = "mcp")]
@@ -181,27 +154,6 @@ mod table_policy_tests;
 pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;
-
-// Old paths of items that moved in 0.80.0: hidden, removed in 1.0.0.
-// UPGRADING's module-moves table lists them; `module_moves.rs` keeps them hidden.
-#[doc(hidden)]
-pub use crate::auth::permissions::{
-    auto_create_permissions_pool, clear_user_perm_pool, create_role_pool, ensure_tables_pool,
-    get_or_create_role_pool, grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool,
-    has_perm_pool, model_codenames, revoke_role_perm_pool, set_user_perm_pool,
-    user_permissions_pool, user_roles_pool, user_roles_qs_pool, RoleId, UserId,
-};
-#[doc(hidden)]
-pub use crate::auth::principal::{
-    AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind,
-};
-#[doc(hidden)]
-pub use crate::auth::user::User;
-#[doc(hidden)]
-pub use crate::core::tenant::{
-    org_generation, BackendKind, Org, OrgGeneration, RequestTenant, StorageMode, TenantPathPrefix,
-    TenantSlug,
-};
 #[cfg(feature = "mcp")]
 pub use agents::{
     add_skill_resource_pool, agent_auth_state_pool, agent_owner_is_active_pool,

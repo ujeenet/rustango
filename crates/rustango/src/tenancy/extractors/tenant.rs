@@ -16,11 +16,11 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use crate::core::tenant::Org;
 use crate::sql::sqlx;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
-    session::SessionSecret, ChainResolver, DefaultTenantDb, Org, TenancyError, TenantConn,
-    TenantPools,
+    session::SessionSecret, ChainResolver, DefaultTenantDb, TenancyError, TenantConn, TenantPools,
 };
 
 /// What the [`Tenant`] extractor reads from request extensions.
@@ -493,8 +493,9 @@ mod rejection_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod one_context_tests {
     use super::*;
+    use crate::core::tenant::BackendKind;
     use crate::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
-    use crate::tenancy::{BackendKind, DatabasePools, OrgResolver};
+    use crate::tenancy::{DatabasePools, OrgResolver};
 
     struct Fixed(Org);
 

@@ -16,11 +16,12 @@ use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::principal::CurrentUser;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
     create_api_key, ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, ModelBackend,
 };
-use rustango::tenancy::{CurrentUser, RouterAuthExt};
+use rustango::tenancy::RouterAuthExt;
 use tower::ServiceExt;
 
 /// Minimal base64 (standard alphabet) so we can build a Basic-auth header

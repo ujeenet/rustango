@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use rustango::core::tenant::StorageMode;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
 use rustango::sql::Auto;
@@ -19,8 +20,7 @@ use rustango::tenancy::tenant_console::{
     encode as encode_session, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, StorageMode, SubdomainResolver,
-    TenantPools,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantPools,
 };
 use tokio::sync::Mutex;
 use tower::ServiceExt;

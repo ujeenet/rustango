@@ -9,13 +9,15 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use base64::Engine as _;
 use rustango::admin::AdminUser;
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::member_auth::{decode, logout, mint_cookie};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator, Org,
-    SubdomainResolver, TenantPoolInvalidator, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator,
+    SubdomainResolver, TenantPoolInvalidator, TenantPools,
 };
 use rustango::tri_dialect_test;
 use tower::ServiceExt;

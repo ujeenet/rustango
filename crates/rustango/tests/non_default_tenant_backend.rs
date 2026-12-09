@@ -16,12 +16,11 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request};
 use axum::Router;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::extractors::{DatabaseTenantContext, TenantContext};
 use rustango::tenancy::session::SessionSecret;
-use rustango::tenancy::{
-    BackendKind, ChainResolver, DatabasePools, Org, OrgResolver, TenancyError, TenantPools,
-};
+use rustango::tenancy::{ChainResolver, DatabasePools, OrgResolver, TenancyError, TenantPools};
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

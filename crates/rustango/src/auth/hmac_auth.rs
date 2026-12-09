@@ -1031,8 +1031,9 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
+        use crate::core::tenant::BackendKind;
         use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
         let ctx = Arc::new(DatabaseTenantContext {
             pools: Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
                 BackendKind::Sqlite,

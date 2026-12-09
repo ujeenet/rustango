@@ -1,5 +1,5 @@
 //! Compile + type-check coverage for the composite-primary-key
-//! pattern documented in `crate::composite_pk` (Issue #46).
+//! pattern documented in `crate::orm::composite_pk` (Issue #46).
 //!
 //! Pins:
 //! 1. `#[rustango(unique_together = "...")]` accepts the composite

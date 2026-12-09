@@ -715,8 +715,9 @@ mod tests {
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
+        use crate::core::tenant::BackendKind;
         use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
         let (pool, _, _, _) = world(jwt(), false).await;
         assert!(Liveness::of(&pool, &axum::http::Extensions::new())
             .registry

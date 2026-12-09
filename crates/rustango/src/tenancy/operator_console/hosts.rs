@@ -158,11 +158,11 @@ pub(super) async fn org_hosts_toggle(
 // ------------------------------------------------------------- helpers
 
 async fn org_exists(state: &ConsoleState, slug: &str) -> bool {
-    super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.to_owned()))
+    crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(&state.registry)
         .await
-        .is_ok_and(|rows: Vec<super::super::Org>| !rows.is_empty())
+        .is_ok_and(|rows: Vec<crate::core::tenant::Org>| !rows.is_empty())
 }
 
 /// Post/Redirect/Get back to the page, carrying the outcome.

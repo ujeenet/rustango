@@ -13,9 +13,10 @@
 
 use std::sync::Arc;
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 
 struct Booted {
     pools: Arc<TenantPools<sqlx::Sqlite>>,

@@ -1935,16 +1935,17 @@ async fn orgs_list(
     // Ordered so the page boundaries are stable between requests — an
     // unordered `LIMIT` may hand back the same row on two pages.
     use crate::core::Model as _;
-    let paged = match Paged::of_model(&state.registry, super::Org::SCHEMA, q.page).await {
-        Ok(p) => p,
-        Err(e) => return server_error("operator_console", &e),
-    };
-    let page = super::Org::objects()
+    let paged =
+        match Paged::of_model(&state.registry, crate::core::tenant::Org::SCHEMA, q.page).await {
+            Ok(p) => p,
+            Err(e) => return server_error("operator_console", &e),
+        };
+    let page = crate::core::tenant::Org::objects()
         .order_by(&[("slug", false)])
         .limit(paged.limit)
         .offset(paged.offset);
     // A row with a bad stored value is listed apart, raw, so it can be fixed.
-    let (rows, bad) = match super::Org::fetch_reporting(page, &state.registry).await {
+    let (rows, bad) = match crate::core::tenant::Org::fetch_reporting(page, &state.registry).await {
         Ok(r) => r,
         Err(e) => return server_error("operator_console", &e),
     };
@@ -2049,8 +2050,8 @@ async fn org_edit_form(
     use crate::core::Model as _;
 
     // Fetch via the ORM (bi-dialect) instead of `SELECT *` + PgRow.
-    let rows: Vec<super::Org> = match super::Org::objects()
-        .where_(super::Org::slug.eq(slug.clone()))
+    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -2070,7 +2071,7 @@ async fn org_edit_form(
     // template doesn't need a manual update.
     let mut editable_rows: Vec<serde_json::Value> = Vec::new();
     let mut locked_rows: Vec<serde_json::Value> = Vec::new();
-    for field in super::Org::SCHEMA.scalar_fields() {
+    for field in crate::core::tenant::Org::SCHEMA.scalar_fields() {
         let prefill = render::render_value_for_input_json(&row_json, field);
         if LOCKED_ORG_FIELDS.contains(&field.name) {
             locked_rows.push(serde_json::json!({
@@ -2209,10 +2210,11 @@ async fn org_edit_submit(
     // An unticked checkbox is absent from the form; `collect_values`
     // reads it as `false` for a NOT NULL bool (`active`), NULL if nullable.
 
-    let collected = match crate::forms::collect_values(super::Org::SCHEMA, &form, &skip) {
-        Ok(v) => v,
-        Err(e) => return redirect_with_error(&slug, &e.to_string()),
-    };
+    let collected =
+        match crate::forms::collect_values(crate::core::tenant::Org::SCHEMA, &form, &skip) {
+            Ok(v) => v,
+            Err(e) => return redirect_with_error(&slug, &e.to_string()),
+        };
     if collected.is_empty() {
         return redirect_with_error(&slug, "no editable fields supplied");
     }
@@ -2476,7 +2478,7 @@ async fn org_edit_branding(
         })
         .collect();
     let update_q = crate::core::UpdateQuery {
-        model: super::Org::SCHEMA,
+        model: crate::core::tenant::Org::SCHEMA,
         set: assignments,
         where_clause: crate::core::WhereExpr::and_predicates(vec![crate::core::Filter {
             column: "slug",
@@ -2636,8 +2638,8 @@ async fn org_impersonate(
     };
     // Look up the org so we can refuse an inactive tenant and give the
     // audit row the right context.
-    let orgs: Vec<super::Org> = match super::Org::objects()
-        .where_(super::Org::slug.eq(slug.clone()))
+    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {

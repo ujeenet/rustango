@@ -14,10 +14,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::manage::{Cli, CommandContext};
 use rustango::sql::Pool;
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-use rustango::tenancy::{Org, StorageMode, TenantPools};
+use rustango::tenancy::TenantPools;
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

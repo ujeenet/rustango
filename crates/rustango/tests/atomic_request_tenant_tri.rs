@@ -14,11 +14,12 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::middleware::atomic_request::AtomicRequests;
 use rustango::sql::{in_atomic, raw_execute_pool, raw_query_pool, sqlx, ExecError, Pool};
 use rustango::tenancy::extractors::{Tenant, TenantScope};
 use rustango::tenancy::TenantDb;
-use rustango::tenancy::{Org, TenancyError, TenantPools, TenantPoolsConfig};
+use rustango::tenancy::{TenancyError, TenantPools, TenantPoolsConfig};
 use tower::ServiceExt as _;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

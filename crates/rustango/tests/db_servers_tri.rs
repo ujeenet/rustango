@@ -9,11 +9,10 @@ mod field_text;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rustango::core::tenant::BackendKind;
 use rustango::sql::{LoginPassword, Pool};
 use rustango::tenancy::db_server::{self, PasswordChange};
-use rustango::tenancy::{
-    BackendKind, DbServerError, DbServerSpec, TenancyError, TenantPools, TlsMode,
-};
+use rustango::tenancy::{DbServerError, DbServerSpec, TenancyError, TenantPools, TlsMode};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

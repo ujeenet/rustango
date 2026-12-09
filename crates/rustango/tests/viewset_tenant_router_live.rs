@@ -24,12 +24,12 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use rustango::api::viewset::ViewSet;
+use rustango::core::tenant::StorageMode;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, HeaderResolver, StorageMode, TenantPools,
-    TenantPoolsConfig,
+    session::SessionSecret, ChainResolver, HeaderResolver, TenantPools, TenantPoolsConfig,
 };
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;

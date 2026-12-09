@@ -60,7 +60,7 @@ mod gated {
         #[cfg(feature = "serializer")]
         #[test]
         fn serializer_resolves_through_rgo() {
-            use rgo::serializer::ModelSerializer;
+            use rgo::api::serializer::ModelSerializer;
             let a = Author {
                 id: Auto::Set(1),
                 name: "ada".into(),

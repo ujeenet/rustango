@@ -5,10 +5,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
-use rustango::tenancy::{Org, OrgHost, OrgResolver as _, RegisteredHostResolver, TenancyError};
+use rustango::tenancy::{OrgHost, OrgResolver as _, RegisteredHostResolver, TenancyError};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 

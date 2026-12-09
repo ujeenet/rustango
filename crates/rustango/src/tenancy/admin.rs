@@ -57,8 +57,8 @@ use super::operator_console::flash;
 use super::pools::{DefaultTenantDb, TenantPools};
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
-use super::TenantSlug;
 use crate::core::tenant::Org;
+use crate::core::tenant::TenantSlug;
 use crate::storage::BoxedStorage;
 
 /// Builder for the tenant-aware admin router.
@@ -817,10 +817,12 @@ async fn handle_request<DB: TenantDb>(
     }
     parts.extensions.insert(admin_state);
     // Hooks bind the session, and an impersonation, to this tenant.
-    parts.extensions.insert(
-        super::TenantSlug::of(&org)
-            .map_or(super::RequestTenant::Unknown, super::RequestTenant::Tenant),
-    );
+    parts
+        .extensions
+        .insert(crate::core::tenant::TenantSlug::of(&org).map_or(
+            crate::core::tenant::RequestTenant::Unknown,
+            crate::core::tenant::RequestTenant::Tenant,
+        ));
     let inner_req = Request::from_parts(parts, body);
     // Dispatch inside an `audit::with_source` scope so audited writes
     // pick up the signed-in user. With no session the source stays
@@ -1268,7 +1270,7 @@ async fn login_submit(
     }
 
     // Locks bind to the org id: a registry org always has one.
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup (#1609).
@@ -1460,7 +1462,7 @@ fn logout_response(routes: &super::routes::RouteConfig, cookie_path: &str) -> Re
 /// Every failure returns a plain 401. Detail here would help an
 /// attacker probe the token format; the mint side logs the specifics.
 async fn redeem_impersonation_handoff(
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     cfg: &TenantSessionConfig,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
@@ -1822,7 +1824,7 @@ async fn change_password_submit(
             Err(_) => Ok(false),
         }
     };
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     let ok = match crate::auth::login_throttle::shared()

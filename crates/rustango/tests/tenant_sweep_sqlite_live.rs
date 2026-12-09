@@ -17,8 +17,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{for_each_tenant, Org, SweepError, TenantPools};
+use rustango::tenancy::{for_each_tenant, SweepError, TenantPools};
 
 fn db_org(slug: &str, url: &str, active: bool) -> Org {
     rustango::testkit::org_with(|o| {

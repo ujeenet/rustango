@@ -8,7 +8,7 @@
 //! `migrate` reports success.
 //!
 //! It shipped wired into exactly one function —
-//! `migrate::manage::migrate`, the single-database path — and
+//! `manage::migrate::migrate`, the single-database path — and
 //! `tenancy::manage` intercepts the `migrate` verb *before* the
 //! fall-through to that function, deliberately, so migrations stay
 //! scope-aware. The result was that no tenancy deployment ran the sweep
@@ -67,7 +67,7 @@ fn the_single_database_migrate_runs_the_sweep() {
             &read("manage/migrate/migrate.rs"),
             "normalise_sqlite_datetimes"
         ) > 0,
-        "migrate::manage no longer runs the #1464 datetime sweep. A database \
+        "manage::migrate no longer runs the #1464 datetime sweep. A database \
          migrated without it holds timestamps in a shape the ORM does not \
          compare against, and `migrate` reports success."
     );
@@ -79,7 +79,7 @@ fn the_tenancy_migrate_paths_run_the_sweep() {
         call_sites(&read("tenancy/migrate.rs"), "normalise_datetimes_quietly") > 0,
         "tenancy::migrate no longer runs the #1464 datetime sweep. This is the \
          state the fix shipped in: `tenancy::manage` intercepts `migrate` \
-         before `migrate::manage`, so tenancy deployments never reach the \
+         before `manage::migrate`, so tenancy deployments never reach the \
          single-database call site and every tenant database is left \
          un-normalised."
     );

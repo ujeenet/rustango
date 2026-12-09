@@ -8,10 +8,9 @@
 
 use http::request::Parts;
 use http::Request;
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::sql::{sqlx, Auto, Pool};
-use rustango::tenancy::{
-    for_each_tenant, BackendKind, Org, OrgResolver, StorageMode, SubdomainResolver, TenantPools,
-};
+use rustango::tenancy::{for_each_tenant, OrgResolver, SubdomainResolver, TenantPools};
 
 /// Resolver state is process-global.
 fn lock() -> &'static tokio::sync::Mutex<()> {

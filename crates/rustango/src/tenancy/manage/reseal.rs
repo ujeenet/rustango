@@ -6,6 +6,7 @@
 
 use std::io::Write;
 
+use crate::core::tenant::{Org, StorageMode};
 use crate::core::SqlValue;
 use crate::sql::connect_diagnosis::{redact, SEALED_SCHEME};
 use crate::sql::FetcherPool as _;
@@ -13,8 +14,8 @@ use crate::tenancy::db_server::{self, Resealed};
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::apply_values_if;
 use crate::tenancy::pools::TenantPools;
+use crate::tenancy::SecretsResolver as _;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{Org, SecretsResolver as _, StorageMode};
 
 pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,

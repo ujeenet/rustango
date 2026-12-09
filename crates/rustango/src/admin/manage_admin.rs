@@ -24,7 +24,7 @@ use crate::sql::{Auto, Pool};
 
 use super::user::AdminUser;
 
-/// Entry point, called from `migrate::manage::run` for the
+/// Entry point, called from `manage::migrate::run` for the
 /// `"create-admin"` verb. `args` holds the tokens after the verb.
 ///
 /// # Errors

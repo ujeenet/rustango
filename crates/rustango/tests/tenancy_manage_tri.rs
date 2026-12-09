@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "postgres")]
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::{Column as _, TextEnum as _};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, create_tenant_if_missing, CreateTenantOpts};
 use rustango::tenancy::provision::{provision_tenant, ProvisionOutcome, ProvisionRequest};
-use rustango::tenancy::{BackendKind, Org, StorageMode, TenancyError, TenantPools};
+use rustango::tenancy::{TenancyError, TenantPools};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]

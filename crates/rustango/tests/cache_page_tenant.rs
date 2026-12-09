@@ -15,11 +15,11 @@ use axum::{Extension, Router};
 use http_body_util::BodyExt as _;
 use rustango::cache::page::CachePageLayer;
 use rustango::cache::InMemoryCache;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::extractors::DatabaseTenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, BackendKind, ChainResolver, DatabasePools, HeaderResolver, Org,
-    OrgResolver, TenancyError,
+    session::SessionSecret, ChainResolver, DatabasePools, HeaderResolver, OrgResolver, TenancyError,
 };
 use tower::ServiceExt as _;
 

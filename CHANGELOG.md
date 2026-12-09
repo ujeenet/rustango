@@ -12,6 +12,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
 
+### Removed
+
+- The old paths kept since the 0.80.0 module regroup: the root aliases (`rustango::cors`, `rustango::jwt`, ...), `tenancy::{Org, TenantSlug, User, Principal, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, `migrate::manage`, `auth::oauth2::ClientConfig` and `TenantPool::pool()`. UPGRADING lists each new path.
+
 ### Fixed
 
 - `#[derive(ViewSet)]` with `permissions(...)` compiles in the app's crate again; it built `ViewSetPerms` with a struct literal, which its `#[non_exhaustive]` forbids outside rustango.

@@ -13,10 +13,11 @@
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds.
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, Org,
+    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError,
 };
 
 /// Suite-wide lock. The resolver's cache is process-global, so a test that

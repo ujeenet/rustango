@@ -30,11 +30,11 @@ use axum::extract::Request;
 use axum::middleware;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::{sqlx, Auto, CounterPool as _};
 use rustango::tenancy::extractors::{DatabaseTenantContext, TenantScope};
 use rustango::tenancy::{
-    operator_console::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
-    TenancyError,
+    operator_console::SessionSecret, ChainResolver, DatabasePools, OrgResolver, TenancyError,
 };
 
 /// Resolver that maps `Host: <slug>.localhost` to a synthetic Org

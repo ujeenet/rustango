@@ -1356,7 +1356,7 @@ impl Cli {
             return Err("Cli::tenancy() requires the `tenancy` feature".into());
         }
 
-        // v0.38 — `migrate::manage::run` accepts `&Pool` now, so the
+        // v0.38 — `manage::migrate::run` accepts `&Pool` now, so the
         // non-tenancy dispatch path opens through `Pool::connect()`
         // which routes by URL scheme to PG / MySQL / SQLite. This is
         // what makes `cargo run -- migrate` work against a sqlite

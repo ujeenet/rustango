@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::admin::TenantAdminBuilder;
 use rustango::tenancy::operator_console::{router_full, SessionSecret};
-use rustango::tenancy::{branding, HeaderResolver, Org, TenantPools};
+use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

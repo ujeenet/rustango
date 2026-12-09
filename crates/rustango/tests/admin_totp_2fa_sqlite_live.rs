@@ -8,7 +8,7 @@
 //!   verifies (this is exactly what `login_submit` does);
 //! - re-enrollment replaces the device and drops back to pending.
 //!
-//! The RFC 6238 math itself is covered by `crate::totp`'s own tests;
+//! The RFC 6238 math itself is covered by `crate::auth::totp`'s own tests;
 //! here we exercise the persistence + the enroll → confirm → verify
 //! lifecycle end-to-end against a real engine.
 

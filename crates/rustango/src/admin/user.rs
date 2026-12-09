@@ -6,7 +6,7 @@
 //! [`crate::auth::passwords::verify`] and the sidebar's visibility check.
 //!
 //! An app that needs roles, permissions or profile data adds its own
-//! tables, or moves to the `tenancy` feature and its `tenancy::User`.
+//! tables, or moves to the `tenancy` feature and its `auth::user::User`.
 
 use crate::sql::Auto;
 use crate::Model;

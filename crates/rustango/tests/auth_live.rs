@@ -5,11 +5,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
 use rustango::tenancy::{
-    authenticate_operator_pool, authenticate_user_pool, manage, password, Org, TenantPools,
+    authenticate_operator_pool, authenticate_user_pool, manage, password, TenantPools,
 };
 use tokio::sync::Mutex;
 

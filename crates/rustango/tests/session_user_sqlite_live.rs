@@ -1,7 +1,7 @@
 //! End-to-end live test for the `SessionUser` extractor on SQLite
 //! (rustango#317).
 //!
-//! Before the fix, `crate::extractors::session_user` was gated
+//! Before the fix, `crate::tenancy::extractors::session_user` was gated
 //! behind `#[cfg(feature = "postgres")]` because its inner
 //! User-fetch ran through `pools.acquire(&org)` + `fetch_on(&mut **conn)`,
 //! a PG-specific path. The tri-dialect lift swapped that for
@@ -34,9 +34,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::extractors::{SessionUser, TenantContext};
-use rustango::tenancy::{ChainResolver, Org, OrgResolver, TenantPools};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenantPools};
 use tower::ServiceExt;
 
 #[derive(Clone)]

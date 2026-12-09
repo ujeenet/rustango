@@ -1766,8 +1766,9 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn two_tenants_by_header_on_one_host_do_not_share_replays() {
+        use crate::core::tenant::BackendKind;
         use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
         let ctx = StdArc::new(DatabaseTenantContext {
             pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
             resolver: ChainResolver::new().push(XOrgResolver),
@@ -1889,8 +1890,9 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     fn with_failing_context(app: Router) -> Router {
+        use crate::core::tenant::BackendKind;
         use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
         app.layer(axum::Extension(StdArc::new(DatabaseTenantContext {
             pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
             resolver: ChainResolver::new().push(FailOrX),

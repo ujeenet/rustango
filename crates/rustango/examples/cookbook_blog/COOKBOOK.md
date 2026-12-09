@@ -2427,7 +2427,7 @@ under `form.errors.__all__` for top-of-form rendering.
 For multi-tenant projects (subdomain / schema / per-tenant database)
 every CBV ships a `tenant_router(prefix, tera)` variant that drops
 the `pool` argument — each request resolves its own connection via
-the [`crate::extractors::Tenant`] extractor instead of capturing a
+the [`crate::tenancy::extractors::Tenant`] extractor instead of capturing a
 single pool at mount time. Mirrors `viewset::ViewSet::tenant_router`.
 
 ```rust

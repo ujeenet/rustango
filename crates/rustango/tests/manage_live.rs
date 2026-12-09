@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::{manage, Org, TenantPools};
+use rustango::tenancy::{manage, TenantPools};
 use rustango::{core::Column as _, migrate as rmig};
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);

@@ -259,8 +259,6 @@ pub mod server;
 
 pub mod manage;
 
-include!("moved_modules.rs");
-
 /// Everything `rustango-macros` emits, reached as `::rustango::__rt::…`, so
 /// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]

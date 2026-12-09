@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::sqlx::PgPool;
 use rustango::sql::Auto;
-use rustango::tenancy::{
-    manage::run_with_writer, ChainSecretsResolver, Org, StorageMode, TenantPools,
-};
+use rustango::tenancy::{manage::run_with_writer, ChainSecretsResolver, TenantPools};
 
 use tokio::sync::Mutex;
 

@@ -7,11 +7,12 @@
 
 use http::request::Parts;
 use http::{HeaderName, HeaderValue, Request};
+use rustango::core::tenant::StorageMode;
 use rustango::migrate;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
     ChainResolver, HeaderResolver, ListenerPort, OrgResolver, PathPrefixResolver, PortResolver,
-    StorageMode, SubdomainResolver,
+    SubdomainResolver,
 };
 
 use tokio::sync::Mutex;

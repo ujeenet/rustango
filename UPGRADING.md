@@ -156,6 +156,8 @@ untouched.
 ## Unreleased
 
 - `admin::Builder::build()` and `admin::router()` panic when a model's `fieldsets` leave out a NOT NULL column with no default (a natural primary key included). Add the column to a fieldset, give it a default, make it nullable, or mark the table `read_only`.
+- **The old paths kept since 0.80.0 are removed.** Every root module the 0.80.0 regroup moved (`rustango::cors`, `rustango::jwt`, `rustango::test_client`, ...), `tenancy::{Org, TenantSlug, User, Principal, has_perm_pool, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, and `migrate::manage` no longer resolve. [Module moves in 0.80.0](#module-moves-in-0800) lists each old path and its new one; fix them with a find-and-replace.
+- Also removed: `auth::oauth2::ClientConfig` (use `http::reqwest::ClientConfig`) and `TenantPool::pool()` (use `TenantPools::acquire`, or `database()` for a database-mode tenant). Tracing targets keep their old names.
 
 ## 0.90.0
 
@@ -260,7 +262,7 @@ Removed (each was `#[deprecated]`):
 
 ### Module moves in 0.80.0
 
-Root modules moved into groups. The old paths still work (hidden aliases, removed in 1.0.0); write the new ones. The old modules are `#[deprecated]`: rustc warns on `use rustango::<old>::*` and `use rustango::<old>;`, but not on a path to an item inside (`rustango::<old>::Item`), so check your code against the table. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
+Root modules moved into groups. The old paths worked as hidden aliases until 0.95.0, which removed them; write the new ones. This table maps each old path to its new one. Tracing targets keep their old names (`rustango::cors`, `rustango::access_log`, ...).
 
 | old path | new path |
 |---|---|

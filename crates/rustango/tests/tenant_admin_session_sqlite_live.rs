@@ -9,13 +9,15 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::AdminSession;
 use rustango::auth::object_permissions::Actor;
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, FetcherPool as _};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, Org,
-    SubdomainResolver, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, SubdomainResolver,
+    TenantPools,
 };
 use tower::ServiceExt;
 
@@ -1217,8 +1219,9 @@ async fn tenant_pages_pass_a_strict_csp() {
 /// port another tenant routes on.
 #[tokio::test]
 async fn api_create_tenant_checks_the_host() {
+    use rustango::core::tenant::{BackendKind, StorageMode};
     use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-    use rustango::tenancy::{BackendKind, StorageMode, TenancyError};
+    use rustango::tenancy::TenancyError;
     let env = boot().await;
     let mut org = Org::objects()
         .filter("slug", env.slug.as_str())

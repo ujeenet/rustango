@@ -238,14 +238,6 @@ pub type UserMapper = Arc<
         + Sync,
 >;
 
-/// Moved to [`crate::http::reqwest::ClientConfig`], which is exempt from semver.
-#[cfg(feature = "oauth2")]
-#[deprecated(
-    since = "0.90.0",
-    note = "moved to rustango::http::reqwest::ClientConfig; removed in 1.0.0"
-)]
-pub type ClientConfig = crate::http::reqwest::ClientConfig;
-
 /// Configuration for one OAuth2/OIDC provider.
 ///
 /// Construct via [`OAuth2Provider::new`], a built-in preset

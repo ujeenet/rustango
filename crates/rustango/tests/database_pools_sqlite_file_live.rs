@@ -8,8 +8,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::{BackendKind, DatabasePools, Org};
+use rustango::tenancy::DatabasePools;
 use tempfile::TempDir;
 
 fn fake_sqlite_org(slug: &str) -> Org {

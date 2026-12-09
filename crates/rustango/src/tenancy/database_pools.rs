@@ -4,7 +4,7 @@
 //! [`super::TenantPools`]. This module ships the parallel structure
 //! for `BackendKind::MySql` and `BackendKind::Sqlite`, both of which
 //! are database-mode only (schema-mode is rejected at validation time
-//! by [`super::BackendKind::validate_storage_mode`]).
+//! by [`crate::core::tenant::BackendKind::validate_storage_mode`]).
 //!
 //! ## Why a parallel type
 //!

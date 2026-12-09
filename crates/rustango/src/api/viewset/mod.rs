@@ -1784,7 +1784,7 @@ impl ViewSetState {
 
     /// Permission gate: every codename is required. An empty `codenames` skips the check.
     /// Superusers are allowed straight away; everyone else goes to
-    /// the `tenancy::permissions` engine.
+    /// the `auth::permissions` engine.
     async fn check_perm(
         &self,
         codenames: &[String],

@@ -20,9 +20,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::core::tenant::StorageMode;
 use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{migrate_registry, migrate_tenants, StorageMode, TenantPools};
+use rustango::tenancy::{migrate_registry, migrate_tenants, TenantPools};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;

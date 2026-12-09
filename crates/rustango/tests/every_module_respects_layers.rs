@@ -17,15 +17,10 @@
 //!
 //! A module moved under a group in [`GROUPS`], or folded into another
 //! root, is its own unit, `group::name` (`src/<group>/<name>`), so a
-//! group root never swallows leaves of a lower layer. Old root paths in `src/moved_modules.rs`
-//! resolve to their new unit.
+//! group root never swallows leaves of a lower layer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-#[allow(dead_code)]
-#[path = "support/module_moves.rs"]
-mod module_moves;
 
 /// Root modules whose children are units of their own.
 const GROUPS: &[&str] = &[
@@ -40,8 +35,28 @@ const GROUPS: &[&str] = &[
     "auth",
 ];
 
-/// Units moved in from inside another module, so they have no root alias.
-const MOVED_CHILDREN: &[&str] = &["core::tenant", "error::body", "manage::migrate"];
+/// Units that live under a root outside [`GROUPS`], so the root is a group too.
+const MOVED_CHILDREN: &[&str] = &[
+    "core::tenant",
+    "core::validators",
+    "core::task_context",
+    "core::clock",
+    "error::body",
+    "manage::migrate",
+    "cache::fragment",
+    "cache::page",
+    "cache::feature_flags",
+    "cache::distributed_lock",
+    "email::jobs",
+    "email::mailable",
+    "email::templates",
+    "jobs::webhook_delivery",
+    "query::list_params",
+    "server::shutdown",
+    "server::welcome",
+    "storage::uploads",
+    "tenancy::extractors",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Layer {
@@ -499,28 +514,22 @@ fn drop_test_items(s: &str) -> (String, Vec<String>) {
     )
 }
 
-/// What a path can name: root modules, children of a group, old root
-/// paths of moved modules and root re-exports.
+/// What a path can name: root modules, children of a group and root re-exports.
 #[derive(Default)]
 struct Tree {
     roots: BTreeSet<String>,
     children: BTreeSet<String>,
-    moved: BTreeMap<String, String>,
     reexports: BTreeMap<String, String>,
 }
 
 impl Tree {
-    /// A group root, or a root that a moved module was folded into.
+    /// A group root, or a root that a moved unit was folded into.
     fn is_group(&self, name: &str) -> bool {
         self.roots.contains(name)
             && (GROUPS.contains(&name)
                 || MOVED_CHILDREN
                     .iter()
-                    .any(|c| c.split("::").next() == Some(name))
-                || self
-                    .moved
-                    .values()
-                    .any(|t| t.split("::").next() == Some(name)))
+                    .any(|c| c.split("::").next() == Some(name)))
     }
 
     /// `group::name` if that is a unit, else the group itself.
@@ -558,7 +567,7 @@ impl Tree {
             out.push(name.to_owned());
         } else if self.roots.contains(name) {
             out.push(name.to_owned());
-        } else if let Some(u) = self.moved.get(name).or_else(|| self.reexports.get(name)) {
+        } else if let Some(u) = self.reexports.get(name) {
             out.push(u.clone());
         }
     }
@@ -733,7 +742,7 @@ fn decls(text: &str) -> (BTreeSet<String>, Vec<String>) {
     (mods, uses)
 }
 
-/// Root modules, group children, moved aliases and root re-exports
+/// Root modules, group children and root re-exports
 /// (`crate::Auto` is `sql`).
 fn tree(src: &Path) -> Tree {
     let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
@@ -751,12 +760,6 @@ fn tree(src: &Path) -> Tree {
     }
     for c in MOVED_CHILDREN {
         tree.children.insert((*c).to_owned());
-    }
-    if src.join("moved_modules.rs").exists() {
-        for m in module_moves::moves(src) {
-            tree.children.insert(m.target());
-            tree.moved.insert(m.old.clone(), m.target());
-        }
     }
     for u in uses {
         let u = u.strip_prefix("crate::").unwrap_or(&u);
@@ -968,9 +971,6 @@ mod parser_tests {
             children: [format!("{}::a", GROUPS[0]), format!("{}::b", GROUPS[0])]
                 .into_iter()
                 .collect(),
-            moved: [("old_a".to_owned(), format!("{}::a", GROUPS[0]))]
-                .into_iter()
-                .collect(),
             reexports: BTreeMap::new(),
         }
     }
@@ -1007,7 +1007,6 @@ mod parser_tests {
             refs(&format!("use crate::{{sql, {g}::b}};"), 1),
             ["sql".to_owned(), b.clone()]
         );
-        assert_eq!(refs("use crate::old_a::X;", 1), std::slice::from_ref(&a));
         // From `src/<g>/b.rs`: `super::a` is a sibling, `super::super::sql` the root.
         assert_eq!(
             refs_in("use super::a::X; use super::super::sql::P;", 2, Some(g)),

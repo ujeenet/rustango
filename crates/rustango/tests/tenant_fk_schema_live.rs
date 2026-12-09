@@ -4,10 +4,11 @@
 //! `public`. Runs in its own database so the looping `seed-permissions`
 //! sees only this test's tenant. Reads `DATABASE_URL`; skips when unset.
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::sqlx;
 use rustango::sql::{CounterPool as _, FetcherPool as _};
-use rustango::tenancy::{manage, Org, TenantPools};
+use rustango::tenancy::{manage, TenantPools};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;

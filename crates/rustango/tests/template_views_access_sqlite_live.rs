@@ -413,9 +413,10 @@ mod gated {
 mod tenant {
     use super::gated::{of_acme, signed_in};
     use super::*;
+    use rustango::core::tenant::Org;
     use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::{
-        session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+        session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
     };
 
     #[derive(Clone)]

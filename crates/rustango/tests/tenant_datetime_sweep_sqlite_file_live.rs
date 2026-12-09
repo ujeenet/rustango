@@ -1,7 +1,7 @@
 //! A tenant database on disk must actually be normalised by `migrate`
 //! (#1464).
 //!
-//! The fix for #1464 shipped wired into `migrate::manage::migrate`, the
+//! The fix for #1464 shipped wired into `manage::migrate::migrate`, the
 //! single-database path — and `tenancy::manage` intercepts the
 //! `migrate` verb *before* the fall-through to it, deliberately, so
 //! migrations stay scope-aware. The result was that no tenancy
@@ -19,8 +19,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::{BackendKind, DatabasePools, Org};
+use rustango::tenancy::DatabasePools;
 use tempfile::TempDir;
 
 fn sqlite_org(slug: &str) -> Org {

@@ -14,7 +14,8 @@ use crate::sql::connect_diagnosis::ConnectDiagnosis;
 use crate::sql::{FetcherPool as _, LoginPassword, Pool};
 
 use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
-use super::{BackendKind, Org, SecretsResolver as _, StorageMode, TenantSecrets};
+use super::{SecretsResolver as _, TenantSecrets};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// One saved database server (or SQLite directory) in the registry.
 ///

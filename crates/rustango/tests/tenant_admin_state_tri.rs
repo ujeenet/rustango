@@ -10,12 +10,13 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rustango::auth::user::User;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
-    SubdomainResolver, TenantPools, User,
+    SubdomainResolver, TenantPools,
 };
 use rustango::tri_dialect_test;
 use tower::ServiceExt;

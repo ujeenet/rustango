@@ -10,13 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::core::Column as _;
 use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool, UpdaterPool as _};
 use rustango::tenancy::provision::{self, ProvisionRequest};
 use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
 use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
-    db_server, BackendKind, DbServerSpec, Org, TenancyError, TenantDatabase, TenantPools, TlsMode,
+    db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
 use rustango::tri_dialect_test;
 

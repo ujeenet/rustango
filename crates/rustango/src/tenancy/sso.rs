@@ -556,7 +556,7 @@ pub(super) async fn tenant_sso_begin(
             return login_error(routes, "config");
         }
     };
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let (url, mut flow) = provider.begin();
@@ -596,7 +596,7 @@ pub(super) async fn tenant_sso_callback(
     let Some(sealed) = flow_cookie(cookie_path).read(&parts.headers) else {
         return login_error(routes, "expired");
     };
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return login_error(routes, "config");
     };
     let flow = match open_flow(

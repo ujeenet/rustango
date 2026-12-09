@@ -487,24 +487,6 @@ impl<DB: TenantDb> TenantPool<DB> {
     }
 }
 
-#[cfg(feature = "postgres")]
-impl TenantPool<sqlx::Postgres> {
-    /// Schema mode returns the shared registry pool, whose connections
-    /// carry no tenant `search_path` or role: queries there reach the
-    /// registry, not the tenant. Database mode returns the tenant pool.
-    #[deprecated(
-        since = "0.80.0",
-        note = "schema mode returns the registry pool; use `TenantPools::acquire`, or `database()` for a database-mode tenant; removed in 1.0.0"
-    )]
-    #[must_use]
-    pub fn pool(&self) -> &PgPool {
-        match self {
-            Self::Schema { registry, .. } => &registry.0,
-            Self::Database { pool } => pool,
-        }
-    }
-}
-
 /// Lazy connection registry for multi-tenant rustango. Constructed
 /// once at boot from the registry pool + config + secrets resolver;
 /// hands out [`TenantPool`] references at request time.
@@ -1290,7 +1272,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// The pool, not a [`TenantPool`]: no schema-mode value reaches the caller.
     ///
     /// ```compile_fail,E0308
-    /// use rustango::tenancy::{Org, TenantDb, TenantPool, TenantPools};
+    /// use rustango::tenancy::{TenantDb, TenantPool, TenantPools};
+    /// use rustango::core::tenant::Org;
     /// async fn f<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) {
     ///     if let Ok(TenantPool::Schema { .. }) = pools.database_pool_for_org(org).await {}
     /// }
@@ -1415,7 +1398,8 @@ pub trait TenantPoolInvalidator: Send + Sync {
     /// the deployment's `require_sealed_secrets()`.
     ///
     /// ```compile_fail
-    /// # use rustango::tenancy::{Org, PrewarmReport, TenancyError, TenantPoolInvalidator};
+    /// # use rustango::core::tenant::Org;
+    /// # use rustango::tenancy::{PrewarmReport, TenancyError, TenantPoolInvalidator};
     /// # use rustango::tenancy::decommission::{Action, Report};
     /// # use std::{future::Future, pin::Pin};
     /// struct NoSecrets;
@@ -3143,7 +3127,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_failed_cold_build_fails_every_waiter_once_in_database_pools() {
-        use super::super::{BackendKind, DatabasePools};
+        use super::super::DatabasePools;
+        use crate::core::tenant::BackendKind;
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pools: DatabasePools<sqlx::Sqlite> =
             DatabasePools::with_secrets(BackendKind::Sqlite, CountingSecrets(n.clone()));
@@ -3161,7 +3146,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn with_caching_off_cold_builds_run_in_parallel() {
-        use super::super::{BackendKind, DatabasePools};
+        use super::super::DatabasePools;
+        use crate::core::tenant::BackendKind;
         let config = TenantPoolsConfig {
             max_cached_database_pools: 0,
             ..TenantPoolsConfig::default()
@@ -3242,7 +3228,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_cold_tenant_builds_its_pool_once_in_database_pools() {
-        use super::super::{BackendKind, DatabasePools};
+        use super::super::DatabasePools;
+        use crate::core::tenant::BackendKind;
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pools: DatabasePools<sqlx::Sqlite> =
             DatabasePools::with_secrets(BackendKind::Sqlite, CountingSecrets(n.clone()));
@@ -3316,7 +3303,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_build_for_another_source_is_not_shared_in_database_pools() {
-        use super::super::{BackendKind, DatabasePools};
+        use super::super::DatabasePools;
+        use crate::core::tenant::BackendKind;
         let dir = tempfile::tempdir().unwrap();
         let (old_org, new_org, old, new) = moved_sqlite_orgs(dir.path());
         let pools: DatabasePools<sqlx::Sqlite> =

@@ -9,8 +9,9 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 
 fn fake_db_org(slug: &str, url: &str) -> Org {
     rustango::testkit::org_with(|o| {

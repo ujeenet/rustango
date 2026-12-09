@@ -17,12 +17,13 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::auth::principal::CurrentUser;
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::sql::sqlx;
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::DatabaseTenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, BackendKind, ChainResolver, CurrentUser, DatabasePools, Org,
-    OrgResolver, RouterAuthExt, TenancyError,
+    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, RouterAuthExt, TenancyError,
 };
 use tower::ServiceExt as _;
 

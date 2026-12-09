@@ -12,14 +12,14 @@ use axum::Router;
 use rustango::api::viewset::ViewSet;
 use rustango::auth::AuthenticatedUser;
 use rustango::auth::User;
+use rustango::core::tenant::{BackendKind, Org, TenantSlug};
 use rustango::core::Model as _;
 use rustango::sql::FetcherPool as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::DatabaseTenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
-    RouterAuthExt, TenancyError, TenantSlug,
+    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, RouterAuthExt, TenancyError,
 };
 use tower::ServiceExt as _;
 
