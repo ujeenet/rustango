@@ -136,17 +136,13 @@ async fn tenant(url: &str) -> rustango::sql::Pool {
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes");
-    let mut ann = rustango::auth::User {
-        username: "ann".into(),
-        password_hash: rustango::tenancy::password::hash("s3cret").expect("hash"),
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut ann = rustango::testkit::user();
+    ann.username = "ann".into();
+    ann.password_hash = rustango::tenancy::password::hash("s3cret").expect("hash");
+    ann.is_superuser = true;
     ann.insert(&pool).await.expect("ann");
-    let mut bob = rustango::auth::User {
-        username: "bob".into(),
-        ..rustango::testkit::user()
-    };
+    let mut bob = rustango::testkit::user();
+    bob.username = "bob".into();
     bob.insert(&pool).await.expect("bob");
     let mut note = Note {
         id: Auto::default(),

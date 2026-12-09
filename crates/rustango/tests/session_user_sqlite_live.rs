@@ -136,10 +136,8 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::tenancy::password::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
@@ -334,10 +332,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::tenancy::password::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
 
     let secret = rustango::tenancy::session::SessionSecret::from_bytes(

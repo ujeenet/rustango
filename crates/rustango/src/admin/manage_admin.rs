@@ -20,7 +20,7 @@ use std::io::Write;
 use crate::core::Model;
 use crate::manage_interactive::{self, parse, Parsed, Spec};
 use crate::migrate::MigrateError;
-use crate::sql::{Auto, Pool};
+use crate::sql::Pool;
 
 use super::user::AdminUser;
 
@@ -143,17 +143,8 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let hash = crate::auth::passwords::hash_async(&plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("password hash failed: {e}")))?;
-    let mut user = AdminUser {
-        id: Auto::Unset,
-        username: username.clone(),
-        password_hash: hash,
-        #[cfg(feature = "admin-sso")]
-        email: None,
-        is_superuser,
-        active: true,
-        created_at: chrono::Utc::now(),
-        sessions_revoked_at: None,
-    };
+    let mut user = AdminUser::new(username.clone(), hash);
+    user.is_superuser = is_superuser;
     user.save(pool)
         .await
         .map_err(|e| MigrateError::Validation(format!("insert failed: {e}")))?;

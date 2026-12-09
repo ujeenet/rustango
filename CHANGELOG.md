@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle::issue_pair_for_tenant` / `issue_access_for_tenant` mint tokens bound to a tenant's slug and org id, now that apps cannot set those claims.
 - Constructors for the structs that became `#[non_exhaustive]`: `Operator::new`, `OrgHost::new`, `TenantDatabase::new`, `UsedJti::new`, `SharedSsoProvider::new`, `SchemaSnapshot::new`, `IndexSnapshot::new`, `Join::inner` / `left` / `new`, `WindowFrame::rows` / `range` / `new`, `PageInfo::new`, `NormalizedUser::new`, `TokenResponse::new`, the OpenAPI `Info` / `Server` / `Tag` / `License` / `MediaType` / `Header` constructors, and the other query IR structs' `new`.
 - `migrate::Builder::fake_initial(bool)` and `Builder::migrate_with_progress`, so the builder covers every v1 runner permutation.
+- `auth::User::new(username, password_hash)` and `admin::AdminUser::new(username, password_hash)`.
 
 ### Changed
 
@@ -19,6 +20,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Before the 1.0 freeze, more public structs and every struct variant of the error and migration-event enums are `#[non_exhaustive]`; the M2M managers' fields are private. UPGRADING lists each type and its constructor.
 - Engine v1 internals, the per-ledger migrate functions, the internal `Dialect` methods and the derive plumbing in `rustango::sql` are `#[doc(hidden)]`, outside the semver promise. `auth::passkey::verify` is hidden too. `TenantPoolInvalidator` and `TenantProvisioner` are sealed; `OrgGeneration` is crate-private.
 - Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
+- `User` and `AdminUser` have their `email` column in every build and are `#[non_exhaustive]`, so a dependency turning on `sso` or `admin-sso` no longer changes their fields or the schema. `create-user --email` works without `sso`.
 
 ### Removed
 
@@ -33,6 +35,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `check --deploy` collation advice says the pool's `utf8mb4_unicode_ci` connection collation only types literals and the database default decides `=` and `unique`; the MySQL docs say so too.
 - A SQLite pool that times out opening its file is diagnosed as a busy or locked file (naming `database.pool_acquire_timeout_secs`), not "nothing is listening".
 - `JwtLifecycle` tokens carry `iat`, so `JwtBackend` ends them on logout-all and on a password change; a token with no `iat` is refused everywhere.
+- The tenancy `runserver` picks the registry's backend from the URL scheme, like every other tenancy command; with `postgres` on (a default feature) it opened a SQLite or MySQL registry as Postgres.
 - `RESERVED_CLAIM_NAMES` covers every claim a verifier trusts (`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`); an app payload using one is refused at issue time.
 
 ## [0.90.0] — 2026-12-05

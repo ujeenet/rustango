@@ -28,11 +28,9 @@ fn unique(prefix: &str) -> String {
 
 /// An inactive user with a role grant and a direct grant.
 async fn inactive_user_with_grants(pool: &Pool) -> UserId {
-    let mut u = User {
-        username: unique("inact"),
-        active: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = unique("inact");
+    u.active = false;
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
     let role = create_role_pool(&unique("r"), "", pool)

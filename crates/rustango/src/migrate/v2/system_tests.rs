@@ -112,3 +112,14 @@ fn shipped_system_files_load() {
     let files = files().unwrap();
     let _ = files.len();
 }
+
+/// The SSO email columns exist in every build, so a dependency turning
+/// `sso` on never changes which system apps run.
+#[cfg(feature = "tenancy")]
+#[test]
+fn email_column_apps_run_without_the_sso_features() {
+    let apps: std::collections::BTreeSet<String> =
+        files().unwrap().into_iter().map(|l| l.file.app).collect();
+    assert!(apps.contains("rustango_sso"), "{apps:?}");
+    assert!(apps.contains("rustango_admin_sso"), "{apps:?}");
+}

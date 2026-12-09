@@ -257,12 +257,9 @@ los imports existentes de `crate::admin::sso::{build_provider, ResolvedSso, …}
 Desde 0.58 `rustango_sso_providers` tiene una columna `allow_email_link` y existe
 una tabla `rustango_sso_links`; `makemigrations` emite ambas.
 
-El correo que compara el enlace opcional por correo es la columna `email`. En el modelo
-`User` del tenant está condicionado por la funcionalidad **`sso`** (movida fuera de
-`admin-sso` en 0.49, de modo que las compilaciones solo con SSO de miembro siguen
-obteniendo la columna); el `AdminUser.email` escueto permanece tras `admin-sso`.
-Activar o desactivar la funcionalidad emite una migración `AddColumn` / `DropColumn`
-para esa columna.
+El correo que compara el enlace opcional por correo es la columna `email` del
+`User` del tenant y del `AdminUser` escueto. Desde 0.95 ambos la tienen en cada
+compilación, así que activar o desactivar `sso` o `admin-sso` nunca cambia el esquema.
 
 ## Cómo funciona
 

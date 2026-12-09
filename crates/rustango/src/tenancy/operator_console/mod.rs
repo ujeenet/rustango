@@ -2826,10 +2826,9 @@ mod withheld_tests {
 
 #[cfg(test)]
 mod field_text_tests {
-    /// The first-admin email row renders whether or not `User` has an
-    /// `email` column (it exists only with `sso`).
+    /// The first-admin email row takes `User.email`'s label in every build.
     #[test]
-    fn the_email_label_renders_without_the_column() {
+    fn the_email_label_renders_in_every_build() {
         let mut ctx = tera::Context::new();
         super::insert_field_text_as(
             &mut ctx,
@@ -2838,12 +2837,9 @@ mod field_text_tests {
         );
         let line = r#"{{ user_label.email | default(value="Email") }}"#;
         let out = tera::Tera::one_off(line, &ctx, false).expect("renders");
-        assert!(!out.is_empty());
-        #[cfg(not(feature = "sso"))]
-        {
-            assert_eq!(out, "Email");
-            assert!(tera::Tera::one_off("{{ user_label.email }}", &ctx, false).is_err());
-        }
+        assert_eq!(out, "Email");
+        let bare = tera::Tera::one_off("{{ user_label.email }}", &ctx, false);
+        assert_eq!(bare.expect("the column is in every build"), "Email");
     }
 }
 

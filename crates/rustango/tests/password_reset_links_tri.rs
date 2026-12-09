@@ -32,12 +32,10 @@ async fn user(pool: &Pool, changed: Option<chrono::DateTime<chrono::Utc>>) -> i6
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let mut u = User {
-        username: format!("reset{n}"),
-        password_hash: "OLD-HASH".into(),
-        password_changed_at: changed,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = format!("reset{n}");
+    u.password_hash = "OLD-HASH".into();
+    u.password_changed_at = changed;
     u.insert(pool).await.expect("insert user");
     *u.id.get().unwrap()
 }

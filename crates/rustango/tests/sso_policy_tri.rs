@@ -714,12 +714,10 @@ async fn user_by_id(pool: &Pool, id: i64) -> User {
 }
 
 async fn plain_user(pool: &Pool, name: &str, email: &str, superuser: bool) -> i64 {
-    let mut u = User {
-        username: name.into(),
-        email: Some(email.into()),
-        is_superuser: superuser,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.into();
+    u.email = Some(email.into());
+    u.is_superuser = superuser;
     u.insert(pool).await.unwrap();
     u.id.get().copied().unwrap()
 }

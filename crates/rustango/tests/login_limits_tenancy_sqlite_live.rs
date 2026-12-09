@@ -258,13 +258,11 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
 
 impl Env {
     async fn user(&self, name: &str) -> i64 {
-        let mut u = User {
-            username: name.to_owned(),
-            password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-            // No permission tables here; a superuser skips the lookup.
-            is_superuser: true,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.to_owned();
+        u.password_hash = rustango::tenancy::password::hash(PASS).unwrap();
+        // No permission tables here; a superuser skips the lookup.
+        u.is_superuser = true;
         u.insert(&self.tenant).await.expect("seed user");
         u.id.get().copied().unwrap()
     }
@@ -1478,12 +1476,10 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     let boss = unique("boss");
     env.user(&boss).await;
     let ann = unique("ann");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::tenancy::password::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)
@@ -1597,12 +1593,10 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let env = boot().await;
     let tenant = tenant_of(&env);
     let ann = unique("ann-into");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::tenancy::password::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)

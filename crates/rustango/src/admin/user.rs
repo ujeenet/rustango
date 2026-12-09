@@ -16,7 +16,8 @@ use crate::Model;
 ///
 /// `username` is the login key and a UNIQUE index keeps it unique.
 /// `password_hash` is the argon2id PHC string from
-/// [`crate::auth::passwords::hash`].
+/// [`crate::auth::passwords::hash`]. Build one with [`AdminUser::new`];
+/// the struct may gain fields.
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_admin_users",
@@ -31,6 +32,7 @@ use crate::Model;
         formfield_overrides = "password_hash: password",
     )
 )]
+#[non_exhaustive]
 pub struct AdminUser {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -50,9 +52,7 @@ pub struct AdminUser {
     /// this column. `None` means the account cannot use SSO. Unique,
     /// though several rows may be `NULL`.
     ///
-    /// The column exists only with the `admin-sso` feature, so turning
-    /// the feature on or off produces an Add/DropColumn migration.
-    #[cfg(feature = "admin-sso")]
+    /// In every build, so turning `admin-sso` on never changes the schema.
     #[rustango(max_length = 254, unique)]
     #[rustango(
         help_text = "Address that links an admin SSO sign-in to this account: the IdP's verified email must match. Empty means no SSO. Unique."
@@ -122,12 +122,26 @@ inventory::submit! {
 }
 
 crate::auth::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");
-#[cfg(feature = "admin-sso")]
 crate::register_admin_superuser_fields!(AdminUser, Add, [email]);
-#[cfg(feature = "admin-sso")]
 crate::register_admin_superuser_fields!(AdminUser, Change, [email]);
 
 impl AdminUser {
+    /// An active, non-superuser account to insert. `password_hash` is a PHC
+    /// string from [`crate::auth::passwords::hash`], never the password.
+    #[must_use]
+    pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            username: username.into(),
+            password_hash: password_hash.into(),
+            email: None,
+            is_superuser: false,
+            active: true,
+            created_at: chrono::Utc::now(),
+            sessions_revoked_at: None,
+        }
+    }
+
     /// Hash the password and build an `AdminUser` ready to insert.
     /// Sync: in a request handler, hash with `passwords::hash_async` instead.
     ///
@@ -140,15 +154,8 @@ impl AdminUser {
         is_superuser: bool,
     ) -> Result<Self, crate::auth::passwords::PasswordError> {
         Ok(Self {
-            id: Auto::Unset,
-            username: username.into(),
-            password_hash: crate::auth::passwords::hash(password)?,
-            #[cfg(feature = "admin-sso")]
-            email: None,
             is_superuser,
-            active: true,
-            created_at: chrono::Utc::now(),
-            sessions_revoked_at: None,
+            ..Self::new(username, crate::auth::passwords::hash(password)?)
         })
     }
 }
